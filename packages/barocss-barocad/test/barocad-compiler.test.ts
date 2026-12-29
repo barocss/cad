@@ -15179,3 +15179,100 @@ test('#5880 unstitch_surface -> untrim_surface chains cleanly on detached sheet 
   assert.ok(Math.abs(thickRes.totalVolumeMm3 - 40 * 30 * 2) <= 1e-2, `lid vol=${thickRes.totalVolumeMm3}`);
   assert.ok((thickRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${thickRes.roundTripVolRelErr}`);
 });
+
+test('#5838 sketch on construction planes supports local at=[u,v,n], rot=[rx,ry,rz]/<deg>, and tilt= with exact placement and round-trip', () => {
+  const src = `
+part angled_panel:
+  box base size=[80, 60, 24] at=[0, 0, 12]
+  plane_at_angle p_tilt axis=y angle=30
+  sketch s_btn on p_tilt at=[0, 0, 28]:
+    rect w=24 h=14 r=3
+  extrude btn from s_btn depth=6
+  sketch s_rot on p_tilt at=[12, -8, 28] rot=45:
+    rect w=10 h=6
+  extrude knob from s_rot depth=4
+  three_point_plane p3 p1=[0,0,40] p2=[20,0,40] p3=[0,20,40]
+  sketch s3 on p3 at=[5, -3, 2] rot=[0, 15, 30] tilt=5:
+    circle r=4
+  extrude peg from s3 depth=8
+`;
+  const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, `#5838 failed: ${v.errors.join('; ')}`);
+  assert.equal(v.bodyCount, 4);
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
+
+  // Verify exact world coordinates of `btn` offset 28 mm along p_tilt normal [sin30, 0, cos30] = [0.5, 0, 0.8660254]
+  const c = compileBarocad(src);
+  assert.equal(c.ok, true);
+  if (c.ok) {
+    const btnBody = c.evalResult!.bodies[1];
+    // Center of btn is at (28 + 3) * [0.5, 0, cos30] = [15.5, 0, 26.8468]
+    const cx = 0.5 * (btnBody.mesh.bounds.min[0] + btnBody.mesh.bounds.max[0]);
+    const cz = 0.5 * (btnBody.mesh.bounds.min[2] + btnBody.mesh.bounds.max[2]);
+    assert.ok(Math.abs(cx - 15.5) < 0.05, `expected btn center X ~ 15.5, got ${cx}`);
+    assert.ok(Math.abs(cz - 31 * Math.cos(Math.PI / 6)) < 0.05, `expected btn center Z ~ 26.85, got ${cz}`);
+  }
+});
+
+test('#5889 anchor=base|center on box, cylinder (x/y/z), and cone aligns base at= cleanly and round-trips losslessly', () => {
+  const src = `
+part stacked_tube:
+  box plinth size=[120, 160, 16] anchor=base at=[0, 0, 0]
+  box deck size=[100, 130, 30] anchor=base at=[0, 0, 16.05]
+  cylinder bulb r=15 h=42 axis=z anchor=base at=[0, 0, 46.1]
+  dome cap r=15 at=[0, 0, 88.15]
+  cylinder side_x r=5 h=20 axis=x anchor=base at=[50.1, 0, 31]
+  cylinder side_y r=5 h=20 axis=y anchor=base at=[0, 65.1, 31]
+  cone nozzle r1=8 r2=3 h=15 axis=z anchor=base at=[-30, 0, 46.1]
+  cone tilted r1=6 r2=2 h=12 axis=z anchor=base at=[-30, 35, 50] rot=[0, 25, 0]
+`;
+  const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, `#5889 failed: ${v.errors.join('; ')}`);
+  assert.equal(v.bodyCount, 8);
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
+
+  const c = compileBarocad(src);
+  assert.equal(c.ok, true);
+  if (c.ok) {
+    const [plinth, deck, bulb, cap, sideX, sideY, nozzle] = c.evalResult!.bodies;
+    assert.ok(Math.abs(plinth.mesh.bounds.min[2] - 0) < 1e-4 && Math.abs(plinth.mesh.bounds.max[2] - 16) < 1e-4);
+    assert.ok(Math.abs(deck.mesh.bounds.min[2] - 16.05) < 1e-4 && Math.abs(deck.mesh.bounds.max[2] - 46.05) < 1e-4);
+    assert.ok(Math.abs(bulb.mesh.bounds.min[2] - 46.1) < 1e-4 && Math.abs(bulb.mesh.bounds.max[2] - 88.1) < 1e-4);
+    assert.ok(Math.abs(cap.mesh.bounds.min[2] - 88.15) < 1e-4);
+    assert.ok(Math.abs(sideX.mesh.bounds.min[0] - 50.1) < 1e-4 && Math.abs(sideX.mesh.bounds.max[0] - 70.1) < 1e-4);
+    assert.ok(Math.abs(sideY.mesh.bounds.min[1] - 65.1) < 1e-4 && Math.abs(sideY.mesh.bounds.max[1] - 85.1) < 1e-4);
+    assert.ok(Math.abs(nozzle.mesh.bounds.min[2] - 46.1) < 1e-4 && Math.abs(nozzle.mesh.bounds.max[2] - 61.1) < 1e-4);
+    const clr = analyzeBarocadAssemblyClearance(c);
+    assert.equal(clr.hasInterference, false, `unexpected interference in base-anchored stack: ${JSON.stringify(clr.overlappingPairs)}`);
+  }
+});
+
+test('#5859 pipe_flange hub=false and hub_h=0 build flat plate flanges mating flush with 0 interference and lossless round-trip', () => {
+  const src = `
+part manifold:
+  pipe_flange sg_flange_bot od=54 t=4 bcd=42 bolt_d=3.4 bolt_count=6 bore=16 hub=false at=[-22, 0, 28.9]
+  cylinder sight_glass d=26 h=44 anchor=base at=[-22, 0, 33]
+  shell sight_glass t=2.4
+  hollow_fill coolant_liquid tank=sight_glass wall=2.4 fill_ratio=0.68 clearance=0.2
+  pipe_flange sg_flange_top od=54 t=4 bcd=42 bolt_d=3.4 bolt_count=6 bore=16 hub_h=0 rf_d=32 rf_h=1.5 at=[-22, 0, 77.1]
+`;
+  const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, `#5859 failed: ${v.errors.join('; ')}`);
+  assert.equal(v.bodyCount, 4);
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
+
+  const c = compileBarocad(src);
+  assert.equal(c.ok, true);
+  if (c.ok) {
+    const botFlange = c.evalResult!.bodies[0];
+    const topFlange = c.evalResult!.bodies[3];
+    // Flat flange without hub has exact thickness 4.0 mm (28.9..32.9) and with rf_h=1.5 has exact height 5.5 mm (77.1..82.6)
+    assert.ok(Math.abs((botFlange.mesh.bounds.max[2] - botFlange.mesh.bounds.min[2]) - 4.0) < 1e-4);
+    assert.ok(Math.abs((topFlange.mesh.bounds.max[2] - topFlange.mesh.bounds.min[2]) - 5.5) < 1e-4);
+    const expectedFlatVol = Math.PI * (27 * 27 - 8 * 8 - 6 * 1.7 * 1.7) * 4;
+    assert.ok(Math.abs(botFlange.volume! - expectedFlatVol) / expectedFlatVol < 1e-5);
+    const clr = analyzeBarocadAssemblyClearance(c);
+    assert.equal(clr.hasInterference, false, `unexpected flange interference: ${JSON.stringify(clr.overlappingPairs)}`);
+    assert.match(decompileStudioDocToBarocad(c.doc), /pipe_flange manifold_sg_flange_bot .*hub_h=0/);
+  }
+});

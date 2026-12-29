@@ -298,8 +298,10 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       const boltHoleDiameter = dim(f.boltHoleDiameter as CadPartDim, 'boltHoleDiameter', true);
       const raisedFaceDiameter = f.raisedFaceDiameter === undefined ? 0 : dim(f.raisedFaceDiameter as CadPartDim, 'raisedFaceDiameter');
       const raisedFaceHeight = f.raisedFaceHeight === undefined ? 0 : dim(f.raisedFaceHeight as CadPartDim, 'raisedFaceHeight');
-      const hubDiameter = f.hubDiameter === undefined ? boreDiameter + 18 : dim(f.hubDiameter as CadPartDim, 'hubDiameter', style !== 'blind');
-      const hubHeight = f.hubHeight === undefined ? 14 : dim(f.hubHeight as CadPartDim, 'hubHeight', style !== 'blind');
+      const hubHeight = f.hubHeight === undefined ? 14 : dim(f.hubHeight as CadPartDim, 'hubHeight', false);
+      const hubDiameter = f.hubDiameter === undefined
+        ? boreDiameter + 18
+        : dim(f.hubDiameter as CadPartDim, 'hubDiameter', style !== 'blind' && hubHeight > 1e-4);
       const neckDiameter = f.neckDiameter === undefined ? undefined : dim(f.neckDiameter as CadPartDim, 'neckDiameter', true);
       const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
       const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');

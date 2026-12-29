@@ -47,7 +47,7 @@ const ks = (fields: readonly string[]): ReadonlySet<string> => new Set([...field
 
 const VALID_KEYS = {
   internal_gear: ks(['teeth', 'n', 'module', 'm', 'face', 'rim', 'helix_angle', 'hand', 'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r']),
-  pipe_flange: ks(['style', 'od', 't', 'bore', 'bcd', 'bolt_count', 'bolt_d', 'rf_d', 'rf_h', 'hub_d', 'hub_h', 'neck_d']),
+  pipe_flange: ks(['style', 'od', 't', 'bore', 'bcd', 'bolt_count', 'bolt_d', 'rf_d', 'rf_h', 'hub', 'hub_d', 'hub_h', 'neck_d']),
   lobed_knob: ks(['od', 'grip_h', 'lobes', 'scallop_r', 'scallop_d', 'hub_d', 'hub_h', 'bore', 'bore_depth', 'pocket_side', 'hex_af', 'hex_depth', 'top_chamfer']),
   ratchet_wheel: ks(['od', 'teeth', 'tooth_d', 't', 'tip_land', 'rake', 'hand', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d']),
   geneva_wheel: ks(['slots', 'center_dist', 'pin_d', 'clearance', 't', 'lock_r', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d']),
@@ -310,8 +310,12 @@ export function tryEmitWave7bMechanicalStatement(
   }
   if (cmd === 'pipe_flange') {
     const style = parseEnum(kv.style, ['slip-on', 'weld-neck', 'blind'] as const, 'slip-on', 'pipe_flange style');
-    if (style === 'blind' && (kv.bore !== undefined || kv.hub_d !== undefined || kv.hub_h !== undefined)) {
-      throw new Error('pipe_flange bore/hub_d/hub_h are not applicable to style=blind');
+    if (style === 'blind' && (kv.bore !== undefined || kv.hub !== undefined || kv.hub_d !== undefined || kv.hub_h !== undefined)) {
+      throw new Error('pipe_flange bore/hub/hub_d/hub_h are not applicable to style=blind');
+    }
+    const hasHubOpt = kv.hub !== undefined ? parseStrictBool(kv.hub, 'pipe_flange hub', true) : undefined;
+    if (hasHubOpt === false && style === 'weld-neck') {
+      throw new Error('pipe_flange hub=false is not applicable to style=weld-neck');
     }
     const outerDiameter = reqLen(kv, 'od', env, cmd);
     const flangeThickness = reqLen(kv, 't', env, cmd);
@@ -321,8 +325,15 @@ export function tryEmitWave7bMechanicalStatement(
     const boreDiameter = optLen(kv, 'bore', env, cmd, style === 'blind');
     const raisedFaceDiameter = optLen(kv, 'rf_d', env, cmd, true);
     const raisedFaceHeight = optLen(kv, 'rf_h', env, cmd, true);
-    const hubDiameter = optLen(kv, 'hub_d', env, cmd, style === 'blind');
-    const hubHeight = optLen(kv, 'hub_h', env, cmd, style === 'blind');
+    const parsedHubHeight = optLen(kv, 'hub_h', env, cmd, style !== 'weld-neck');
+    if (hasHubOpt === false && parsedHubHeight !== undefined && parsedHubHeight > 1e-6) {
+      throw new Error('pipe_flange hub=false cannot be combined with positive hub_h');
+    }
+    if (hasHubOpt === false && kv.hub_d !== undefined) {
+      throw new Error('pipe_flange hub=false cannot be combined with hub_d');
+    }
+    const hubHeight = hasHubOpt === false ? 0 : parsedHubHeight;
+    const hubDiameter = optLen(kv, 'hub_d', env, cmd, style === 'blind' || hubHeight === 0);
     const neckDiameter = optLen(kv, 'neck_d', env, cmd, false);
     emitPlacedNode(id, cmd, kv, env, scope, ctx, localBodies, (u) => ({
       kind: 'pipe-flange', ...(style !== 'slip-on' ? { style } : {}), outerDiameter, flangeThickness,

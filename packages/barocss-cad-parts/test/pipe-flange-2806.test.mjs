@@ -108,3 +108,56 @@ test('pipe-flange rejects bolt holes colliding with hub (#2806)', () => {
     /hubDiameter must clear/,
   );
 });
+
+test('pipe-flange supports flat slip-on plate (hubHeight: 0) with exact closed-form annular volume (#5859)', () => {
+  const flatRes = evalFlange({
+    style: 'slip-on',
+    outerDiameter: 54,
+    flangeThickness: 4,
+    boreDiameter: 16,
+    boltCircleDiameter: 42,
+    boltCount: 6,
+    boltHoleDiameter: 3.4,
+    hubHeight: 0,
+  });
+  const out = flatRes.outputs[0];
+  assert.ok(out?.brep);
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  const expected = Math.PI * (27 * 27 - 8 * 8 - 6 * 1.7 * 1.7) * 4;
+  const vol = brepMassProperties(out.brep, 1).volume;
+  assert.ok(Math.abs(vol - expected) < 0.2, `expected flat flange vol ${expected.toFixed(2)}, got ${vol.toFixed(2)}`);
+
+  const rfFlatRes = evalFlange({
+    style: 'slip-on',
+    outerDiameter: 54,
+    flangeThickness: 4,
+    boreDiameter: 16,
+    boltCircleDiameter: 42,
+    boltCount: 6,
+    boltHoleDiameter: 3.4,
+    raisedFaceDiameter: 32,
+    raisedFaceHeight: 1.5,
+    hubHeight: 0,
+  });
+  const rfOut = rfFlatRes.outputs[0];
+  assert.ok(rfOut?.brep);
+  assert.equal(checkBrep(rfOut.brep, { strict: true }).valid, true);
+  const expectedRf = expected + Math.PI * (16 * 16 - 8 * 8) * 1.5;
+  const rfVol = brepMassProperties(rfOut.brep, 1).volume;
+  assert.ok(Math.abs(rfVol - expectedRf) < 0.2, `expected RF flat flange vol ${expectedRf.toFixed(2)}, got ${rfVol.toFixed(2)}`);
+
+  // 0 < hubHeight < 2 still rejected
+  assert.throws(
+    () => evalFlange({
+      style: 'slip-on',
+      outerDiameter: 54,
+      flangeThickness: 4,
+      boreDiameter: 16,
+      boltCircleDiameter: 42,
+      boltCount: 6,
+      boltHoleDiameter: 3.4,
+      hubHeight: 1.0,
+    }),
+    /hubHeight must be 0 \(flat\) or at least 2 mm/,
+  );
+});

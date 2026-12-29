@@ -33,13 +33,13 @@ import {
   type SliceEvaluatorContext,
 } from './types.js';
 
-const VALID_BOX_KEYS: ReadonlySet<string> = new Set(['size', 'at', 'rot', 'color', 'material']);
+const VALID_BOX_KEYS: ReadonlySet<string> = new Set(['size', 'anchor', 'at', 'rot', 'color', 'material']);
 const VALID_CYLINDER_KEYS: ReadonlySet<string> = new Set([
-  'r', 'radius', 'd', 'h', 'height', 'depth', 'axis', 'at', 'rot', 'color', 'material',
+  'r', 'radius', 'd', 'h', 'height', 'depth', 'axis', 'anchor', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_SPHERE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'at', 'rot', 'color', 'material']);
 const VALID_CONE_KEYS: ReadonlySet<string> = new Set([
-  'r1', 'r', 'r2', 'h', 'height', 'axis', 'at', 'rot', 'color', 'material',
+  'r1', 'r', 'r2', 'h', 'height', 'axis', 'anchor', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_TORUS_KEYS: ReadonlySet<string> = new Set([
   'R', 'major', 'r', 'minor', 'axis', 'at', 'rot', 'color', 'material',
@@ -53,6 +53,13 @@ function parsePrincipalAxisOpt(raw: string | undefined, construct: string): 'x' 
   const cleaned = raw.replace(/^["']|["']$/g, '').trim().toLowerCase();
   if (cleaned === 'x' || cleaned === 'y' || cleaned === 'z') return cleaned;
   throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
+}
+
+function parseAnchorOpt(raw: string | undefined, construct: string): 'center' | 'base' {
+  if (raw === undefined) return 'center';
+  const cleaned = raw.replace(/^["']|["']$/g, '').trim().toLowerCase();
+  if (cleaned === 'center' || cleaned === 'base') return cleaned;
+  throw new Error(`Invalid ${construct} anchor "${raw}" (expected center | base)`);
 }
 
 function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
@@ -78,12 +85,14 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (!Number.isFinite(w) || !Number.isFinite(d) || !Number.isFinite(h) || w <= 0 || d <= 0 || h <= 0) {
       throw new Error('box requires positive size=[w,d,h]');
     }
+    const anchor = parseAnchorOpt(kv.anchor, 'box');
+    const zStart = anchor === 'base' ? 0 : -h / 2;
     const skIdx = ctx.pushNode({
       kind: 'sketch',
       profile: 'rectangle',
       min: [-w / 2, -d / 2],
       max: [w / 2, d / 2],
-      plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      plane: { origin: [0, 0, zStart], normal: [0, 0, 1], xAxis: [1, 0, 0] },
     });
     const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: h });
     const finalIdx = ctx.applyTransforms(
@@ -114,7 +123,10 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       throw new Error('cylinder requires positive r and h');
     }
     const axis = parsePrincipalAxisOpt(kv.axis, 'cylinder');
-    const origin: [number, number, number] = axis === 'x' ? [-h / 2, 0, 0] : axis === 'y' ? [0, -h / 2, 0] : [0, 0, -h / 2];
+    const anchor = parseAnchorOpt(kv.anchor, 'cylinder');
+    const origin: [number, number, number] = anchor === 'base'
+      ? [0, 0, 0]
+      : axis === 'x' ? [-h / 2, 0, 0] : axis === 'y' ? [0, -h / 2, 0] : [0, 0, -h / 2];
     const skIdx = ctx.pushNode({
       kind: 'sketch',
       profile: 'circle',
@@ -179,9 +191,12 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       throw new Error('cone requires positive r1, h and non-negative r2');
     }
     const axis = parsePrincipalAxisOpt(kv.axis, 'cone');
+    const anchor = parseAnchorOpt(kv.anchor, 'cone');
+    const y0 = anchor === 'base' ? 0 : -h / 2;
+    const y1 = anchor === 'base' ? h : h / 2;
     const pts: [number, number][] = r2 > 1e-4
-      ? [[0, -h / 2], [r1, -h / 2], [r2, h / 2], [0, h / 2]]
-      : [[0, -h / 2], [r1, -h / 2], [0, h / 2]];
+      ? [[0, y0], [r1, y0], [r2, y1], [0, y1]]
+      : [[0, y0], [r1, y0], [0, y1]];
     const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'polygon', points: pts, plane: revolvePlaneForAxis(axis) });
     const revIdx = ctx.pushNode({ kind: 'revolve', sketch: skIdx, axis: 'y', angle: 360 });
     const finalIdx = ctx.applyTransforms(

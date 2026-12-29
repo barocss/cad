@@ -76,13 +76,13 @@ BaroCAD v10 DSL Grammar:
     [cap_ends=true|false] [solid=true|false]
   sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>] [at=...] [rot=...]
   loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]] [at=...] [rot=...]
-  box <id> size=[w,d,h] [at=...] [rot=...] [color=...] [material=...]
-  cylinder <id> r=<e> h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  box <id> size=[w,d,h] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]  # origin=center|base
+  cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]
   sphere <id> r=<e> [at=...] [color=...] [material=...]
-  dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]
+  dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]  # origin=base
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [profile=sharp|round] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
+  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]
   torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>] [color=...] [material=...]
 
@@ -168,7 +168,7 @@ BaroCAD v10 DSL Grammar:
   t_slot_nut <id> flange_w=<e> flange_t=<e> neck_w=<e> neck_h=<e> len=<e> [bore=<e>]
   handwheel <id> od=<e> [rim_d=<e> spokes=<N> bore=<e> handle_h=<e>]
   lobed_knob <id> od=<e> grip_h=<e> [lobes=<N> bore=<e>]
-  pipe_flange <id> od=<e> t=<e> bcd=<e> bolt_d=<e> [bolt_count=<N> bore=<e>]
+  pipe_flange <id> od=<e> t=<e> bcd=<e> bolt_d=<e> [bolt_count=<N> bore=<e> hub=false|hub_h=0]
   clevis_fork <id> len=<e> w=<e> h=<e> slot_w=<e> slot_d=<e> [pin_d=<e> shank_d=<e> shank_len=<e> rod_d=<e> rod_depth=<e>]
   rod_end <id> [style=male|female] bore=<e> ball_w=<e> head_d=<e> head_t=<e> len=<e> shank_d=<e>
     [shank_bore=<e> shank_depth=<e> wrench=<e>]
