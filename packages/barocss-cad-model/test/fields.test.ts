@@ -67,6 +67,7 @@ function full(): StudioDoc {
     activeAssemblyPositionId: 'pos-1',
     explodedViews: [{ id: 'exp-1', name: 'Exploded', explodeFactor: 0.5 }],
     manufacturingSetups: [],
+    procurement: { version: 1, items: [] },
     simulation: {
       version: 1,
       material: 'aluminum-6061',
@@ -111,6 +112,7 @@ function full(): StudioDoc {
     ecrs: { version: 1, ecrs: [] },
     baselines: { version: 1, baselines: [] },
     interfaces: { version: 1, datums: [], keepouts: [], holePatterns: [], envelopes: [], budgets: { mass: 100 } },
+    pinnedModuleInterfaces: [],
     drafts: { version: 1, drafts: [{ id: 'F1', from: { image: 'a' }, nodes: ['n1'], dims: [{ name: 'width', label: 'w', value: 10, basis: 'scaled', drive: { kind: 'scale', nodes: ['n0'], about: [0, 0] } }] }] },
     references: { version: 1, references: [{ id: 'ref1', name: 'board', source: { mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], indices: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3] } }, at: { position: [0, 0, 0], rotation: [0, 0, 0] } }], datums: [], keepouts: [] },
     questions: { version: 1, batches: [{ n: 1, questions: [{ id: 'q1', text: 'Material?', kind: 'text', blocks: { field: 'material' } }], status: 'open' }] },

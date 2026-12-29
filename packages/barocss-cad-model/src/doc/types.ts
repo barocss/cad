@@ -19,11 +19,8 @@ import type { DesignFormDefinition } from './designFormTypes';
 import type { CollisionOverride, PhysicalOverride } from './physicalOverride';
 import type { AssemblyPositionState, DisplayState, ExplodedViewSpec } from './displayStateTypes';
 import type { ManufacturingSetup } from './manufacturingSetupTypes';
-<<<<<<< HEAD
 import type { ProcurementDocState } from './procurementTypes';
-=======
 import type { OperatorTicket } from './operatorTicketTypes';
->>>>>>> 9dfbdf13c (feat(cad-model,cli): add Operator Ticket model, safety gate, revision-pinned measurement trace, and CLI/MCP surface (#4926))
 
 export * from './kicadPcbTypes';
 export * from './operatorTicketTypes';
