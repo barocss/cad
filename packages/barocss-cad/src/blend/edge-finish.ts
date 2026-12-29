@@ -404,8 +404,55 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     const nO = normalOf(other.geometry, atX) ?? sheetNormal(other.face, atX);
     return Math.abs(dot(nO, nS)) < 1e-3;
   };
+  // Closed planar-cap loops containing freeform NURBS walls (e.g. multi-bezier extrusions with subtle 0.05..10 deg
+  // side-seam creases, #6078): route the full closed cap loop as one C2-bridged rolling-ball ring so tiny convex
+  // creases never split into grazing open tools or stall at 4096 stations.
+  if (kind === 'fillet' && !options.radii && !options.shape && !options.general) {
+    const capEdgesByPlane = new Map<string, Brep['edges'][number][]>();
+    for (const e of chain.values()) {
+      if (skip.has(e.id) || handled.has(e.id)) continue;
+      const us = usesOf.get(e.id) ?? [];
+      if (us.length !== 2) continue;
+      for (const u of us) {
+        if (u.geometry.kind === 'plane') {
+          let arr = capEdgesByPlane.get(u.face.id);
+          if (!arr) capEdgesByPlane.set(u.face.id, arr = []);
+          arr.push(e);
+        }
+      }
+    }
+    const maxSeamCos = Math.cos((10 * Math.PI) / 180);
+    for (const [capId, capEdges] of capEdgesByPlane) {
+      for (const subEdges of components(capEdges, (a, b) => a.vertices.some(v => b.vertices.includes(v)))) {
+        if (subEdges.length < 3 || subEdges.some(e => handled.has(e.id))) continue;
+        if (!subEdges.some(e => (usesOf.get(e.id) ?? []).some(u => u.geometry.kind === 'other'))) continue;
+        if (subEdges.some(e => e.vertices.some(v => (atVertex.get(v) ?? []).filter(x => chain.has(x.id)).length > 2))) continue;
+        const capLp = closedLoop(subEdges);
+        if (!capLp) continue;
+        let allSubtleSeams = true;
+        for (let k = 0; k < capLp.length; k++) {
+          const cur = capLp[k], nxt = capLp[(k + 1) % capLp.length];
+          const vId = cur.reversed ? cur.e.vertices[0] : cur.e.vertices[1];
+          const vPt = body.vertices.find(v => v.id === vId)!.point;
+          const fA = (usesOf.get(cur.e.id) ?? []).find(u => u.face.id !== capId);
+          const fB = (usesOf.get(nxt.e.id) ?? []).find(u => u.face.id !== capId);
+          if (!fA || !fB) { allSubtleSeams = false; break; }
+          const nA = normalOf(fA.geometry, vPt) ?? sheetNormal(fA.face, vPt);
+          const nB = normalOf(fB.geometry, vPt) ?? sheetNormal(fB.face, vPt);
+          if (dot(nA, nB) < maxSeamCos) { allSubtleSeams = false; break; }
+        }
+        if (!allSubtleSeams) continue;
+        const bridged = tryBuildCreasedSeamConvexRing(body, capLp, usesOf, size, id, scaleMM);
+        if (bridged) {
+          rings.unshift(bridged);
+          reports?.push(bridged.report);
+          for (const e of subEdges) handled.add(e.id);
+        }
+      }
+    }
+  }
   // R10.2a (D89): a closed loop of the chain with an edge no closed form finishes gets one rolling-ball tool.
-  const rawComps = components([...chain.values()].filter(e => !skip.has(e.id)), (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)) || cornerOf.has(`${e.id}|${o.id}`));
+  const rawComps = components([...chain.values()].filter(e => !skip.has(e.id) && !handled.has(e.id)), (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)) || cornerOf.has(`${e.id}|${o.id}`));
   const workComps: Brep['edges'][number][][] = [];
   for (const c0 of rawComps) {
     const rolls0 = c0.some(e => c0.some(o => cornerOf.has(`${e.id}|${o.id}`)));

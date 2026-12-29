@@ -2,10 +2,12 @@
 // whose adjacent curved side patches are G1 at the shared planar rim edge but have a
 // subtle convex crease below the rim (e.g., smooth loft from rounded rectangle to circle).
 import { type Brep, type BrepFace } from '../brep/brep-core.js';
+import { makeDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
-import { add, cross, dist, dot, len, neg, scale, sub, unit } from '../core/vec3.js';
+import { add, cross, dist, dot, len, neg, reject3, scale, sub, unit } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface } from '../types.js';
+import type { Point, Surface, XY } from '../types.js';
+import { refuseFillet } from './fillet-section.js';
 import { chainPath, invertOn, loftTool, normalOn, sectionOf, solveStation, type FilletReport, type Section, type Station } from './rolling-ball.js';
 import { contactsOf, sideOf, strictlyInside, type Side } from './rolling-ball-chain.js';
 import type { Edge } from './edge-finish-diagnostics.js';
@@ -100,16 +102,21 @@ export function tryBuildCreasedSeamConvexRing(
   }
   if (!sharedPlane) return null;
 
-  // 2. Collect curved side faces and verify convexity + shared vertical seam edges.
+  // 2. Collect side faces (curved and/or planar walls, requiring at least one curved wall) and verify convexity.
   const sides: Side[] = [];
+  const sideUses: Use[] = [];
+  let hasCurvedSide = false;
   for (let k = 0; k < m; k++) {
     const uses = usesOf.get(loop[k].e.id);
     if (!uses || uses.length !== 2) return null;
     const sideUse = uses.find(u => u.face.id !== sharedPlane!.id);
     const planeUse = uses.find(u => u.face.id === sharedPlane!.id);
-    if (!sideUse || !planeUse || sideUse.geometry.kind === 'plane') return null;
+    if (!sideUse || !planeUse) return null;
+    if (sideUse.geometry.kind !== 'plane') hasCurvedSide = true;
     sides.push(sideOf(body, sideUse.face, false, scaleMM));
+    sideUses.push(sideUse);
   }
+  if (!hasCurvedSide) return null;
 
   const sTop = sideOf(body, sharedPlane, false, scaleMM);
   const path = chainPath(loop.map(l => ({ curve: l.e.curve, reversed: l.reversed })), true);
@@ -133,6 +140,55 @@ export function tryBuildCreasedSeamConvexRing(
   if (!(dot(unit(wA0), nPlane) < -1e-6 && dot(unit(wB0), nSide0) < -1e-6)) return null;
 
   const g = 0.05 * radius;
+  // Detect equal-radius convex corner cylinders orthogonal to `sharedPlane` (r === R from vertical-first Wave 0, #6078):
+  // their planar contact collapses to one exact pole `axisPt` on `sharedPlane`, enabling exact spherical octant patches.
+  // Refuse strictly oversized radii (r > R) immediately so `solveStation` never builds an inverted horn-torus tool.
+  const eqCylPole: ({ readonly axisPt: Point; readonly axis: Point; readonly center: Point; readonly r: number; readonly uvTop: XY } | null)[] = sideUses.map((su, k) => {
+    const geo = su.geometry;
+    if (geo.kind !== 'cylinder' || geo.out !== 1) return null;
+    const ax = unit(geo.a), dn = dot(ax, nPlane);
+    if (Math.abs(dn) < 1 - 1e-6) return null;
+    if (radius > geo.r + 1e-6 * Math.max(1, radius)) {
+      const en = loop[k].e.name ?? loop[k].e.id;
+      const rad = +geo.r.toFixed(6);
+      refuseFillet(
+        'RADIUS_EXCEEDS_FACE',
+        `edge ${en}: a fillet of ${+radius.toFixed(6)} mm exceeds the ${rad} mm adjacent arc radius (max fillet radius <= ${rad} mm)`,
+        makeDiagnostic('RADIUS_EXCEEDS_FACE', [en], `Use a fillet radius at most ${rad} mm.`, +radius.toFixed(6), rad, 'mm', undefined, { safeMax: rad, circleRadiusMM: rad }),
+      );
+    }
+    if (Math.abs(geo.r - radius) > 1e-6 * Math.max(1, radius)) return null;
+    const axisPt = add(geo.c, scale(ax, dot(sub(pPlane0, geo.c), nPlane) / dn));
+    const center = sub(axisPt, scale(nPlane, radius));
+    return { axisPt, axis: ax, center, r: geo.r, uvTop: invertOn(sTop.sheet, axisPt) };
+  });
+  const edgePaths = loop.map(l => chainPath([{ curve: l.e.curve, reversed: l.reversed }], false));
+  const solveForSide = (k: number, s: number, seedA?: XY, seedB?: XY): Station | null => {
+    const sEdgeStart = path.starts[k];
+    const ep = edgePaths[k];
+    const eLen = ep.length;
+    // Evaluate X and tangent t strictly on edge k's own single-edge path whenever s lies on edge k
+    // (0 <= sLocal <= eLen) so boundary queries at sStart/sEnd use edge k's exact one-sided tangent without
+    // cross-seam finite-difference bleed (#6078), while preserving smooth past-seam continuation on G1 rims (#5896).
+    let sLocal = ((s % L) + L) % L - sEdgeStart;
+    if (sLocal < -L * 0.5) sLocal += L;
+    if (sLocal > L * 0.5) sLocal -= L;
+    const p = sLocal >= -1e-12 && sLocal <= eLen + 1e-12
+      ? ep.at(Math.min(eLen, Math.max(0, sLocal)))
+      : path.at(((s % L) + L) % L);
+    const pole = eqCylPole[k];
+    if (pole) {
+      const rad = reject3(sub(p.X, pole.axisPt), pole.axis);
+      const rl = len(rad);
+      if (!(rl > 1e-9)) return null;
+      const nA = scale(rad, 1 / rl);
+      const pA = add(pole.center, scale(nA, pole.r));
+      const uvA = invertOn(sides[k].sheet, pA, seedA);
+      return { pA, pB: pole.axisPt, c: pole.center, uvA, uvB: pole.uvTop, nA, nB: nPlane, X: p.X, t: p.t };
+    }
+    const A = sides[k];
+    return solveStation(A.sheet, -1, sTop.sheet, -1, radius, p.X, p.t, seedA ?? invertOn(A.sheet, p.X), seedB ?? invertOn(sTop.sheet, p.X), scaleMM);
+  };
   const seamData: SeamBridge[] = [];
   const maxCreaseCos = Math.cos((10 * Math.PI) / 180);
   // Require at least one seam to exhibit a genuine sub-rim normal crease (> 0.05 deg) so
@@ -160,49 +216,64 @@ export function tryBuildCreasedSeamConvexRing(
     });
     if (!seamEdge) return null;
 
-    const atL = path.at(sMid % L);
-    let stL = solveStation(
-      A.sheet, -1, sTop.sheet, -1, radius, atL.X, atL.t,
-      invertOn(A.sheet, atL.X), invertOn(sTop.sheet, atL.X), scaleMM,
-    );
-    if (!stL || !strictlyInside(A, stL.uvA) || !strictlyInside(sTop, stL.uvB)) return null;
-    let lo = sMid;
-    let hi = sEnd + Math.min(0.45 * spanNext, 2 * radius);
-    for (let i = 0; i < 60; i++) {
-      const mid = 0.5 * (lo + hi);
-      const p = path.at(((mid % L) + L) % L);
-      const st = solveStation(A.sheet, -1, sTop.sheet, -1, radius, p.X, p.t, stL.uvA, stL.uvB, scaleMM);
-      if (st && strictlyInside(A, st.uvA) && strictlyInside(sTop, st.uvB)) {
-        lo = mid;
-        stL = st;
-      } else {
-        hi = mid;
-      }
-    }
-    const sL = lo;
+    const isG1Rim = dot(edgePaths[k].at(edgePaths[k].length).t, edgePaths[nextIdx].at(0).t) >= 1 - 1e-4;
+    const nAEndL = normalOn(A.sheet, ...invertOn(A.sheet, edgePaths[k].at(edgePaths[k].length).X));
+    const nAStartR = normalOn(Anext.sheet, ...invertOn(Anext.sheet, edgePaths[nextIdx].at(0).X));
+    const allowPastEndL = isG1Rim && Math.abs(dot(nAEndL, nPlane)) > 1e-3;
+    const allowPastEndR = isG1Rim && Math.abs(dot(nAStartR, nPlane)) > 1e-3;
 
-    const atR = path.at(((sNextMid % L) + L) % L);
-    let stR = solveStation(
-      Anext.sheet, -1, sTop.sheet, -1, radius, atR.X, atR.t,
-      invertOn(Anext.sheet, atR.X), invertOn(sTop.sheet, atR.X), scaleMM,
-    );
-    if (!stR || !strictlyInside(Anext, stR.uvA) || !strictlyInside(sTop, stR.uvB)) return null;
-    lo = sEnd - Math.min(0.45 * spanPrev, 2 * radius);
-    hi = sNextMid;
-    for (let i = 0; i < 60; i++) {
-      const mid = 0.5 * (lo + hi);
-      const p = path.at(((mid % L) + L) % L);
-      const st = solveStation(Anext.sheet, -1, sTop.sheet, -1, radius, p.X, p.t, stR.uvA, stR.uvB, scaleMM);
-      if (st && strictlyInside(Anext, st.uvA) && strictlyInside(sTop, st.uvB)) {
-        hi = mid;
-        stR = st;
-      } else {
-        lo = mid;
+    let sL: number, stL: Station;
+    if (eqCylPole[k] || eqCylPole[nextIdx]) {
+      sL = sEnd;
+      const st = solveForSide(k, sEnd);
+      if (!st) return null;
+      stL = st;
+    } else {
+      const st0 = solveForSide(k, sMid);
+      if (!st0 || !strictlyInside(A, st0.uvA) || !strictlyInside(sTop, st0.uvB)) return null;
+      stL = st0;
+      let lo = sMid;
+      let hi = allowPastEndL ? sEnd + 0.45 * spanNext : sEnd;
+      for (let i = 0; i < 60; i++) {
+        const mid = 0.5 * (lo + hi);
+        const st = solveForSide(k, mid, stL.uvA, stL.uvB);
+        if (st && strictlyInside(A, st.uvA) && strictlyInside(sTop, st.uvB)) {
+          lo = mid;
+          stL = st;
+        } else {
+          hi = mid;
+        }
       }
+      sL = lo;
     }
-    const sR = hi;
+
+    let sR: number, stR: Station;
+    if (eqCylPole[k] || eqCylPole[nextIdx]) {
+      sR = sEnd;
+      const st = solveForSide(nextIdx, sEnd);
+      if (!st) return null;
+      stR = st;
+    } else {
+      const st0 = solveForSide(nextIdx, sNextMid);
+      if (!st0 || !strictlyInside(Anext, st0.uvA) || !strictlyInside(sTop, st0.uvB)) return null;
+      stR = st0;
+      let lo = allowPastEndR ? sEnd - 0.45 * spanPrev : sEnd;
+      let hi = sNextMid;
+      for (let i = 0; i < 60; i++) {
+        const mid = 0.5 * (lo + hi);
+        const st = solveForSide(nextIdx, mid, stR.uvA, stR.uvB);
+        if (st && strictlyInside(Anext, st.uvA) && strictlyInside(sTop, st.uvB)) {
+          hi = mid;
+          stR = st;
+        } else {
+          lo = mid;
+        }
+      }
+      sR = hi;
+    }
 
     // Only bridge genuine subtle creases (normals within 10 deg and narrow seam offset).
+    const poleSeam = eqCylPole[k] ?? eqCylPole[nextIdx];
     const pAmid = scale(add(stL.pA, stR.pA), 0.5);
     const pAseam = closestPointOnCurve(seamEdge.curve, pAmid);
     const uvOnPrev = invertOn(A.sheet, pAseam);
@@ -216,8 +287,8 @@ export function tryBuildCreasedSeamConvexRing(
 
     const nAavg = unit(add(nAL, nAR));
     const pBmid = scale(add(stL.pB, stR.pB), 0.5);
-    const pBpl = sub(pBmid, scale(nPlane, dot(sub(pBmid, pPlane0), nPlane)));
-    const cMid = scale(add(stL.c, stR.c), 0.5);
+    const pBpl = poleSeam ? poleSeam.axisPt : sub(pBmid, scale(nPlane, dot(sub(pBmid, pPlane0), nPlane)));
+    const cMid = poleSeam ? poleSeam.center : scale(add(stL.c, stR.c), 0.5);
     const sBridge = 0.5 * (sL + sR);
     const stSeam: Station = {
       ...stL,
@@ -228,11 +299,12 @@ export function tryBuildCreasedSeamConvexRing(
       nB: nPlane,
       X: path.at(((sBridge % L) + L) % L).X,
     };
-    const sec = sectionOf(stSeam, -1, -1, radius, g);
+    const poleGrowB = poleSeam ? unit(add(nPlane, scale(nAavg, 0.5))) : undefined;
+    const sec = sectionOf(stSeam, -1, -1, radius, g, undefined, poleGrowB);
     if (!sec) return null;
     seamData.push({ sL, sR, stL, stR, pAseam, pBpl, c: cMid, nAavg, sec, uvOnPrev, uvOnNext });
   }
-  if (!hasSubRimCrease) return null;
+  if (!hasSubRimCrease && !eqCylPole.some(Boolean)) return null;
 
   // 4. Adaptively refine station counts per stretch until tight contact & section tolerances are met.
   const maxEdgeTol = loop.reduce((acc, item) => Math.max(acc, item.e.tolerance ?? 0), 0);
@@ -273,19 +345,30 @@ export function tryBuildCreasedSeamConvexRing(
       const dN1 = sub(nextSeam.nAavg, normalOn(side.sheet, nextSeam.stL.uvA[0], nextSeam.stL.uvA[1]));
 
       let prev = prevSeam.stR;
+      const isPoleSide = !!eqCylPole[k];
+      const prevIsPole = !!eqCylPole[(k + m - 1) % m];
+      const nextIsPole = !!eqCylPole[(k + 1) % m];
       for (let j = 1; j < n; j++) {
         const f = j / n;
         const s = a0 + (a1 - a0) * f;
-        const p = path.at(((s % L) + L) % L);
-        const st = solveStation(side.sheet, -1, sTop.sheet, -1, radius, p.X, p.t, prev.uvA, prev.uvB, scaleMM);
-        if (!st || !strictlyInside(side, st.uvA) || !strictlyInside(sTop, st.uvB)) {
+        const st = solveForSide(k, s, prev.uvA, prev.uvB);
+        if (!st || (!isPoleSide && (!strictlyInside(side, st.uvA) || !strictlyInside(sTop, st.uvB)))) {
           failed = true;
           break;
         }
         prev = st;
 
-        const w0 = quinticFade(f, 0.5);
-        const w1 = quinticFade(1 - f, 0.5);
+        const w0 = isPoleSide ? 0 : quinticFade(f, 0.5);
+        const w1 = isPoleSide ? 0 : quinticFade(1 - f, 0.5);
+        let growB: Point | undefined;
+        if (isPoleSide) {
+          growB = unit(add(nPlane, scale(st.nA, 0.5)));
+        } else if ((prevIsPole && w0 > 0) || (nextIsPole && w1 > 0)) {
+          let gVec = nPlane;
+          if (prevIsPole && w0 > 0) gVec = add(gVec, scale(prevSeam.nAavg, 0.5 * w0));
+          if (nextIsPole && w1 > 0) gVec = add(gVec, scale(nextSeam.nAavg, 0.5 * w1));
+          growB = unit(gVec);
+        }
         let sec: Section | null;
         if (w0 > 0 || w1 > 0) {
           const uA = Math.min(side.sheet.u1, Math.max(side.sheet.u0, st.uvA[0] + w0 * dUv0[0] + w1 * dUv1[0]));
@@ -295,9 +378,9 @@ export function tryBuildCreasedSeamConvexRing(
           const pBproj = sub(pB, scale(nPlane, dot(sub(pB, pPlane0), nPlane)));
           const cPt = add(st.c, add(scale(dC0, w0), scale(dC1, w1)));
           const nA = unit(add(normalOn(side.sheet, uA, vA), add(scale(dN0, w0), scale(dN1, w1))));
-          sec = sectionOf({ ...st, pA, pB: pBproj, c: cPt, nA, nB: nPlane }, -1, -1, radius, g);
+          sec = sectionOf({ ...st, pA, pB: pBproj, c: cPt, nA, nB: nPlane }, -1, -1, radius, g, undefined, growB);
         } else {
-          sec = sectionOf(st, -1, -1, radius, g);
+          sec = sectionOf(st, -1, -1, radius, g, undefined, growB);
         }
         if (!sec) {
           failed = true;

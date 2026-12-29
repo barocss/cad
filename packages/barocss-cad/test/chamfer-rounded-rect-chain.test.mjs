@@ -1,13 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  booleanAnalytic,
   brepMassProperties,
   checkBrep,
   evaluateCadPart,
   exportStep,
+  finishBrepEdges,
   importStep,
+  kernelDiagnosticOf,
   tessellateBrep,
 } from '../dist/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 
 const roundedRectSegments = [
   { kind: 'line', start: [4, 0] },
@@ -328,4 +332,199 @@ test('#6012: closed 4-bezier extrude cushion fillet edges=outer completes fast w
   assert.equal(checkBrep(tiltedOut, { strict: true }).valid, true);
   const tiltedVol = brepMassProperties(tiltedOut, 1).volume;
   assert.ok(Math.abs(tiltedVol - vols.get(4.5)) / vols.get(4.5) < 1e-6, `SE(3) tilted vol mismatch: ${tiltedVol} vs ${vols.get(4.5)}`);
+});
+
+test('#6078: multi-bezier closed extrusion (walnut_handle) fillets all 24 sharp cap+vertical edges cleanly across radii, CW winding, SE(3), through-hole, G1 pole, and refusals', () => {
+  const mkBez = (p0, c1, c2, p3) => ({
+    kind: 'nurbs',
+    start: p0,
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [p0, c1, c2, p3],
+  });
+  const handleSegs = [
+    { kind: 'line', start: [61.85, 149.8] },
+    mkBez([72.0, 149.9], [83.5, 149.8], [93.2, 145.0], [98.8, 134.0]),
+    mkBez([98.8, 134.0], [102.8, 126.0], [106.2, 114.0], [110.2, 100.0]),
+    mkBez([110.2, 100.0], [114.2, 86.0], [118.2, 72.0], [120.8, 63.0]),
+    mkBez([120.8, 63.0], [122.5, 57.5], [122.4, 53.0], [116.2, 52.4]),
+    mkBez([116.2, 52.4], [109.5, 51.8], [103.8, 56.8], [99.6, 64.2]),
+    mkBez([99.6, 64.2], [95.4, 71.8], [92.6, 82.0], [90.8, 92.0]),
+    mkBez([90.8, 92.0], [89.2, 101.0], [87.6, 111.0], [84.2, 120.0]),
+    mkBez([84.2, 120.0], [80.6, 126.5], [74.5, 128.4], [66.0, 128.6]),
+    { kind: 'line', start: [66.0, 128.6] },
+    { kind: 'line', start: [61.85, 128.7] },
+  ];
+  const xzPlane = { origin: [0, 11.8, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  const baseFeatures = [
+    { id: 'handle_side', kind: 'sketch', profile: 'loop', plane: xzPlane, segments: handleSegs },
+    { id: 'wh', kind: 'extrude', sketch: 'handle_side', height: 23.6 },
+  ];
+  const base = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures }).outputs[0].brep;
+  const baseVol = brepMassProperties(base, 1).volume;
+  // All 24 sharp edges: 11 bottom + 11 top + 2 sharp ~88.6 deg vertical corners (side0|side10, side10|side9)
+  const sharpEdges = base.edges
+    .filter(e => e.name?.includes('.bottom') || e.name?.includes('.top') || e.name === 'wh.side0|wh.side10' || e.name === 'wh.side10|wh.side9')
+    .map(e => e.name);
+  assert.equal(sharpEdges.length, 24);
+
+  const vols = new Map();
+  for (const r of [2.0, 4.0]) {
+    const t0 = performance.now();
+    const out = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [...baseFeatures, { id: 'fl', kind: 'fillet', target: 'wh', edges: sharpEdges, radius: r }],
+    }).outputs[0].brep;
+    const elapsedMs = performance.now() - t0;
+    assert.ok(elapsedMs < 6000, `walnut_handle r=${r} took ${elapsedMs.toFixed(1)} ms (> 6000 ms)`);
+    const chk = checkBrep(out, { strict: true });
+    assert.equal(chk.valid, true, `walnut_handle r=${r} strict failed: ${chk.issues.join('; ')}`);
+    assert.equal(out.shells.length, 1);
+    assert.equal(out.shells[0].closed, true);
+    assert.equal(out.faces.length, 53);
+    const vol = brepMassProperties(out, 1).volume;
+    const dVol = baseVol - vol;
+    assert.ok(dVol > 100 && dVol < 5000, `walnut_handle r=${r} unexpected dVol=${dVol}`);
+    const rt = importStep(exportStep(out));
+    const rtVol = brepMassProperties(rt, 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `walnut_handle r=${r} STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+    vols.set(r, vol);
+  }
+  const dVol2 = baseVol - vols.get(2.0);
+  const dVol4 = baseVol - vols.get(4.0);
+  const ratio = dVol4 / dVol2;
+  assert.ok(ratio > 3.7 && ratio < 4.1, `expected ~O(r^2) removal scaling (4x), got ${ratio.toFixed(3)}`);
+
+  // Pillar 2: CW-reversed profile produces identical volume to CCW
+  const cwSegs = [
+    { kind: 'line', start: [61.85, 128.7] },
+    mkBez([66.0, 128.6], [74.5, 128.4], [80.6, 126.5], [84.2, 120.0]),
+    mkBez([84.2, 120.0], [87.6, 111.0], [89.2, 101.0], [90.8, 92.0]),
+    mkBez([90.8, 92.0], [92.6, 82.0], [95.4, 71.8], [99.6, 64.2]),
+    mkBez([99.6, 64.2], [103.8, 56.8], [109.5, 51.8], [116.2, 52.4]),
+    mkBez([116.2, 52.4], [122.4, 53.0], [122.5, 57.5], [120.8, 63.0]),
+    mkBez([120.8, 63.0], [118.2, 72.0], [114.2, 86.0], [110.2, 100.0]),
+    mkBez([110.2, 100.0], [106.2, 114.0], [102.8, 126.0], [98.8, 134.0]),
+    mkBez([98.8, 134.0], [93.2, 145.0], [83.5, 149.8], [72.0, 149.9]),
+    { kind: 'line', start: [72.0, 149.9] },
+    { kind: 'line', start: [61.85, 149.8] },
+  ];
+  const cwBaseFeatures = [
+    { id: 'handle_cw', kind: 'sketch', profile: 'loop', plane: xzPlane, segments: cwSegs },
+    { id: 'wh_cw', kind: 'extrude', sketch: 'handle_cw', height: 23.6 },
+  ];
+  const cwBase = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: cwBaseFeatures }).outputs[0].brep;
+  const cwSharp = cwBase.edges
+    .filter(e => e.name?.includes('.bottom') || e.name?.includes('.top') || e.name === 'wh_cw.side0|wh_cw.side10' || e.name === 'wh_cw.side10|wh_cw.side9')
+    .map(e => e.name);
+  assert.equal(cwSharp.length, 24);
+  const cwOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...cwBaseFeatures, { id: 'fl_cw', kind: 'fillet', target: 'wh_cw', edges: cwSharp, radius: 4.0 }],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(cwOut, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(cwOut, 1).volume - vols.get(4.0)) / vols.get(4.0) < 1e-6);
+
+  // Pillar 2: SE(3) tilted off-origin frame invariance
+  const tiltedPlane = { origin: [17.5, -23.4, 41.2], normal: [0.6, -0.48, 0.64], xAxis: [0.8, 0.36, -0.48] };
+  const tiltedBaseFeatures = [
+    { id: 'handle_t', kind: 'sketch', profile: 'loop', plane: tiltedPlane, segments: handleSegs },
+    { id: 'wh_t', kind: 'extrude', sketch: 'handle_t', height: 23.6 },
+  ];
+  const tiltedBase = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: tiltedBaseFeatures }).outputs[0].brep;
+  const tiltedSharp = tiltedBase.edges
+    .filter(e => e.name?.includes('.bottom') || e.name?.includes('.top') || e.name === 'wh_t.side0|wh_t.side10' || e.name === 'wh_t.side10|wh_t.side9')
+    .map(e => e.name);
+  const tiltedOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...tiltedBaseFeatures, { id: 'fl_t', kind: 'fillet', target: 'wh_t', edges: tiltedSharp, radius: 4.0 }],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(tiltedOut, { strict: true }).valid, true);
+  const tiltedVol = brepMassProperties(tiltedOut, 1).volume;
+  assert.ok(Math.abs(tiltedVol - vols.get(4.0)) / vols.get(4.0) < 1e-6, `SE(3) vol mismatch: ${tiltedVol} vs ${vols.get(4.0)}`);
+  const tiltedRtVol = brepMassProperties(importStep(exportStep(tiltedOut)), 1).volume;
+  assert.ok(Math.abs(tiltedRtVol - tiltedVol) / tiltedVol < 1e-6);
+
+  // Pillar 1: Multi-loop planar cap (through-hole cut in walnut_handle) fillets both outer bezier rim and inner hole rim cleanly
+  const pinBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'pin_sk', kind: 'sketch', profile: 'circle', plane: { ...xzPlane, origin: [0, 15, 0] }, center: [82, 138], radius: 2.0 },
+      { id: 'pin', kind: 'extrude', sketch: 'pin_sk', height: 30 },
+    ],
+  }).outputs[0].brep;
+  const holedBase = booleanAnalytic(base, pinBrep, 'difference');
+  const holedSharp = holedBase.edges
+    .filter(e => e.name?.includes('.bottom') || e.name?.includes('.top') || e.name === 'wh.side0|wh.side10' || e.name === 'wh.side10|wh.side9')
+    .map(e => e.name);
+  assert.ok(holedSharp.length >= 26, `expected outer + inner hole + 2 vertical edges (>= 26), got ${holedSharp.length}`);
+  const holedOut = finishBrepEdges(holedBase, holedSharp, 2.0, 'fillet', 'fl_hole');
+  assert.equal(checkBrep(holedOut, { strict: true }).valid, true);
+  assert.equal(holedOut.shells.length, 1);
+  assert.equal(holedOut.shells[0].closed, true);
+  const holedVol = brepMassProperties(holedOut, 1).volume;
+  assert.ok(holedVol < vols.get(2.0) - 200, `holed filleted volume ${holedVol} must be well below unholed ${vols.get(2.0)}`);
+
+  // Pillar 4: Pure G1-smooth multi-bezier + 2 sharp line-line vertical corners exercises eqCylPole when hasSubRimCrease is false
+  const g1PoleSegs = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'line', start: [0, 30] },
+    mkBez([10, 30], [25, 30], [40, 25], [40, 15]),
+    mkBez([40, 15], [40, 5], [25, 0], [10, 0]),
+    { kind: 'line', start: [10, 0] },
+  ];
+  const g1Features = [
+    { id: 'g1_sk', kind: 'sketch', profile: 'loop', segments: g1PoleSegs },
+    { id: 'g1_ex', kind: 'extrude', sketch: 'g1_sk', height: 20 },
+  ];
+  const g1Base = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: g1Features }).outputs[0].brep;
+  const g1Sharp = g1Base.edges
+    .filter(e => e.name?.includes('.bottom') || e.name?.includes('.top') || e.name === 'g1_ex.side0|g1_ex.side1' || e.name === 'g1_ex.side0|g1_ex.side4')
+    .map(e => e.name);
+  assert.equal(g1Sharp.length, 12);
+  const g1Out = finishBrepEdges(g1Base, g1Sharp, 3.0, 'fillet', 'fl_g1');
+  assert.equal(checkBrep(g1Out, { strict: true }).valid, true);
+  assert.equal(g1Out.shells.length, 1);
+  assert.equal(g1Out.shells[0].closed, true);
+  const g1Vol = brepMassProperties(g1Out, 1).volume;
+  const g1RtVol = brepMassProperties(importStep(exportStep(g1Out)), 1).volume;
+  assert.ok(Math.abs(g1RtVol - g1Vol) / g1Vol < 1e-6);
+
+  // Pillar 3: Oversized r=6.5 (> 4.1512 mm short straight wall) refuses cleanly with RADIUS_EXCEEDS_FACE, and non-finite inputs refuse cleanly
+  assert.throws(
+    () => finishBrepEdges(base, sharpEdges, 6.5, 'fillet', 'fl_over'),
+    /RADIUS_EXCEEDS_FACE/,
+  );
+  for (const bad of [...makeNonFiniteValues(), 0, -2]) {
+    assert.throws(() => finishBrepEdges(base, sharpEdges, bad, 'fillet', 'fl_bad'));
+  }
+
+  // Pillar 3 (Critic R1 counterexample): pre-rounded vertical corners (R=3.0) accept top-cap fillet at r=3.0,
+  // and refuse r=3.05 and r=3.5 immediately with [RADIUS_EXCEEDS_FACE] and diagnostic.limit ≈ 3.0 instead of
+  // building an inverted horn-torus tool.
+  const preVert = finishBrepEdges(base, ['wh.side0|wh.side10', 'wh.side10|wh.side9'], 3.0, 'fillet', 'pv');
+  assert.equal(checkBrep(preVert, { strict: true }).valid, true);
+  const preTopEdges = preVert.edges.filter(e => e.name?.includes('.top')).map(e => e.name);
+  assert.equal(preTopEdges.length, 13);
+  const preTopEq = finishBrepEdges(preVert, preTopEdges, 3.0, 'fillet', 'pt_eq');
+  assert.equal(checkBrep(preTopEq, { strict: true }).valid, true);
+  assert.equal(preTopEq.shells.length, 1);
+  assert.equal(preTopEq.shells[0].closed, true);
+  for (const overR of [3.05, 3.5]) {
+    assert.throws(
+      () => finishBrepEdges(preVert, preTopEdges, overR, 'fillet', `pt_over_${overR}`),
+      err => {
+        assert.match(String(err?.message ?? ''), /RADIUS_EXCEEDS_FACE/);
+        const diag = kernelDiagnosticOf(err);
+        assert.ok(diag, `expected KernelDiagnostic on error: ${err?.message}`);
+        assert.equal(diag.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+        assert.ok(Math.abs(diag.measured - overR) <= 1e-6, `expected measured ${overR}, got ${diag.measured}`);
+        assert.ok(Math.abs(diag.limit - 3.0) < 1e-4, `expected limit ≈ 3.0, got ${diag.limit}`);
+        return true;
+      },
+    );
+  }
 });

@@ -149,6 +149,14 @@ export function tryPhasedMixedOrSetbackFillet(params: {
           return false;
         };
         const curvedCapFaceIds = new Set<string>();
+        const freeformCapFaceIds = new Set<string>();
+        for (const e of chain.values()) {
+          const us = usesOf.get(e.id) ?? [];
+          if (us.length === 2 && us.some(u => u.geometry.kind === 'other')) {
+            const pl = us.find(u => u.geometry.kind === 'plane');
+            if (pl) freeformCapFaceIds.add(pl.face.id);
+          }
+        }
         const threeEdgeVerts: { here: Edge[]; fCounts: Map<string, Edge[]> }[] = [];
         for (const [, incident] of atVertex) {
           const here = [...new Set(incident.filter(e => chain.has(e.id)))];
@@ -159,11 +167,13 @@ export function tryPhasedMixedOrSetbackFillet(params: {
           const c0 = convex(here[0]);
           if (convex(here[1]) !== c0 || convex(here[2]) !== c0) continue;
           const curvedEdges = here.filter(e => !isStraightCurve(e.curve));
-          if (!curvedEdges.length) continue;
           for (const ce of curvedEdges) {
             for (const fid of facesOf(ce)) {
               if (geom(fid).kind === 'plane' && (fCounts.get(fid)?.length ?? 0) === 2) curvedCapFaceIds.add(fid);
             }
+          }
+          for (const [fid, pair] of fCounts) {
+            if (pair.length === 2 && freeformCapFaceIds.has(fid)) curvedCapFaceIds.add(fid);
           }
         }
         if (curvedCapFaceIds.size) {
