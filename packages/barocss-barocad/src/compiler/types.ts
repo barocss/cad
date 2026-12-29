@@ -193,6 +193,7 @@ export const VALID_CIRCULAR_PATTERN_KEYS: ReadonlySet<string> = new Set([
 export const VALID_TRANSFORM_KEYS: ReadonlySet<string> = new Set([
   'rot',
   'at',
+  'pivot',
   'color',
   'material',
 ]);

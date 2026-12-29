@@ -429,7 +429,7 @@ export function classifyBarocadWarning(
   }
 
   // 4. Known non-fatal geometry skip / partial-application warnings (fillet/chamfer/shell).
-  if (/\b(?:skipped|partially applied)\s+(?:fillet|chamfer|shell)\b/i.test(msg)) {
+  if (/\b(?:skipped|partially applied)\s+(?:fillet|chamfer|shell)\b|\[TANGENT_FACES\]|\bmeet tangentially\b/i.test(msg)) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'warning');
   }
 
@@ -575,10 +575,11 @@ export function classifyBarocadError(
     };
   }
   const unkRefMatch = msg.match(
-    /\bUnknown\s+(?:tank\s+)?(anchor|body|sketch|material|part|subassembly|plane|identifier)\s+"([^"]+)"/i,
+    /\bUnknown\s+(?:tank\s+)?(anchor|body|sketch|material|part|subassembly|plane|identifier|isolate\s+target)\s+"([^"]+)"/i,
   );
   if (unkRefMatch) {
-    const refKind = unkRefMatch[1].toLowerCase() as BarocadBrokenRefKind;
+    const rawKind = unkRefMatch[1].toLowerCase();
+    const refKind = (rawKind.startsWith('isolate') ? 'body' : rawKind) as BarocadBrokenRefKind;
     const badRef = unkRefMatch[2];
     const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
     const inlineCands = parseInlineCandidates(msg);
@@ -693,6 +694,48 @@ export function classifyBarocadError(
         hint: suggested
           ? `Replace unknown hole shape "${badShape}" with "${suggested}" (expected: ${candidates.join(' | ')}).`
           : `Replace unknown hole shape "${badShape}" with one of: ${candidates.join(' | ')} (for text cutouts, use a separate sketch text + extrude + subtract).`,
+      },
+    };
+  }
+  // 3a-bis. Missing required named parameter (`pipe_flange bcd is required`, etc.), flex_pipe zero chord, and split gap options (#6056, #6067).
+  const reqParamMatch = msg.match(/\b[A-Za-z_][A-Za-z0-9_]*\s+([a-z_][a-z0-9_]*)\s+is\s+required\b/i);
+  if (reqParamMatch) {
+    const parameter = reqParamMatch[1].toLowerCase();
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter,
+        hint: `Specify required parameter "${parameter}=<value>" on this statement.`,
+      },
+    };
+  }
+  if (/\bchord\s+distance\s+must\s+be\b/i.test(msg)) {
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'to',
+        hint: 'Separate from= and to= endpoints so chord distance is strictly positive (>= 0.001 mm).',
+      },
+    };
+  }
+  if (/\bsplit\s+gap=\s*(?:requires\s+keep=both|is\s+only\s+supported)|Invalid\s+split\s+gap\b/i.test(msg)) {
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'gap',
+        hint: 'Use a finite non-negative gap=<mm> together with keep=both on split.',
       },
     };
   }

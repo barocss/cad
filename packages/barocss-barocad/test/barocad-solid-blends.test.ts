@@ -2781,3 +2781,117 @@ test('#6024 & #6041: arc via= extrude + fillet r=4 edges=all round-trips with ex
     assert.equal(diag?.remediation?.suggestedValue, 4.5);
   }
 });
+
+test('#6067, #6043, #6053: planar split gap=, transform pivot=center/[px,py,pz], and closed-spline extrusion chamfer smooth-seam filtering', () => {
+  // 1. #6067: Planar split keep=both gap=<mm> across plane=xz, plane=xy, and tilted normal=[1,1,0]
+  const splitXzSrc = [
+    'box blk size=[40, 20, 10] at=[0, 0, 5]',
+    'split blk plane=xz at=0 keep=both gap=0.9 as [half_pos, half_neg]',
+  ].join('\n');
+  const cSplitXz = compileBarocad(splitXzSrc);
+  assert.equal(cSplitXz.ok, true, `#6067 plane=xz gap=0.9 failed: ${cSplitXz.ok ? '' : cSplitXz.errors.join('; ')}`);
+  if (cSplitXz.ok) {
+    assert.equal(cSplitXz.evalResult.bodies.length, 2);
+    // Exact volume: each half is 40 * (10 - 0.45) * 10 = 3820 mm^3 -> total 7640 mm^3
+    const totalVol = cSplitXz.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(totalVol - 7640) < 1e-3, `expected exact planar gap volume 7640 mm^3, got ${totalVol}`);
+    const clr = analyzeBarocadAssemblyClearance(cSplitXz);
+    assert.equal(clr.hasInterference, false);
+    assert.equal(clr.totalInterferenceVolumeMm3, 0);
+    assert.ok(clr.minClearanceMm !== null && Math.abs(clr.minClearanceMm - 0.9) < 1e-3, `expected 0.9 mm gap, got ${clr.minClearanceMm}`);
+  }
+  const rtSplitXz = verifyBarocadScript(splitXzSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtSplitXz.ok, true, `#6067 plane=xz RT failed: ${rtSplitXz.errors.join('; ')}`);
+  assert.ok((rtSplitXz.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Planar split gap= with single alias (`as halves` -> halves_pos / halves_neg + paint_face side=) & tilted normal
+  const splitNormSrc = [
+    'box cube size=[30, 30, 10] at=[0, 0, 5]',
+    'split cube normal=[1, 1, 0] at=0 keep=both gap=2.0 as halves',
+    'paint_face halves_pos face=top color="#ef4444"',
+    'paint_face halves_neg face=top color="#3b82f6"',
+  ].join('\n');
+  const cSplitNorm = compileBarocad(splitNormSrc);
+  assert.equal(cSplitNorm.ok, true, `#6067 normal gap=2.0 failed: ${cSplitNorm.ok ? '' : cSplitNorm.errors.join('; ')}`);
+  if (cSplitNorm.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cSplitNorm);
+    assert.equal(clr.hasInterference, false);
+    assert.ok(clr.minClearanceMm !== null && Math.abs(clr.minClearanceMm - 2.0) < 2e-2, `expected 2.0 mm gap, got ${clr.minClearanceMm}`);
+  }
+  const rtSplitNorm = verifyBarocadScript(splitNormSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtSplitNorm.ok, true, `#6067 normal RT failed: ${rtSplitNorm.errors.join('; ')}`);
+  assert.ok((rtSplitNorm.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 2. #6043: transform pivot=center and pivot=[px,py,pz] rotate off-origin bodies in place (0 mm centroid drift)
+  const pivotCenterSrc = [
+    'box lug size=[10, 6, 4] at=[15, 25, 10]',
+    'transform lug rot=[0, -14, 0] pivot=center',
+  ].join('\n');
+  const cPivotCenter = compileBarocad(pivotCenterSrc);
+  assert.equal(cPivotCenter.ok, true, `#6043 pivot=center failed: ${cPivotCenter.ok ? '' : cPivotCenter.errors.join('; ')}`);
+  if (cPivotCenter.ok) {
+    const c = cPivotCenter.evalResult.bodies[0].centroid!;
+    assert.ok(Math.hypot(c[0] - 15, c[1] - 25, c[2] - 10) < 1e-4, `pivot=center drifted centroid: ${JSON.stringify(c)}`);
+    assert.ok(Math.abs((cPivotCenter.evalResult.bodies[0].volume ?? 0) - 240) < 1e-4);
+  }
+  const rtPivotCenter = verifyBarocadScript(pivotCenterSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtPivotCenter.ok, true, `#6043 pivot=center RT failed: ${rtPivotCenter.errors.join('; ')}`);
+  assert.ok((rtPivotCenter.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Explicit pivot=[px,py,pz] combined with at=[dx,dy,dz] + default pivot=origin backward compatibility
+  const pivotPointSrc = [
+    'box b1 size=[4, 4, 4] at=[20, 0, 0]',
+    'transform b1 rot=[0, 0, 90] pivot=[10, 0, 0] at=[5, 0, 0]',
+    'box b2 size=[4, 4, 4] at=[20, 0, 0]',
+    'transform b2 rot=[0, 0, 90]',
+  ].join('\n');
+  const cPivotPt = compileBarocad(pivotPointSrc);
+  assert.equal(cPivotPt.ok, true, `#6043 pivot=[10,0,0] failed: ${cPivotPt.ok ? '' : cPivotPt.errors.join('; ')}`);
+  if (cPivotPt.ok) {
+    // b1 center [20,0,0] rotated +90 deg about [10,0,0] -> [10,10,0], then shifted +[5,0,0] -> [15,10,0]
+    const c1 = cPivotPt.evalResult.bodies[0].centroid!;
+    assert.ok(Math.hypot(c1[0] - 15, c1[1] - 10, c1[2] - 0) < 1e-4, `pivot=[10,0,0] centroid=${JSON.stringify(c1)}`);
+    // b2 default pivot=origin rotates [20,0,0] +90 deg -> [0,20,0]
+    const c2 = cPivotPt.evalResult.bodies[1].centroid!;
+    assert.ok(Math.hypot(c2[0] - 0, c2[1] - 20, c2[2] - 0) < 1e-4, `default origin centroid=${JSON.stringify(c2)}`);
+  }
+
+  // Critic R1 regression: transform pivot=center on split keep=both halves passes target.side so hp/hn rotate in place
+  const splitPivotSrc = [
+    'box blk size=[40, 20, 10] at=[0, 0, 5]',
+    'split blk plane=yz at=0 keep=both as [hp, hn]',
+    'transform hp rot=[0, 0, 90] pivot=center',
+    'transform hn rot=[0, 0, -90] pivot=center',
+  ].join('\n');
+  const cSplitPivot = compileBarocad(splitPivotSrc);
+  assert.equal(cSplitPivot.ok, true, `#6043 split-half pivot=center failed: ${cSplitPivot.ok ? '' : cSplitPivot.errors.join('; ')}`);
+  if (cSplitPivot.ok) {
+    const byName = new Map(cSplitPivot.evalResult.bodies.map((b) => [cSplitPivot.doc.bodies?.[b.key]?.name, b]));
+    const hpC = byName.get('hp')!.centroid!;
+    const hnC = byName.get('hn')!.centroid!;
+    assert.ok(Math.hypot(hpC[0] - 10, hpC[1] - 0, hpC[2] - 5) < 1e-4, `hp pivot=center drifted: ${JSON.stringify(hpC)}`);
+    assert.ok(Math.hypot(hnC[0] - -10, hnC[1] - 0, hnC[2] - 5) < 1e-4, `hn pivot=center drifted: ${JSON.stringify(hnC)}`);
+  }
+  const rtSplitPivot = verifyBarocadScript(splitPivotSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtSplitPivot.ok, true, `#6043 split-half pivot=center RT failed: ${rtSplitPivot.errors.join('; ')}`);
+  assert.ok((rtSplitPivot.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. #6053: Closed-spline extrusion chamfer edges=all filters smooth (< 2 deg) tangent seam edge cleanly
+  const watchLugSrc = [
+    'sketch lug_sk on xy:',
+    '  spline [[0, -6], [10, -5], [16, -2.5], [16, 2.5], [10, 5], [0, 6], [-4, 3], [-4, -3]] closed=true',
+    'extrude watch_lug from lug_sk h=8',
+    'chamfer watch_lug d=0.5 edges=all',
+  ].join('\n');
+  const cLug = compileBarocad(watchLugSrc);
+  assert.equal(cLug.ok, true, `#6053 watch_lug failed: ${cLug.ok ? '' : cLug.errors.join('; ')}`);
+  if (cLug.ok) {
+    assert.equal(cLug.warnings.length, 0, `#6053 unexpected warnings: ${cLug.warnings.join(' | ')}`);
+    const brep = partBreps(cLug.doc)[0].brep;
+    assert.equal(checkBrep(brep, { strict: true }).valid, true);
+    assert.equal(brep.shells.filter((s) => !s.closed).length, 0);
+  }
+  const rtLug = verifyBarocadScript(watchLugSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtLug.ok, true, `#6053 watch_lug RT failed: ${rtLug.errors.join('; ')}`);
+  assert.ok((rtLug.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});

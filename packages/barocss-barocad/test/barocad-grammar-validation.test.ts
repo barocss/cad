@@ -4520,7 +4520,8 @@ test('#6035/#6029/#6023/#6000: clone/split tool validation, duplicate inline cur
     ['box a size=[10,10,10]\nbox c size=[10,10,10]\nsplit a tool=c plane=xy keep=both', /cannot combine tool= with plane=/i],
     ['box a size=[10,10,10]\nbox c size=[10,10,10]\nsplit a tool=c keep=both gap=-0.5', /Invalid split gap/i],
     ['box a size=[10,10,10]\nbox c size=[10,10,10]\nsplit a tool=c keep=inside gap=0.5', /split gap= requires keep=both/i],
-    ['box a size=[10,10,10]\nsplit a plane=xy keep=both gap=0.5', /split gap= is only supported with tool=/i],
+    ['box a size=[10,10,10]\nsplit a plane=xy keep=positive gap=0.5', /split gap= requires keep=both/i],
+    ['box a size=[10,10,10]\nsplit a plane=xy keep=both gap=-0.5', /Invalid split gap/i],
   ];
   for (const [src, re] of bad6035) {
     const r = compileBarocad(src);
@@ -4692,5 +4693,140 @@ test('#6024/#6002/#6033/#6006/#6001: roundtrip_mismatch, clearcoat_roughness, do
     assert.equal(holeText.diagnostic?.kind, 'invalid_params');
     assert.notEqual(holeText.diagnostic?.remediation?.action, 'reduce_50');
     assert.equal(holeText.diagnostic?.remediation?.parameter, 'hole');
+  }
+});
+
+test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnostic classification wave', () => {
+  // 1. #6067: split gap= invalid combos classify as invalid_params (never syntax_error)
+  for (const badSplit of [
+    'box a size=[10,10,10]\nsplit a plane=xy keep=positive gap=0.5',
+    'box a size=[10,10,10]\nsplit a plane=xy keep=both gap=-0.5',
+  ]) {
+    const r = compileBarocad(badSplit);
+    assert.equal(r.ok, false);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, 'invalid_params', `split diag for ${badSplit}: ${JSON.stringify(r.diagnostic)}`);
+      assert.equal(r.diagnostic?.remediation?.parameter, 'gap');
+    }
+  }
+
+  // 2. #6043: transform invalid pivot= classifies as invalid_params with origin/center candidates & prompt documents pivot=
+  const badPivot = compileBarocad('box b size=[10,10,10]\ntransform b rot=[0,0,45] pivot=centre');
+  assert.equal(badPivot.ok, false);
+  if (!badPivot.ok) {
+    assert.equal(badPivot.diagnostic?.kind, 'invalid_params');
+    assert.equal(badPivot.diagnostic?.remediation?.parameter, 'pivot');
+    assert.equal(badPivot.diagnostic?.remediation?.suggestedParameter, 'center');
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[pivot=origin|center|[px,py,pz]]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  // 3. #6046: bellows path= closed sketch refusal classifies as invalid_params (never syntax_error)
+  const badBellows = compileBarocad('sketch c on xy:\n  circle r=10\nbellows b r_base=8 r_tip=8 ribs=4 path=c');
+  assert.equal(badBellows.ok, false);
+  if (!badBellows.ok) {
+    assert.equal(badBellows.diagnostic?.kind, 'invalid_params');
+    assert.equal(badBellows.diagnostic?.remediation?.parameter, 'path');
+  }
+
+  // 4. #6056: flex_pipe zero chord distance & pipe_flange missing bcd/bolt_d classify as invalid_params
+  const zeroFlex = compileBarocad('flex_pipe fp from=[0,0,0] to=[0,0,0] r=3 length=40');
+  assert.equal(zeroFlex.ok, false);
+  if (!zeroFlex.ok) {
+    assert.equal(zeroFlex.diagnostic?.kind, 'invalid_params', JSON.stringify(zeroFlex.diagnostic));
+    assert.equal(zeroFlex.diagnostic?.remediation?.parameter, 'to');
+  }
+  for (const [src, expectedParam] of [
+    ['pipe_flange fl od=100 t=12 bolt_d=10 bore=40', 'bcd'],
+    ['pipe_flange fl od=100 t=12 bcd=75 bore=40', 'bolt_d'],
+  ] as const) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, 'invalid_params', `${src}: ${JSON.stringify(r.diagnostic)}`);
+      assert.equal(r.diagnostic?.remediation?.parameter, expectedParam);
+    }
+  }
+
+  // 5. #6050: frame_splice circular-tube planar face missing -> geometry_refused; bolt array exceeds plate -> invalid_params
+  const roundSplice = compileBarocad([
+    'frame f profile=round od=30 wall=3 path=[[0,0,0],[200,0,0]]',
+    'frame_splice sp on f face=top len=80 w=24 t=5 bolt_d=6',
+  ].join('\n'));
+  assert.equal(roundSplice.ok, false);
+  if (!roundSplice.ok) {
+    assert.equal(roundSplice.diagnostic?.kind, 'geometry_refused', JSON.stringify(roundSplice.diagnostic));
+    assert.match(roundSplice.diagnostic?.remediation?.hint ?? '', /frame_clamp|planar/i);
+  }
+  const boltOverflowLen = classifyBarocadError('Line 3: frame_splice failed: bolt array exceeds plate length');
+  assert.equal(boltOverflowLen.kind, 'invalid_params');
+  assert.equal(boltOverflowLen.remediation?.parameter, 'len');
+  const boltOverflowW = classifyBarocadError('Line 3: frame_splice failed: bolt rows exceed plate width');
+  assert.equal(boltOverflowW.kind, 'invalid_params');
+  assert.equal(boltOverflowW.remediation?.parameter, 'w');
+
+  // 6. #6025: Extruded profile "The loop touches or overlaps itself" classifies as geometry_refused
+  const touchDiag = classifyBarocadError('Line 5: [n1] Extruded profile: The loop touches or overlaps itself at vertex 3');
+  assert.equal(touchDiag.kind, 'geometry_refused');
+  assert.equal(touchDiag.remediation?.action, 'adjust_value');
+
+  // 7. #6053: [TANGENT_FACES] never suggests reduce_50
+  for (const msg of [
+    'Line 6: skipped chamfer on "lug" ([n2] [TANGENT_FACES] edge n1.side0|n1.side1: faces meet tangentially)',
+    'Line 6: chamfer failed: faces meet tangentially along seam',
+  ]) {
+    const dw = classifyBarocadWarning(msg);
+    assert.equal(dw.kind, 'geometry_refused');
+    assert.equal(dw.remediation?.action, 'adjust_value');
+    assert.equal(dw.remediation?.suggestedValue, undefined);
+    const de = classifyBarocadError(msg);
+    assert.equal(de.kind, 'geometry_refused');
+    assert.equal(de.remediation?.action, 'adjust_value');
+    assert.equal(de.remediation?.suggestedValue, undefined);
+  }
+
+  // 8. #6045: Unknown isolate target classifies as unknown_reference (not syntax_error)
+  const isoErr = classifyBarocadError('Line 12: Unknown isolate target "missing_part" in tour step "Hero" (candidates: hull, deck)');
+  assert.equal(isoErr.kind, 'unknown_reference');
+  assert.equal(isoErr.remediation?.action, 'replace_reference');
+  assert.deepEqual(isoErr.remediation?.candidates, ['hull', 'deck']);
+
+  // 9. #6071: surface_emboss missing face on cylinder/revolve suggests semantic outer/cyl/side/curved (never raw n1.side0)
+  const badFaceCyl = compileBarocad([
+    'cylinder c r=20 h=40 at=[0,0,20]',
+    'sketch s on xz at=[0,-22,20]:',
+    '  text "HI" size=6',
+    'surface_emboss c face=front sketch=s mode=emboss depth=0.6 projection=wrap',
+  ].join('\n'));
+  assert.equal(badFaceCyl.ok, false);
+  if (!badFaceCyl.ok) {
+    assert.equal(badFaceCyl.diagnostic?.kind, 'unknown_reference');
+    assert.equal(badFaceCyl.diagnostic?.remediation?.suggestedReference, 'outer');
+    assert.ok(badFaceCyl.diagnostic?.remediation?.candidates?.includes('side'));
+    assert.ok(!badFaceCyl.errors.join(' ').includes('n0.side'), `must not leak raw face ID: ${badFaceCyl.errors.join(' ')}`);
+  }
+
+  // 10. Critic R1 regressions:
+  // (a) Filleted box face typo (`face=frnt`) must NOT hijack to "outer" or hide planar face candidates
+  const filletedBoxTypo = compileBarocad([
+    'box b size=[30, 20, 12] at=[0, 0, 6]',
+    'fillet b r=2 edges=top',
+    'paint_face b face=frnt color="#ff0000"',
+  ].join('\n'));
+  assert.equal(filletedBoxTypo.ok, false);
+  if (!filletedBoxTypo.ok) {
+    assert.equal(filletedBoxTypo.diagnostic?.kind, 'unknown_reference');
+    assert.equal(filletedBoxTypo.diagnostic?.remediation?.suggestedReference, 'front');
+    assert.notEqual(filletedBoxTypo.diagnostic?.remediation?.suggestedReference, 'outer');
+    assert.ok(filletedBoxTypo.diagnostic?.remediation?.candidates?.includes('front'));
+    assert.ok(filletedBoxTypo.diagnostic?.remediation?.candidates?.includes('top'));
+  }
+  // (b) Over-wide split gap (> solid thickness) classifies as geometry_refused (not syntax_error)
+  const wideGapSplit = compileBarocad('box blk size=[20, 20, 10] at=[0, 0, 5]\nsplit blk plane=xz at=0 keep=both gap=100');
+  assert.equal(wideGapSplit.ok, false);
+  if (!wideGapSplit.ok) {
+    assert.equal(wideGapSplit.diagnostic?.kind, 'geometry_refused', JSON.stringify(wideGapSplit.diagnostic));
+    assert.equal(wideGapSplit.diagnostic?.remediation?.parameter, 'gap');
   }
 });

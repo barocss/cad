@@ -1980,6 +1980,57 @@ test('#6040: cylindrical engrave/emboss mode=decal warning guides to flat face o
     const warn = comp.warnings.find((w) => /non-planar surface/i.test(w));
     assert.ok(warn, 'expected non-planar surface warning on cylindrical front decal');
     assert.equal(/cylindrical_wrap/i.test(warn ?? ''), false, `warning must not misguide to cylindrical_wrap: ${warn}`);
-    assert.match(warn ?? '', /surface_emboss projection=wrap/i);
+    assert.match(warn ?? '', /surface_emboss face=outer projection=wrap/i);
+  }
+});
+
+test('#6071: surface_emboss projection=wrap accepts semantic face=side on revolved/cylindrical bodies and prioritizes semantic curved hints', () => {
+  // 1. Revolved cylindrical body + surface_emboss face=side projection=wrap (exact #6071 repro)
+  const revSideSrc = [
+    'sketch prof on xz:',
+    '  polygon [[18, 0], [22, 0], [22, 36], [18, 36]]',
+    'revolve barrel from prof axis=z',
+    'sketch lbl on xz at=[0, -25, 18]:',
+    '  text "BARO" size=6',
+    'surface_emboss barrel face=side sketch=lbl mode=emboss depth=0.8 projection=wrap',
+  ].join('\n');
+  const cRev = compileBarocad(revSideSrc);
+  assert.equal(cRev.ok, true, `#6071 revolve face=side failed: ${cRev.ok ? '' : cRev.errors.join('; ')}`);
+  if (cRev.ok) {
+    const brep = partBreps(cRev.doc)[0].brep;
+    assert.equal(checkBrep(brep, { strict: true }).valid, true);
+    const raised = brep.vertices.filter((v) => Math.hypot(v.point[0], v.point[1]) > 22.3);
+    assert.ok(raised.length >= 16, `expected raised wrapped text vertices on barrel, got ${raised.length}`);
+  }
+  const rtRev = verifyBarocadScript(revSideSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtRev.ok, true, `#6071 revolve RT failed: ${rtRev.errors.join('; ')}`);
+  assert.ok((rtRev.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 2. Primitive cylinder + face=side matches face=outer identically
+  const cylSideSrc = [
+    'cylinder c r=20 h=36 at=[0, 0, 18]',
+    'sketch s on xz at=[0, -22, 18]:',
+    '  rect w=12 h=6',
+    'surface_emboss c face=side sketch=s mode=emboss depth=0.8 projection=wrap',
+  ].join('\n');
+  const vCyl = verifyBarocadScript(cylSideSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vCyl.ok, true, `#6071 cyl face=side failed: ${vCyl.errors.join('; ')}`);
+  assert.ok((vCyl.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. Invalid face selector on revolved barrel hints semantic curved tokens (never raw n1.side0)
+  const badSel = compileBarocad([
+    'sketch prof on xz:',
+    '  polygon [[18, 0], [22, 0], [22, 36], [18, 36]]',
+    'revolve barrel from prof axis=z',
+    'sketch lbl on xz at=[0, -25, 18]:',
+    '  rect w=8 h=4',
+    'surface_emboss barrel face=nonexistent_face sketch=lbl mode=emboss depth=0.8 projection=wrap',
+  ].join('\n'));
+  assert.equal(badSel.ok, false);
+  if (!badSel.ok) {
+    assert.equal(badSel.diagnostic?.kind, 'unknown_reference');
+    assert.equal(badSel.diagnostic?.remediation?.suggestedReference, 'outer');
+    assert.ok(badSel.diagnostic?.remediation?.candidates?.includes('cyl'));
+    assert.ok(!badSel.errors.join(' ').includes('n1.side'), `leaked internal face ID: ${badSel.errors.join(' ')}`);
   }
 });

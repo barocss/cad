@@ -22,7 +22,7 @@ export const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
 
 export type EdgeDihedralClass = 'convex' | 'concave' | 'smooth';
 
-const DIHEDRAL_DEADZONE_DEG = 1.0;
+const DIHEDRAL_DEADZONE_DEG = 2.0;
 const SIGNED_DOT_EPS = 1e-6;
 const MAX_DIHEDRAL_SAMPLES = 24;
 
@@ -307,12 +307,23 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
   const edges = mesh.edges ?? [];
   if (edges.length === 0) return [];
   if (filter === 'all') {
-    const out: string[] = [];
+    const { min, max } = mesh.bounds;
+    const diag = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    const dihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+    const trisByFace = buildFaceTriangles(mesh);
+    const segsByEdge = collectEdgeSegments(mesh);
+    const nonSmooth: string[] = [];
+    const fallbackAll: string[] = [];
     for (const e of edges) {
       const name = e.names?.[0];
-      if (name && !out.includes(name)) out.push(name);
+      if (!name) continue;
+      if (!fallbackAll.includes(name)) fallbackAll.push(name);
+      if (e.faces && e.faces.length >= 2 && classifyEdgeDihedral(mesh, e, trisByFace, segsByEdge, dihedralTol) === 'smooth') {
+        continue;
+      }
+      if (!nonSmooth.includes(name)) nonSmooth.push(name);
     }
-    return out;
+    return nonSmooth.length > 0 ? nonSmooth : fallbackAll;
   }
   if (filter === 'junction') {
     const out: string[] = [];
@@ -503,6 +514,17 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
       const dz = b[2] - a[2];
       const len = Math.hypot(dx, dy, dz);
       match = len > 1e-6 && Math.abs(dz) / len >= 0.985;
+      if (match && e.faces && e.faces.length >= 2) {
+        if (!outerTrisByFace || !outerSegsByEdge) {
+          const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+          outerDihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+          outerTrisByFace = buildFaceTriangles(mesh);
+          outerSegsByEdge = collectEdgeSegments(mesh);
+        }
+        if (classifyEdgeDihedral(mesh, e, outerTrisByFace, outerSegsByEdge, outerDihedralTol) === 'smooth') {
+          match = false;
+        }
+      }
     } else if (filter === 'outer') {
       if (e.straight) {
         const mid: Vec3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
