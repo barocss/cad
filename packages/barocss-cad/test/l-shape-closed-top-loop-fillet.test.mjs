@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, finishBrepEdges, importStep, massPropertiesOf, outputOf, transformBrep } from '../dist/index.js';
+import { brepMassProperties, checkBrep, curveDomain, evaluateCadPart, evaluateCurve, exportStep, finishBrepEdges, importStep, massPropertiesOf, outputOf, transformBrep } from '../dist/index.js';
 
 const BASE_POINTS = [[0, 0], [60, 0], [60, 20], [25, 20], [25, 50], [0, 50]];
 const TOP_LOOP_EDGES = [
@@ -525,4 +525,83 @@ test('#6019: arc-via curved lever extrude fillet edges=all succeeds across full,
 
   // 5. Oversize refusal: r=6.0 > h/2=5.0 must refuse cleanly
   assert.throws(() => finishBrepEdges(base, all18, 6.0, 'fillet', 'f_over'), /RADIUS_EXCEEDS_FACE|CONTACT_LEAVES_FACE|too large/);
+
+  // 6. Critic counterexample A: orthogonal curved caps sharing a 3-edge corner must not create an afterOf 2-cycle
+  const box = outputOf(evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] },
+      { id: 'b', kind: 'extrude', sketch: 's', height: 20 },
+    ],
+  }), 'b').brep;
+  const b1r = finishBrepEdges(box, ['b.bottom|b.side0'], 4, 'fillet', 'r1');
+  const b2r = finishBrepEdges(b1r, ['b.side2|b.side3'], 4, 'fillet', 'r2');
+  const ceAEdges = [
+    'b.side1|r1.face', 'b.bottom|b.side1', 'b.side0|b.side1', 'b.side1|b.top', 'b.side1|b.side2',
+    'b.top|r2.face', 'b.side0|b.top', 'b.side2|b.top', 'b.side3|b.top', 'b.side0|b.side3',
+  ];
+  const ceAOut = finishBrepEdges(b2r, ceAEdges, 1.0, 'fillet', 'f_cea');
+  assert.equal(checkBrep(ceAOut, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(ceAOut, 1).volume < brepMassProperties(b2r, 1).volume);
+
+  // 7. Critic counterexample B: mixed-convexity curved cap (40x30x10 plate + flush semicircular boss at y=0)
+  // must never introduce a DAG 2-cycle ("odd one out at one corner and not at another") against mixed-convexity waves
+  const bossSolid = outputOf(evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'ps', kind: 'sketch', profile: 'rectangle', min: [-20, 0], max: [20, 30] },
+      { id: 'plate', kind: 'extrude', sketch: 'ps', height: 10 },
+      {
+        id: 'bs', kind: 'sketch', profile: 'loop', plane: { origin: [0, 0, 10], normal: [0, 0, 1], xAxis: [1, 0, 0] }, segments: [
+          { kind: 'line', start: [-8, 0] },
+          { kind: 'arc', start: [8, 0], center: [0, 0], direction: 'ccw' },
+        ],
+      },
+      { id: 'boss', kind: 'extrude', sketch: 'bs', height: 10 },
+      { id: 'u', kind: 'union', target: 'plate', tool: 'boss' },
+    ],
+  }), 'u').brep;
+  const bossVol = brepMassProperties(bossSolid, 1).volume;
+  const ceBOut = finishBrepEdges(
+    bossSolid,
+    ['boss.side1|plate.side0#2#2', 'plate.side0#3|plate.top', 'boss.side1|plate.top'],
+    0.5,
+    'fillet',
+    'f_ceb',
+  );
+  assert.equal(checkBrep(ceBOut, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(ceBOut, 1).volume < bossVol);
+  const ceBTopOut = finishBrepEdges(
+    bossSolid,
+    [
+      'plate.side0#1|plate.top', 'plate.side0#3|plate.top', 'plate.side1|plate.top',
+      'plate.side2|plate.top', 'plate.side3|plate.top', 'boss.side1|plate.top',
+      'boss.side1|plate.side0#2#1', 'boss.side1|plate.side0#2#2',
+    ],
+    0.5,
+    'fillet',
+    'f_ceb_top',
+  );
+  assert.equal(checkBrep(ceBTopOut, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(ceBTopOut, 1).volume < brepMassProperties(ceBOut, 1).volume);
+
+  // 8. Critic counterexample C: partial top-loop selection excluding side0|top and side3|top must NOT silently
+  // include the unselected Wave-0 corner arc at (0, -12, 10) or carve an unwanted corner sphere
+  const partialTopEdges = dSolid.edges.map(e => e.name).filter(
+    n => n !== 'd_body.side0|d_body.top' && n !== 'd_body.side3|d_body.top' && !n.includes('.bottom'),
+  );
+  const fullTopEdges = dSolid.edges.map(e => e.name).filter(n => !n.includes('.bottom'));
+  const ceCOut = finishBrepEdges(dSolid, partialTopEdges, 1.5, 'fillet', 'f_cec');
+  const ceCFull = finishBrepEdges(dSolid, fullTopEdges, 1.5, 'fillet', 'f_cec_full');
+  assert.equal(checkBrep(ceCOut, { strict: true }).valid, true);
+  const keptSharpCornerArc = ceCOut.edges.find(e => e.name?.includes('d_body.top') && e.name?.includes('f_cec.face') && (() => {
+    const [t0, t1] = curveDomain(e.curve);
+    const mid = evaluateCurve(e.curve, 0.5 * (t0 + t1));
+    return mid[0] < 3 && mid[1] < -9 && Math.abs(mid[2] - 10) < 1e-4;
+  })());
+  assert.ok(keptSharpCornerArc, 'unselected corner arc at (0, -12, 10) must remain sharp on d_body.top');
+  assert.ok(
+    brepMassProperties(ceCOut, 1).volume > brepMassProperties(ceCFull, 1).volume + 15,
+    'partial selection must preserve strictly more volume than full top-loop fillet',
+  );
 });
