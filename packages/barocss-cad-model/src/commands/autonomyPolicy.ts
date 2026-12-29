@@ -365,49 +365,70 @@ function resolvePositiveTtl(ttlMs: number | undefined, fallback: number): number
   return v;
 }
 
-function deepCloneAndFreeze<T>(value: T, seen = new WeakSet<object>()): T {
+function deepCloneAndFreeze<T>(value: T, ancestors = new WeakSet<object>()): T {
   if (value === null || typeof value !== 'object') return value;
-  const obj = value as object;
-  if (seen.has(obj)) return '[Circular]' as unknown as T;
-  seen.add(obj);
-  if (Array.isArray(value)) {
-    return Object.freeze(value.map((item) => deepCloneAndFreeze(item, seen))) as unknown as T;
-  }
   if (value instanceof Date) {
-    return new Date(value.getTime()) as unknown as T;
+    return Object.freeze(new Date(value.getTime())) as unknown as T;
   }
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = deepCloneAndFreeze(v, seen);
+  if (value instanceof Uint8Array) {
+    return new Uint8Array(value) as unknown as T;
   }
-  return Object.freeze(out) as unknown as T;
+  const obj = value as object;
+  if (ancestors.has(obj)) return '[Circular]' as unknown as T;
+  ancestors.add(obj);
+  try {
+    if (Array.isArray(value)) {
+      return Object.freeze(value.map((item) => deepCloneAndFreeze(item, ancestors))) as unknown as T;
+    }
+    const out: Record<string, unknown> = Object.create(null);
+    for (const k of Object.keys(value as Record<string, unknown>)) {
+      if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+      Object.defineProperty(out, k, {
+        value: deepCloneAndFreeze((value as Record<string, unknown>)[k], ancestors),
+        enumerable: true,
+        configurable: false,
+        writable: false,
+      });
+    }
+    return Object.freeze(out) as unknown as T;
+  } finally {
+    ancestors.delete(obj);
+  }
 }
 
-function sanitizeForSummary(value: unknown, depth = 0, seen = new WeakSet<object>()): unknown {
+function sanitizeForSummary(value: unknown, depth = 0, ancestors = new WeakSet<object>()): unknown {
   if (value === null || value === undefined || typeof value === 'boolean' || typeof value === 'number') {
     return value;
   }
   if (typeof value === 'string') {
     return value.length > 120 ? `${value.slice(0, 117)}...` : value;
   }
+  if (value instanceof Date) return value.toISOString();
+  if (value instanceof Uint8Array) return `Uint8Array(${value.byteLength}B)`;
   if (depth >= 3) return '[...]';
   if (typeof value === 'object') {
-    if (seen.has(value)) return '[Circular]';
-    seen.add(value);
-    if (Array.isArray(value)) {
-      const slice = value.slice(0, 8).map((v) => sanitizeForSummary(v, depth + 1, seen));
-      if (value.length > 8) slice.push(`...(+${value.length - 8})`);
-      return slice;
+    if (ancestors.has(value)) return '[Circular]';
+    ancestors.add(value);
+    try {
+      if (Array.isArray(value)) {
+        const slice = value.slice(0, 8).map((v) => sanitizeForSummary(v, depth + 1, ancestors));
+        if (value.length > 8) slice.push(`...(+${value.length - 8})`);
+        return slice;
+      }
+      const out: Record<string, unknown> = Object.create(null);
+      const keys = Object.keys(value as Record<string, unknown>)
+        .filter((k) => k !== '__proto__' && k !== 'constructor' && k !== 'prototype')
+        .sort();
+      for (const k of keys.slice(0, 16)) {
+        out[k] = SECRET_KEY_RE.test(k)
+          ? '[REDACTED]'
+          : sanitizeForSummary((value as Record<string, unknown>)[k], depth + 1, ancestors);
+      }
+      if (keys.length > 16) out['...'] = `+${keys.length - 16} keys`;
+      return out;
+    } finally {
+      ancestors.delete(value);
     }
-    const out: Record<string, unknown> = {};
-    const keys = Object.keys(value as Record<string, unknown>).sort();
-    for (const k of keys.slice(0, 16)) {
-      out[k] = SECRET_KEY_RE.test(k)
-        ? '[REDACTED]'
-        : sanitizeForSummary((value as Record<string, unknown>)[k], depth + 1, seen);
-    }
-    if (keys.length > 16) out['...'] = `+${keys.length - 16} keys`;
-    return out;
   }
   return String(value);
 }
@@ -505,14 +526,44 @@ export class AutonomyToolRegistry {
  * strictly classified as `'consequential'`.
  */
 export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] = Object.freeze([
-  // Read-only inspection / validation tools
+  // Read-only inspection / validation / analysis tools
   { name: 'doc_open', riskTier: 'read', description: 'Open an existing document into read context' },
   { name: 'check', riskTier: 'read', description: 'Evaluate manifold validity, mass properties, and bounding box' },
   { name: 'export_snapshot', riskTier: 'read', description: 'Read compact document graph, bodies, faces, and edges' },
+  { name: 'commands_schemas', riskTier: 'read', description: 'Return machine-readable JSON Schemas for CAD/MCP commands' },
+  { name: 'render_preview', riskTier: 'read', description: 'Render orthographic four-view preview of the current geometry' },
+  { name: 'compare_picture', riskTier: 'read', description: 'Compare rendered model silhouette against reference image' },
+  { name: 'workspace_list', riskTier: 'read', description: 'List .bcad documents in the active MCP workspace directory' },
+  { name: 'studio_selection', riskTier: 'read', description: 'Read currently selected faces, edges, bodies, and instances' },
+  { name: 'analyze_fea', riskTier: 'read', description: 'Run linear static structural Hex8 FEA analysis on the active body' },
+  { name: 'analyze_thermal', riskTier: 'read', description: 'Run steady-state or transient 3D thermal conduction analysis' },
+  { name: 'analyze_dfm', riskTier: 'read', description: 'Audit solid B-rep body for manufacturability and wall thickness' },
+  { name: 'analyze_tolerance', riskTier: 'read', description: 'Compute worst-case, RSS, Monte Carlo, and Cp/Cpk tolerance stackup' },
+  { name: 'check_design_rules', riskTier: 'read', description: 'Run deterministic assembly design-rules checks' },
+  { name: 'inspect_entity_provenance', riskTier: 'read', description: 'Trace persistent 3D face or edge back to upstream features' },
+  { name: 'skill_reference', riskTier: 'read', description: 'List or load focused BaroCSS CAD engineering skill guides' },
+  { name: 'list_registered_commands', riskTier: 'read', description: 'List all commands registered in CadCommandRegistry' },
+  { name: 'render_job_status', riskTier: 'read', description: 'Query status and progress of an asynchronous render job' },
+  { name: 'view_pick', riskTier: 'read', description: 'Cast a ray against the active solid to inspect hit face/edge/point' },
+  { name: 'inspect_design_forms', riskTier: 'read', description: 'Return embedded declarative JSON design forms in the document' },
+  { name: 'get_physical_overrides', riskTier: 'read', description: 'List COTS physicalOverride and collisionOverride records' },
+  { name: 'contact.list', riskTier: 'read', description: 'List configured assembly contact sets and pairs' },
+  { name: 'inspect_trusted_cache', riskTier: 'read', description: 'Inspect trusted geometry cache state for a .bcad file' },
+  { name: 'plugin_inspect', riskTier: 'read', description: 'Read bounded metadata from a plugin archive without executing it' },
+  { name: 'compare_bodies', riskTier: 'read', description: 'Compare two 3D B-Rep bodies via bidirectional geometric diff' },
+  { name: 'mesh_check', riskTier: 'read', description: 'Inspect an external STL or OBJ mesh for holes and non-manifold edges' },
+  { name: 'pcb_fit_check', riskTier: 'read', description: 'Check PCB-to-enclosure fit against mounting and clearance rules' },
+  { name: 'pcb_revision_diff', riskTier: 'read', description: 'Compare two PCB StudioDoc revisions for board/hole/component deltas' },
   { name: 'describe', riskTier: 'read', description: 'Inspect document topology, features, and dimensions' },
   { name: 'query', riskTier: 'read', description: 'Query geometry, mass, clearance, or entity properties' },
   { name: 'assembly_list_mates', riskTier: 'read', description: 'List assembly mates and DOF status' },
   { name: 'robot_list_joints', riskTier: 'read', description: 'List robot kinematic joints and limits' },
+  { name: 'get_joints', riskTier: 'read', description: 'Read articulated robot joint definitions and limits' },
+  { name: 'forward_kinematics', riskTier: 'read', description: 'Evaluate robot forward kinematics at a joint configuration' },
+  { name: 'link_inertia', riskTier: 'read', description: 'Compute robot link mass and inertia properties' },
+  { name: 'gravity_torques', riskTier: 'read', description: 'Compute static gravity compensation torques' },
+  { name: 'motion_torques', riskTier: 'read', description: 'Compute inverse-dynamics motion torques along a trajectory' },
+  { name: 'check_path', riskTier: 'read', description: 'Check robot trajectory clearances and joint limit violations' },
   { name: 'optimize_pareto_sweep', riskTier: 'read', description: 'Evaluate read-only parametric design trade-off sweep' },
   { name: 'manufacturing_validate', riskTier: 'read', description: 'Validate printability, wall thickness, and DFM rules' },
 
@@ -526,7 +577,29 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'feature_add', riskTier: 'mutate_doc', description: 'Append sketch or 3D solid feature to the document' },
   { name: 'feature_modify', riskTier: 'mutate_doc', description: 'Edit or suppress an existing document feature' },
   { name: 'parameter_set', riskTier: 'mutate_doc', description: 'Update driving parametric variables in the document' },
+  { name: 'import_step', riskTier: 'mutate_doc', description: 'Import a STEP solid into the active session document' },
+  { name: 'replay_script', riskTier: 'mutate_doc', description: 'Replay a deterministic timeline or build script into the session document' },
+  { name: 'move_edge', riskTier: 'mutate_doc', description: 'Commit a direct edge manipulation node to the document' },
+  { name: 'move_face', riskTier: 'mutate_doc', description: 'Commit a direct planar face push/pull or transform to the document' },
+  { name: 'resize_cylinder', riskTier: 'mutate_doc', description: 'Resize a cylindrical hole or boss face directly' },
+  { name: 'edit_upstream_feature', riskTier: 'mutate_doc', description: 'Edit an upstream feature parameter from a 3D entity reference' },
   { name: 'batch', riskTier: 'mutate_doc', description: 'Execute atomic multi-step document modeling operations' },
+  { name: 'promote_entity', riskTier: 'mutate_doc', description: 'Promote a topological V-E-F-B entity into a new parametric feature' },
+  { name: 'inverse_edit', riskTier: 'mutate_doc', description: 'Route a direct face/edge delta through InverseEditResolver' },
+  { name: 'delete_face_heal', riskTier: 'mutate_doc', description: 'Remove solid faces and analytically heal adjacent surfaces in the document' },
+  { name: 'run_command_script', riskTier: 'mutate_doc', description: 'Execute a declarative JSON Command Script against the session document' },
+  { name: 'render_job_start', riskTier: 'mutate_doc', description: 'Start an asynchronous headless PNG render job in session state' },
+  { name: 'render_job_cancel', riskTier: 'mutate_doc', description: 'Cancel a queued or running asynchronous render job' },
+  { name: 'apply_design_form', riskTier: 'mutate_doc', description: 'Validate and apply design form parameter values to the document' },
+  { name: 'set_physical_override', riskTier: 'mutate_doc', description: 'Set or clear validated COTS physicalOverride metadata on the document' },
+  { name: 'contact.enable_sets', riskTier: 'mutate_doc', description: 'Enable or disable assembly contact sets on the document' },
+  { name: 'contact.add_pair', riskTier: 'mutate_doc', description: 'Add a contact pair to an assembly contact set' },
+  { name: 'insert_linked_design', riskTier: 'mutate_doc', description: 'Insert a linked external part or sub-assembly occurrence' },
+  { name: 'set_occurrence_configuration', riskTier: 'mutate_doc', description: 'Rebind an assembly occurrence to another configuration' },
+  { name: 'relink_occurrence', riskTier: 'mutate_doc', description: 'Replace a linked assembly occurrence target safely' },
+  { name: 'refresh_linked_designs', riskTier: 'mutate_doc', description: 'Refresh linked occurrences from updated workspace definitions' },
+  { name: 'plugin_namespace_data', riskTier: 'mutate_doc', description: 'Read or mutate plugin-scoped namespace byte payloads in the document' },
+  { name: 'pcb_import', riskTier: 'mutate_doc', description: 'Import a KiCad .kicad_pcb board into the session StudioDoc' },
   { name: 'features', riskTier: 'mutate_doc', description: 'Mutate parametric feature tree nodes' },
   { name: 'model', riskTier: 'mutate_doc', description: 'Apply direct modeling operation to the document' },
   { name: 'assembly_add_mate', riskTier: 'mutate_doc', description: 'Add an assembly mate constraint to the document' },
@@ -534,11 +607,22 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'optimize_goal_seek', riskTier: 'mutate_doc', description: 'Update driving parameter to satisfy a target goal' },
   { name: 'optimize_multivariate', riskTier: 'mutate_doc', description: 'Update multiple parameters via constrained optimization' },
   { name: 'manufacturing_generate', riskTier: 'mutate_doc', description: 'Generate manufacturing setup or print bed layout in the document' },
+  { name: 'set_pose', riskTier: 'mutate_doc', description: 'Set robot joint configuration in the active simulation document' },
 
-  // Consequential actions (manufacturing output, file export, save, delete, external transfer)
+  // Consequential actions (manufacturing output, file export, save, delete, plugin exec/install, external transfer)
   { name: 'doc_save', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Persist document file to disk' },
+  { name: 'save_with_cache', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Save document and cache bundle to disk' },
   { name: 'export_step', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export exact B-Rep solid as STEP manufacturing file' },
   { name: 'export_stl', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export tessellated mesh as STL manufacturing file' },
+  { name: 'export_asset', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export solid to STEP, STL, GLB, SVG, DXF, PDF, or PBR asset files' },
+  { name: 'export_drawing', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export deterministic 2D SVG, PDF 1.4, or DXF engineering drawing' },
+  { name: 'export_script', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Export document timeline or build script to a file' },
+  { name: 'export_command_script', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Export parametric timeline as a JSON Command Script artifact' },
+  { name: 'render_job_export', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Write rendered PNG artifact from a completed render job to disk' },
+  { name: 'export_variants', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Batch-export design table variant manufacturing artifacts to disk' },
+  { name: 'mesh_repair', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Repair and write an external STL or OBJ triangle mesh file' },
+  { name: 'plugin_install', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Install a WASM plugin into the session approval store' },
+  { name: 'plugin_run', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Execute a sandboxed WASM plugin entrypoint' },
   { name: 'export_3mf', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export multi-body print package as 3MF file' },
   { name: 'export_dxf', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export 2D laser/CNC cutting profile as DXF file' },
   { name: 'export_pdf', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Export engineering drawing sheet as PDF file' },
@@ -546,6 +630,8 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'export_manufacturing_pack', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export full manufacturing bundle (STEP/3MF/BOM/drawing)' },
   { name: 'manufacturing_export', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Write manufacturing output artifact for fabrication' },
   { name: 'robot_export_urdf', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export articulated robot URDF and mesh bundle' },
+  { name: 'export_urdf', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export robot URDF description and mesh artifacts' },
+  { name: 'export_mjcf', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export robot MJCF simulation model and mesh artifacts' },
   { name: 'delete_body', riskTier: 'consequential', consequentialKind: 'delete', description: 'Permanently delete a body from the workspace' },
   { name: 'delete_document', riskTier: 'consequential', consequentialKind: 'delete', description: 'Permanently delete a saved CAD document' },
   { name: 'external_transfer', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Transmit CAD or manufacturing artifacts to an external endpoint' },
@@ -607,7 +693,7 @@ function expireRecordIfStale(
   now: number,
   actor = 'system:expiration',
 ): AutonomyAuditEntry | null {
-  if ((record.status === 'pending' || record.status === 'approved') && now > record.expiresAt) {
+  if ((record.status === 'pending' || record.status === 'approved') && now >= record.expiresAt) {
     record.status = 'expired';
     return appendAudit(state, {
       event: 'approval_expired',
@@ -969,6 +1055,35 @@ export async function invokeToolWithAutonomyAsync<TResult>(
   }
 }
 
+function refuseDecision(
+  state: InternalSessionState,
+  approvalId: string,
+  actor: string,
+  timestamp: number,
+  code: AutonomyPolicyErrorCode,
+  message: string,
+  record?: MutablePendingApproval,
+): ApprovalDecisionResult {
+  const auditEntry = appendAudit(state, {
+    event: 'tool_refused',
+    timestamp,
+    actor,
+    sessionTier: state.tier,
+    approvalId,
+    ...(record ? { toolName: record.toolName, riskTier: record.riskTier } : {}),
+    code,
+    reason: message,
+    outcome: 'decision_refused',
+  });
+  return {
+    ok: false,
+    code,
+    message,
+    ...(record ? { approval: snapshotApproval(record) } : {}),
+    auditEntry,
+  };
+}
+
 /** Human approval of a pending above-tier call. Refuses expired, rejected, or already-used requests. */
 export function approvePendingCall(
   session: AutonomySession,
@@ -982,7 +1097,14 @@ export function approvePendingCall(
   const ts = resolveTimestamp(now);
   const record = state.pending.get(approvalId);
   if (!record) {
-    return { ok: false, code: 'APPROVAL_NOT_FOUND', message: `Approval "${approvalId}" does not exist in session "${state.id}"` };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_NOT_FOUND',
+      `Approval "${approvalId}" does not exist in session "${state.id}"`,
+    );
   }
   const expAudit = expireRecordIfStale(state, record, ts, cleanActor);
   if (expAudit || record.status === 'expired') {
@@ -995,28 +1117,37 @@ export function approvePendingCall(
     };
   }
   if (record.status === 'rejected') {
-    return {
-      ok: false,
-      code: 'APPROVAL_REJECTED',
-      message: `Approval "${approvalId}" was already rejected by "${record.decidedBy ?? 'unknown'}"`,
-      approval: snapshotApproval(record),
-    };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_REJECTED',
+      `Approval "${approvalId}" was already rejected by "${record.decidedBy ?? 'unknown'}"`,
+      record,
+    );
   }
   if (record.status === 'consumed') {
-    return {
-      ok: false,
-      code: 'APPROVAL_ALREADY_USED',
-      message: `Approval "${approvalId}" was already consumed`,
-      approval: snapshotApproval(record),
-    };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_ALREADY_USED',
+      `Approval "${approvalId}" was already consumed`,
+      record,
+    );
   }
   if (record.status === 'approved') {
-    return {
-      ok: false,
-      code: 'APPROVAL_ALREADY_APPROVED',
-      message: `Approval "${approvalId}" was already approved by "${record.decidedBy ?? 'unknown'}"`,
-      approval: snapshotApproval(record),
-    };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_ALREADY_APPROVED',
+      `Approval "${approvalId}" was already approved by "${record.decidedBy ?? 'unknown'}"`,
+      record,
+    );
   }
 
   record.status = 'approved';
@@ -1052,7 +1183,14 @@ export function rejectPendingCall(
   const ts = resolveTimestamp(now);
   const record = state.pending.get(approvalId);
   if (!record) {
-    return { ok: false, code: 'APPROVAL_NOT_FOUND', message: `Approval "${approvalId}" does not exist in session "${state.id}"` };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_NOT_FOUND',
+      `Approval "${approvalId}" does not exist in session "${state.id}"`,
+    );
   }
   const expAudit = expireRecordIfStale(state, record, ts, cleanActor);
   if (expAudit || record.status === 'expired') {
@@ -1065,28 +1203,37 @@ export function rejectPendingCall(
     };
   }
   if (record.status === 'rejected') {
-    return {
-      ok: false,
-      code: 'APPROVAL_REJECTED',
-      message: `Approval "${approvalId}" was already rejected`,
-      approval: snapshotApproval(record),
-    };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_REJECTED',
+      `Approval "${approvalId}" was already rejected`,
+      record,
+    );
   }
   if (record.status === 'consumed') {
-    return {
-      ok: false,
-      code: 'APPROVAL_ALREADY_USED',
-      message: `Approval "${approvalId}" was already consumed`,
-      approval: snapshotApproval(record),
-    };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_ALREADY_USED',
+      `Approval "${approvalId}" was already consumed`,
+      record,
+    );
   }
   if (record.status === 'approved') {
-    return {
-      ok: false,
-      code: 'APPROVAL_ALREADY_APPROVED',
-      message: `Approval "${approvalId}" was already approved`,
-      approval: snapshotApproval(record),
-    };
+    return refuseDecision(
+      state,
+      approvalId,
+      cleanActor,
+      ts,
+      'APPROVAL_ALREADY_APPROVED',
+      `Approval "${approvalId}" was already approved`,
+      record,
+    );
   }
 
   record.status = 'rejected';

@@ -461,3 +461,105 @@ test('explicit session tier escalation/deescalation enforces tier matrix and blo
     assert.equal(retryAfterFail.code, 'APPROVAL_ALREADY_USED');
   }
 });
+
+test('R2 security & boundary invariants: __proto__ smuggling, shared DAG cloning, Date/Uint8Array, exact now === expiresAt, and failed decision auditing', () => {
+  const t0 = 1_700_000_300_000;
+  const session = createAutonomySession({
+    sessionId: 'sess-sec-01',
+    actor: 'agent:auditor',
+    now: t0,
+    defaultApprovalTtlMs: 10_000,
+  });
+
+  // 1. Prototype smuggling, shared non-cyclic DAG, Date, and Uint8Array preservation
+  const smuggled = JSON.parse('{"__proto__":{"isAdmin":true},"outputPath":"out/part.step"}') as Record<string, unknown>;
+  const sharedMeta = { unit: 'mm', revision: 7 };
+  const stamp = new Date(t0);
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  const req1 = invokeToolWithAutonomy(session, {
+    toolName: 'export_step',
+    args: { ...smuggled, refA: sharedMeta, refB: sharedMeta, createdAt: stamp, payload: bytes },
+    actor: 'agent:auditor',
+    now: t0 + 100,
+    execute: () => 'unused',
+  });
+  assert.equal(req1.status, 'approval_required');
+  if (req1.status !== 'approval_required') return;
+  assert.ok(!req1.argSummary.includes('[Circular]'), `shared DAG must not be marked circular: ${req1.argSummary}`);
+  assert.match(req1.argSummary, /Uint8Array\(4B\)/);
+
+  // Mutate original sharedMeta, Date, and Uint8Array after queueing
+  sharedMeta.revision = 999;
+  stamp.setFullYear(1999);
+  bytes[0] = 255;
+
+  const appr1 = approvePendingCall(session, req1.approvalId, 'human:sec', t0 + 200);
+  assert.equal(appr1.ok, true);
+  // Double-approve fails AND logs decision_refused to audit trail
+  const dupApprove = approvePendingCall(session, req1.approvalId, 'human:sec2', t0 + 250);
+  assert.equal(dupApprove.ok, false);
+  if (!dupApprove.ok) {
+    assert.equal(dupApprove.code, 'APPROVAL_ALREADY_APPROVED');
+    assert.equal(dupApprove.auditEntry?.event, 'tool_refused');
+    assert.equal(dupApprove.auditEntry?.outcome, 'decision_refused');
+  }
+
+  let captured: Readonly<Record<string, unknown>> | undefined;
+  const exec1 = executeApprovedCall(
+    session,
+    req1.approvalId,
+    (frozenArgs) => {
+      captured = frozenArgs;
+      return true;
+    },
+    { now: t0 + 300 },
+  );
+  assert.equal(exec1.status, 'executed');
+  assert.ok(captured);
+  assert.equal(Object.getPrototypeOf(captured), null, 'frozen args root must have null prototype');
+  assert.equal('isAdmin' in captured!, false, '__proto__ property must not pollute frozen args');
+  assert.equal(({} as { isAdmin?: unknown }).isAdmin, undefined, 'Object.prototype must not be polluted');
+  assert.equal(Object.getPrototypeOf(captured!.refA), null);
+  assert.equal(Object.getPrototypeOf(captured!.refB), null);
+  assert.deepEqual({ ...(captured!.refA as Record<string, unknown>) }, { unit: 'mm', revision: 7 });
+  assert.deepEqual({ ...(captured!.refB as Record<string, unknown>) }, { unit: 'mm', revision: 7 });
+  assert.ok(captured!.createdAt instanceof Date);
+  assert.equal((captured!.createdAt as Date).getTime(), t0);
+  assert.ok(captured!.payload instanceof Uint8Array);
+  assert.deepEqual([...(captured!.payload as Uint8Array)], [1, 2, 3, 4]);
+
+  // 2. Exact expiration boundary (now === expiresAt) MUST return APPROVAL_EXPIRED with 0 executions
+  let boundaryCalls = 0;
+  const req2 = invokeToolWithAutonomy(session, {
+    toolName: 'export_stl',
+    args: { out: 'boundary.stl' },
+    actor: 'agent:auditor',
+    approvalTtlMs: 5000,
+    now: t0 + 1000,
+    execute: () => { boundaryCalls += 1; return 'stl'; },
+  });
+  assert.equal(req2.status, 'approval_required');
+  if (req2.status !== 'approval_required') return;
+  assert.equal(req2.expiresAt, t0 + 6000);
+  const exactBoundaryApprove = approvePendingCall(session, req2.approvalId, 'human:sec', t0 + 6000);
+  assert.equal(exactBoundaryApprove.ok, false);
+  if (!exactBoundaryApprove.ok) assert.equal(exactBoundaryApprove.code, 'APPROVAL_EXPIRED');
+  const exactBoundaryExec = executeApprovedCall(
+    session,
+    req2.approvalId,
+    () => { boundaryCalls += 1; return 'stl'; },
+    { now: t0 + 6000 },
+  );
+  assert.equal(exactBoundaryExec.status, 'refused');
+  assert.equal(exactBoundaryExec.code, 'APPROVAL_EXPIRED');
+  assert.equal(boundaryCalls, 0);
+
+  // 3. Unknown approvalId decision attempt is logged to audit trail
+  const missingDecision = rejectPendingCall(session, 'apr_missing_999', 'human:sec', 'Unknown ID', t0 + 7000);
+  assert.equal(missingDecision.ok, false);
+  if (!missingDecision.ok) {
+    assert.equal(missingDecision.code, 'APPROVAL_NOT_FOUND');
+    assert.equal(missingDecision.auditEntry?.event, 'tool_refused');
+    assert.equal(missingDecision.auditEntry?.code, 'APPROVAL_NOT_FOUND');
+  }
+});
