@@ -2113,6 +2113,8 @@ part dark_housing:
       assert.equal(orange.metallic, 0.8);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 
   it('#5892 #5893: parses --isolate/--ghost-opacity/--floor/--section-outline, matches target prefixes, projects callouts, and avoids label overlap', async () => {
     const {

@@ -696,6 +696,7 @@ test('fine bead_blasted satin anodizing (#5874), energy-conserving Airy thin-fil
   assert.match(pathTraceWGSL, /minGuideT = cand\.t \+ max\(1e-5, abs\(cand\.t\) \* 4e-6\);/);
   assert.match(pathTraceWGSL, /if \(dot\(refrSplit, refrSplit\) < 1e-12 \|\| dot\(gn, refrSplit\) >= 0\.0\) \{ refrSplit = refract\(d, gn, eta\); \}/);
   assert.match(pathTraceWGSL, /if \(dot\(refr, refr\) < 1e-12 \|\| dot\(gn, refr\) >= 0\.0\) \{ refr = refract\(d, gn, eta\); \}/);
+});
 
 test('#5892 #5893: FRAME_BYTES clipOutline, dot-grid packing, ghost material packing, and PT shader bindings', () => {
   assert.equal(FRAME_BYTES, 2384);

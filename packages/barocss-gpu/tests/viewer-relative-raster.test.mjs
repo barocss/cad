@@ -48,7 +48,7 @@ test('ordinary origin-zero frame prefix/object prefix and instance bytes retain 
   f.v.writeUniforms(vp);
   const expected = packFrame(vp, f.v.camera, f.v.lights, {}, null, [800, 800, 1, Math.sqrt(3)]);
   assert.deepEqual(new Float32Array(f.v.frameBuffer.bytes.buffer).subarray(0, 580), expected.subarray(0, 580));
-  assert.deepEqual(Array.from(before.subarray(580)), new Array(12).fill(0));
+  assert.deepEqual(Array.from(before.subarray(580)), new Array(16).fill(0));
   const oldObject = new Float32Array(64), extended = new Float32Array(68); f.m.pack(oldObject, 0, 1); f.m.pack(extended, 0, 1);
   assert.deepEqual(extended.subarray(0, 64), oldObject); assert.deepEqual(Array.from(extended.subarray(64)), [0, 0, 0, 0]);
   const matrix = translation([3, 4, 5]), inst = packInstances({ transforms: matrix });
@@ -171,7 +171,7 @@ test('raster-only material restoration leaves path-trace shared WGSL and trace o
   assert.doesNotMatch(materialLayerWGSL, /meshOrigin|frame\.origin/); assert.doesNotMatch(pathTraceWGSL, /meshOrigin|frame\.origin/);
   const f = new Float32Array(FRAME_BYTES / 4), fixtureData = fixture(), r = capture(fixtureData); packRasterMetadata(f, r);
   assert.deepEqual(Array.from(f.subarray(580, 584)), [...C, 1]);
-  assert.equal(f.length, 592); assert.equal(OBJECT_STRIDE / 256, 2); assert.equal(MAX_SHADOWS, 14);
+  assert.equal(f.length, 596); assert.equal(OBJECT_STRIDE / 256, 2); assert.equal(MAX_SHADOWS, 14);
 });
 
 
