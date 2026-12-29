@@ -1,4 +1,4 @@
-import { BrepError, type Brep, type BrepCoedge, brepGeometry } from './brep-core.js';
+import { type Brep, type BrepCoedge, brepGeometry } from './brep-core.js';
 import { surfaceDomain, surfaceEvaluatorInto } from '../core/math.js';
 import type { Point, Surface, XY } from '../types.js';
 import { cross, sub, unit, dist, dotSub, clamp, len, triCross, add, clone3 } from '../core/vec3.js';
@@ -239,12 +239,70 @@ function makeRuledFrame(S: Surface) {
   return { isoOf, project, point, across, between, twist };
 }
 
+/** True when a curve is straight (degree-1 segment OR degree>1 NURBS whose control points are collinear, #6018). */
+function isStraightRailSide(curve: Brep['edges'][number]['curve']): boolean {
+  if (isLine(curve)) return true;
+  const cps = curve.controlPoints;
+  if (cps.length < 2) return false;
+  const p0 = cps[0], p1 = cps[cps.length - 1];
+  const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+  const l2 = dx * dx + dy * dy + dz * dz;
+  if (!(l2 > 1e-18)) return false;
+  const tolSq = 1e-10 * l2 * l2;
+  let prevProj = 0;
+  for (let k = 1; k < cps.length - 1; k++) {
+    const vx = cps[k][0] - p0[0], vy = cps[k][1] - p0[1], vz = cps[k][2] - p0[2];
+    const cx = vy * dz - vz * dy, cy = vz * dx - vx * dz, cz = vx * dy - vy * dx;
+    if (cx * cx + cy * cy + cz * cz > tolSq) return false;
+    const proj = vx * dx + vy * dy + vz * dz;
+    if (proj < prevProj - 1e-9 * l2 || proj > l2 + 1e-9 * l2) return false;
+    prevProj = proj;
+  }
+  return true;
+}
+
+/** True when every edge in a straight side chain between two rails lies on one common line. */
+function isCollinearSideChain(
+  sides: readonly BrepCoedge[],
+  edges: Map<string, Brep['edges'][number]>,
+  from: number,
+  to: number,
+): boolean {
+  const count = sides.length;
+  const pts: Point[] = [];
+  for (let i = (from + 1) % count; i !== to; i = (i + 1) % count) {
+    const c = sides[i], cps = edges.get(c.edge)!.curve.controlPoints;
+    const a = c.sense === 'forward' ? cps[0] : cps[cps.length - 1];
+    const b = c.sense === 'forward' ? cps[cps.length - 1] : cps[0];
+    if (!pts.length) pts.push(a);
+    pts.push(b);
+  }
+  if (pts.length <= 2) return true;
+  const p0 = pts[0], p1 = pts[pts.length - 1];
+  const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
+  const l2 = dx * dx + dy * dy + dz * dz;
+  if (!(l2 > 1e-18)) return false;
+  const tolSq = 1e-8 * l2 * l2;
+  for (let k = 1; k < pts.length - 1; k++) {
+    const vx = pts[k][0] - p0[0], vy = pts[k][1] - p0[1], vz = pts[k][2] - p0[2];
+    const cx = vy * dz - vz * dy, cy = vz * dx - vx * dz, cz = vx * dy - vy * dx;
+    if (cx * cx + cy * cy + cz * cz > tolSq) return false;
+  }
+  return true;
+}
+
 /** Two rails facing each other with straight sides between them (each one line or a chain of lines). */
 export function railsOf(face: Brep['faces'][number], loops: Map<string, Brep['loops'][number]>, coedges: Map<string, BrepCoedge>, edges: Map<string, Brep['edges'][number]>): [number, number] | undefined {
   const outerId = face.loops.find(l => loops.get(l)!.kind === 'outer')!, inner = face.loops.length - 1;
-  const sides = loops.get(outerId)!.coedges.map(id => coedges.get(id)!), count = sides.length, straight = sides.map(c => isLine(edges.get(c.edge)!.curve));
+  const sides = loops.get(outerId)!.coedges.map(id => coedges.get(id)!), count = sides.length;
+  const straight = sides.map(c => isStraightRailSide(edges.get(c.edge)!.curve));
   if (inner === 0 && count === 4) { const i = [0, 1].find(i => straight[i + 1] && straight[(i + 3) % 4]); if (i !== undefined) return [i, i + 2]; }
-  else if (inner === 0 && count > 4) { const curved = sides.flatMap((_, i) => straight[i] ? [] : [i]); if (curved.length === 2) return [curved[0], curved[1]]; }
+  else if (inner === 0 && count > 4) {
+    const curved = sides.flatMap((_, i) => straight[i] ? [] : [i]);
+    if (curved.length === 2 && isCollinearSideChain(sides, edges, curved[0], curved[1]) && isCollinearSideChain(sides, edges, curved[1], curved[0])) {
+      return [curved[0], curved[1]];
+    }
+  }
   return undefined;
 }
 

@@ -584,7 +584,8 @@ export function findCompetingFilletOnPlane(
       if (!(ringsArea2D(overlap.outers, overlap.holes) > 0)) continue;
 
       const limit = Math.max(0, rLimit), e1 = ei.e.name ?? ei.e.id, e2 = ej.e.name ?? ej.e.id;
-      if (!best || limit < best.limit) best = { faceId: face.id, faceName, entityIds: [e1, e2, faceName], limit, message: spanMsg(`edges ${e1} and ${e2} on face ${faceName}`, kind, size, limit) };
+      const spanW = limit > 0 ? limit * (ei.k + ej.k) : undefined;
+      if (!best || limit < best.limit) best = { faceId: face.id, faceName, entityIds: [e1, e2, faceName], limit, message: spanMsg(`edges ${e1} and ${e2} on face ${faceName}`, kind, size, limit, spanW) };
     }
   }
   if (best) return best;

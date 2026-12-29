@@ -173,14 +173,16 @@ export function loopVectorAreaWith(uses: readonly { readonly curve: Curve; reado
     const d1 = curveD1Evaluator(c);
     const sgn = fwd ? 1 : -1;
     // Integrate ½ ∫ (p(t) − o) × p'(t) dt over each non-empty knot span to avoid chord-sagitta sign flips on thin crescents.
+    const spanEps = 1e-14 * Math.max(1, Math.abs(t0), Math.abs(t1));
     for (let si = deg; si < cpLen; si++) {
       const ka = K[si], kb = K[si + 1];
-      if (!(kb > ka)) continue;
+      if (!(kb - ka > spanEps)) continue;
       const mid = 0.5 * (ka + kb), half = 0.5 * (kb - ka);
       const wt = 0.5 * sgn * half;
       for (let gi = 0; gi < 3; gi++) {
         const dx = _GL6_X[gi] * half, w = _GL6_W[gi] * wt;
         for (const t of [mid - dx, mid + dx]) {
+          if (!(t > ka && t < kb)) continue;
           const r = d1(t), rx = r.point[0] - ox, ry = r.point[1] - oy, rz = r.point[2] - oz;
           const vx = r.derivative[0], vy = r.derivative[1], vz = r.derivative[2];
           ax += (ry * vz - rz * vy) * w;

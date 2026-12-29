@@ -439,3 +439,58 @@ test('#5938: diverging sides of a polygonal inner hole do not false-fail with ma
     ['b.hole0.side1|b.top', 'b.hole1.side3|b.top', 'b.top'],
   );
 });
+
+test('#6041: box(20x20x10) all-12-edge fillet r=8 refuses symmetrically with RADIUS_EXCEEDS_FACE reporting 10 mm face span and max radius 5 mm', () => {
+  const boxSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'loop', segments: rect(0, 0, 20, 20) },
+      { id: 'b', kind: 'extrude', sketch: 's', height: 10 },
+    ],
+  });
+  const box = boxSnap.outputs[0].brep;
+  const all12 = box.edges.map((e) => e.name);
+  assert.equal(all12.length, 12);
+
+  let caught;
+  assert.throws(
+    () => finishBrepEdges(box, all12, 8, 'fillet', 'f_all12'),
+    (err) => { caught = err; return true; },
+  );
+  const diag = kernelDiagnosticOf(caught);
+  assert.ok(diag, `expected KernelDiagnostic: ${caught?.message}`);
+  assert.equal(diag.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+  assert.ok(Math.abs(diag.limit - 5) <= 1e-6, `expected limit 5 mm, got ${diag.limit}`);
+  assert.match(caught.message, /10 mm face span/i);
+  assert.match(caught.message, /max radius 5 mm/i);
+  assert.doesNotMatch(caught.message, /inside a circle/i);
+
+  // Open arc after single-edge r=8 fillet also reports RADIUS_EXCEEDS_FACE (never bogus closed-circle message)
+  const afterSingle = finishBrepEdges(box, ['b.bottom|b.side0'], 8, 'fillet', 'f_one');
+  const arcEdge = afterSingle.edges.find((e) => e.name?.includes('b.side1') && e.name?.includes('f_one.face'));
+  assert.ok(arcEdge, 'expected open quarter-circle transition edge');
+  let arcCaught;
+  assert.throws(
+    () => finishBrepEdges(afterSingle, [arcEdge.name], 8, 'fillet', 'f_arc'),
+    (err) => { arcCaught = err; return true; },
+  );
+  assert.match(arcCaught.message, /RADIUS_EXCEEDS_FACE/);
+  assert.doesNotMatch(arcCaught.message, /does not fit inside a circle/i);
+
+  // Symmetric valid radius r=4.5 < 5 mm succeeds across all 12 edges with exact closed-form volume
+  const ok45 = finishBrepEdges(box, all12, 4.5, 'fillet', 'f_ok45');
+  assert.equal(checkBrep(ok45, { strict: true }).valid, true);
+  const r = 4.5;
+  // Exact closed-form volume of a rounded box (W=20, D=20, H=10, r=4.5):
+  // inner core + 6 slabs + 12 quarter-cylinders + 8 octant-spheres (= 1 full sphere of radius r)
+  const w0 = 20 - 2 * r, d0 = 20 - 2 * r, h0 = 10 - 2 * r;
+  const exactVol = w0 * d0 * h0
+    + 2 * r * (w0 * d0 + w0 * h0 + d0 * h0)
+    + Math.PI * r * r * (w0 + d0 + h0)
+    + (4 / 3) * Math.PI * r * r * r;
+  const actualVol = brepMassProperties(ok45, 1).volume;
+  assert.ok(Math.abs(actualVol - exactVol) / exactVol < 1e-6, `rounded box vol ${actualVol} vs ${exactVol}`);
+});

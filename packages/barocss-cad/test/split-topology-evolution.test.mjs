@@ -523,3 +523,60 @@ test('splitSolidWithCurve: 3D splines on XZ, YZ, and tilted planes project onto 
   const volsTilted = resTilted.pieces.map(p => brepMassProperties(p, 1).volume);
   close(volsTilted[0] + volsTilted[1], 64000, 'tilted plane spline volume conservation', 1e-2);
 });
+
+test('#6028: splitting multi-station smooth loft at exact C0 interior knot stations (z=14 and z=30) succeeds with exact volume conservation', () => {
+  const roundedRect = (w, h, r, cy = 0) => {
+    const x = w / 2, y0 = cy - h / 2, y1 = cy + h / 2;
+    return [
+      { kind: 'line', start: [-x + r, y0] },
+      { kind: 'arc', start: [x - r, y0], center: [x - r, y0 + r], direction: 'ccw' },
+      { kind: 'line', start: [x, y0 + r] },
+      { kind: 'arc', start: [x, y1 - r], center: [x - r, y1 - r], direction: 'ccw' },
+      { kind: 'line', start: [x - r, y1] },
+      { kind: 'arc', start: [-x + r, y1], center: [-x + r, y1 - r], direction: 'ccw' },
+      { kind: 'line', start: [-x, y1 - r] },
+      { kind: 'arc', start: [-x, y0 + r], center: [-x + r, y0 + r], direction: 'ccw' },
+    ];
+  };
+  const baseFeatures = [
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: roundedRect(66, 116, 28, 0) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: roundedRect(70, 120, 30, 0) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: roundedRect(56, 96, 24, 6) },
+    { id: 's3', kind: 'sketch', profile: 'loop', segments: roundedRect(34, 58, 15, 10) },
+    {
+      id: 'hull',
+      kind: 'loft',
+      sections: [
+        { sketch: 's0', z: 0 },
+        { sketch: 's1', z: 14 },
+        { sketch: 's2', z: 30 },
+        { sketch: 's3', z: 40 },
+      ],
+      smooth: true,
+    },
+  ];
+  const fullBrep = outputOf(evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseFeatures }), 'hull').brep;
+  assert.equal(checkBrep(fullBrep, { strict: true }).valid, true);
+  const fullVol = brepMassProperties(fullBrep, 1).volume;
+
+  for (const stationZ of [14, 30]) {
+    const splitSnap = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        ...baseFeatures,
+        { id: `sp_${stationZ}`, kind: 'split', target: 'hull', axis: 'z', at: stationZ },
+      ],
+    });
+    const b0 = outputOf(splitSnap, `sp_${stationZ}/0`).brep;
+    const b1 = outputOf(splitSnap, `sp_${stationZ}/1`).brep;
+    assert.equal(checkBrep(b0, { strict: true }).valid, true, `z=${stationZ} lower half strict`);
+    assert.equal(checkBrep(b1, { strict: true }).valid, true, `z=${stationZ} upper half strict`);
+    const v0 = brepMassProperties(b0, 1).volume;
+    const v1 = brepMassProperties(b1, 1).volume;
+    assert.ok(v0 > 1000 && v1 > 1000, `both halves must have positive volume at z=${stationZ}`);
+    assert.ok(Math.abs((v0 + v1) - fullVol) / fullVol < 1e-7, `z=${stationZ} volume conservation: ${v0}+${v1} vs ${fullVol}`);
+  }
+});

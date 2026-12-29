@@ -116,6 +116,27 @@ function inverter(S: Surface) {
 const G4 = gauss(4), G12 = gauss(12), rules = new Map<number, { x: number[]; w: number[] }>();
 const gaussOf = (n: number) => { let r = rules.get(n); if (!r) rules.set(n, r = gauss(n)); return r; };
 
+/** One-sided C0-knot-safe curveD1 evaluator for B-rep quadrature (#6028). */
+function safeCurveD1Evaluator(curve: Curve): (t: number) => CurveD1Result {
+  const raw = curveD1Evaluator(curve);
+  const [t0, t1] = curveDomain(curve);
+  const span = Math.max(1e-12, t1 - t0);
+  const eps = 1e-9 * span;
+  return (t: number) => {
+    try {
+      return raw(t);
+    } catch {
+      const right = t + eps;
+      if (right < t1) {
+        try { return raw(right); } catch { /* fall through to left limit */ }
+      }
+      const left = t - eps;
+      if (left > t0) return raw(left);
+      return raw(t);
+    }
+  };
+}
+
 /**
  * A planar face's ten integrals by Green's theorem in its plane (o; e1, e2 with e1 × e2 the outward
  * normal n): ∫∫ h ds dt = ∮ H dt, H(s, t) = ∫₀ˢ h(σ, t) dσ, along each coedge's exact curve.
@@ -129,16 +150,20 @@ function planarIntegrals(brep: Brep, face: BrepFace, n: Point, o: Point, maps: M
   const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
   const g4x = G4.x, g4w = G4.w;
   for (const loopId of face.loops) for (const cid of loops.get(loopId)!.coedges) {
-    const co = coedges.get(cid)!, curve = edges.get(co.edge)!.curve, [t0, t1] = curveDomain(curve), d1 = curveD1Evaluator(curve);
+    const co = coedges.get(cid)!, curve = edges.get(co.edge)!.curve, [t0, t1] = curveDomain(curve), d1 = safeCurveD1Evaluator(curve);
     const knots = [t0, ...curve.knots.filter(k => k > t0 && k < t1), t1].filter((k, i, all) => i === 0 || k > all[i - 1]);
+    const spanEps = 1e-14 * Math.max(1, Math.abs(t0), Math.abs(t1));
     const sense = senseSign(co.sense), ordinary = balancedQuadraticRule(curve, G12);
     const compressed = compressedChordRules(curve, G12);
     if (!ordinary || compressed === null) return null;
     for (let k = 0; k + 1 < knots.length; k++) {
       const a = knots[k], b = knots[k + 1], span = b - a, rule = compressed?.[k] ?? ordinary;
+      if (!(span > spanEps)) continue;
       const rx = rule.x, rw = rule.w;
       for (let g = 0; g < rx.length; g++) {
-        const { point, derivative } = d1(a + span * rx[g]);
+        const u = a + span * rx[g];
+        if (!(u > a && u < b)) continue;
+        const { point, derivative } = d1(u);
         const dx = point[0] - ox, dy = point[1] - oy, dz = point[2] - oz;
         const s = dx * e1x + dy * e1y + dz * e1z, t = dx * e2x + dy * e2y + dz * e2z;
         const dt = (derivative[0] * e2x + derivative[1] * e2y + derivative[2] * e2z) * span * rw[g] * sense;
@@ -328,7 +353,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
         const tri = domain[tIdx], a = tri[eIdx], b = tri[eIdx === 2 ? 0 : eIdx + 1];
         // (The segment's parameters in the direction a → b.)
         const pa = point(a), fromA = seg.from[0] === pa[0] && seg.from[1] === pa[1] && seg.from[2] === pa[2];
-        sink.ev = curveEvaluator(seg.curve); sink.d1 = curveD1Evaluator(seg.curve);
+        sink.ev = curveEvaluator(seg.curve); sink.d1 = safeCurveD1Evaluator(seg.curve);
         // (Beside a pole the strips stay out, their chord error extrapolated; the ribbon to the edge is no step's error,
         // and goes in alone: the facet rims about an exact ball, D184. Only beside it: a chord farther from the pole than
         // a thousandth of the face's size is inverted as well as on any face, and takes its strip. Without them, a cone's
@@ -419,14 +444,18 @@ function curveMoment(curve: Curve, moments: Map<Curve, Point>): Point {
   let out = moments.get(curve);
   if (out) return out;
   out = [0, 0, 0];
-  const [t0, t1] = curveDomain(curve), d1 = curveD1Evaluator(curve);
+  const [t0, t1] = curveDomain(curve), d1 = safeCurveD1Evaluator(curve);
   const knots = [t0, ...curve.knots.filter(k => k > t0 && k < t1), t1].filter((k, i, all) => i === 0 || k > all[i - 1]);
+  const spanEps = 1e-14 * Math.max(1, Math.abs(t0), Math.abs(t1));
   // (x × x′ on a polynomial span is a polynomial of degree 2p − 1: 4 points are exact up to cubics.)
   const G = curve.degree <= 3 && curve.weights.every(w => w === 1) ? G4 : G12;
   for (let k = 0; k + 1 < knots.length; k++) {
     const a = knots[k], b = knots[k + 1];
+    if (!(b - a > spanEps)) continue;
     for (let g = 0; g < G.x.length; g++) {
-      const { point: x, derivative: d } = d1(a + (b - a) * G.x[g]), w = (b - a) * G.w[g] / 2;
+      const u = a + (b - a) * G.x[g];
+      if (!(u > a && u < b)) continue;
+      const { point: x, derivative: d } = d1(u), w = (b - a) * G.w[g] / 2;
       out[0] += (x[1] * d[2] - x[2] * d[1]) * w; out[1] += (x[2] * d[0] - x[0] * d[2]) * w; out[2] += (cross2(x, d)) * w;
     }
   }

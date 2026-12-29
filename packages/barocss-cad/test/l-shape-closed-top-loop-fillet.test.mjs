@@ -359,3 +359,90 @@ test('#5911: 180-degree tangent-cusp mirror-seam closed top-loop fillet succeeds
     err => err instanceof Error && /RADIUS|CONTACT|CAPABILITY|PARAMETER/i.test(err.message),
   );
 });
+
+test('#5996: G2 squircle multi-arc bezel (near-tangent 0.086-deg + shallow 8.6-deg corners) top-loop fillet succeeds across radii and SE(3) frames', () => {
+  // Exact symmetric 20-segment G2 squircle corner profile (60x40, r=8, g2=80):
+  // 4 straight walls + 4 corners of 4 circular arcs (R=40.08 -> 6.53 -> 6.53 -> 40.08)
+  // meeting straight walls at 0.086 deg and adjacent arcs at 8.59 deg.
+  const arcCorner = (sx, sy) => {
+    const pts = [
+      [30, 8.672],
+      [29.56001580669843, 14.534952063329712],
+      [27.572501002474105, 17.572501002474105],
+      [24.534952063329712, 19.56001580669843],
+      [18.672, 20],
+    ];
+    const centers = [
+      [-10.082417527317581, 8.612007415393215],
+      [23.313181608900763, 12.616557911647336],
+      [22.616557911647604, 13.313181608901171],
+      [18.612007415393215, -20.08241752731758],
+    ];
+    const mapped = pts.map(([x, y]) => [sx * x, sy * y]);
+    const ccwPts = sx * sy > 0 ? mapped : [...mapped].reverse();
+    const out = [];
+    for (let i = 0; i < 4; i++) {
+      const idx = sx * sy > 0 ? i : 3 - i;
+      out.push({
+        kind: 'arc',
+        start: ccwPts[i],
+        center: [sx * centers[idx][0], sy * centers[idx][1]],
+        direction: 'ccw',
+      });
+    }
+    return out;
+  };
+  const segments = [
+    ...arcCorner(1, 1),
+    { kind: 'line', start: [18.672, 20] },
+    ...arcCorner(-1, 1),
+    { kind: 'line', start: [-30, 8.672] },
+    ...arcCorner(-1, -1),
+    { kind: 'line', start: [-18.672, -20] },
+    ...arcCorner(1, -1),
+    { kind: 'line', start: [30, -8.672] },
+  ];
+  const baseSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments },
+      { id: 'bezel', kind: 'extrude', sketch: 'sk', height: 8 },
+    ],
+  });
+  const bezel = outputOf(baseSnap, 'bezel').brep;
+  assert.equal(checkBrep(bezel, { strict: true }).valid, true);
+  const baseVol = brepMassProperties(bezel, 1).volume;
+  const topFace = bezel.faces.find(f => f.name === 'bezel.top');
+  const topEdges = faceEdges(bezel, topFace);
+  assert.equal(topEdges.length, 20);
+
+  let vol1 = 0;
+  for (const r of [0.5, 1.0, 2.0, 3.0]) {
+    const filleted = finishBrepEdges(bezel, topEdges, r, 'fillet', `g2_r${String(r).replace('.', '_')}`);
+    const rep = checkBrep(filleted, { strict: true });
+    assert.equal(rep.valid, true, `r=${r} strict B-Rep failed: ${JSON.stringify(rep.issues)}`);
+    const vol = brepMassProperties(filleted, 1).volume;
+    assert.ok(vol < baseVol && vol > baseVol - 200 * r * r * (1 - Math.PI / 4) * 1.15, `r=${r} unexpected vol=${vol} vs base=${baseVol}`);
+    // Verify STEP round-trip preserves exact volume (< 1e-6)
+    const step = exportStep(filleted);
+    const imp = importStep(step);
+    const rtBrep = imp.brep ?? imp.solids?.[0] ?? imp;
+    if (rtBrep?.faces) {
+      const rtVol = brepMassProperties(rtBrep, 1).volume;
+      assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `r=${r} STEP RT err: ${Math.abs(rtVol - vol) / vol}`);
+    }
+    if (r === 1.0) vol1 = vol;
+  }
+
+  // SE(3) translated + rotated frame invariance
+  const R = rotMat(18, -12, 27, 45);
+  const rotBezel = transformBrep(bezel, { matrix: R, offset: [25, -15, 12] }, '_rot');
+  const rotTop = rotBezel.faces[bezel.faces.indexOf(topFace)];
+  const rotFilleted = finishBrepEdges(rotBezel, faceEdges(rotBezel, rotTop), 1.0, 'fillet', 'g2_rot');
+  assert.equal(checkBrep(rotFilleted, { strict: true }).valid, true);
+  const rotVol = brepMassProperties(rotFilleted, 1).volume;
+  assert.ok(Math.abs(rotVol - vol1) / vol1 < 1e-6, `SE(3) vol mismatch: ${rotVol} vs ${vol1}`);
+});
