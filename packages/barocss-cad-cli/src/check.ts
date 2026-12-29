@@ -11,6 +11,11 @@ import {
   type EvidenceReport,
 } from '@barocss/cad';
 import { interference } from '@barocss/cad-model/analysis/analysis';
+import {
+  auditAssemblyStructure,
+  type AssemblyStructureAuditOptions,
+  type AssemblyStructureAuditReport,
+} from '@barocss/cad-model/analysis/assemblyStructureAudit';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
 import { draftWarning, unconfirmed, unitAssumptions } from '@barocss/cad-agent/brief';
 import { checkSpec } from '@barocss/cad-agent/spec';
@@ -69,6 +74,8 @@ export interface CheckDocumentOptions {
   readonly checkerVersion?: string;
   /** Verification surface recorded on the `evidence` report (default `'cli'`). */
   readonly surface?: 'cli' | 'mcp' | 'validator';
+  /** Optional assembly structural audit options (`true` runs with defaults, #4930). */
+  readonly audit?: boolean | AssemblyStructureAuditOptions;
   /** Optional CAE analysis evidence checks to include in `checkDocument` (#4443). */
   readonly analysis?: {
     /** Subset of analysis kinds to include (default: all four: fea, dfm, thermal, tolerance). */
@@ -136,6 +143,8 @@ export interface CheckReport {
   };
   /** Optional deterministic assembly design-rules validation report (#4841). */
   designRules?: DocDesignRulesReport;
+  /** Optional read-only assembly structural audit report when `options.audit` is enabled (#4930). */
+  structureAudit?: AssemblyStructureAuditReport;
   /** Canonical 5-state hash-bound evidence report separating Gate (correctness) from Coverage (progress). */
   evidence: EvidenceReport;
   refusals: CliRefusal[];
@@ -913,6 +922,46 @@ export async function checkDocument(
     });
   }
 
+  let structureAudit: AssemblyStructureAuditReport | undefined;
+  if (options.audit) {
+    const auditOpts: AssemblyStructureAuditOptions = options.audit === true ? {} : options.audit;
+    structureAudit = auditAssemblyStructure(doc, auditOpts);
+    evidenceChecks.push({
+      id: 'structure_audit',
+      name: 'Assembly Structural Audit',
+      status: structureAudit.passed ? 'PASS' : 'FAIL',
+      observation: {
+        metric: 'blocking_structural_findings',
+        observed: structureAudit.summary.blockingCount,
+        expected: 0,
+        detail: `${structureAudit.summary.findingCount} active finding(s), ${structureAudit.summary.suppressedCount} suppressed, failOn=${structureAudit.failOnSeverity}.`,
+      },
+      ...(structureAudit.passed
+        ? {}
+        : {
+            reason: `Assembly structural audit blocked with ${structureAudit.summary.blockingCount} finding(s) at severity >= ${structureAudit.failOnSeverity}.`,
+          }),
+      meta: {
+        failOnSeverity: structureAudit.failOnSeverity,
+        findingCount: structureAudit.summary.findingCount,
+        suppressedCount: structureAudit.summary.suppressedCount,
+        blockingCount: structureAudit.summary.blockingCount,
+        notCheckedAxes: structureAudit.notChecked.map(item => item.axis),
+      },
+    });
+    if (!structureAudit.passed) {
+      refusals.push({
+        code: 'ASSEMBLY_STRUCTURE_AUDIT_FAILED',
+        message: `Assembly structural audit failed with ${structureAudit.summary.blockingCount} blocking finding(s) (threshold: ${structureAudit.failOnSeverity}).`,
+        details: {
+          failOnSeverity: structureAudit.failOnSeverity,
+          blockingCount: structureAudit.summary.blockingCount,
+          findingIds: structureAudit.findings.map(f => f.id),
+        },
+      });
+    }
+  }
+
   const evidence = buildEvidenceReport({
     checkerVersion,
     surface,
@@ -945,7 +994,8 @@ export async function checkDocument(
     strictBlocked: strictGroundingFailed,
   };
 
-  const coreOk = brepValid && drawing.ok && assemblyOk && !designRulesFailed;
+  const structureAuditOk = !structureAudit || structureAudit.passed;
+  const coreOk = brepValid && drawing.ok && assemblyOk && !designRulesFailed && structureAuditOk;
   const strictNotRunFailed = strict && (evidence.gate.counts.NOT_RUN > 0 || evidence.checks.length === 0);
   const ok = coreOk && !requirements.hardFail && !strictNotRunFailed && !strictGroundingFailed;
   const exitCode: 0 | 1 | 3 = !coreOk || strictNotRunFailed || strictGroundingFailed ? 1 : requirements.hardFail ? 3 : 0;
@@ -978,6 +1028,7 @@ export async function checkDocument(
     requirements,
     grounding,
     ...(designRulesReport ? { designRules: designRulesReport } : {}),
+    ...(structureAudit ? { structureAudit } : {}),
     evidence,
     refusals,
   };

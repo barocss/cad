@@ -26,6 +26,13 @@ import {
   type CacheSaveMode,
 } from '@barocss/cad-model/doc';
 import { FileSystemTrustedCacheStore, defaultTrustedCacheStoreDir } from './cacheStore.ts';
+import {
+  auditAssemblyStructure,
+  parseAuditAllowlistJson,
+  type AssemblyStructureAuditOptions,
+  type AuditAllowlistEntry,
+  type AuditSeverity,
+} from '@barocss/cad-model/analysis/assemblyStructureAudit';
 import { checkDocument } from './check.ts';
 import type { DocDesignRulesOptions } from './designRules.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
@@ -89,10 +96,14 @@ import { createStudioDocAssemblyRobotSession } from './assemblyRobotEvaluator.ts
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
 Usage:
-  barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>]
-      Strict B-rep validity, drawing, assembly, specification, optional assembly design-rules (disassembly/interlock, DOF/over-constraint, tolerance interference, fastener access, state carryover), and 5-state evidence check (JSON).
+  barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>] [--audit [--fail-on info|warning|error] [--allowlist <file.json>]]
+      Strict B-rep validity, drawing, assembly, specification, optional assembly design-rules (disassembly/interlock, DOF/over-constraint, tolerance interference, fastener access, state carryover), optional structural audit, and 5-state evidence check (JSON).
       --strict fails non-zero (exit 1) if any check has status NOT_RUN.
       Exit codes: 0 passed, 1 refused/invalid/error/strict-not-run, 2 usage, 3 hard requirement fail.
+
+  barocss-cad audit <file.bcad> [--fail-on info|warning|error] [--allowlist <file.json>] [--pos-tol <mm>] [--rot-tol <deg>]
+      Read-only assembly structural audit (duplicate instances, placeholder names, origin-abandoned parts, floating root parts, overlapping fixtures, ambiguous motion names) with severity/exit-code gating (JSON).
+      Exit codes: 0 passed, 1 blocking findings or load failure, 2 usage/invalid flag.
 
   barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]
       Surface-sampling 3D B-Rep comparison with bidirectional deviation, connected onlyInA/onlyInB regions, and boolean volume provenance (JSON).
@@ -370,6 +381,59 @@ async function handleRun(argv: readonly string[]): Promise<number> {
   return checkReport ? checkReport.exitCode : 0;
 }
 
+function parseAuditCliFlags(
+  args: readonly string[],
+): { options: AssemblyStructureAuditOptions } | { error: string } {
+  const failOnRaw = getFlagValue(args, ['--fail-on'])?.toLowerCase();
+  let failOnSeverity: AuditSeverity | undefined;
+  if (failOnRaw !== undefined) {
+    if (failOnRaw !== 'info' && failOnRaw !== 'warning' && failOnRaw !== 'error') {
+      return { error: `invalid --fail-on "${failOnRaw}" (expected info | warning | error)` };
+    }
+    failOnSeverity = failOnRaw;
+  }
+  const posTolRaw = getFlagValue(args, ['--pos-tol']);
+  let posTolMm: number | undefined;
+  if (posTolRaw !== undefined) {
+    const n = Number(posTolRaw);
+    if (!Number.isFinite(n) || n < 0) {
+      return { error: `invalid --pos-tol "${posTolRaw}" (expected finite number >= 0)` };
+    }
+    posTolMm = n;
+  }
+  const rotTolRaw = getFlagValue(args, ['--rot-tol']);
+  let rotTolDeg: number | undefined;
+  if (rotTolRaw !== undefined) {
+    const n = Number(rotTolRaw);
+    if (!Number.isFinite(n) || n < 0) {
+      return { error: `invalid --rot-tol "${rotTolRaw}" (expected finite number >= 0)` };
+    }
+    rotTolDeg = n;
+  }
+  const allowlistPath = getFlagValue(args, ['--allowlist']);
+  let allowlist: readonly AuditAllowlistEntry[] | undefined;
+  if (allowlistPath !== undefined) {
+    const absPath = resolve(allowlistPath);
+    if (!existsSync(absPath)) {
+      return { error: `allowlist file not found: ${allowlistPath}` };
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(absPath, 'utf8'));
+      allowlist = parseAuditAllowlistJson(parsed);
+    } catch (error) {
+      return { error: `invalid allowlist JSON (${allowlistPath}): ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+  return {
+    options: {
+      ...(failOnSeverity ? { failOnSeverity } : {}),
+      ...(posTolMm !== undefined ? { posTolMm } : {}),
+      ...(rotTolDeg !== undefined ? { rotTolDeg } : {}),
+      ...(allowlist ? { allowlist } : {}),
+    },
+  };
+}
+
 /** Main CLI entrypoint for `barocss-cad`. Returns POSIX process exit code. */
 export async function runCli(argv: readonly string[]): Promise<number> {
   const [sub, ...rest] = argv;
@@ -379,14 +443,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
   }
 
   if (sub === 'check') {
-    const valueFlags = new Set<string>(['--design-rules-config', '--tolerance-stack']);
+    const valueFlags = new Set<string>(['--design-rules-config', '--tolerance-stack', '--fail-on', '--allowlist', '--pos-tol', '--rot-tol']);
     const file = firstPositional(rest, valueFlags);
     const strict = rest.includes('--strict');
     const enableDesignRulesFlag = rest.includes('--design-rules');
     const designRulesConfigPath = getFlagValue(rest, ['--design-rules-config']);
     const toleranceStackRaw = getFlagValue(rest, ['--tolerance-stack']);
+    const enableAudit = rest.includes('--audit');
     if (!file) {
-      writeErr('usage: barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>]');
+      writeErr('usage: barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>] [--audit [--fail-on info|warning|error] [--allowlist <file.json>]]');
       return 2;
     }
     let designRules: boolean | DocDesignRulesOptions | undefined;
@@ -433,6 +498,15 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
       designRules = Object.keys(configObj).length > 0 ? (configObj as unknown as DocDesignRulesOptions) : true;
     }
+    let auditOpt: boolean | AssemblyStructureAuditOptions | undefined;
+    if (enableAudit) {
+      const parsed = parseAuditCliFlags(rest);
+      if ('error' in parsed) {
+        writeErr(parsed.error);
+        return 2;
+      }
+      auditOpt = parsed.options;
+    }
     const loaded = await loadBcadDocument(file);
     if (!loaded.ok) {
       writeOut({ schema: 'barocss-cad-check', version: 1, ok: false, exitCode: 1, file, refusals: [loaded.refusal] });
@@ -442,8 +516,39 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       strict,
       surface: 'cli',
       ...(designRules !== undefined ? { designRules } : {}),
+      ...(auditOpt ? { audit: auditOpt } : {}),
     });
     writeOut(report);
+    return report.exitCode;
+  }
+
+  if (sub === 'audit') {
+    const auditValueFlags = new Set(['--fail-on', '--allowlist', '--pos-tol', '--rot-tol']);
+    const file = firstPositional(rest, auditValueFlags);
+    if (!file) {
+      writeErr('usage: barocss-cad audit <file.bcad> [--fail-on info|warning|error] [--allowlist <file.json>] [--pos-tol <mm>] [--rot-tol <deg>]');
+      return 2;
+    }
+    const parsed = parseAuditCliFlags(rest);
+    if ('error' in parsed) {
+      writeErr(parsed.error);
+      return 2;
+    }
+    const loaded = await loadBcadDocument(file);
+    if (!loaded.ok) {
+      writeOut({
+        schema: 'barocss-assembly-structure-audit',
+        version: 1,
+        readOnly: true,
+        passed: false,
+        exitCode: 1,
+        file,
+        refusals: [loaded.refusal],
+      });
+      return 1;
+    }
+    const report = auditAssemblyStructure(loaded.doc, parsed.options);
+    writeOut({ ...report, file: loaded.path });
     return report.exitCode;
   }
 

@@ -304,3 +304,89 @@ test('barocss-cad CLI exposes thin-extrude command schema and checks open+closed
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('barocss-cad CLI audit and check --audit gate structural assembly mistakes with severity, allowlist suppression, and exit codes (#4930)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-cli-audit-'));
+  try {
+    const bracket = makeBoxDoc(25, 20, 10);
+    const flawedDoc: StudioDoc = {
+      ...emptyDoc(),
+      instances: [
+        { id: 'base_plate', name: 'BasePlate', doc: makeBoxDoc(90, 60, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+        { id: 'mount_a', name: 'SensorMount', doc: bracket, position: [10, 10, 10], rotation: [0, 0, 0] },
+        { id: 'mount_dup', name: 'Part 1', doc: bracket, position: [10, 10, 10], rotation: [0, 0, 0] },
+      ],
+      mates: [
+        { id: 'm1', kind: 'fastened', a: { part: 'base_plate', face: 'n1.top' }, b: { part: 'mount_a', face: 'n1.bottom' } },
+        { id: 'm2', kind: 'fastened', a: { part: 'base_plate', face: 'n1.top' }, b: { part: 'mount_dup', face: 'n1.bottom' } },
+      ],
+    };
+    const fixedDoc: StudioDoc = {
+      ...emptyDoc(),
+      instances: [
+        { id: 'base_plate', name: 'BasePlate', doc: makeBoxDoc(90, 60, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+        { id: 'mount_a', name: 'SensorMount', doc: bracket, position: [10, 10, 10], rotation: [0, 0, 0], grounded: true },
+        { id: 'mount_b', name: 'RearSensorMount', doc: bracket, position: [55, 10, 10], rotation: [0, 0, 0], grounded: true },
+      ],
+    };
+
+    const flawedPath = join(dir, 'flawed.bcad');
+    const fixedPath = join(dir, 'fixed.bcad');
+    const allowlistPath = join(dir, 'allowlist.json');
+    const fsPromises = await import('node:fs/promises');
+    await fsPromises.writeFile(flawedPath, encodeStudioFile(flawedDoc));
+    await fsPromises.writeFile(fixedPath, encodeStudioFile(fixedDoc));
+    await fsPromises.writeFile(
+      allowlistPath,
+      JSON.stringify({
+        allowlist: [
+          { rule: 'duplicate_instance', targets: ['mount_a', 'mount_dup'], reason: 'Intentional test twin' },
+        ],
+      }),
+    );
+
+    // 1. Standalone `audit` blocks on duplicate instance (exit 1) and reports both duplicate + placeholder name + notChecked
+    const auditFail = runBin(['audit', flawedPath]);
+    assert.equal(auditFail.status, 1, auditFail.stderr || auditFail.stdout);
+    const auditFailJson = JSON.parse(auditFail.stdout);
+    assert.equal(auditFailJson.schema, 'barocss-assembly-structure-audit');
+    assert.equal(auditFailJson.readOnly, true);
+    assert.equal(auditFailJson.passed, false);
+    assert.ok(auditFailJson.findings.some((f: { rule: string }) => f.rule === 'duplicate_instance'));
+    assert.ok(auditFailJson.findings.some((f: { rule: string }) => f.rule === 'placeholder_name'));
+    assert.ok(Array.isArray(auditFailJson.notChecked) && auditFailJson.notChecked.length >= 4);
+
+    // 2. Allowlist suppresses the duplicate (visible in suppressedFindings) -> exit 0 under default --fail-on error
+    const auditAllowed = runBin(['audit', flawedPath, '--allowlist', allowlistPath]);
+    assert.equal(auditAllowed.status, 0, auditAllowed.stderr || auditAllowed.stdout);
+    const auditAllowedJson = JSON.parse(auditAllowed.stdout);
+    assert.equal(auditAllowedJson.passed, true);
+    assert.equal(auditAllowedJson.suppressedFindings.length, 1);
+    assert.equal(auditAllowedJson.suppressedFindings[0].suppressionReason, 'Intentional test twin');
+
+    // 3. Same allowlist with --fail-on warning still blocks on placeholder_name ("Part 1") -> exit 1
+    const auditWarnFail = runBin(['audit', flawedPath, '--allowlist', allowlistPath, '--fail-on', 'warning']);
+    assert.equal(auditWarnFail.status, 1);
+
+    // 4. `check --audit` integrates structural audit into check gate & evidence
+    const checkFail = await checkDocument(flawedDoc, flawedPath, { audit: true });
+    assert.equal(checkFail.ok, false);
+    assert.equal(checkFail.exitCode, 1);
+    assert.equal(checkFail.structureAudit?.passed, false);
+    assert.ok(checkFail.refusals.some(r => r.code === 'ASSEMBLY_STRUCTURE_AUDIT_FAILED'));
+    assert.equal(checkFail.evidence.checks.find(c => c.id === 'structure_audit')?.status, 'FAIL');
+
+    const checkFixedCli = runBin(['check', fixedPath, '--audit', '--fail-on', 'warning']);
+    assert.equal(checkFixedCli.status, 0, checkFixedCli.stderr || checkFixedCli.stdout);
+    const checkFixedJson = JSON.parse(checkFixedCli.stdout);
+    assert.equal(checkFixedJson.ok, true);
+    assert.equal(checkFixedJson.structureAudit.passed, true);
+    assert.deepEqual(checkFixedJson.structureAudit.findings, []);
+
+    // 5. Invalid CLI flag returns POSIX exit code 2
+    const badFlag = runBin(['audit', fixedPath, '--fail-on', 'critical']);
+    assert.equal(badFlag.status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
