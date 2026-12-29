@@ -74,10 +74,13 @@ fn productStudioEnv(d: vec3f, rough: f32) -> vec3f {
     let fillDir = normalize(-b.fwd * 0.38 - b.right * 0.86 + b.up * 0.32);
     let fillRight = normalize(cross(fillDir, b.up));
     env += vec3f(1.03, 0.98, 0.92) * 2.4 * softboxPanel(d, fillDir, fillRight, 0.32, 0.36, rough);
-    // 5. Rear overhead kicker strip (illuminates +Z satin aluminum while staying above smooth OLED iso reflection).
-    let kickDir = normalize(b.fwd * 0.56 - b.right * 0.20 + b.up * 0.80);
-    let kickRight = normalize(cross(kickDir, b.up));
-    env += vec3f(0.99, 0.985, 0.97) * 4.2 * softboxPanel(d, kickDir, kickRight, 0.44, 0.16, rough);
+    // 5. Split off-axis rear-overhead flank kickers (illuminate +Z satin aluminum & turned butterfly while carving a negative-fill valley across +Z smooth OLED reflections, #6145).
+    let kickLDir = normalize(b.fwd * 0.50 - b.right * 0.52 + b.up * 0.70);
+    let kickLRight = normalize(cross(kickLDir, b.up));
+    env += vec3f(0.99, 0.985, 0.97) * 4.4 * softboxPanel(d, kickLDir, kickLRight, 0.20, 0.26, rough);
+    let kickRDir = normalize(b.fwd * 0.50 + b.right * 0.52 + b.up * 0.70);
+    let kickRRight = normalize(cross(kickRDir, b.up));
+    env += vec3f(0.99, 0.985, 0.97) * 4.4 * softboxPanel(d, kickRDir, kickRRight, 0.20, 0.26, rough);
     // 6. Front restrained studio wrap (keeps -Y front aluminum below +Z top while preserving dark butterfly valleys).
     let frontDir = normalize(-b.fwd * 0.88 - b.right * 0.22 + b.up * 0.42);
     let frontRight = normalize(cross(frontDir, b.up));

@@ -423,15 +423,27 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   }
   return layer;
 }
+fn anisoAlphas(a: f32, k: f32) -> vec2f {
+  let r = sqrt(max(a, 1e-6));
+  let kc = clamp(k, 0.0, 0.95);
+  let rb = r + (max(r, 0.72) - r) * (kc * kc);
+  return vec2f(max(a, 0.002), max(rb * rb, 0.002));
+}
 fn ggxAniso(n: vec3f, h: vec3f, t: vec3f, a: f32, k: f32) -> f32 {
   let b = cross(n, t);
-  let at = max(a * (1.0 - k), 0.002);
-  let ab = max(a * (1.0 + k), 0.002);
+  let ab2 = anisoAlphas(a, k);
+  let at = ab2.x;
+  let ab = ab2.y;
   let x = dot(t, h) / at;
   let y = dot(b, h) / ab;
   let z = dot(n, h);
   let d = x * x + y * y + z * z;
   return 1.0 / (PI * at * ab * d * d);
+}
+fn smithAniso(nov: f32, nol: f32, tv: f32, bv: f32, tl: f32, bl: f32, at: f32, ab: f32) -> f32 {
+  let gv = nol * sqrt(at * at * tv * tv + ab * ab * bv * bv + nov * nov);
+  let gl = nov * sqrt(at * at * tl * tl + ab * ab * bl * bl + nol * nol);
+  return 0.5 / max(gv + gl, 1e-5);
 }
 fn thinFilmAiry(cosIIn: f32, film: f32, nBase: f32) -> vec3f {
   let cosI = clamp(cosIIn, 0.0, 1.0);
@@ -479,11 +491,22 @@ fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: La
   let f0 = mix(vec3f(0.04) * layer.specOcc, base, metallic) * tint;
   let f = schlick(f0, max(dot(v, h), 0.0));
   var dist = ggx(max(dot(n, h), 0.0), a);
-  if (layer.aniso > 0.0) { dist = ggxAniso(n, h, layer.along, a, layer.aniso); }
-  let eGgx = ggxDirAlbedo(nov, a);
+  var vis = smith(nov, nol, a);
+  var aEff = a;
+  if (layer.aniso > 0.0) {
+    let ab2 = anisoAlphas(a, layer.aniso);
+    let b = cross(n, layer.along);
+    let tv = dot(layer.along, v);
+    let bv = dot(b, v);
+    dist = ggxAniso(n, h, layer.along, a, layer.aniso);
+    vis = smithAniso(nov, nol, tv, bv, dot(layer.along, l), dot(b, l), ab2.x, ab2.y);
+    let aV2 = ab2.x * ab2.x * tv * tv + ab2.y * ab2.y * bv * bv;
+    aEff = clamp(sqrt(ab2.x * ab2.y * 0.5 + aV2 * 0.5), 0.002, 1.0);
+  }
+  let eGgx = ggxDirAlbedo(nov, aEff);
   let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);
   let baseSpecScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;
-  let spec = dist * smith(nov, nol, a) * f * fMs * baseSpecScale;
+  let spec = dist * vis * f * fMs * baseSpecScale;
   let specEnergy = clamp(f * fMs * baseSpecScale, vec3f(0.0), vec3f(1.0));
   let diffuse = (vec3f(1.0) - specEnergy) * (1.0 - metallic) * base / PI;
   var c = (diffuse + spec) * nol;
