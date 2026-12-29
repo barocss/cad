@@ -842,7 +842,7 @@ export function emitGeometryLines(
       ) {
         continue;
       }
-      if (tryEmitMechanicalElementStatement(text, env, scope, sliceCtx, localBodies, state.bearingRowsMap)) {
+      if (tryEmitMechanicalElementStatement(text, env, anchorScope, sliceCtx, localBodies, state.bearingRowsMap)) {
         continue;
       }
       if (tryEmitDriveOrSpringStatement(text, env, scope, sliceCtx, localBodies, state.driveRowsMap)) {

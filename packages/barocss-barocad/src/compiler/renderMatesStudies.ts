@@ -102,6 +102,7 @@ export function parseRenderSpec(
   let exposure: number | undefined;
   let rim: number | undefined;
   let roughness: number | undefined;
+  let edgeBevelMm: number | undefined;
   let camera: BarocadRenderCamera | undefined;
   let cameraPos: readonly [number, number, number] | undefined;
   let cameraTarget: readonly [number, number, number] | undefined;
@@ -145,6 +146,12 @@ export function parseRenderSpec(
           throw new Error(`Invalid render roughness "${rawVal}" (expected 0.02..1)`);
         }
         roughness = val;
+      } else if (key === 'edge_bevel' || key === 'edgebevel') {
+        const val = evalLengthExpr(rawVal, env, 'render edge_bevel');
+        if (!Number.isFinite(val) || val < 0 || val > 1.5) {
+          throw new Error(`Invalid render edge_bevel "${rawVal}" (expected 0..1.5 mm)`);
+        }
+        edgeBevelMm = val;
       } else if (key === 'camera') {
         const camMatch = rawRest.match(/^([^\s]+)(.*)$/);
         if (!camMatch) throw new Error(`Invalid render camera "${rawRest}"`);
@@ -286,6 +293,7 @@ export function parseRenderSpec(
     ...(exposure !== undefined ? { exposure } : {}),
     ...(rim !== undefined ? { rim } : {}),
     ...(roughness !== undefined ? { roughness } : {}),
+    ...(edgeBevelMm !== undefined ? { edgeBevelMm } : {}),
     ...(camera ? { camera } : {}),
     ...(cameraPos ? { cameraPos } : {}),
     ...(cameraTarget ? { cameraTarget } : {}),
@@ -786,6 +794,7 @@ export function attachBodiesRenderAndMatesToDoc(
     }
     if (effRenderSpec.look) renderMaterialsMeta['barocad:look'] = effRenderSpec.look;
     if (effRenderSpec.rim !== undefined) renderMaterialsMeta['barocad:rim'] = String(effRenderSpec.rim);
+    if (effRenderSpec.edgeBevelMm !== undefined) renderMaterialsMeta['barocad:edgeBevelMm'] = String(effRenderSpec.edgeBevelMm);
     if (effRenderSpec.camera) renderMaterialsMeta['barocad:camera'] = effRenderSpec.camera;
     if (effRenderSpec.cameraPos) renderMaterialsMeta['barocad:cameraPos'] = effRenderSpec.cameraPos.join(',');
     if (effRenderSpec.cameraTarget) renderMaterialsMeta['barocad:cameraTarget'] = effRenderSpec.cameraTarget.join(',');

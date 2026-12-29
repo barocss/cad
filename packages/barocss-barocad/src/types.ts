@@ -183,6 +183,7 @@ export interface BarocadRenderSpec {
   readonly exposure?: number;
   readonly rim?: number;
   readonly roughness?: number;
+  readonly edgeBevelMm?: number;
   readonly camera?: BarocadRenderCamera;
   readonly cameraPos?: readonly [number, number, number];
   readonly cameraTarget?: readonly [number, number, number];

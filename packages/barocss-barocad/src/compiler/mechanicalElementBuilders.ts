@@ -12,6 +12,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
+import { tryEmitCotsHardwareStatement } from './cotsHardwareBuilders.js';
 
 export type BarocadBearingRow = NonNullable<StudioDoc['bearings']>['rows'][number];
 
@@ -884,6 +885,9 @@ export function tryEmitMechanicalElementStatement(
   }
   if ((m = text.match(/^cam\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
     emitCam(m[1], m[2], env, scope, ctx, localBodies);
+    return true;
+  }
+  if (tryEmitCotsHardwareStatement(text, env, scope, ctx, localBodies)) {
     return true;
   }
   return false;
