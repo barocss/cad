@@ -45,7 +45,44 @@ export function sheetOf(S: Surface, sense: 'forward' | 'reversed', analytic?: An
     }
     return d1Fn;
   };
-  const normalAt = analytic?.kind === 'plane' ? () => analytic.normal : undefined;
+  let normalAt: ((point: Point) => Point | undefined) | undefined;
+  if (analytic?.kind === 'plane') {
+    normalAt = () => analytic.normal;
+  } else if (analytic && (analytic.kind === 'cylinder' || analytic.kind === 'sphere' || analytic.kind === 'torus')) {
+    const rawNormal = analytic.kind === 'cylinder'
+      ? (p: Point): Point | undefined => {
+        const rad = reject3(sub(p, analytic.origin), analytic.axis);
+        const l = len(rad);
+        return l > 1e-12 ? scale(rad, analytic.outward / l) : undefined;
+      }
+      : analytic.kind === 'sphere'
+        ? (p: Point): Point | undefined => {
+          const d = sub(p, analytic.center);
+          const l = len(d);
+          return l > 1e-12 ? scale(d, analytic.outward / l) : undefined;
+        }
+        : (p: Point): Point | undefined => {
+          const d = sub(p, analytic.center);
+          const rad = reject3(d, analytic.axis);
+          const rl = len(rad);
+          if (!(rl > 1e-12)) return undefined;
+          const tubeVec = subScaled(d, rad, analytic.majorRadius / rl);
+          const tl = len(tubeVec);
+          return tl > 1e-12 ? scale(tubeVec, analytic.outward / tl) : undefined;
+        };
+    // Verify analytic carrier normal sign & alignment once at an irrational interior point (avoiding C0 knots at 0.25/0.5/0.75).
+    const um = u0 + 0.37 * (u1 - u0), vm = v0 + 0.41 * (v1 - v0);
+    const probe = new Float64Array(9);
+    if (getD1()(um, vm, probe)) {
+      const nAn = rawNormal([probe[0], probe[1], probe[2]]);
+      const cr = cross([probe[3], probe[4], probe[5]], [probe[6], probe[7], probe[8]]);
+      const cl = len(cr);
+      if (nAn && cl > 1e-12) {
+        const ss = sense === 'forward' ? 1 : -1;
+        if (dot(nAn, scale(cr, ss / cl)) > 1 - 1e-4) normalAt = rawNormal;
+      }
+    }
+  }
   return { S, at, atInto, get d1Into() { return getD1(); }, u0, u1, v0, v1, sense: sense === 'forward' ? 1 : -1, hu: 1e-6 * (u1 - u0), hv: 1e-6 * (v1 - v0), pu, pv, ...(normalAt ? { normalAt } : {}) };
 }
 export const clampU = (s: Sheet, u: number) => {
@@ -65,6 +102,7 @@ function sheetRawAtInto(s: Sheet, u: number, v: number, out: Float64Array): void
  * reuses its cached v-basis across the first 3 calls and its cached u-basis across the last 3 calls (6 vs 7 basisInto calls). */
 function sheetD1Into(s: Sheet, u: number, v: number, out: Float64Array): void {
   const uu = clampU(s, u), vv = clampV(s, v);
+  
   const hu = s.hu, inv2hu = 1 / (2 * hu);
   if (!s.pu && uu - hu < s.u0) {
     const u1 = Math.min(s.u1, uu + hu), u2 = Math.min(s.u1, uu + 2 * hu);
@@ -198,7 +236,8 @@ export function invertOn(s: Sheet, x: Point, hint?: XY): XY {
   }
   const tolU = 1e-15 * (s.u1 - s.u0 + 1), tolV = 1e-15 * (s.v1 - s.v0 + 1);
   for (let k = 0; k < 40; k++) {
-    sheetD1Into(s, u, v, _rbD1);
+    const uu = clampU(s, u), vv = clampV(s, v);
+    if (!(s.d1Into && s.d1Into(uu, vv, _rbD1))) sheetD1Into(s, uu, vv, _rbD1);
     const ex = x0 - _rbD1[0], ey = x1 - _rbD1[1], ez = x2 - _rbD1[2];
     const sux = _rbD1[3], suy = _rbD1[4], suz = _rbD1[5];
     const svx = _rbD1[6], svy = _rbD1[7], svz = _rbD1[8];

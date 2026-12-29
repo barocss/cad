@@ -305,13 +305,14 @@ export function loftTool(sections: readonly Section[], id: string, breaks: reado
   // fillet, D92.)
   let dev = 0;
   const patchDevs = new Array<number>(patches).fill(0);
+  const filletSheets = Array.from({ length: patches }, (_, p) => sheetOf(faces[p * 5 + 4].surface, 'forward'));
   for (let i = 0; i < between.length; i++) {
     if ((i & 7) === 0) throwIfCancelled();
     const sc = between[i], ii = closed && i < bounds[0] ? i + n : i, p = bounds.findIndex((x, q) => q < patches && ii >= x && ii < bounds[q + 1]);
     if (p < 0) continue;
-    const v = (ii - bounds[p] + 0.5) / (bounds[p + 1] - bounds[p]), fillet = faces[p * 5 + 4].surface;
-    for (const [S, x, u] of [[fillet, sc.corners[4], 0], [fillet, sc.corners[0], 1], [fillet, arcMiddle(sc), 0.5]] as [Surface, Point, number][]) {
-      const d = distanceTo(sheetOf(S, 'forward'), x, [u, v]);
+    const v = (ii - bounds[p] + 0.5) / (bounds[p + 1] - bounds[p]), filletSheet = filletSheets[p];
+    for (const [x, u] of [[sc.corners[4], 0], [sc.corners[0], 1], [arcMiddle(sc), 0.5]] as [Point, number][]) {
+      const d = distanceTo(filletSheet, x, [u, v]);
       if (d > dev) dev = d;
       if (d > patchDevs[p]) patchDevs[p] = d;
     }

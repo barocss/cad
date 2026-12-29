@@ -8,6 +8,7 @@ import {
   draftedExtrusion,
   evaluateCadPart,
   exportStep,
+  finishBrepEdges,
   importStep,
   massPropertiesOf,
   outputOf,
@@ -664,4 +665,109 @@ test('all-7-entity-array === reference identity guards on certifiedBooleanShells
   for (const ne of newVertEdges) {
     assert.ok(ne.tolerance >= 0.05 - 1e-12, `new boolean edge ${ne.id} lost 0.05 mm vertex tolerance (got ${ne.tolerance})`);
   }
+});
+
+test('#5923: torus + cylinder union/difference + junction fillet packs SSI curves compactly and completes fast with exact volume, SE(3), multi-spoke, angled/off-center parity', () => {
+  const makeTorus = (id = 'rim', z0 = 10) => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: `${id}_sk`, kind: 'sketch', profile: 'circle', plane: { origin: [0, 0, z0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, center: [45, 0], radius: 5 },
+      { id, kind: 'revolve', sketch: `${id}_sk`, axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+    ],
+  }).outputs[0].brep;
+  const makeSpoke = (id, origin, normal, xAxis, r = 4, h = 88) => evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: `${id}_sk`, kind: 'sketch', profile: 'circle', plane: { origin, normal, xAxis }, center: [0, 0], radius: r },
+      { id, kind: 'extrude', sketch: `${id}_sk`, height: h },
+    ],
+  }).outputs[0].brep;
+
+  // 1. Exact #5923 benchmark: torus(R=45, r=5) + spoke(r=4, h=88) union + fillet r in {0.8, 1.5, 2.0}
+  const rim = makeTorus('rim', 10);
+  const spoke = makeSpoke('spoke', [-44, 0, 10], [1, 0, 0], [0, 1, 0], 4, 88);
+  const tUnion0 = performance.now();
+  const unioned = booleanAnalytic(rim, spoke, 'union');
+  const unionMs = performance.now() - tUnion0;
+  const jEdges = unioned.edges.filter(e => e.name?.includes('rim') && e.name?.includes('spoke')).map(e => e.name);
+  assert.ok(jEdges.length <= 12, `expected compact packed torus-cylinder SSI junction edges (<= 12), got ${jEdges.length}`);
+  const unionVol = brepMassProperties(unioned, 1).volume;
+  assert.ok(Math.abs(unionVol - 26267.204283) < 0.05, `unexpected union volume ${unionVol}`);
+
+  const vols = new Map();
+  let mainFilletMs = 0;
+  for (const r of [0.8, 1.5, 2.0]) {
+    const t0 = performance.now();
+    const filleted = finishBrepEdges(unioned, jEdges, r, 'fillet', `fl_${String(r).replace('.', '_')}`);
+    const dt = performance.now() - t0;
+    if (r === 1.5) mainFilletMs = dt;
+    const chk = checkBrep(filleted, { strict: true });
+    assert.equal(chk.valid, true, `r=${r} strict check failed: ${chk.issues.join('; ')}`);
+    assert.equal(filleted.shells.length, 1);
+    assert.equal(filleted.shells[0].closed, true);
+    const vol = brepMassProperties(filleted, 1).volume;
+    assert.ok(vol > unionVol, `concave junction fillet r=${r} must add material (${vol} vs ${unionVol})`);
+    const rtVol = brepMassProperties(importStep(exportStep(filleted)), 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `r=${r} STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+    vols.set(r, vol);
+  }
+  assert.ok(vols.get(0.8) < vols.get(1.5) && vols.get(1.5) < vols.get(2.0), 'concave fillet volume must grow monotonically with radius');
+  assert.ok(Math.abs(vols.get(1.5) - 26280.948334) < 0.01, `r=1.5 volume parity drift: ${vols.get(1.5)}`);
+  assert.ok(unionMs + mainFilletMs < 4000, `exact #5923 union+fillet took ${(unionMs + mainFilletMs).toFixed(1)} ms (> 4000 ms ceiling)`);
+
+  // 2. Pillar 2: SE(3) tilted & off-origin translated frame invariance
+  const ca = Math.cos(0.45), sa = Math.sin(0.45), cb = Math.cos(-0.35), sb = Math.sin(-0.35);
+  const rotM = [ca, sa * sb, sa * cb, 0, cb, -sb, -sa, ca * sb, ca * cb];
+  const tilted = transformBrep(unioned, { matrix: rotM, offset: [23.5, -17.2, 31.8] });
+  const tiltedFil = finishBrepEdges(tilted, jEdges, 1.5, 'fillet', 'fl_tilt');
+  assert.equal(checkBrep(tiltedFil, { strict: true }).valid, true);
+  const tiltedVol = brepMassProperties(tiltedFil, 1).volume;
+  assert.ok(Math.abs(tiltedVol - vols.get(1.5)) / vols.get(1.5) < 1e-6, `SE(3) vol mismatch: ${tiltedVol} vs ${vols.get(1.5)}`);
+
+  // 3. Pillar 2: Angled spoke (30 deg in XY) & off-center spoke (y = 3)
+  const c30 = Math.cos(30 * DEG), s30 = Math.sin(30 * DEG);
+  const angledSpoke = makeSpoke('spoke_a', [-44 * c30, -44 * s30, 10], [c30, s30, 0], [-s30, c30, 0], 4, 88);
+  const uAng = booleanAnalytic(rim, angledSpoke, 'union');
+  const jAng = uAng.edges.filter(e => e.name?.includes('rim') && e.name?.includes('spoke_a')).map(e => e.name);
+  const fAng = finishBrepEdges(uAng, jAng, 1.5, 'fillet', 'fl_ang');
+  assert.equal(checkBrep(fAng, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(fAng, 1).volume - vols.get(1.5)) / vols.get(1.5) < 1e-5, '30-deg rotated spoke around torus axis must preserve volume');
+
+  const offSpoke = makeSpoke('spoke_o', [-44, 3, 10], [1, 0, 0], [0, 1, 0], 3.5, 88);
+  const uOff = booleanAnalytic(rim, offSpoke, 'union');
+  const jOff = uOff.edges.filter(e => e.name?.includes('rim') && e.name?.includes('spoke_o')).map(e => e.name);
+  const fOff = finishBrepEdges(uOff, jOff, 1.2, 'fillet', 'fl_off');
+  assert.equal(checkBrep(fOff, { strict: true }).valid, true);
+  const vOff = brepMassProperties(fOff, 1).volume;
+  assert.ok(Math.abs(brepMassProperties(importStep(exportStep(fOff)), 1).volume - vOff) / vOff < 1e-6);
+
+  // 4. Pillar 1: Multi-spoke wheel (2 crossed spokes = 4 disjoint rim junctions batched cleanly)
+  const spokeY = makeSpoke('spoke2', [0, -44, 10], [0, 1, 0], [1, 0, 0], 4, 88);
+  const uMulti = booleanAnalytic(unioned, spokeY, 'union');
+  const jMulti = uMulti.edges.filter(e => e.name?.includes('rim') && e.name?.includes('spoke')).map(e => e.name);
+  const fMulti = finishBrepEdges(uMulti, jMulti, 1.5, 'fillet', 'fl_multi');
+  assert.equal(checkBrep(fMulti, { strict: true }).valid, true);
+  assert.equal(fMulti.shells.length, 1);
+  assert.equal(fMulti.shells[0].closed, true);
+  const vMulti = brepMassProperties(fMulti, 1).volume;
+  assert.ok(Math.abs(brepMassProperties(importStep(exportStep(fMulti)), 1).volume - vMulti) / vMulti < 1e-6);
+
+  // 5. Pillar 1: Difference (torus - spoke bore) + convex junction fillet
+  const bore = makeSpoke('bore', [-52, 0, 10], [1, 0, 0], [0, 1, 0], 3.0, 104);
+  const diffed = booleanAnalytic(rim, bore, 'difference');
+  const jDiff = diffed.edges.filter(e => e.name?.includes('rim') && e.name?.includes('bore')).map(e => e.name);
+  const diffVol = brepMassProperties(diffed, 1).volume;
+  const fDiff = finishBrepEdges(diffed, jDiff, 0.8, 'fillet', 'fl_diff');
+  assert.equal(checkBrep(fDiff, { strict: true }).valid, true);
+  assert.equal(fDiff.shells.length, 1);
+  assert.equal(fDiff.shells[0].closed, true);
+  const vDiffFil = brepMassProperties(fDiff, 1).volume;
+  assert.ok(vDiffFil < diffVol, `convex bore junction fillet must remove material (${vDiffFil} vs ${diffVol})`);
+  assert.ok(Math.abs(brepMassProperties(importStep(exportStep(fDiff)), 1).volume - vDiffFil) / vDiffFil < 1e-6);
 });

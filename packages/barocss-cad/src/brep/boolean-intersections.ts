@@ -786,6 +786,68 @@ function patchClearOfCylinderFace(n: Nurbs, cylFace: GFace, gap: number): boolea
   if (!root) return false;
   return hullNodeClearOfCylinderFace(root, cylFace.surf, cylFace.min, cylFace.max, gap, 0, { left: 32 });
 }
+/**
+ * Exact Jordan-curve test proving that the entire 2D rectangle `[u0, u1] × [v0, v1]` in `face.region`'s
+ * parameter domain lies strictly outside `face.region` (contains no boundary endpoint, crosses no boundary
+ * segment, and its center is strictly `'out'`, #5923).
+ */
+function uvBoxStrictlyOutsideRegion(
+  u0: number, u1: number, v0: number, v1: number,
+  face: GFace, snapTol: number,
+): boolean {
+  const cx = 0.5 * (u0 + u1), cy = 0.5 * (v0 + v1);
+  if (locateInRegion([cx, cy], face.region, snapTol) !== 'out') return false;
+  const sb = new Float64Array(4);
+  let edges: CurveSegment2[] | null = null;
+  for (const ring of regionRings(face.region)) {
+    for (let si = 0; si < ring.length; si++) {
+      const seg = ring[si];
+      boxInto(seg, sb);
+      if (sb[2] < u0 || sb[0] > u1 || sb[3] < v0 || sb[1] > v1) continue;
+      const p0 = segAtAny(seg, 0);
+      if (p0[0] >= u0 && p0[0] <= u1 && p0[1] >= v0 && p0[1] <= v1) return false;
+      if (!edges) {
+        edges = [
+          lineSeg2([u0, v0], [u1, v0]),
+          lineSeg2([u1, v0], [u1, v1]),
+          lineSeg2([u1, v1], [u0, v1]),
+          lineSeg2([u0, v1], [u0, v0]),
+        ];
+      }
+      for (let ei = 0; ei < 4; ei++) {
+        if (intersectSegments(edges[ei], seg, snapTol).length > 0) return false;
+      }
+    }
+  }
+  return true;
+}
+/**
+ * Exact conservative 3D-ball-to-cylinder-UV region cull: projects `other`'s 3D AABB bounding ball onto
+ * `cylFace`'s `(s·r·θ, z)` domain via exact `arcsin(rad / rho)` angular bounds and proves disjointness
+ * from `cylFace.region` via Jordan-curve test before running the surface marcher (#5923).
+ */
+function cylRegionClearOfBox(cylFace: GFace, other: GFace, gap: number, snapTol: number): boolean {
+  if (cylFace.surf.kind !== 'cylinder') return false;
+  const cyl = cylFace.surf;
+  const mx = 0.5 * (other.min[0] + other.max[0]);
+  const my = 0.5 * (other.min[1] + other.max[1]);
+  const mz = 0.5 * (other.min[2] + other.max[2]);
+  const rad = 0.5 * dist(other.max, other.min);
+  const dx = mx - cyl.c[0], dy = my - cyl.c[1], dz = mz - cyl.c[2];
+  const h = dx * cyl.a[0] + dy * cyl.a[1] + dz * cyl.a[2];
+  const wx = dx - h * cyl.a[0], wy = dy - h * cyl.a[1], wz = dz - h * cyl.a[2];
+  const rho = Math.hypot(wx, wy, wz);
+  if (!(rho > rad + 1e-6 * Math.max(1, cyl.r))) return false;
+  const dTheta = Math.asin(Math.min(1, rad / rho));
+  if (dTheta >= Math.PI * 0.45) return false;
+  let th = Math.atan2(wx * cyl.e2[0] + wy * cyl.e2[1] + wz * cyl.e2[2], wx * cyl.e1[0] + wy * cyl.e1[1] + wz * cyl.e1[2]);
+  while (th < cyl.ref - Math.PI) th += TWO_PI;
+  while (th >= cyl.ref + Math.PI) th -= TWO_PI;
+  if (th - dTheta <= cyl.ref - Math.PI + 1e-6 || th + dTheta >= cyl.ref + Math.PI - 1e-6) return false;
+  const pad = Math.max(gap, snapTol * 2);
+  const uMid = cyl.s * cyl.r * th, du = cyl.r * dTheta + pad;
+  return uvBoxStrictlyOutsideRegion(uMid - du, uMid + du, h - rad - pad, h + rad + pad, cylFace, snapTol);
+}
 let _lastCutPairUsedMarch = false;
 export function lastCutPairUsedMarch(): boolean { return _lastCutPairUsedMarch; }
 
@@ -873,10 +935,12 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         if (march) {
           const snap = (A.kind === 'plane' || B.kind === 'plane') ? snapEndsWithMoves(fa, fb, at, a, b, tols) : { k: { kind: 'param' as const, at, t0: a, t1: b }, m0: ZERO3, m1: ZERO3 };
-          // Keep legacy fitPieces rim subdivision on surfaces of revolution (torus/cone/sphere) so specialized
-          // post-stitch chart binders like `bindHalfRingIntersection` retain their expected per-segment rim topology.
-          const hasRevolution = (A.kind === 'nurbs' && Boolean(A.rev)) || (B.kind === 'nurbs' && Boolean(B.rev));
-          addCut(hasRevolution ? snap.k : packMarchedChainCut(snap.k, at, a, b, snap.m0, snap.m1, tols));
+          // Keep legacy fitPieces rim subdivision on revolution-vs-plane/nurbs cuts (e.g. `bindHalfRingIntersection`
+          // and torus-fillet miters), while packing revolution-vs-cylinder intersections (e.g. torus×cylinder) into
+          // compact G¹ cubic B-splines to avoid 14x edge fragmentation (#5923).
+          const keepLegacyRev = ((A.kind === 'nurbs' && Boolean(A.rev)) && B.kind !== 'cylinder')
+            || ((B.kind === 'nurbs' && Boolean(B.rev)) && A.kind !== 'cylinder');
+          addCut(keepLegacyRev ? snap.k : packMarchedChainCut(snap.k, at, a, b, snap.m0, snap.m1, tols));
         } else {
           addCut({ kind: 'param', at, t0: a, t1: b });
         }
@@ -1016,7 +1080,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     // by broadPhasePadTol lies clear of it (the patch lies in their hull), so nothing here can find a point on both: no
     // edge on the other surface, no seed, no traced chain. The march is skipped.)
     if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol)) || (A.kind === 'nurbs' && B.kind === 'nurbs' && nurbsHullsSeparated(A, B, broadPhasePadTol))) return;
-    if ((A.kind === 'nurbs' && B.kind === 'cylinder' && patchClearOfCylinderFace(A, fb, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind === 'cylinder' && patchClearOfCylinderFace(B, fa, broadPhasePadTol))) return;
+    if ((A.kind === 'nurbs' && B.kind === 'cylinder' && (patchClearOfCylinderFace(A, fb, broadPhasePadTol) || cylRegionClearOfBox(fb, fa, broadPhasePadTol, curveSnapTol))) || (B.kind === 'nurbs' && A.kind === 'cylinder' && (patchClearOfCylinderFace(B, fa, broadPhasePadTol) || cylRegionClearOfBox(fa, fb, broadPhasePadTol, curveSnapTol)))) return;
     if ((A.kind === 'plane' && B.kind === 'nurbs' && planeSlabClearOfRegion(fa, B)) || (B.kind === 'plane' && A.kind === 'nurbs' && planeSlabClearOfRegion(fb, A))) return;
     const box = (f: GFace): [XY, XY] => { const kept = marchBoxes.get(f); if (kept) return kept; const xs: number[] = [], ys: number[] = [];
       for (const ring of regionRings(f.region)) for (const g of ring) for (let i = 0; i <= 8; i++) { const q = segAtAny(g, i / 8); xs.push(q[0]); ys.push(q[1]); }
@@ -1034,11 +1098,14 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     if (A.kind === 'nurbs' && B.kind === 'nurbs') {
       // Returns -1 if any interior projection onto g disagrees (> tol); otherwise count of interior hits
       // (with a 2D non-collinearity check when >= 3 hits are found so a 1D tangent line is never treated as 2D overlap).
-      const overlapOn = (f: GFace, g: Nurbs): { status: number; spread2d: boolean } => {
+      const overlapOn = (f: GFace, gFace: GFace, g: Nurbs): { status: number; spread2d: boolean } => {
         const [lo, hi] = box(f);
+        const gMin = gFace.min, gMax = gFace.max;
         const hits: P3[] = [];
         for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
-          const x = to3(f, [lo[0] + (hi[0] - lo[0]) * (i + 0.5) / 5, lo[1] + (hi[1] - lo[1]) * (j + 0.5) / 5]), q = nurbsParam(g, x);
+          const x = to3(f, [lo[0] + (hi[0] - lo[0]) * (i + 0.5) / 5, lo[1] + (hi[1] - lo[1]) * (j + 0.5) / 5]);
+          if (x[0] < gMin[0] - tol || x[0] > gMax[0] + tol || x[1] < gMin[1] - tol || x[1] > gMax[1] + tol || x[2] < gMin[2] - tol || x[2] > gMax[2] + tol) continue;
+          const q = nurbsParam(g, x);
           const inner = q[0] > g.U[0] + 1e-9 * (g.U[1] - g.U[0]) && q[0] < g.U[1] - 1e-9 * (g.U[1] - g.U[0]) && q[1] > g.V[0] + 1e-9 * (g.V[1] - g.V[0]) && q[1] < g.V[1] - 1e-9 * (g.V[1] - g.V[0]);
           if (!inner) continue;
           if (dist(g.ev(q[0], q[1]), x) > tol) return { status: -1, spread2d: false };
@@ -1057,7 +1124,8 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         }
         return { status: hits.length, spread2d };
       };
-      const oAB = overlapOn(fa, B), oBA = overlapOn(fb, A);
+      const oAB = overlapOn(fa, fb, B);
+      const oBA = oAB.status >= 0 ? overlapOn(fb, fa, A) : { status: -1, spread2d: false };
       const coincident = (oAB.status > 0 && oBA.status > 0)
         || (oAB.status >= 0 && oBA.status >= 0 && (oAB.spread2d || oBA.spread2d));
       if (coincident) {
@@ -1218,6 +1286,23 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
         try { chains = runIntersect(grazeSeeds); } catch { /* leave chains empty if grazing seed is isolated touch */ }
       }
     }
+    // Exact Jordan-curve early rejection for marched chains lying strictly inside a trimmed-out hole or outside a face:
+    // if the padded 2D parameter AABB of a chain lies strictly outside `f.region` (crosses zero boundary curves and
+    // center is `'out'`), the connected chain cannot enter `f.region` anywhere — skip toPoles / chainCurve / paramCuts (#5923).
+    const chainStrictlyOutsideRegion = (pts2: readonly XY[], f: GFace): boolean => {
+      if (!pts2.length) return true;
+      if (locateInRegion(pts2[0], f.region, curveSnapTol) !== 'out') return false;
+      let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+      for (let i = 0; i < pts2.length; i++) {
+        const pu = pts2[i][0], pv = pts2[i][1];
+        if (!Number.isFinite(pu) || !Number.isFinite(pv)) return false;
+        if (pu < u0) u0 = pu; if (pu > u1) u1 = pu;
+        if (pv < v0) v0 = pv; if (pv > v1) v1 = pv;
+      }
+      if (f.surf.kind === 'cylinder' && u1 - u0 > Math.PI * f.surf.r * 0.5) return false;
+      const pad = Math.max(reach, 4 * tol);
+      return uvBoxStrictlyOutsideRegion(u0 - pad, u1 + pad, v0 - pad, v1 + pad, f, curveSnapTol);
+    };
     for (const chain of chains) {
       // A chain running along such an edge is that edge again. The marcher itself only converges to
       // `marchTol`, so check the full chain against `Math.max(curveSnapTol, marchTol)` rather than
@@ -1225,6 +1310,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
       // duplicate marched curve on top of the exact boundary edges (`along`) (#4206).
       const alongDupTol = Math.max(curveSnapTol, marchTol);
       if (along.length && chain.points.every(p => alongWithin(p, alongDupTol))) continue;
+      if (chainStrictlyOutsideRegion(chain.uvA, fa) || chainStrictlyOutsideRegion(chain.uvB, fb)) continue;
       if (touched && chain.touches) appendAll(touched, chain.touches);
       const extended = along.length
         ? toAlongBoundary(toPoles(chain, fa, fb, PA.box, PB.box, reach, tols), along, fa, fb, PA.box, PB.box, reach, tols)

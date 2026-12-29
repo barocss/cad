@@ -953,12 +953,12 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
       out = booleanAnalytic(was, combine(groups.map(g => g.length === 1 ? g[0] : g.reduce((acc, t) => booleanAnalytic(acc, t, 'union', { id: `${id}_tools` }))), id), op, { id });
     }
   };
-  // The rolling-ball tools first, each on its own: its contact faces meet the body along their contacts only.
-  // (A result in more bodies than the part had: the fillet ran off its faces near an end and cut a piece free — it would
-  // have rolled onto the face there, R10.4: refused, D90.)
+  // The rolling-ball tools first: batch disjoint same-convexity rings via touchingGroups + combine so multi-junction
+  // bodies (e.g. torus+spoke(s)) run one booleanAnalytic per disjoint batch instead of O(K^2) sequential booleans (#5923),
+  // falling back cleanly to sequential per-ring application on any BrepError or special-strategy single ring.
   if (halfRing?.rims.length === 2 && !separateHalfRingFilletTools(halfRing, rings))
     refuseFillet('CONTACT_LEAVES_FACE', 'The two half-ring rim fillets must stay on separate ends of the ring.');
-  for (const ring of rings) {
+  const applyRingSequential = (ring: typeof rings[number]) => {
     const was = out.bodies.length, square = squareEnds.get(ring);
     try {
       const operation = ring.convex ? 'difference' : 'union';
@@ -973,6 +973,38 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     }
     catch (cause) { throw square ? squareRefusal(cause, square) : cause; }
     if (out.bodies.length > was) refuseFillet('CONTACT_LEAVES_FACE', `edge ${ring.report.edges[0]}: a fillet of ${size} mm runs off its faces near its end and cuts a piece free; rolling over the next face arrives with R10.4`, makeDiagnostic('CONTACT_LEAVES_FACE', ring.report.edges.slice(), 'At this radius the round would roll onto the next face. Use a smaller radius, or round that edge first.', size, undefined, 'mm'));
+  };
+  const canBatchRings = rings.length >= 2 && !halfRing && !quarterRim && !fittedHelixRim && rings.every(r => !r.convex && !squareEnds.has(r));
+  if (canBatchRings) {
+    const bySign: [typeof rings, typeof rings] = [rings.filter(r => r.convex), rings.filter(r => !r.convex)];
+    for (const signGroup of bySign) {
+      if (!signGroup.length) continue;
+      if (signGroup.length === 1) { applyRingSequential(signGroup[0]); continue; }
+      const { batches } = touchingGroups(signGroup.map(r => r.brep));
+      const brepToRing = new Map(signGroup.map(r => [r.brep, r]));
+      const operation = signGroup[0].convex ? 'difference' : 'union';
+      for (const batchBreps of batches) {
+        const batchRings = batchBreps.map(b => brepToRing.get(b)!);
+        if (batchRings.length === 1) { applyRingSequential(batchRings[0]); continue; }
+        const was = out.bodies.length, savedOut = out;
+        try {
+          const combined = combine(batchBreps, id);
+          const contactFaces = batchRings.flatMap((r, k) => r.contactFaces.map(fid => `${id}_${k}_${fid}`));
+          const contactWith = [...new Set(batchRings.flatMap(r => r.sides))];
+          out = booleanAnalytic(out, combined, operation, { id, contactFaces, contactWith });
+          if (out.bodies.length > was) {
+            out = savedOut;
+            for (const r of batchRings) applyRingSequential(r);
+          }
+        } catch (cause) {
+          if (!(cause instanceof BrepError)) throw cause;
+          out = savedOut;
+          for (const r of batchRings) applyRingSequential(r);
+        }
+      }
+    }
+  } else {
+    for (const ring of rings) applyRingSequential(ring);
   }
   const singleConvexTool = convexTools.length === 1 && !rings.length && !cornerTools.length && !concaveTools.length && !concaveCorners.length
     ? convexTools[0] : undefined;

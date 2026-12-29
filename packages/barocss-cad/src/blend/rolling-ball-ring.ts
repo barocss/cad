@@ -388,7 +388,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const sections = chamfer ? (rawSections as Section[]) : unfoldSectionApexes(rawSections as Section[], sols, g, closed);
     const { brep, report, contactFaces, contactStations, patchDeviations } = loftTool(sections, id, cuts, closed);
     const patchSupportFaces = crossedSupport ? contactStations.map(index => ownersOf[index]) : undefined;
-    const patchSheets = crossedSupport ? contactStations.map(index => sheetsOf[index]) : undefined;
+    const patchSheets = contactStations.map(index => sheetsOf[index]);
     const { contact, turn, patchContacts } = contactsOf(brep, id, As, Bs, [], patchSheets);
     const fit = quarterContact ? quarterSweepContactFit(brep, id, quarterContact, contactStations.map(index => ownersOf[index])) : undefined;
     if (quarterContact && !fit) brepGeometry(`CAPABILITY: edge ${name}: the quarter-Sweep contact fit is not admitted`);
