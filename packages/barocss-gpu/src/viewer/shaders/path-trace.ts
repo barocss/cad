@@ -264,7 +264,13 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
           let r0 = (ior - 1.0) / (ior + 1.0);
           let f0 = r0 * r0;
           let rawTint = clamp(base.rgb, vec3f(0.0), vec3f(1.0));
-          trans *= clamp(mix(vec3f(1.0), rawTint, 0.12) * (1.0 - f0), vec3f(0.05), vec3f(0.985));
+          let tintLum = dot(rawTint, vec3f(0.2126, 0.7152, 0.0722));
+          let tintMax = max(rawTint.r, max(rawTint.g, rawTint.b));
+          let tintMin = min(rawTint.r, min(rawTint.g, rawTint.b));
+          let tintSat = (tintMax - tintMin) / max(tintMax, 1e-4);
+          let darkTint = (1.0 - smoothstep(0.01, 0.12, tintLum)) * (1.0 - smoothstep(0.35, 0.65, tintSat));
+          let tintWeight = mix(0.12, 0.72, darkTint);
+          trans *= clamp(mix(vec3f(1.0), rawTint, tintWeight) * (1.0 - f0), vec3f(0.05), vec3f(0.985));
           minT = h.t + stepEps;
           continue;
         }
@@ -441,8 +447,8 @@ fn diskShadowRay(normal: vec3f, to: vec3f, radius: f32) -> vec4f {
 fn halfSample(n: vec3f, along: vec3f, a: f32, k: f32) -> vec3f {
   var frame = basis(n); if (k > 0.0) { frame = mat3x3f(along, cross(n, along), n); }
   let phi = random() * 2.0 * PI; let r = random(); let slope = sqrt(r / max(1.0 - r, 1e-7));
-  let at = select(a, max(a * (1.0 - k), 0.002), k > 0.0); let ab = select(a, max(a * (1.0 + k), 0.002), k > 0.0);
-  return normalize(frame * vec3f(at * slope * cos(phi), ab * slope * sin(phi), 1.0));
+  let ab2 = select(vec2f(a, a), anisoAlphas(a, k), k > 0.0);
+  return normalize(frame * vec3f(ab2.x * slope * cos(phi), ab2.y * slope * sin(phi), 1.0));
 }
 fn weights(metal: f32, coat: f32) -> vec3f { let c = 0.25 * coat; let s = (0.25 + 0.5 * metal) * (1.0 - c); return vec3f(1.0 - c - s, s, c); }
 fn pdf(v: vec3f, l: vec3f, layer: Layer, w: vec3f) -> f32 {
@@ -770,8 +776,16 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let epsilon = max(1e-4, max(max(max(abs(world.x), abs(world.y)), abs(world.z)), abs(h.t)) * 4e-6);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
     if (transmission > 0.0 && !entering) {
-      let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
-      let attenDist = max(params.env.w, 1e-3);
+      let baseClamped = clamp(base, vec3f(0.01), vec3f(0.999));
+      let sigmaA = -log(baseClamped);
+      let baseAtten = max(params.env.w, 1e-3);
+      let baseLum = dot(base, vec3f(0.2126, 0.7152, 0.0722));
+      let baseMax = max(base.r, max(base.g, base.b));
+      let baseMin = min(base.r, min(base.g, base.b));
+      let baseSat = (baseMax - baseMin) / max(baseMax, 1e-4);
+      let darkTint = (1.0 - smoothstep(0.01, 0.12, baseLum)) * (1.0 - smoothstep(0.35, 0.65, baseSat));
+      let smoked = darkTint * (1.0 - smoothstep(0.90, 0.98, transmission));
+      let attenDist = mix(baseAtten, min(baseAtten, max(h.t * 4.8, 2.4)), smoked);
       throughput *= exp(-sigmaA * (h.t / attenDist));
     }
     if (transmission > 0.0 && (transmission >= 0.5 || random() < transmission)) {

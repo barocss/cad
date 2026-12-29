@@ -403,7 +403,8 @@ test('path trace uses transparent glass shadow rays, glass pass-through denoiser
   assert.ok(materialLayerWGSL.includes('fn ggxDirAlbedo(nov: f32, a: f32) -> f32'));
   assert.ok(materialLayerWGSL.includes('let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);'));
   assert.ok(materialLayerWGSL.includes('let baseSpecScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;'));
-  assert.ok(materialLayerWGSL.includes('let spec = dist * smith(nov, nol, a) * f * fMs * baseSpecScale;'));
+  assert.ok(materialLayerWGSL.includes('var vis = smith(nov, nol, a);'));
+  assert.ok(materialLayerWGSL.includes('let spec = dist * vis * f * fMs * baseSpecScale;'));
   assert.ok(materialLayerWGSL.includes('let specEnergy = clamp(f * fMs * baseSpecScale, vec3f(0.0), vec3f(1.0));'));
   assert.ok(materialLayerWGSL.includes('let diffuse = (vec3f(1.0) - specEnergy) * (1.0 - metallic) * base / PI;'));
 
@@ -1168,13 +1169,15 @@ test('WebGPU PT/RT vertical flat-glass negative-fill (#6116), -Y turned brass bu
   }
   assert.ok(sampleAt(135, 27) < 0.10, `expected +Z OLED iso mirror (135, 27) < 0.10, got ${sampleAt(135, 27)}`);
 
-  // #6117: studio-warm HDR places vertical -Y turned-brass butterfly accents (> 5.0 linear) above & below
-  // the dark flat-glass mirror cones, plus the (135, 16.5) low-elevation +Z satin aluminum strip (> 2.0).
+  // #6117 + #6145: studio-warm HDR places vertical -Y turned-brass butterfly accents (> 5.0 linear) above & below
+  // the dark flat-glass mirror cones, and relocates the +Z satin fill strip from (135, 16.5) to off-zenith (135, 58)
+  // so low-elevation +Z OLED glass stays in deep negative fill (< 0.05) while preserving +Z >= -Y aluminum parity.
   for (const [az, el] of [[-45, 16], [-45, -41], [-135, 4], [-135, -46]]) {
     const accent = sampleAt(az, el);
     assert.ok(accent > 5.0, `expected vertical -Y turned-brass butterfly accent > 5.0 at (${az}, ${el}), got ${accent}`);
   }
-  assert.ok(sampleAt(135, 16.5) > 2.0, `expected low-elevation +Z satin fill strip > 2.0 at (135, 16.5), got ${sampleAt(135, 16.5)}`);
+  assert.ok(sampleAt(135, 16.5) < 0.05, `expected dark negative fill < 0.05 at (135, 16.5) for +Z OLED glass, got ${sampleAt(135, 16.5)}`);
+  assert.ok(sampleAt(135, 58) > 4.0, `expected off-zenith +Z satin fill strip > 4.0 at (135, 58), got ${sampleAt(135, 58)}`);
 
   // #6117 RT: productStudioWGSL balances overhead strip/kick above restrained front/bounce wrap for +Z >= -Y parity.
   assert.match(productStudioWGSL, /vec3f\(1\.0, 0\.992, 0\.975\) \* 4\.8 \* softboxPanel/);
@@ -1227,4 +1230,51 @@ test('3D Voronoi leather_grain with crevice specOcc/coat attenuation (#6125) and
   assert.match(rtRefract, /let arScale = mix\(0\.24, 1\.05, smoothstep\(0\.35, 0\.68, layer\.film\)\);/);
   assert.match(rtRefract, /if \(layer\.film > 0\.35\)/);
   assert.match(rtRefract, /let outRgb = bodyCol \* \(vec3f\(1\.0\) - glassRefl\) \+ \(crGlass \+ arDirect\) \* arRefl \+ object\.emissive\.rgb;/);
+});
+
+test('Horizontal +Z turned brass anisotropic GGX parity & +Z dark OLED display glass contrast (#6145)', () => {
+  // #6145 Fix 1: glTF-style anisotropic GGX alphas + true anisotropic Smith G2 + directional multiscatter compensation
+  // shared across materialLayerWGSL (ggxAniso/brdfLayered) and pathTraceWGSL (halfSample) with <= 8 storage bindings.
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(materialLayerWGSL, /fn anisoAlphas\(a: f32, k: f32\) -> vec2f/);
+  assert.match(materialLayerWGSL, /fn smithAniso\(nov: f32, nol: f32, tv: f32, bv: f32, tl: f32, bl: f32, at: f32, ab: f32\) -> f32/);
+  assert.match(materialLayerWGSL, /let ab2 = anisoAlphas\(a, layer\.aniso\);/);
+  assert.match(materialLayerWGSL, /vis = smithAniso\(nov, nol, tv, bv, dot\(layer\.along, l\), dot\(b, l\), ab2\.x, ab2\.y\);/);
+  assert.match(materialLayerWGSL, /let eGgx = ggxDirAlbedo\(nov, aEff\);/);
+  assert.match(pathTraceWGSL, /let ab2 = select\(vec2f\(a, a\), anisoAlphas\(a, k\), k > 0\.0\);/);
+
+  // #6145 Fix 2 (PT HDR): studio-warm keeps the entire +Z tabletop OLED reflection corridor (az=135, el=16.5..35)
+  // and zenith (el=85) in deep negative fill, flanked by symmetric rim strips (98, 28) & (166, 30) and off-zenith fill (135, 58).
+  const hdr = studioEnvironmentHdr('studio-warm', 256);
+  const sampleAt = (azDeg, elDeg) => {
+    const u = ((((azDeg + 180) % 360) + 360) % 360) / 360;
+    const v = (90 - elDeg) / 180;
+    const x = Math.min(hdr.width - 1, Math.max(0, Math.floor(u * hdr.width)));
+    const y = Math.min(hdr.height - 1, Math.max(0, Math.floor(v * hdr.height)));
+    return hdr.data[(y * hdr.width + x) * 4];
+  };
+  for (const [az, el, label] of [
+    [135, 16.5, '+Z OLED low 16.5'],
+    [135, 18.6, '+Z OLED hero 18.6'],
+    [135, 27.0, '+Z OLED iso 27'],
+    [135, 35.0, '+Z OLED high 35'],
+  ]) {
+    const val = sampleAt(az, el);
+    assert.ok(val < 0.05, `expected dark negative fill < 0.05 for ${label} at (${az}, ${el}), got ${val}`);
+  }
+  assert.ok(sampleAt(135, 85) < 0.07, `expected dark negative-fill zenith < 0.07 at (135, 85), got ${sampleAt(135, 85)}`);
+  assert.ok(sampleAt(98, 28) > 5.0, `expected left +Z butterfly flank strip > 5.0 at (98, 28), got ${sampleAt(98, 28)}`);
+  assert.ok(sampleAt(166, 30) > 5.0, `expected right +Z butterfly flank strip > 5.0 at (166, 30), got ${sampleAt(166, 30)}`);
+  assert.ok(sampleAt(135, 58) > 4.0, `expected off-zenith +Z fill strip > 4.0 at (135, 58), got ${sampleAt(135, 58)}`);
+
+  // #6145 Fix 2 (PT & RT dark-base smoked glass Beer-Lambert + RT split off-axis kickers + chromatic liquid liftMask).
+  assert.match(pathTraceWGSL, /let tintWeight = mix\(0\.12, 0\.72, darkTint\);/);
+  assert.match(pathTraceWGSL, /let smoked = darkTint \* \(1\.0 - smoothstep\(0\.90, 0\.98, transmission\)\);/);
+  assert.match(productStudioWGSL, /let kickLDir = normalize\(b\.fwd \* 0\.50 - b\.right \* 0\.52 \+ b\.up \* 0\.70\);/);
+  assert.match(productStudioWGSL, /let kickRDir = normalize\(b\.fwd \* 0\.50 \+ b\.right \* 0\.52 \+ b\.up \* 0\.70\);/);
+  const rtRefract = surfaceWGSL(undefined, false, true);
+  assert.match(rtRefract, /let uncoatedScale = mix\(0\.62, 0\.14, darkTint\);/);
+  assert.match(rtRefract, /let liftMask = smoothstep\(0\.03, 0\.14, baseLum\) \* smoothstep\(0\.12, 0\.35, baseSat\);/);
+  assert.match(rtRefract, /let effBeer = mix\(beer, mix\(beer \* beer \* 0\.32, beer, emMask\), smoked\);/);
 });

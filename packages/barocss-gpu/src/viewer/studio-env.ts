@@ -85,15 +85,16 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
     //   deep while +Z diamond-turned brass caps carve a crisp 4-quadrant radial butterfly sheen (#6021).
     // - Keeps -Y vertical flat glass mirror cones (az=-135/-90/-45, el=-19..-27) in deep negative fill to prevent
     //   milky glare veils (#6116), while flanking vertical accents above/below energize -Y turned brass 4-quadrant
-    //   butterfly lobes and a low +135,+16.5 satin strip preserves +Z >= -Y aluminum parity (#6117).
+    //   butterfly lobes and an off-zenith overhead (+135,+58) fill preserves +Z >= -Y aluminum parity (#6117)
+    //   without polluting low-elevation +Z OLED glass reflections (az=135, el=12..42) or zenith (#6145).
     panels: [
       { azimuth: -120, elevation: 50, halfWidth: 18, halfHeight: 12, brightness: 6.8 },
       { azimuth: 20, elevation: 62, halfWidth: 18, halfHeight: 8.0, brightness: 5.8 },
       { azimuth: 14, elevation: 38, halfWidth: 10, halfHeight: 12, brightness: 4.2 },
       { azimuth: 62, elevation: 24, halfWidth: 10, halfHeight: 11, brightness: 2.35, tint: [1.04, 0.99, 0.92] },
-      { azimuth: 88, elevation: 30, halfWidth: 8.5, halfHeight: 16, brightness: 7.4, tint: [1.03, 0.99, 0.93] },
-      { azimuth: 162, elevation: 32, halfWidth: 9.0, halfHeight: 16, brightness: 7.8, tint: [1.03, 0.99, 0.93] },
-      { azimuth: 135, elevation: 16.5, halfWidth: 20, halfHeight: 4.5, brightness: 2.6, tint: [1.02, 0.99, 0.95] },
+      { azimuth: 98, elevation: 28, halfWidth: 9.0, halfHeight: 17, brightness: 7.6, tint: [1.03, 0.99, 0.93] },
+      { azimuth: 166, elevation: 30, halfWidth: 9.0, halfHeight: 17, brightness: 7.8, tint: [1.03, 0.99, 0.93] },
+      { azimuth: 135, elevation: 58, halfWidth: 18, halfHeight: 8.5, brightness: 4.7, tint: [1.02, 0.99, 0.95] },
       { azimuth: 112, elevation: -16, halfWidth: 13, halfHeight: 13, brightness: 2.0, tint: [1.04, 0.99, 0.92] },
       { azimuth: 164, elevation: -36, halfWidth: 14, halfHeight: 11, brightness: 7.2, tint: [1.04, 0.99, 0.92] },
       { azimuth: -20, elevation: -16, halfWidth: 10, halfHeight: 12, brightness: 1.12, tint: [1.02, 0.99, 0.94] },
@@ -114,7 +115,7 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
       { azimuth: 142, elevation: -8, halfWidth: 13, halfHeight: 16, floor: 0.018, feather: 5.0 },
       { azimuth: -158, elevation: -10, halfWidth: 16, halfHeight: 20, floor: 0.018, feather: 5.5 },
     ],
-    sky: e => 0.036 + 0.040 * Math.max(0, e) / 90,
+    sky: e => 0.022 + 0.036 * Math.max(0, e) / 90,
     floor: e => {
       const t = Math.min(1, Math.max(0, (-e - 28) / 26));
       const deep = t * t * (3 - 2 * t);
