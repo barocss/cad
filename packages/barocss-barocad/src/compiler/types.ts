@@ -304,6 +304,7 @@ export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
   'label_size',
   'label_min',
   'label_max',
+  'label_decimals',
   'start',
   'span',
   'clockwise',
@@ -314,6 +315,10 @@ export type BarocadEdgeFilter =
   | 'all'
   | 'top'
   | 'bottom'
+  | 'front'
+  | 'back'
+  | 'left'
+  | 'right'
   | 'vertical'
   | 'outer'
   | 'junction'
@@ -323,6 +328,10 @@ export const VALID_EDGE_FILTERS: ReadonlySet<BarocadEdgeFilter> = new Set([
   'all',
   'top',
   'bottom',
+  'front',
+  'back',
+  'left',
+  'right',
   'vertical',
   'outer',
   'junction',
@@ -468,6 +477,7 @@ export interface DecalScaleTicksMeta {
   readonly labelSize?: number;
   readonly labelMin?: number;
   readonly labelMax?: number;
+  readonly labelDecimals?: number;
   readonly start?: number;
   readonly span?: number;
   readonly clockwise?: boolean;

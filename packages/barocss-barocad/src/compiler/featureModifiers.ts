@@ -767,7 +767,7 @@ export function tryEmitBodyModifierStatement(
         const rawFilter = trimmed.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadEdgeFilter;
         if (!VALID_EDGE_FILTERS.has(rawFilter)) {
           throw new Error(
-            `Invalid ${op} edges filter "${kv.edges}" (expected all | top | bottom | vertical | outer | junction | concave | convex)`,
+            `Invalid ${op} edges filter "${kv.edges}" (expected all | top | bottom | front | back | left | right | vertical | outer | junction | concave | convex)`,
           );
         }
         edgeFilter = rawFilter;
