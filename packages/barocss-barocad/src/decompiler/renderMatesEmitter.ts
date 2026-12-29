@@ -68,6 +68,9 @@ export function emitDecompiledMaterialsAndRender(
     for (const [bKey, app] of Object.entries(doc.render.appearances)) {
       if (!app || typeof app.color !== 'string') continue;
       const cc = typeof app.clearcoat === 'number' && Number.isFinite(app.clearcoat) ? app.clearcoat : undefined;
+      const rawCcr = matMeta[`barocad:clearcoatRoughness:${bKey}`];
+      const ccrNum = rawCcr !== undefined ? Number(rawCcr) : NaN;
+      const ccr = Number.isFinite(ccrNum) && ccrNum >= 0.02 && ccrNum <= 1 ? ccrNum : undefined;
       const tr = typeof app.transmission === 'number' && Number.isFinite(app.transmission) ? app.transmission : undefined;
       const ior = typeof app.ior === 'number' && Number.isFinite(app.ior) ? app.ior : undefined;
       const film = typeof app.film === 'number' && Number.isFinite(app.film) ? app.film : undefined;
@@ -84,7 +87,7 @@ export function emitDecompiledMaterialsAndRender(
       const rawEmStr = matMeta[`barocad:emissiveStrength:${bKey}`];
       const emStrNum = emissive && rawEmStr !== undefined ? Number(rawEmStr) : NaN;
       const emissiveStrength = Number.isFinite(emStrNum) && emStrNum >= 0 && emStrNum <= 20 ? emStrNum : undefined;
-      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}`;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${ccr !== undefined ? fmtNum(ccr) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
         while (reservedMatNames.has(`mat_${matSeq}`) || emittedMatNames.has(`mat_${matSeq}`)) matSeq++;
@@ -92,7 +95,7 @@ export function emitDecompiledMaterialsAndRender(
         matDedupe.set(sig, matName);
         emittedMatNames.add(matName);
         const opacityArg = app.opacity < 0.999 ? ` opacity=${fmtNum(app.opacity)}` : '';
-        const clearcoatArg = cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : '';
+        const clearcoatArg = `${cc !== undefined ? ` clearcoat=${fmtNum(cc)}` : ''}${ccr !== undefined ? ` clearcoat_roughness=${fmtNum(ccr)}` : ''}`;
         const trArg = tr !== undefined ? ` transmission=${fmtNum(tr)}` : '';
         const iorArg = ior !== undefined ? ` ior=${fmtNum(ior)}` : '';
         const filmArg = film !== undefined ? ` film=${fmtNum(film)}` : '';
@@ -119,6 +122,7 @@ export function emitDecompiledMaterialsAndRender(
         roughness?: unknown;
         opacity?: unknown;
         clearcoat?: unknown;
+        clearcoat_roughness?: unknown;
         transmission?: unknown;
         ior?: unknown;
         film?: unknown;
@@ -135,6 +139,9 @@ export function emitDecompiledMaterialsAndRender(
       if (typeof def.roughness === 'number' && Number.isFinite(def.roughness)) parts.push(`roughness=${fmtNum(def.roughness)}`);
       if (typeof def.opacity === 'number' && Number.isFinite(def.opacity) && def.opacity < 0.999) parts.push(`opacity=${fmtNum(def.opacity)}`);
       if (typeof def.clearcoat === 'number' && Number.isFinite(def.clearcoat)) parts.push(`clearcoat=${fmtNum(def.clearcoat)}`);
+      if (typeof def.clearcoat_roughness === 'number' && Number.isFinite(def.clearcoat_roughness) && def.clearcoat_roughness >= 0.02 && def.clearcoat_roughness <= 1) {
+        parts.push(`clearcoat_roughness=${fmtNum(def.clearcoat_roughness)}`);
+      }
       if (typeof def.transmission === 'number' && Number.isFinite(def.transmission)) parts.push(`transmission=${fmtNum(def.transmission)}`);
       if (typeof def.ior === 'number' && Number.isFinite(def.ior)) parts.push(`ior=${fmtNum(def.ior)}`);
       if (typeof def.film === 'number' && Number.isFinite(def.film)) parts.push(`film=${fmtNum(def.film)}`);

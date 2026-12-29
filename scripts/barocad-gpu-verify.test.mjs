@@ -958,8 +958,8 @@ describe('barocad-assemble-video CLI & timeline helpers', () => {
       assert.ok(Array.isArray(filletReport.diagnostics));
       const fd = filletReport.diagnostics.find((d) => d.kind === 'geometry_refused');
       assert.ok(fd, `expected geometry_refused diagnostic, got ${JSON.stringify(filletReport.diagnostics)}`);
-      assert.equal(fd.remediation?.action, 'reduce_50');
-      assert.equal(fd.remediation?.suggestedValue, 4);
+      assert.equal(fd.remediation?.action, 'adjust_value');
+      assert.equal(fd.remediation?.suggestedValue, 4.5);
 
       const multiPath = join(tmp, 'multi-err.barocad');
       writeFileSync(multiPath, 'box a size=[10,10,10] bogus1=1\nbox b size=[10,10,10] bogus2=2\n', 'utf8');
@@ -2824,5 +2824,65 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
 
     const ambigBodies = [{ id: 'left.core' }, { id: 'right.core' }];
     assert.deepEqual(resolveIsolateTargetsAgainstBodies(['core'], ambigBodies), { targets: [], unmatched: ['core'] });
+  });
+
+  it('#6002 & #6040: forwards material clearcoat_roughness through buildScenePayload and surfaces warnings on stdout', () => {
+    const scene = buildScenePayload(
+      {
+        render: {
+          bodyAppearances: {
+            b1: { color: '#7c4222', metallic: 0, roughness: 0.62, clearcoat: 0.35, clearcoatRoughness: 0.38 },
+            b2: { color: '#111111', metallic: 0, roughness: 0.4, clearcoat: 0.5 },
+          },
+        },
+        doc: {
+          bodies: { b1: { name: 'band' }, b2: { name: 'cap' } },
+          render: {
+            materials: {
+              'barocad:clearcoatRoughness:b1': '0.38',
+              'barocad:faceMaterial:b2:top': 'sat_face',
+              'barocad:faceMatDef:sat_face': JSON.stringify({ base: '#222222', metalness: 0, roughness: 0.5, clearcoat: 0.4, clearcoat_roughness: 0.44 }),
+            },
+          },
+        },
+      },
+      [
+        { key: 'b1', mesh: { positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2], faces: [] } },
+        {
+          key: 'b2',
+          mesh: {
+            positions: [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 0, 1, 1],
+            indices: [0, 1, 2, 3, 4, 5],
+            faceOfVertex: [0, 0, 0, 1, 1, 1],
+            faces: [{ index: 0, name: 'top' }, { index: 1, name: 'side' }],
+          },
+        },
+      ],
+    );
+    const band = scene.bodies.find((b) => b.id === 'band');
+    assert.equal(band?.clearcoat, 0.35);
+    assert.equal(band?.clearcoatRoughness, 0.38);
+    const capTop = scene.bodies.find((b) => b.id.startsWith('cap__') && b.clearcoatRoughness === 0.44);
+    assert.ok(capTop, 'paint_face clearcoat_roughness must propagate to split sub-mesh');
+    const capSide = scene.bodies.find((b) => b.id.startsWith('cap__') && b.clearcoatRoughness === undefined);
+    assert.ok(capSide, 'omitted clearcoat_roughness must stay undefined so WebGPU falls back to 0.08');
+
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-gpu-verify-6040-'));
+    try {
+      const file = join(tmp, 'warn_stdout.barocad');
+      writeFileSync(file, [
+        'cylinder c r=20 h=30 axis=z at=[0, 0, 15]',
+        'engrave c text="BARO" face=front size=8 depth=0.3 mode=decal color="#111111" at=[0, 0]',
+      ].join('\n'), 'utf8');
+      const outDir = join(tmp, 'out');
+      const stdout = execFileSync(process.execPath, [
+        SCRIPT_PATH, file, '--out', outDir, '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '120x90', '--views', 'iso',
+      ], { encoding: 'utf8' });
+      assert.match(stdout, /\[PASS\].*warnings=1/);
+      assert.match(stdout, /warnings:.*surface_emboss projection=wrap/i);
+      assert.equal(/cylindrical_wrap/i.test(stdout), false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

@@ -84,6 +84,91 @@ export function matchesCatmullRomCubicLoop(
   return points;
 }
 
+function solveArcCenterErr(
+  sx: number, sy: number, ex: number, ey: number,
+  cx: number, cy: number, r: number, cw: boolean, large: boolean,
+): number {
+  const dx = ex - sx;
+  const dy = ey - sy;
+  const chord = Math.hypot(dx, dy);
+  const halfChord = chord * 0.5;
+  if (!(chord > 1e-6) || r < halfChord - 1e-6) return Infinity;
+  const h = Math.sqrt(Math.max(0, r * r - halfChord * halfChord));
+  const sign = (cw ? -1 : 1) * (large ? -1 : 1);
+  const rcx = (sx + ex) * 0.5 + sign * h * (-dy / chord);
+  const rcy = (sy + ey) * 0.5 + sign * h * (dx / chord);
+  return Math.hypot(rcx - cx, rcy - cy);
+}
+
+function solveArcViaErr(
+  sx: number, sy: number, mx: number, my: number, ex: number, ey: number,
+  cx: number, cy: number, cw: boolean,
+): number {
+  const ax = mx - sx;
+  const ay = my - sy;
+  const bx = ex - sx;
+  const by = ey - sy;
+  const l1 = Math.hypot(ax, ay);
+  const l2 = Math.hypot(bx - ax, by - ay);
+  const l3 = Math.hypot(bx, by);
+  if (l1 <= 1e-6 || l2 <= 1e-6 || l3 <= 1e-6) return Infinity;
+  const cross = ax * by - ay * bx;
+  const maxSpan = Math.max(l1, l2, l3);
+  if (Math.abs(cross) <= 1e-7 * Math.max(1, maxSpan * maxSpan)) return Infinity;
+  if ((cross < 0) !== cw) return Infinity;
+  const det = 2 * cross;
+  const a2 = ax * ax + ay * ay;
+  const b2 = bx * bx + by * by;
+  const rcx = sx + (by * a2 - ay * b2) / det;
+  const rcy = sy + (ax * b2 - bx * a2) / det;
+  if (!Number.isFinite(rcx) || !Number.isFinite(rcy)) return Infinity;
+  return Math.hypot(rcx - cx, rcy - cy);
+}
+
+function formatArcChainLine(
+  sx: number, sy: number, ex: number, ey: number,
+  cx: number, cy: number, cw: boolean, sweep: number, r: number,
+): string {
+  const sxR = Number(fmtNum(sx));
+  const syR = Number(fmtNum(sy));
+  const exR = Number(fmtNum(ex));
+  const eyR = Number(fmtNum(ey));
+  const chordR = Math.hypot(exR - sxR, eyR - syR);
+  const large = sweep > Math.PI + 1e-5;
+  const minR = chordR * 0.5;
+  const rSafe = r < minR ? Math.ceil(minR * 1e6) / 1e6 : r;
+  const r6Str = fmtNum(rSafe);
+  const errR6 = solveArcCenterErr(sxR, syR, exR, eyR, cx, cy, Number(r6Str), cw, large);
+
+  const a0 = Math.atan2(sy - cy, sx - cx);
+  const midAngle = cw ? a0 - sweep * 0.5 : a0 + sweep * 0.5;
+  const mx = cx + r * Math.cos(midAngle);
+  const my = cy + r * Math.sin(midAngle);
+  const mx6Str = fmtNum(mx);
+  const my6Str = fmtNum(my);
+  const errVia6 = solveArcViaErr(sxR, syR, Number(mx6Str), Number(my6Str), exR, eyR, cx, cy, cw);
+
+  if (errR6 <= 1e-9 && errR6 <= errVia6) {
+    return `  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] r=${r6Str}${cw ? ' cw=true' : ''}${large ? ' large=true' : ''}`;
+  }
+  if (errVia6 <= 1e-9) {
+    return `  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] via=[${mx6Str}, ${my6Str}]`;
+  }
+  const errViaFull = solveArcViaErr(sxR, syR, mx, my, exR, eyR, cx, cy, cw);
+  const rFull = Math.max(r, minR);
+  const errRFull = solveArcCenterErr(sxR, syR, exR, eyR, cx, cy, rFull, cw, large);
+  if (errViaFull < errRFull && errViaFull < errVia6 && errViaFull < errR6) {
+    return `  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] via=[${Number(mx.toPrecision(15))}, ${Number(my.toPrecision(15))}]`;
+  }
+  if (errRFull < errR6 && errRFull <= errVia6) {
+    return `  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] r=${Number(rFull.toPrecision(15))}${cw ? ' cw=true' : ''}${large ? ' large=true' : ''}`;
+  }
+  if (errVia6 < errR6) {
+    return `  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] via=[${mx6Str}, ${my6Str}]`;
+  }
+  return `  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] r=${r6Str}${cw ? ' cw=true' : ''}${large ? ' large=true' : ''}`;
+}
+
 export function tryEmitMixedCurveChainLines(
   sk: Extract<SketchNode, { profile: 'loop' }>,
   params: Readonly<Record<string, number>>,
@@ -151,11 +236,8 @@ export function tryEmitMixedCurveChainLines(
       const sweep = seg.direction === 'cw'
         ? ((a0 - a1) % twoPi + twoPi) % twoPi
         : ((a1 - a0) % twoPi + twoPi) % twoPi;
-      const large = sweep > Math.PI + 1e-5;
       const cw = seg.direction === 'cw';
-      const minR = chordR / 2;
-      const rSafe = r < minR ? Math.ceil(minR * 1e6) / 1e6 : r;
-      out.push(`  arc to=[${fmtNum(ex)}, ${fmtNum(ey)}] r=${fmtNum(rSafe)}${cw ? ' cw=true' : ''}${large ? ' large=true' : ''}`);
+      out.push(formatArcChainLine(sx, sy, ex, ey, cx, cy, cw, sweep, r));
     } else if (seg.degree === 2) {
       const p0x = numDim(seg.controlPoints[0][0], params);
       const p0y = numDim(seg.controlPoints[0][1], params);

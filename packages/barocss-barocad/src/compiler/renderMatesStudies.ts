@@ -659,6 +659,7 @@ export function attachBodiesRenderAndMatesToDoc(
               ...(matDef.roughness !== undefined ? { roughness: matDef.roughness } : {}),
               ...(matDef.opacity !== undefined ? { opacity: matDef.opacity } : {}),
               ...(matDef.clearcoat !== undefined ? { clearcoat: matDef.clearcoat } : {}),
+              ...(matDef.clearcoatRoughness !== undefined ? { clearcoat_roughness: matDef.clearcoatRoughness } : {}),
               ...(matDef.transmission !== undefined ? { transmission: matDef.transmission } : {}),
               ...(matDef.ior !== undefined ? { ior: matDef.ior } : {}),
               ...(matDef.film !== undefined ? { film: matDef.film } : {}),
@@ -681,6 +682,7 @@ export function attachBodiesRenderAndMatesToDoc(
           ...(rec.material.roughness !== undefined ? { roughness: rec.material.roughness } : {}),
           ...(rec.material.opacity !== undefined ? { opacity: rec.material.opacity } : {}),
           ...(rec.material.clearcoat !== undefined ? { clearcoat: rec.material.clearcoat } : {}),
+          ...(rec.material.clearcoatRoughness !== undefined ? { clearcoatRoughness: rec.material.clearcoatRoughness } : {}),
           ...(rec.material.transmission !== undefined ? { transmission: rec.material.transmission } : {}),
           ...(rec.material.ior !== undefined ? { ior: rec.material.ior } : {}),
           ...(rec.material.film !== undefined ? { film: rec.material.film } : {}),
@@ -771,6 +773,9 @@ export function attachBodiesRenderAndMatesToDoc(
             },
           } : {}),
         };
+        if (app.clearcoatRoughness !== undefined) {
+          renderMaterialsMeta[`barocad:clearcoatRoughness:${bKey}`] = String(app.clearcoatRoughness);
+        }
         if (app.emissive) {
           renderMaterialsMeta[`barocad:emissive:${bKey}`] = app.emissive;
           if (app.emissiveStrength !== undefined) {

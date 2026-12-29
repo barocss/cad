@@ -1816,3 +1816,26 @@ test('#5938 ngon + circular polygonal hole_pattern extrude succeeds on fillet r=
   assert.equal(res.ok, true, res.errors.join('; '));
   assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
 });
+
+test('#6001: sketch starting directly with multiple region: blocks compiles watertight with exact volume and lossless round-trip', () => {
+  const multiRegionSrc = [
+    'sketch sk on xy:',
+    '  region:',
+    '    move [0, 0]',
+    '    line [20, 0]',
+    '    line [20, 10]',
+    '    line [0, 10]',
+    '    close',
+    '  region:',
+    '    move [30, 0]',
+    '    line [50, 0]',
+    '    line [50, 10]',
+    '    line [30, 10]',
+    '    close',
+    'extrude bars from sk depth=5',
+  ].join('\n');
+  const v = verifyBarocadScript(multiRegionSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v.ok, true, `#6001 multi-region failed: ${v.errors.join('; ')}`);
+  assert.ok(Math.abs((v.totalVolumeMm3 ?? 0) - 2000) < 1e-6, `expected 2000 mm^3, got ${v.totalVolumeMm3}`);
+  assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
+});

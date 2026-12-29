@@ -837,7 +837,11 @@ export function tryEmitBodyModifierStatement(
         localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(edgeNode), side: 'solid', loftMeta: undefined });
       } else if (isStrictG2) {
         throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
-      } else if (!explicitEdgeKeys && edgeNames.length > 1) {
+      } else if (
+        !explicitEdgeKeys
+        && edgeNames.length > 1
+        && !(op === 'fillet' && edgeFilter === 'all' && /\[RADIUS_EXCEEDS_FACE\]/.test(tryRes.errorMessage))
+      ) {
         const fallback = applySelectiveEdgeFinishFallback(
           ctx,
           target.nodeIdx,

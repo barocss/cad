@@ -470,9 +470,18 @@ export function classifyBarocadError(
     };
   }
 
-  // 0b. Decompile/recompile round-trip metadata mismatch (#5924) & failed design check (#5922).
-  if (/^Round-trip\s+(?:mates|checks|studies|render|material|param)/i.test(msg)) {
-    return { kind: 'roundtrip_mismatch', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Decompile/recompile round-trip diverged; inspect emitted mates, checks, studies, or appearances.' } };
+  // 0b. Decompile/recompile round-trip topology/volume/metadata mismatch (#5924, #6024) & failed design check (#5922).
+  if (/^Round-trip\b.*\b(?:mismatch|diverged|failed)\b/i.test(msg)) {
+    return {
+      kind: 'roundtrip_mismatch',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Decompile/recompile round-trip diverged; inspect emitted curve segments, topology, mates, checks, studies, or appearances.',
+      },
+    };
   }
   if (/^Check failed:\s*/i.test(msg)) {
     return { kind: 'check_failed', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Adjust part dimensions or placement so the design check constraint passes.' } };
@@ -511,6 +520,30 @@ export function classifyBarocadError(
         ...(suggestedParameter ? { suggestedParameter } : {}),
         ...(candidates.length > 0 ? { candidates } : {}),
         hint,
+      },
+    };
+  }
+
+  // 1b. Unknown tour step directive (#6033).
+  const unkTourDir = msg.match(/\bUnknown\s+tour\s+step\s+directive\s+"([^"]+)"/i);
+  if (unkTourDir) {
+    const badDir = unkTourDir[1];
+    const allowedDirs = ['view', 'camera', 'caption', 'duration', 'section', 'isolate', 'floor', 'callout', 'param'];
+    const candidates = rankClosestIdentifiers(badDir, allowedDirs, 3, 3);
+    const suggestedParameter = candidates[0];
+    return {
+      kind: 'unknown_parameter',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'replace_parameter',
+        parameter: badDir,
+        ...(suggestedParameter ? { suggestedParameter } : {}),
+        candidates: candidates.length > 0 ? candidates : allowedDirs,
+        hint: suggestedParameter
+          ? `Replace unknown tour step directive "${badDir}" with "${suggestedParameter}" (allowed: ${allowedDirs.join(', ')}).`
+          : `Replace unknown tour step directive "${badDir}" with one of: ${allowedDirs.join(', ')}.`,
       },
     };
   }
@@ -619,6 +652,50 @@ export function classifyBarocadError(
       },
     };
   }
+  // 3a. Unknown tour step view/camera preset (#6033) & unknown sketch hole shape (#6001) — never syntax_error or reduce_50.
+  const unkTourView = msg.match(/\bUnknown\s+tour\s+step\s+(view|camera\s+preset)\s+"([^"]*)"/i);
+  if (unkTourView) {
+    const parameter = unkTourView[1].toLowerCase().startsWith('camera') ? 'camera' : 'view';
+    const badVal = unkTourView[2];
+    const candidates = ['iso', 'front', 'back', 'left', 'right', 'top', 'bottom', 'side', 'hero-low'];
+    const suggested = badVal ? suggestClosestIdentifier(badVal, candidates, 3) : undefined;
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter,
+        ...(suggested ? { suggestedParameter: suggested } : {}),
+        candidates,
+        hint: suggested
+          ? `Replace unknown tour step ${parameter} "${badVal}" with "${suggested}" (expected: ${candidates.join(' | ')}).`
+          : `Replace unknown tour step ${parameter} "${badVal}" with one of: ${candidates.join(' | ')}.`,
+      },
+    };
+  }
+  const unkHoleShape = msg.match(/\bUnknown\s+hole\s+shape\s+"([^"]*)"\s*\(expected\s+([^)]+)\)/i);
+  if (unkHoleShape) {
+    const badShape = unkHoleShape[1];
+    const candidates = unkHoleShape[2].split(/\s*\|\s*/).map((s) => s.trim()).filter(Boolean);
+    const suggested = badShape ? suggestClosestIdentifier(badShape, candidates, 3) : undefined;
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'hole',
+        ...(suggested ? { suggestedParameter: suggested } : {}),
+        candidates,
+        hint: suggested
+          ? `Replace unknown hole shape "${badShape}" with "${suggested}" (expected: ${candidates.join(' | ')}).`
+          : `Replace unknown hole shape "${badShape}" with one of: ${candidates.join(' | ')} (for text cutouts, use a separate sketch text + extrude + subtract).`,
+      },
+    };
+  }
   const invalidEnumMatch = msg.match(
     /\bInvalid\s+[A-Za-z_][A-Za-z0-9_]*\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+filter)?\s+"([^"]*)"\s*\(expected\s+([^)]+)\)/i,
   );
@@ -668,7 +745,7 @@ export function classifyBarocadError(
     }
   }
   if (
-    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b/i.test(msg)
+    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite)|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
   ) {
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {
