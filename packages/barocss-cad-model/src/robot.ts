@@ -22,6 +22,9 @@ export type { Motion as RigidMotion } from './robot/fk';
 export { motionOf as jointMotionOf } from './robot/joints';
 export * from './robot/mjcf';
 export * from './robot/robotImport';
+export * from './robot/parallel';
+export * from './robot/parallelInterference';
+export * from './robot/parallelSamples';
 export {
   FORWARD_DYNAMICS_REPORT_SCHEMA,
   FORWARD_DYNAMICS_TOOL_SCHEMA,

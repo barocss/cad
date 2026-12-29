@@ -5,6 +5,7 @@
 // values use the facade's units (§2), in and out: degrees for a turning joint, mm for a slide.
 import { refuse } from '@barocss/cad/api';
 import type { StudioDoc } from '../doc/types';
+import { refusal } from '../engine/refusal';
 import type { JointSettings } from '../robot/joints';
 import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjcfOf, motionOf, poseAtOf, poseOf, problemsOf, sdfOf, sweepOf, treeOf, urdfOf, usdOf, viewOf, withJoints, withMotion } from './robotCore';
 import { verifyForwardDynamics, type ForwardDynamicsReport, type ForwardDynamicsVerificationOptions } from '../analysis/forwardDynamics';
@@ -13,11 +14,45 @@ import { GravityExperiment } from './experiment';
 import type { GravityExperimentOptions } from './experimentInput';
 import type { MjcfActuatorKind, MjcfExportOptions, MjcfJointExportControl } from '../robot/mjcf';
 import type { RobotActuatorKind, UrdfExportOptions, UrdfJointExportControl } from '../robot/urdf';
+import { readRobot } from '../robot/settings';
+import {
+  analyzeParallelSingularity,
+  solveParallelFk,
+  solveParallelIk,
+  type ParallelActuatorInput,
+  type ParallelFkOptions,
+  type ParallelFkResult,
+  type ParallelIkOptions,
+  type ParallelIkResult,
+  type ParallelMechanismSpec,
+  type ParallelPose,
+  type ParallelSingularityMetrics,
+} from '../robot/parallel';
+import {
+  checkParallelInterference,
+  parallelWorkspaceMap,
+  poseParallelDoc,
+  type ParallelInterferenceOptions,
+  type ParallelInterferenceResult,
+  type ParallelWorkspaceOptions,
+} from '../robot/parallelInterference';
+import type { WorkspaceMap } from '../robot/workspace';
 
 export type {
   MjcfActuatorKind,
   MjcfExportOptions,
   MjcfJointExportControl,
+  ParallelActuatorInput,
+  ParallelFkOptions,
+  ParallelFkResult,
+  ParallelIkOptions,
+  ParallelIkResult,
+  ParallelInterferenceOptions,
+  ParallelInterferenceResult,
+  ParallelMechanismSpec,
+  ParallelPose,
+  ParallelSingularityMetrics,
+  ParallelWorkspaceOptions,
   RobotActuatorKind,
   UrdfExportOptions,
   UrdfJointExportControl,
@@ -80,6 +115,51 @@ export class Robot {
   /** The robot as SDF and as USD (.usda), as the studio's Export menu writes them. */
   sdf(name = 'robot') { return sdfOf(this.#doc, name); }
   usd(name = 'robot') { return usdOf(this.#doc, name); }
+
+  /** Declared spatial closed-loop parallel mechanism specification on this document, if any (#4912). */
+  parallel(): ParallelMechanismSpec | undefined {
+    return readRobot(this.#doc.robot).parallel;
+  }
+
+  /** Solve parallel inverse kinematics (target platform pose -> per-leg actuators) on this document. */
+  parallelIk(pose: ParallelPose, options?: ParallelIkOptions): ParallelIkResult {
+    const spec = readRobot(this.#doc.robot).parallel;
+    if (!spec) throw refusal('PARALLEL_INVALID_SPEC', 'this robot has no parallel mechanism declaration');
+    return solveParallelIk(spec, pose, options);
+  }
+
+  /** Solve parallel forward kinematics (per-leg actuators -> platform pose) on this document, preserving branch. */
+  parallelFk(actuators: ParallelActuatorInput, options?: ParallelFkOptions): ParallelFkResult {
+    const spec = readRobot(this.#doc.robot).parallel;
+    if (!spec) throw refusal('PARALLEL_INVALID_SPEC', 'this robot has no parallel mechanism declaration');
+    return solveParallelFk(spec, actuators, options);
+  }
+
+  /** Analyze Jacobian condition number, manipulability, and singularity proximity at a parallel platform pose. */
+  parallelSingularity(pose?: ParallelPose | ParallelIkResult, options?: { singularityConditionThreshold?: number }): ParallelSingularityMetrics {
+    const spec = readRobot(this.#doc.robot).parallel;
+    if (!spec) throw refusal('PARALLEL_INVALID_SPEC', 'this robot has no parallel mechanism declaration');
+    return analyzeParallelSingularity(spec, pose ?? spec.nominalPose, options);
+  }
+
+  /** Compute reachable platform workspace map in the exact WorkspaceMap schema. */
+  parallelWorkspace(options: ParallelWorkspaceOptions): WorkspaceMap {
+    const spec = readRobot(this.#doc.robot).parallel;
+    if (!spec) throw refusal('PARALLEL_INVALID_SPEC', 'this robot has no parallel mechanism declaration');
+    return parallelWorkspaceMap(spec, options);
+  }
+
+  /** Check leg-to-leg and leg-to-environment interference at a parallel platform pose. */
+  parallelInterference(pose?: ParallelPose | ParallelIkResult, options?: ParallelInterferenceOptions): ParallelInterferenceResult {
+    const spec = readRobot(this.#doc.robot).parallel;
+    if (!spec) throw refusal('PARALLEL_INVALID_SPEC', 'this robot has no parallel mechanism declaration');
+    return checkParallelInterference(spec, pose ?? spec.nominalPose, options);
+  }
+
+  /** Move the parallel mechanism's moving platform to a validated target pose — returns a new immutable Robot. */
+  withParallelPose(pose: ParallelPose, options?: { enforceLimits?: boolean; enforceBranch?: boolean }): Robot {
+    return new Robot(poseParallelDoc(this.#doc, pose, options).doc);
+  }
 }
 
 /** A path through waypoints, as RS2 keeps a motion: checked for collisions segment by segment, and played in time (poseAt). */

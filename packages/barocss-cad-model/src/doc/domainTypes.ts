@@ -105,12 +105,90 @@ export interface Motion {
   expressions?: Record<string, string>;
 }
 
+export type ParallelMechanismKind = 'stewart-6dof' | 'delta-3dof' | 'five-bar-2dof';
+export type ParallelActuatorKind = 'prismatic' | 'revolute';
+export type ParallelPassiveJointKind = 'spherical' | 'universal' | 'revolute';
+export type ParallelBranchMode =
+  | 'platform-above' | 'platform-below'
+  | 'elbow-out' | 'elbow-in'
+  | 'elbow-up' | 'elbow-down';
+
+export interface ParallelPose {
+  /** Platform center position in base frame (mm). */
+  position: Vec3;
+  /** Platform orientation as intrinsic ZYX Euler angles `[rx, ry, rz]` in radians (default `[0, 0, 0]`). */
+  rotation?: Vec3;
+}
+
+export interface ParallelLegSpec {
+  id: string;
+  /** Base anchor point in base frame (mm). */
+  baseAnchor: Vec3;
+  /** Platform anchor point in platform local frame (mm). */
+  platformAnchor: Vec3;
+  /** Actuated joint type: `'prismatic'` (variable-length leg) or `'revolute'` (actuated upper arm/crank). */
+  actuatorKind: ParallelActuatorKind;
+  /** Passive joint at base end. */
+  baseJoint: ParallelPassiveJointKind;
+  /** Passive joint at platform end. */
+  platformJoint: ParallelPassiveJointKind;
+  /** Actuator range: `[min, max]` in mm for prismatic, `[min, max]` in rad for revolute. */
+  limit: { min: number; max: number };
+  /** Optional passive joint cone half-angle limit at base (rad). */
+  baseJointMaxTiltRad?: number;
+  /** Optional passive joint cone half-angle limit at platform (rad). */
+  platformJointMaxTiltRad?: number;
+  /** Optional base passive joint nominal axis (unit vector in base frame). */
+  baseJointAxis?: Vec3;
+  /** Optional platform passive joint nominal axis (unit vector in platform frame). */
+  platformJointAxis?: Vec3;
+  /** Actuated crank/upper arm length in mm (required for revolute-actuated Delta / 5-bar legs). */
+  upperArmLengthMm?: number;
+  /** Passive forearm/connecting rod length in mm (required for revolute-actuated Delta / 5-bar legs). */
+  forearmLengthMm?: number;
+  /** Revolute actuator hinge axis unit vector in base frame (optional; auto-derived for Delta/5-bar when omitted). */
+  actuatorAxis?: Vec3;
+  /** Outward radial direction of a Delta arm plane in the base plane (optional; auto-derived from baseAnchor when omitted). */
+  radialDir?: Vec3;
+  /** Leg collision cylinder radius in mm (default 6 mm). */
+  radiusMm?: number;
+  /** Forearm collision cylinder radius in mm for Delta/5-bar (defaults to `radiusMm`). */
+  forearmRadiusMm?: number;
+}
+
+export interface ParallelMechanismSpec {
+  id: string;
+  name?: string;
+  kind: ParallelMechanismKind;
+  /** Nominal reference pose used as default FK seed and branch reference (mm, rad). */
+  nominalPose: ParallelPose;
+  /** Declared primary assembly branch (preserved strictly by IK and FK; branch flips are refused). */
+  branch: ParallelBranchMode;
+  /** Optional secondary elbow assembly branch for Delta/5-bar (`'elbow-out'` default for Delta). */
+  elbowBranch?: 'elbow-out' | 'elbow-in' | 'elbow-up' | 'elbow-down';
+  /** Base frame unit normal (default `[0, 0, 1]`). */
+  baseNormal?: Vec3;
+  /** Optional platform collision disk radius (mm) and thickness (mm). */
+  platformRadiusMm?: number;
+  platformThicknessMm?: number;
+  /** Optional base collision disk radius (mm) and thickness (mm). */
+  baseRadiusMm?: number;
+  baseThicknessMm?: number;
+  /** Optional minimum required clearance margin for interference checks (mm, default 0). */
+  minClearanceMm?: number;
+  /** Optional document instance id representing the moving platform (default `'platform'`). */
+  platformInstanceId?: string;
+  /** Ordered closed-loop leg declarations. */
+  legs: ParallelLegSpec[];
+}
+
 export interface RobotSettings {
   version: 1;
   base?: string;
   joints?: Record<string, JointSettings>;
   frames?: Record<string, FrameSettings>;
   motions?: Motion[];
+  parallel?: ParallelMechanismSpec;
 }
 
 // --- References & keep-outs ---

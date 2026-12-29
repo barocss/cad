@@ -46,5 +46,19 @@
   "title": "Gear-driven joint",
   "about": "A 20-tooth gear driving a 30-tooth one: the driven joint turns two thirds as far, the other way.",
   "file": "gear-joint.bcad"
+ },
+ {
+  "id": "stewart-6dof",
+  "title": "6-DOF Stewart platform",
+  "about": "Six variable-length struts joining base and moving platform: full 6-DOF pose IK/FK, singularity, workspace, and leg interference.",
+  "file": "stewart-6dof.bcad",
+  "kind": "parallel"
+ },
+ {
+  "id": "delta-3dof",
+  "title": "3-DOF Delta robot",
+  "about": "Three revolute arms with parallel forearms keeping the end-effector level: analytical 3-DOF IK/FK, workspace, and leg/obstacle clearance.",
+  "file": "delta-3dof.bcad",
+  "kind": "parallel"
  }
 ]

@@ -30,7 +30,9 @@ async function opened(id: string): Promise<Opened> {
   const r = await evaluate(read.doc); assert.ok(r.ok, id);
   return { id, doc: read.doc, bodies: r.bodies, tree: await treeOfDoc(read.doc, r.bodies, evaluate) };
 }
-const index = (): { id: string; title: string; about: string; file: string }[] => JSON.parse(readFileSync(join(DIR, 'index.json'), 'utf8'));
+const index = (): { id: string; title: string; about: string; file: string; kind?: 'serial' | 'parallel' }[] => JSON.parse(readFileSync(join(DIR, 'index.json'), 'utf8'));
+const serialIndex = () => index().filter(s => s.kind !== 'parallel');
+const parallelIndex = () => index().filter(s => s.kind === 'parallel');
 
 // ── The closed form: each link's motion as the product of its chain's joint motions, about their home axes ──
 type M = { R: number[]; t: number[] };
@@ -69,18 +71,23 @@ const EXPECT: Record<string, [string, string][]> = {
   'gear-joint': [['base~g1', 'continuous'], ['base~g2', 'continuous']],
 };
 
-test('RS1: the samples on disk are what the script writes, listed in index.json, each a robot with one demo motion', () => {
+test('RS1: the samples on disk are what the script writes, listed in index.json, each a robot with one demo motion (or parallel spec)', () => {
   const list = index(), made = samples();
   assert.deepEqual(list.map(s => s.id), made.map(s => s.id));
-  assert.deepEqual(list.map(s => s.id).sort(), Object.keys(EXPECT).sort());
+  assert.deepEqual(serialIndex().map(s => s.id).sort(), Object.keys(EXPECT).sort());
+  assert.deepEqual(parallelIndex().map(s => s.id).sort(), ['delta-3dof', 'stewart-6dof']);
   for (const s of made) {
     assert.equal(readFileSync(join(DIR, `${s.id}.bcad`), 'utf8'), JSON.stringify(s.doc) + '\n', `${s.id}: regenerate with node scripts/robot-samples.mjs`);
-    assert.equal(readRobot(s.doc.robot).motions?.length, 1, s.id);
+    if (s.kind === 'parallel') {
+      assert.ok(readRobot(s.doc.robot).parallel, `${s.id}: parallel spec present`);
+    } else {
+      assert.equal(readRobot(s.doc.robot).motions?.length, 1, s.id);
+    }
   }
 });
 
 test('RS1: each sample\'s joint tree (types, the gear followers) and its demo motion valid on it', async () => {
-  for (const { id } of index()) {
+  for (const { id } of serialIndex()) {
     const o = await opened(id);
     assert.deepEqual(o.tree.joints.map(j => [j.key, j.type]), EXPECT[id], id);
     assert.deepEqual(o.tree.problems, [], id);
@@ -117,12 +124,13 @@ test('RS1: FK at 20 poses each against the closed form (the chain\'s product of 
 
 test('RS1: the demo motions\' durations in degrees (arm-2r\'s wave against the trapezoid\'s closed form); the arms carry real joint limits', async () => {
   const o = await opened('arm-2r'), wave = readRobot(o.doc.robot).motions![0];
-  // (Three segments at 90°/s, 180°/s², each on its tightest joint: 90°, 180° and 90°, each past v²/a = 45°, so d/v + v/a.)
+  // (Three segments at 90°/s, 180°/s²: 0→(60,-90) [90° => d/v+v/a=1.5s], (60,-90)→(-45,90) [180° => 2.5s],
+  // and trailing {} holds previous joint values per sparse-waypoint hold semantics (#5251) => 0s; total 4.0s.)
   const T = duration(timedPathOf(o.tree, wave.path));
-  assert.ok(Math.abs(T - ((90 / 90 + 0.5) + (180 / 90 + 0.5) + (90 / 90 + 0.5))) <= 1e-12, `${T}`);
+  assert.ok(Math.abs(T - ((90 / 90 + 0.5) + (180 / 90 + 0.5))) <= 1e-12, `${T}`);
   // (Every moving joint has lower and upper limits, effort and velocity, but a gear follower and the joints that turn round: a crank, a gear, the loop's passive pins.)
   const unbounded: string[] = [];
-  for (const s of index()) for (const j of (await opened(s.id)).tree.joints) if (j.type !== 'fixed' && !j.mimic) {
+  for (const s of serialIndex()) for (const j of (await opened(s.id)).tree.joints) if (j.type !== 'fixed' && !j.mimic) {
     assert.ok(j.limit?.effort !== undefined && j.limit.velocity !== undefined, `${s.id} ${j.key}: rated`);
     if (j.limit.lower === undefined || j.limit.upper === undefined) unbounded.push(`${s.id} ${j.key}`);
   }
@@ -130,7 +138,7 @@ test('RS1: the demo motions\' durations in degrees (arm-2r\'s wave against the t
 });
 
 test('RS1 (O22, RS6): every sample\'s demo motion passes check_path clear along its timing — the four-bar\'s with its loop closed', async () => {
-  for (const s of index()) {
+  for (const s of serialIndex()) {
     const o = await opened(s.id), m = readRobot(o.doc.robot).motions![0];
     const out = await dispatchTool({ doc: o.doc, bodies: o.bodies }, 'check_path', { motion: m.name }, evaluate);
     assert.ok(!out.isError, `${s.id}: ${out.content}`);
