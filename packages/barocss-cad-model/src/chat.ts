@@ -49,6 +49,23 @@ export {
   type ExecuteModelScriptResult,
 } from './chat/part/history';
 export {
+  approvalOf,
+  proposalIsStale,
+  proposalRevisionOf,
+  rejectProposal,
+  riskOf,
+} from './chat/proposals';
+export {
+  isEmptyDiff,
+  newTransactions,
+  treeDiff,
+  type Transactions,
+  type TreeDiff,
+} from './chat/transactions';
+export { changeOf, factsOf } from './chat/observe';
+export { verifyReferences } from './engine/references';
+export { documentRevision, requirementEvidenceRevision } from './util/digest';
+export {
   ASSEMBLY_SCRIPT_CALLS,
   SCRIPT_CODES,
   SCRIPT_LIMITS,

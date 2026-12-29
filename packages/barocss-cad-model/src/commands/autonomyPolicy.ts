@@ -566,14 +566,21 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'check_path', riskTier: 'read', description: 'Check robot trajectory clearances and joint limit violations' },
   { name: 'optimize_pareto_sweep', riskTier: 'read', description: 'Evaluate read-only parametric design trade-off sweep' },
   { name: 'manufacturing_validate', riskTier: 'read', description: 'Validate printability, wall thickness, and DFM rules' },
+  { name: 'proposal_preview', riskTier: 'read', description: 'Inspect diff, checks, reference health, and optional render preview for a staged proposal' },
+  { name: 'checkpoint_diff', riskTier: 'read', description: 'Compute structured diff between a named checkpoint and the live document or another checkpoint' },
 
   // Proposal tools (non-mutating reviewable suggestions)
   { name: 'proposals', riskTier: 'propose', description: 'Create or inspect reviewable modeling proposals' },
   { name: 'modeling_propose', riskTier: 'propose', description: 'Propose candidate modeling edits for human review' },
   { name: 'propose_edit', riskTier: 'propose', description: 'Propose a scoped document edit without applying it' },
+  { name: 'proposal_create', riskTier: 'propose', description: 'Stage ops or run_script source as a reviewable proposal without mutating the live document' },
+  { name: 'proposal_discard', riskTier: 'propose', description: 'Discard a staged proposal without mutating the live document' },
+  { name: 'checkpoint_create', riskTier: 'propose', description: 'Capture a named rollback checkpoint snapshot in session transaction history' },
 
   // Document mutation tools (reversible in-session document edits)
   { name: 'doc_create', riskTier: 'mutate_doc', description: 'Create or initialize a parametric workspace document' },
+  { name: 'proposal_commit', riskTier: 'mutate_doc', description: 'Rebase or commit a staged work transaction proposal to the live session document' },
+  { name: 'checkpoint_restore', riskTier: 'mutate_doc', description: 'Restore the live session document to a named rollback checkpoint' },
   { name: 'feature_add', riskTier: 'mutate_doc', description: 'Append sketch or 3D solid feature to the document' },
   { name: 'feature_modify', riskTier: 'mutate_doc', description: 'Edit or suppress an existing document feature' },
   { name: 'parameter_set', riskTier: 'mutate_doc', description: 'Update driving parametric variables in the document' },
