@@ -4,6 +4,16 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.146] - 2026-12-30
+
+### Added (`@barocss/cad`, `@barocss/cad-model`, `@barocss/barocad`, `@barocss/gpu`, `@barocss/cad-cli`, `@barocss/cad-cae`, `@barocss/physics`)
+- **B-Rep Kernel Geometry, Surface Blending & Clearance**: Added Class-A G¹ `face_dome` across rounded-rectangle and closed-spline loft caps, C¹ mixed-spline `loft` and non-parallel construction-plane lofts, coaxial clearance & multi-bezier extrude `fillet` accuracy/performance upgrades, off-seam cylinder projection splitting, SubD `split_face`, wide-angle `cylindrical_wrap` crossing `u = 0.5`, 360° revolved `draft`, thin-crown `face_knurl` auto-scaling, and fast torus-cylinder junction filleting.
+- **BaroCAD DSL, COTS & Typography**: Enabled open `spline`/`bezier` profiles across `sweep`, `surface_revolve`, `surface_sweep`, `rail_revolve`, and curve patterns, added `pivot=sketch`, 5 new COTS component families + `edge_bevel`, and upgraded curved geometric sans-serif glyphs.
+- **WebGPU PBR Materials & Rendering (`@barocss/gpu`)**: Added procedural `carbon_weave`, `walnut_oiled`, anti-reflective coated optical lens, leather grain, and turned-brass PBR finishes with path-trace/realtime parity.
+- **Structured MCP, CLI & Agent Governance (`@barocss/cad-cli`, `@barocss/cad-model`)**: Unified the full structured MCP catalog (94+ structured tools & 15 live robot tools including rigid-body `robot_ik` and SHA-256 URDF/MJCF mesh bundles), added `run_script` with read-only geometry queries, work transaction `proposal_*` / `checkpoint_*` lifecycle, `GeometryEffectContract` atomic rollback, strict autonomy tier risk registry, and CLI `spec`, `eval --json`, and warm session daemon support.
+- **Robotics, Multi-Robot Cooperation & Benchmarks**: Added parallel mechanisms (Stewart/Delta/5-bar), continuum arms, time-optimal trajectory & cell library modules, multi-robot cooperative task sequence declaration/grasp tracking/verification (`robot_sequence_declare`/`verify`), plus functional assembly and photo-to-parametric benchmarks.
+- **CAE & Physics (`@barocss/cad-cae`, `@barocss/physics`)**: Added solver cost/accuracy benchmarks, 5-axis multi-axis machining toolpaths, XPBD cloth generalization, and octree spatial acceleration.
+
 ## [0.5.145] - 2026-12-28
 
 ### Added (`@barocss/gpu`, `@barocss/barocad`)
