@@ -28,6 +28,7 @@ import {
   emitDecompiledMates,
   emitDecompiledParams,
   emitDecompiledSimulationStudy,
+  emitDecompiledToursSection,
 } from './decompiler/renderMatesEmitter.js';
 import {
   emitSketchPrimitiveLines,
@@ -962,10 +963,11 @@ export function decompileStudioDocToBarocad(
   // 4b. Face-level colors / materials (Wave 6E)
   emitDecompiledFacePaints(doc, bodyIdOfNode, lines, options?._forcedFaceMaterialsByKey);
 
-  // 5. Assembly mates, 6. Simulation studies, & 7. Design checks
+  // 5. Assembly mates, 6. Simulation studies, 7. Design checks, & 8. Tours
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);
   emitDecompiledSimulationStudy(doc, lines);
   emitDecompiledChecks(doc, lines, usedIds, partPrefixToBodyId, partPrefixToBodyIds);
+  emitDecompiledToursSection(doc, bodyIdOfNode, usedIds, partPrefixToBodyId, partPrefixToBodyIds, lines);
 
   return `${lines.join('\n').trimEnd()}\n`;
 }

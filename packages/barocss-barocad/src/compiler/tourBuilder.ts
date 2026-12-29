@@ -232,17 +232,24 @@ function parseStepIsolate(
   const resolvedTargets: string[] = [];
   for (const t of targets) {
     if (matchesBodyOrPart(t, bodyIds, partSet)) {
-      resolvedTargets.push(t);
+      if (!resolvedTargets.includes(t)) resolvedTargets.push(t);
       continue;
     }
     if (!t.includes('.')) {
       const suffixHits = [...bodyIds].filter((id) => id.endsWith(`.${t}`));
       if (suffixHits.length === 1) {
-        resolvedTargets.push(suffixHits[0]);
+        if (!resolvedTargets.includes(suffixHits[0])) resolvedTargets.push(suffixHits[0]);
         continue;
       }
+      if (suffixHits.length > 1) {
+        throw new Error(
+          `Unknown isolate target "${t}" in tour step "${stepTitle}" (ambiguous across multiple parts; candidates: ${suffixHits.slice(0, 8).join(', ')})`,
+        );
+      }
     }
-    throw new Error(`Unknown isolate target "${t}" in tour step "${stepTitle}"`);
+    const cands = [...new Set([...bodyIds, ...partSet])].slice(0, 8);
+    const candSuffix = cands.length > 0 ? ` (candidates: ${cands.join(', ')})` : '';
+    throw new Error(`Unknown isolate target "${t}" in tour step "${stepTitle}"${candSuffix}`);
   }
   const kv = parseKvArgs(tail);
   assertAllowedKvKeys(kv, VALID_TOUR_ISOLATE_KEYS, 'tour step isolate');
@@ -489,6 +496,7 @@ export function emitDecompiledTours(
   matMeta: Readonly<Record<string, string>>,
   lines: string[],
   parameterMeta?: StudioDoc['parameterMeta'],
+  remapIsolateTarget?: (target: string) => readonly string[],
 ): void {
   const raw = matMeta['barocad:tours'];
   if (typeof raw !== 'string') return;
@@ -530,7 +538,10 @@ export function emitDecompiledTours(
       if (step.isolate === 'none') {
         lines.push('    isolate none');
       } else if (step.isolate && step.isolate.targets.length > 0) {
-        const tgtArg = step.isolate.targets.length === 1 ? step.isolate.targets[0] : `[${step.isolate.targets.join(', ')}]`;
+        const mappedTargets = remapIsolateTarget
+          ? [...new Set(step.isolate.targets.flatMap((t: string) => remapIsolateTarget(t)))]
+          : step.isolate.targets;
+        const tgtArg = mappedTargets.length === 1 ? mappedTargets[0] : `[${mappedTargets.join(', ')}]`;
         const goArg = step.isolate.ghostOpacity !== undefined ? ` ghost_opacity=${fmtNum(step.isolate.ghostOpacity)}` : '';
         lines.push(`    isolate ${tgtArg}${goArg}`);
       }

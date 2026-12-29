@@ -1839,3 +1839,58 @@ test('#6001: sketch starting directly with multiple region: blocks compiles wate
   assert.ok(Math.abs((v.totalVolumeMm3 ?? 0) - 2000) < 1e-6, `expected 2000 mm^3, got ${v.totalVolumeMm3}`);
   assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v.roundTripVolRelErr}`);
 });
+
+test('#6062 & #6051: line+arc U-band sweep round-trips to <= 1e-8 and open 2-point straight line sketches never fall back to rect w=10 h=10', () => {
+  // 1. #6062 exact U-band line+arc via= sweep repro (previously 3.732e-5 volume error from loose corner_r detection)
+  const uBandSrc = [
+    'sketch pipe_path on yz at=[0,0,0]:',
+    '  move [-46, 98]',
+    '  line [-46, 117]',
+    '  arc to=[-32, 131] via=[-41.9, 126.9]',
+    '  line [32, 131]',
+    '  arc to=[46, 117] via=[41.9, 126.9]',
+    '  line [46, 98]',
+    'sketch pipe_sec on xy:',
+    '  circle r=5.8',
+    'sweep bypass_pipe profile=pipe_sec path=pipe_path',
+  ].join('\n');
+  const vUBand = verifyBarocadScript(uBandSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vUBand.ok, true, `#6062 U-band verify failed: ${vUBand.errors.join('; ')}`);
+  assert.ok((vUBand.roundTripVolRelErr ?? Infinity) <= 1e-8, `#6062 expected rtErr <= 1e-8, got ${vUBand.roundTripVolRelErr}`);
+  const fpUBand = verifyBarocadRoundTripFixedPoint(uBandSrc);
+  assert.equal(fpUBand.ok, true, `#6062 fixed-point RT failed: ${fpUBand.errors.join('; ')}`);
+
+  // 2. #6051 2-point open straight line sketch in surface_sweep + thicken and surface_extrude + thicken
+  const strapSrc = [
+    'part strap:',
+    '  sketch prof on xy:',
+    '    move [-10, 0]',
+    '    line [10, 0]',
+    '  sketch rail on yz:',
+    '    spline [[0, 0], [18, -4], [34, -18], [40, -38]] closed=false',
+    '  surface_sweep sheet profile=prof path=rail',
+    '  thicken sheet t=3.2 dir=both as solid_band',
+  ].join('\n');
+  const cStrap = compileBarocad(strapSrc);
+  assert.equal(cStrap.ok, true, cStrap.ok ? '' : cStrap.errors.join('; '));
+  if (cStrap.ok) {
+    const decStrap = decompileStudioDocToBarocad(cStrap.doc);
+    assert.equal(/rect w=10 h=10/.test(decStrap), false, `open 2-point line must never decompile to rect w=10 h=10:\n${decStrap}`);
+    assert.match(decStrap, /move \[-10, 0\]\s*\n\s*line \[10, 0\]/);
+  }
+  const vStrap = verifyBarocadScript(strapSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vStrap.ok, true, `#6051 strap verify failed: ${vStrap.errors.join('; ')}`);
+  assert.ok((vStrap.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6051 strap rtErr=${vStrap.roundTripVolRelErr}`);
+
+  const openExtSrc = [
+    'sketch seg on xy:',
+    '  move [-10, 0]',
+    '  line [10, 0]',
+    'surface_extrude sheet from seg depth=30',
+    'thicken sheet t=2 dir=both as plate',
+  ].join('\n');
+  const vOpenExt = verifyBarocadScript(openExtSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vOpenExt.ok, true, `#6051 surface_extrude failed: ${vOpenExt.errors.join('; ')}`);
+  assert.ok(Math.abs((vOpenExt.totalVolumeMm3 ?? 0) - 1200) < 1e-3, `expected 1200 mm^3, got ${vOpenExt.totalVolumeMm3}`);
+  assert.ok((vOpenExt.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6051 surface_extrude rtErr=${vOpenExt.roundTripVolRelErr}`);
+});
