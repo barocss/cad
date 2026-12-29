@@ -10,9 +10,11 @@ import {
   type FeaFixedConstraint,
   type FeaMaterialId,
   type FeaMaterialSpec,
+  type FeaMaterialSpecInput,
   type FeaMesh3D,
   type FeaNodalLoad,
 } from './structural-fea.js';
+import { resolveOptionalPoissonsRatio, resolvePoissonsRatio } from './material-input.js';
 import {
   SHEET_FORMING_MATERIALS,
   type SheetFormingMaterial,
@@ -52,7 +54,7 @@ export interface CalculixSurfacePressureLoad {
 export interface CalculixDeckInput {
   readonly jobName?: string;
   readonly mesh: FeaMesh3D;
-  readonly material: FeaMaterialId | FeaMaterialSpec;
+  readonly material: FeaMaterialId | FeaMaterialSpecInput;
   readonly fixedConstraints: readonly FeaFixedConstraint[];
   readonly nodalLoads?: readonly FeaNodalLoad[];
   readonly pressureLoads?: readonly CalculixSurfacePressureLoad[];
@@ -111,7 +113,7 @@ export interface ElmerSifInput {
   readonly jobName?: string;
   readonly mesh?: FeaMesh3D;
   readonly meshDirectory?: string;
-  readonly material: FeaMaterialId | FeaMaterialSpec;
+  readonly material: FeaMaterialId | FeaMaterialSpecInput;
   readonly thermalConductivityWPerMK?: number;
   readonly specificHeatJPerKgK?: number;
   readonly physics?: 'linear-elastic' | 'heat-equation' | 'thermo-mechanical';
@@ -228,17 +230,25 @@ function fmtSci(v: number): string {
   return v.toExponential(6);
 }
 
-function resolveMaterial(mat: FeaMaterialId | FeaMaterialSpec): FeaMaterialSpec {
+function resolveMaterial(mat: FeaMaterialId | FeaMaterialSpecInput): FeaMaterialSpec {
   if (typeof mat === 'string') {
     return assertOwnKey(FEA_MATERIALS, mat, 'material');
+  }
+  if (!mat || typeof mat !== 'object' || Array.isArray(mat)) {
+    throw new RangeError('solver-bridge: material must be a known material ID or object');
   }
   if (!Number.isFinite(mat.youngsModulusMPa) || mat.youngsModulusMPa <= 0) {
     throw new Error(`solver-bridge: material youngsModulusMPa must be finite and > 0`);
   }
-  if (!Number.isFinite(mat.poissonsRatio) || mat.poissonsRatio <= -1 || mat.poissonsRatio >= 0.5) {
-    throw new Error(`solver-bridge: material poissonsRatio must be in (-1, 0.5)`);
-  }
-  return mat;
+  const nu = resolvePoissonsRatio(mat);
+  return {
+    id: mat.id ?? 'custom',
+    name: mat.name ?? 'Custom Material',
+    youngsModulusMPa: mat.youngsModulusMPa,
+    poissonsRatio: nu,
+    yieldStrengthMPa: mat.yieldStrengthMPa,
+    densityKgPerM3: mat.densityKgPerM3,
+  };
 }
 
 function computePointsBbox(coords: ArrayLike<number>): readonly [number, number, number, number, number, number] {
@@ -1693,6 +1703,7 @@ export interface HollomonMaterialInput {
   readonly name?: string;
   readonly elasticModulusMPa: number;
   readonly poissonsRatio?: number;
+  readonly poissonRatio?: number;
   readonly yieldStrengthMPa: number;
   readonly ultimateTensileMPa: number;
   readonly strainHardeningN: number;
@@ -1871,7 +1882,7 @@ function resolveSheetFormingMaterial(
     throw new RangeError('generateHollomonPlasticCurve: material must be a known material ID or valid material spec object');
   }
   const E = mat.elasticModulusMPa;
-  const nu = mat.poissonsRatio ?? 0.3;
+  const nu = resolveOptionalPoissonsRatio(mat, 0.3);
   const sy = mat.yieldStrengthMPa;
   const su = mat.ultimateTensileMPa;
   const n = mat.strainHardeningN;

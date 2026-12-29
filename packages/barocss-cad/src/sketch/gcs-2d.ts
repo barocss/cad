@@ -1116,20 +1116,367 @@ function presolveConstructiveCluster(
   return steps;
 }
 
+const FORBIDDEN_GCS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function assertSafeGcsRecord(obj: unknown, context: string): Record<string, unknown> {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    throw new RangeError(`GCS2D: ${context} must be a plain object`);
+  }
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_GCS_KEYS.has(key)) {
+      throw new RangeError(`GCS2D: ${context} contains forbidden property key "${key}"`);
+    }
+  }
+  return obj as Record<string, unknown>;
+}
+
+function resolveStringFieldAlias(
+  rec: Record<string, unknown>,
+  canonical: string,
+  aliases: readonly string[],
+  context: string,
+): string {
+  const present: { key: string; value: unknown }[] = [];
+  if (Object.prototype.hasOwnProperty.call(rec, canonical) && rec[canonical] !== undefined) {
+    present.push({ key: canonical, value: rec[canonical] });
+  }
+  for (const alias of aliases) {
+    if (Object.prototype.hasOwnProperty.call(rec, alias) && rec[alias] !== undefined) {
+      present.push({ key: alias, value: rec[alias] });
+    }
+  }
+  if (present.length === 0) {
+    const aliasHint = aliases.length > 0 ? ` (aliases: ${aliases.join(', ')})` : '';
+    throw new RangeError(`GCS2D: ${context} requires string field "${canonical}"${aliasHint}`);
+  }
+  const first = present[0];
+  if (typeof first.value !== 'string' || first.value.length === 0) {
+    throw new RangeError(`GCS2D: ${context}.${first.key} must be a non-empty string`);
+  }
+  for (let i = 1; i < present.length; i++) {
+    const other = present[i];
+    if (other.value !== first.value) {
+      throw new RangeError(
+        `GCS2D: ${context} has conflicting ${first.key} ("${String(first.value)}") and ${other.key} ("${String(other.value)}")`,
+      );
+    }
+  }
+  return first.value;
+}
+
+function resolveNumberFieldAlias(
+  rec: Record<string, unknown>,
+  canonical: string,
+  aliases: readonly string[],
+  context: string,
+): number {
+  const present: { key: string; value: unknown }[] = [];
+  if (Object.prototype.hasOwnProperty.call(rec, canonical) && rec[canonical] !== undefined) {
+    present.push({ key: canonical, value: rec[canonical] });
+  }
+  for (const alias of aliases) {
+    if (Object.prototype.hasOwnProperty.call(rec, alias) && rec[alias] !== undefined) {
+      present.push({ key: alias, value: rec[alias] });
+    }
+  }
+  if (present.length === 0) {
+    const aliasHint = aliases.length > 0 ? ` (aliases: ${aliases.join(', ')})` : '';
+    throw new RangeError(`GCS2D: ${context} requires numeric field "${canonical}"${aliasHint}`);
+  }
+  const first = present[0];
+  if (typeof first.value !== 'number') {
+    throw new RangeError(`GCS2D: ${context}.${first.key} must be a number`);
+  }
+  for (let i = 1; i < present.length; i++) {
+    const other = present[i];
+    if (
+      typeof other.value !== 'number'
+      || !Number.isFinite(first.value)
+      || !Number.isFinite(other.value)
+      || Math.abs(first.value - other.value) > 1e-12
+    ) {
+      throw new RangeError(
+        `GCS2D: ${context} has conflicting ${first.key} (${String(first.value)}) and ${other.key} (${String(other.value)})`,
+      );
+    }
+  }
+  return first.value;
+}
+
+/**
+ * Canonicalizes a 2D GCS sketch object so intuitive entity/constraint field aliases
+ * (e.g., line `p1`/`p2` or `start`/`end` -> `startPointId`/`endPointId`, constraint
+ * `point1`/`point2` -> `pointA`/`pointB`, `line1`/`line2` -> `lineA`/`lineB`,
+ * `entityId`/`line` -> `lineId`, `distance`/`length`/`radius`/`angle` -> `value`)
+ * resolve deterministically into the strict `GcsSketch2` schema while rejecting
+ * conflicting aliases, missing required fields, and prototype-pollution keys.
+ */
+export function normalizeGcsSketch2(sketch: GcsSketch2): GcsSketch2 {
+  if (!sketch || typeof sketch !== 'object' || Array.isArray(sketch) || !Array.isArray(sketch.points)) {
+    throw new RangeError('GCS2D: sketch must be a valid object with a points array');
+  }
+  assertSafeGcsRecord(sketch, 'sketch');
+  for (let i = 0; i < sketch.points.length; i++) {
+    assertSafeGcsRecord(sketch.points[i], `points[${i}]`);
+  }
+  if (sketch.lines !== undefined && !Array.isArray(sketch.lines)) {
+    throw new RangeError('GCS2D: sketch.lines must be an array when provided');
+  }
+  if (sketch.circles !== undefined && !Array.isArray(sketch.circles)) {
+    throw new RangeError('GCS2D: sketch.circles must be an array when provided');
+  }
+  if (sketch.arcs !== undefined && !Array.isArray(sketch.arcs)) {
+    throw new RangeError('GCS2D: sketch.arcs must be an array when provided');
+  }
+  if (sketch.splines !== undefined && !Array.isArray(sketch.splines)) {
+    throw new RangeError('GCS2D: sketch.splines must be an array when provided');
+  }
+
+  let linesChanged = false;
+  const lines = sketch.lines?.map((raw, i): GcsLine2 => {
+    const rec = assertSafeGcsRecord(raw, `lines[${i}]`);
+    const id = resolveStringFieldAlias(rec, 'id', [], `lines[${i}]`);
+    const startPointId = resolveStringFieldAlias(rec, 'startPointId', ['p1', 'start'], `lines[${i}]`);
+    const endPointId = resolveStringFieldAlias(rec, 'endPointId', ['p2', 'end'], `lines[${i}]`);
+    if (rec.startPointId === startPointId && rec.endPointId === endPointId && rec.p1 === undefined && rec.p2 === undefined && rec.start === undefined && rec.end === undefined) {
+      return raw;
+    }
+    linesChanged = true;
+    return { id, startPointId, endPointId };
+  });
+
+  let circlesChanged = false;
+  const circles = sketch.circles?.map((raw, i): GcsCircle2 => {
+    const rec = assertSafeGcsRecord(raw, `circles[${i}]`);
+    const id = resolveStringFieldAlias(rec, 'id', [], `circles[${i}]`);
+    const centerPointId = resolveStringFieldAlias(rec, 'centerPointId', ['center', 'centerId'], `circles[${i}]`);
+    if (rec.centerPointId === centerPointId && rec.center === undefined && rec.centerId === undefined) {
+      return raw;
+    }
+    circlesChanged = true;
+    return { id, centerPointId, radius: raw.radius, fixedRadius: raw.fixedRadius };
+  });
+
+  let arcsChanged = false;
+  const arcs = sketch.arcs?.map((raw, i): GcsArc2 => {
+    const rec = assertSafeGcsRecord(raw, `arcs[${i}]`);
+    const id = resolveStringFieldAlias(rec, 'id', [], `arcs[${i}]`);
+    const centerPointId = resolveStringFieldAlias(rec, 'centerPointId', ['center', 'centerId'], `arcs[${i}]`);
+    const startPointId = resolveStringFieldAlias(rec, 'startPointId', ['p1', 'start'], `arcs[${i}]`);
+    const endPointId = resolveStringFieldAlias(rec, 'endPointId', ['p2', 'end'], `arcs[${i}]`);
+    if (
+      rec.centerPointId === centerPointId
+      && rec.startPointId === startPointId
+      && rec.endPointId === endPointId
+      && rec.center === undefined
+      && rec.centerId === undefined
+      && rec.p1 === undefined
+      && rec.p2 === undefined
+      && rec.start === undefined
+      && rec.end === undefined
+    ) {
+      return raw;
+    }
+    arcsChanged = true;
+    return { id, centerPointId, startPointId, endPointId, radius: raw.radius, fixedRadius: raw.fixedRadius };
+  });
+
+  if (sketch.splines) {
+    for (let i = 0; i < sketch.splines.length; i++) {
+      assertSafeGcsRecord(sketch.splines[i], `splines[${i}]`);
+    }
+  }
+
+  if (!Array.isArray(sketch.constraints)) {
+    throw new RangeError('GCS2D: sketch.constraints must be an array');
+  }
+
+  let constraintsChanged = false;
+  const constraints = sketch.constraints.map((raw, i): GcsConstraint2 => {
+    const rec = assertSafeGcsRecord(raw, `constraints[${i}]`);
+    const ctx = `constraints[${i}]`;
+    const id = resolveStringFieldAlias(rec, 'id', [], ctx);
+    const kind = rec.kind;
+    switch (kind) {
+      case 'fixed': {
+        const pointId = resolveStringFieldAlias(rec, 'pointId', ['point'], ctx);
+        if (rec.pointId === pointId && rec.point === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'fixed', pointId, x: rec.x as number, y: rec.y as number };
+      }
+      case 'coincident': {
+        const pointA = resolveStringFieldAlias(rec, 'pointA', ['point1', 'p1'], ctx);
+        const pointB = resolveStringFieldAlias(rec, 'pointB', ['point2', 'p2'], ctx);
+        if (rec.pointA === pointA && rec.pointB === pointB && rec.point1 === undefined && rec.point2 === undefined && rec.p1 === undefined && rec.p2 === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'coincident', pointA, pointB };
+      }
+      case 'horizontal':
+      case 'vertical': {
+        const lineId = resolveStringFieldAlias(rec, 'lineId', ['line', 'entityId'], ctx);
+        if (rec.lineId === lineId && rec.line === undefined && rec.entityId === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind, lineId };
+      }
+      case 'distance': {
+        const pointA = resolveStringFieldAlias(rec, 'pointA', ['point1', 'p1'], ctx);
+        const pointB = resolveStringFieldAlias(rec, 'pointB', ['point2', 'p2'], ctx);
+        const value = resolveNumberFieldAlias(rec, 'value', ['distance'], ctx);
+        if (rec.pointA === pointA && rec.pointB === pointB && rec.value === value && rec.point1 === undefined && rec.point2 === undefined && rec.p1 === undefined && rec.p2 === undefined && rec.distance === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'distance', pointA, pointB, value };
+      }
+      case 'length': {
+        const lineId = resolveStringFieldAlias(rec, 'lineId', ['line', 'entityId'], ctx);
+        const value = resolveNumberFieldAlias(rec, 'value', ['length'], ctx);
+        if (rec.lineId === lineId && rec.value === value && rec.line === undefined && rec.entityId === undefined && rec.length === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'length', lineId, value };
+      }
+      case 'equal-length':
+      case 'parallel':
+      case 'perpendicular': {
+        const lineA = resolveStringFieldAlias(rec, 'lineA', ['line1', 'l1'], ctx);
+        const lineB = resolveStringFieldAlias(rec, 'lineB', ['line2', 'l2'], ctx);
+        if (rec.lineA === lineA && rec.lineB === lineB && rec.line1 === undefined && rec.line2 === undefined && rec.l1 === undefined && rec.l2 === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind, lineA, lineB };
+      }
+      case 'angle': {
+        const lineA = resolveStringFieldAlias(rec, 'lineA', ['line1', 'l1'], ctx);
+        const lineB = resolveStringFieldAlias(rec, 'lineB', ['line2', 'l2'], ctx);
+        const value = resolveNumberFieldAlias(rec, 'value', ['angle'], ctx);
+        if (rec.lineA === lineA && rec.lineB === lineB && rec.value === value && rec.line1 === undefined && rec.line2 === undefined && rec.l1 === undefined && rec.l2 === undefined && rec.angle === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'angle', lineA, lineB, value };
+      }
+      case 'point-on-line':
+      case 'midpoint': {
+        const pointId = resolveStringFieldAlias(rec, 'pointId', ['point'], ctx);
+        const lineId = resolveStringFieldAlias(rec, 'lineId', ['line', 'entityId'], ctx);
+        if (rec.pointId === pointId && rec.lineId === lineId && rec.point === undefined && rec.line === undefined && rec.entityId === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind, pointId, lineId };
+      }
+      case 'symmetric': {
+        const pointA = resolveStringFieldAlias(rec, 'pointA', ['point1', 'p1'], ctx);
+        const pointB = resolveStringFieldAlias(rec, 'pointB', ['point2', 'p2'], ctx);
+        const axisLineId = resolveStringFieldAlias(rec, 'axisLineId', ['axis', 'axisLine'], ctx);
+        if (rec.pointA === pointA && rec.pointB === pointB && rec.axisLineId === axisLineId && rec.point1 === undefined && rec.point2 === undefined && rec.p1 === undefined && rec.p2 === undefined && rec.axis === undefined && rec.axisLine === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'symmetric', pointA, pointB, axisLineId };
+      }
+      case 'point-on-circle': {
+        const pointId = resolveStringFieldAlias(rec, 'pointId', ['point'], ctx);
+        const circleId = resolveStringFieldAlias(rec, 'circleId', ['circle'], ctx);
+        if (rec.pointId === pointId && rec.circleId === circleId && rec.point === undefined && rec.circle === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'point-on-circle', pointId, circleId };
+      }
+      case 'concentric':
+      case 'equal-radius': {
+        const circleA = resolveStringFieldAlias(rec, 'circleA', ['circle1'], ctx);
+        const circleB = resolveStringFieldAlias(rec, 'circleB', ['circle2'], ctx);
+        if (rec.circleA === circleA && rec.circleB === circleB && rec.circle1 === undefined && rec.circle2 === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind, circleA, circleB };
+      }
+      case 'radius': {
+        const circleId = resolveStringFieldAlias(rec, 'circleId', ['circle'], ctx);
+        const value = resolveNumberFieldAlias(rec, 'value', ['radius'], ctx);
+        if (rec.circleId === circleId && rec.value === value && rec.circle === undefined && rec.radius === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'radius', circleId, value };
+      }
+      case 'tangent-line-circle': {
+        const lineId = resolveStringFieldAlias(rec, 'lineId', ['line', 'entityId'], ctx);
+        const circleId = resolveStringFieldAlias(rec, 'circleId', ['circle'], ctx);
+        if (rec.lineId === lineId && rec.circleId === circleId && rec.line === undefined && rec.entityId === undefined && rec.circle === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'tangent-line-circle', lineId, circleId };
+      }
+      case 'tangent-circle-circle': {
+        const circleA = resolveStringFieldAlias(rec, 'circleA', ['circle1'], ctx);
+        const circleB = resolveStringFieldAlias(rec, 'circleB', ['circle2'], ctx);
+        if (rec.circleA === circleA && rec.circleB === circleB && rec.circle1 === undefined && rec.circle2 === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'tangent-circle-circle', circleA, circleB, mode: rec.mode as 'external' | 'internal' | undefined };
+      }
+      case 'arc-radius': {
+        const arcId = resolveStringFieldAlias(rec, 'arcId', ['arc'], ctx);
+        const value = resolveNumberFieldAlias(rec, 'value', ['radius'], ctx);
+        if (rec.arcId === arcId && rec.value === value && rec.arc === undefined && rec.radius === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'arc-radius', arcId, value };
+      }
+      case 'tangent-line-arc': {
+        const lineId = resolveStringFieldAlias(rec, 'lineId', ['line', 'entityId'], ctx);
+        const arcId = resolveStringFieldAlias(rec, 'arcId', ['arc'], ctx);
+        if (rec.lineId === lineId && rec.arcId === arcId && rec.line === undefined && rec.entityId === undefined && rec.arc === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'tangent-line-arc', lineId, arcId };
+      }
+      case 'tangent-arc-arc': {
+        const arcA = resolveStringFieldAlias(rec, 'arcA', ['arc1'], ctx);
+        const arcB = resolveStringFieldAlias(rec, 'arcB', ['arc2'], ctx);
+        if (rec.arcA === arcA && rec.arcB === arcB && rec.arc1 === undefined && rec.arc2 === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'tangent-arc-arc', arcA, arcB, mode: rec.mode as 'external' | 'internal' | undefined };
+      }
+      case 'tangent-line-spline':
+      case 'curvature-line-spline': {
+        const lineId = resolveStringFieldAlias(rec, 'lineId', ['line', 'entityId'], ctx);
+        const splineId = resolveStringFieldAlias(rec, 'splineId', ['spline'], ctx);
+        if (rec.lineId === lineId && rec.splineId === splineId && rec.line === undefined && rec.entityId === undefined && rec.spline === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind, lineId, splineId, end: rec.end as 'start' | 'end' };
+      }
+      case 'curvature-arc-spline': {
+        const arcId = resolveStringFieldAlias(rec, 'arcId', ['arc'], ctx);
+        const splineId = resolveStringFieldAlias(rec, 'splineId', ['spline'], ctx);
+        if (rec.arcId === arcId && rec.splineId === splineId && rec.arc === undefined && rec.spline === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind: 'curvature-arc-spline', arcId, splineId, end: rec.end as 'start' | 'end', sign: rec.sign as 1 | -1 | undefined };
+      }
+      case 'tangent-spline-spline':
+      case 'curvature-spline-spline': {
+        const splineA = resolveStringFieldAlias(rec, 'splineA', ['spline1'], ctx);
+        const splineB = resolveStringFieldAlias(rec, 'splineB', ['spline2'], ctx);
+        if (rec.splineA === splineA && rec.splineB === splineB && rec.spline1 === undefined && rec.spline2 === undefined) return raw;
+        constraintsChanged = true;
+        return { id, kind, splineA, endA: rec.endA as 'start' | 'end', splineB, endB: rec.endB as 'start' | 'end' };
+      }
+      default:
+        return raw;
+    }
+  });
+
+  if (!linesChanged && !circlesChanged && !arcsChanged && !constraintsChanged) {
+    return sketch;
+  }
+  return {
+    points: sketch.points,
+    ...(lines !== undefined ? { lines } : {}),
+    ...(circles !== undefined ? { circles } : {}),
+    ...(arcs !== undefined ? { arcs } : {}),
+    ...(sketch.splines !== undefined ? { splines: sketch.splines } : {}),
+    constraints,
+  };
+}
+
 /**
  * Solves a 2D geometric constraint sketch using connected-component decomposition, a constructive
  * Owen/Fudos–Hoffmann rigid-cluster pre-pass, and damped analytic-Jacobian Levenberg-Marquardt.
  */
 export function solveGcs2D(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsSolveResult2 {
-  if (!sketch || typeof sketch !== 'object' || !Array.isArray(sketch.points)) {
-    throw new RangeError('GCS2D: sketch must be a valid object with a points array');
-  }
+  const normalizedSketch = normalizeGcsSketch2(sketch);
   const opts = options && typeof options === 'object' ? options : {};
-  for (const pt of sketch.points) {
+  for (const pt of normalizedSketch.points) {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       throw new RangeError(`GCS2D: point '${pt.id}' coordinates must be finite numbers`);
     }
   }
+  sketch = normalizedSketch;
   const tol = opts.tolerance ?? 1e-7;
   const maxIter = opts.maxIterations ?? 80;
   const { layout, x0 } = buildLayout(sketch);
@@ -1746,9 +2093,10 @@ function computeMatrixNullspace(rows: readonly (readonly number[])[], cols: numb
  * circle/arc radius freedom, and orthonormal nullspace deformation modes without QR-pivot false negatives.
  */
 export function analyzeGcsDofNullspace(sketch: GcsSketch2, options: GcsSolveOptions2 = {}): GcsDofNullspaceReport2 {
-  const solved = solveGcs2D(sketch, options);
+  const normalized = normalizeGcsSketch2(sketch);
+  const solved = solveGcs2D(normalized, options);
   const solvedSketch: GcsSketch2 = {
-    ...sketch,
+    ...normalized,
     points: solved.points,
     circles: solved.circles,
     arcs: solved.arcs,
@@ -1879,16 +2227,17 @@ export function diagnoseMinimalConflictGcs2D(
   sketch: GcsSketch2,
   options: GcsSolveOptions2 = {},
 ): GcsMinimalConflictReport2 {
-  const initial = solveGcs2D(sketch, options);
+  const normalized = normalizeGcsSketch2(sketch);
+  const initial = solveGcs2D(normalized, options);
   if (initial.status !== 'conflicting') {
     return { status: initial.status, minimalConflictingIds: [], singleRemovalFixes: [] };
   }
 
   // Greedy deletion filter: drop any constraint whose removal leaves the remaining set still conflicting.
-  let active = [...sketch.constraints];
+  let active = [...normalized.constraints];
   for (let i = active.length - 1; i >= 0; i--) {
     const trial = [...active.slice(0, i), ...active.slice(i + 1)];
-    const res = solveGcs2D({ ...sketch, constraints: trial }, options);
+    const res = solveGcs2D({ ...normalized, constraints: trial }, options);
     if (res.status === 'conflicting') {
       active = trial;
     }
@@ -1898,8 +2247,8 @@ export function diagnoseMinimalConflictGcs2D(
   // Also check which single removals from the FULL sketch immediately resolve the conflict.
   const singleRemovalFixes: string[] = [];
   for (const cid of minimalConflictingIds) {
-    const trial = sketch.constraints.filter(c => c.id !== cid);
-    const res = solveGcs2D({ ...sketch, constraints: trial }, options);
+    const trial = normalized.constraints.filter(c => c.id !== cid);
+    const res = solveGcs2D({ ...normalized, constraints: trial }, options);
     if (res.status !== 'conflicting') singleRemovalFixes.push(cid);
   }
 

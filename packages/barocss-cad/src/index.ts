@@ -1204,6 +1204,7 @@ export {
 } from './blend/shell-offset-analysis.js';
 export {
   solveGcs2D,
+  normalizeGcsSketch2,
   decomposeGcsComponents,
   type GcsPoint2,
   type GcsLine2,

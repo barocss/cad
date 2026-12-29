@@ -149,6 +149,19 @@ export interface DistanceMateSpec {
   readonly mode?: 'planar' | 'point';
 }
 
+/**
+ * Input shape accepted by `Assembly.addMate` for `distance` mates: accepts either the canonical
+ * `distanceMm` field or the backward-compatible `distance` alias (in mm), rejecting conflicts or
+ * non-finite values.
+ */
+export type DistanceMateInput =
+  | DistanceMateSpec
+  | (Omit<DistanceMateSpec, 'distanceMm'> & {
+      readonly distanceMm?: number;
+      /** Backward-compatible alias for `distanceMm` (in mm). */
+      readonly distance?: number;
+    });
+
 export interface RevoluteMateSpec {
   readonly id: string;
   readonly kind: 'revolute';
@@ -333,6 +346,8 @@ export type AssemblyMate =
   | CamFollowerMateSpec
   | LinearSpringDamperMateSpec
   | TorsionalSpringDamperMateSpec;
+
+export type AssemblyMateInput = Exclude<AssemblyMate, DistanceMateSpec> | DistanceMateInput;
 
 export interface AssemblyPartOptions {
   readonly name?: string;

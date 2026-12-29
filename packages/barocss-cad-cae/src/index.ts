@@ -86,10 +86,12 @@ export {
   type FeaVec3,
   type FeaMaterialId,
   type FeaMaterialSpec,
+  type FeaMaterialSpecInput,
   type FeaElementKind,
   type FeaMesh3D,
   type FeaBoxMeshResult,
   type BrepVoxelFeaOptions,
+  type BrepVoxelFeaMeshInput,
   type BrepVoxelFeaMeshResult,
   type FeaFixedConstraint,
   type FeaCylindricalPinConstraint,
@@ -99,6 +101,17 @@ export {
   type FeaElementStress,
   type FeaSolveResult,
 } from './analysis/structural-fea.js';
+
+export {
+  resolvePoissonsRatio,
+  resolveOptionalPoissonsRatio,
+  normalizeFeaMaterialInput,
+  normalizeFeaBoundaryInput,
+  type FeaMaterialInputLike,
+  type NormalizedFeaMaterialInput,
+  type FeaBoundaryInputLike,
+  type NormalizedFeaBoundaryInput,
+} from './analysis/material-input.js';
 
 export {
   DEFAULT_FEA_REFINEMENT_FACTOR,

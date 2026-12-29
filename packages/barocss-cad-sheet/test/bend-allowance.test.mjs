@@ -8,6 +8,7 @@ import {
   computeDevelopedFlatLength,
   computeOutsideSetback,
 } from '../src/bend-allowance.ts';
+import { din6935EffectiveKFactor } from '../src/sheet-metal.ts';
 
 function assertClose(actual, expected, tolerance = 1e-9) {
   assert.ok(
@@ -100,4 +101,23 @@ test('validation rejects non-finite, negative, and out-of-range inputs', () => {
       }),
     RangeError,
   );
+});
+
+test('din6935EffectiveKFactor supports both positional and options-object overloads identically', () => {
+  const posBend = din6935EffectiveKFactor(0.38, 2, 2);
+  const optBend = din6935EffectiveKFactor({ baseKFactor: 0.38, innerRadius: 2, thickness: 2 });
+  assert.deepEqual(optBend, posBend);
+  assert.equal(optBend.classification, 'bend');
+  assert.equal(optBend.kFactor, 0.38);
+
+  const posRoll = din6935EffectiveKFactor(0.38, 12, 2, 5);
+  const optRoll = din6935EffectiveKFactor({ baseKFactor: 0.38, innerRadius: 12, thickness: 2, threshold: 5 });
+  assert.deepEqual(optRoll, posRoll);
+  assert.equal(optRoll.classification, 'roll');
+  assert.equal(optRoll.kFactor, 0.5);
+
+  assert.throws(() => din6935EffectiveKFactor(null), /plain object/);
+  assert.throws(() => din6935EffectiveKFactor({ baseKFactor: 0.38, innerRadius: 2, thickness: 2 }, 2), /not both/);
+  const poisoned = JSON.parse('{"baseKFactor":0.38,"innerRadius":2,"thickness":2,"__proto__":{"polluted":true}}');
+  assert.throws(() => din6935EffectiveKFactor(poisoned), /forbidden property key/);
 });

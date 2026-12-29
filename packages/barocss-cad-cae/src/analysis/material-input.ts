@@ -31,6 +31,16 @@ export interface NormalizedFeaBoundaryInput<TConstraint, TLoad> {
 }
 
 const RATIO_TOLERANCE = 1e-12;
+const FORBIDDEN_OWN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Rejects own prototype-polluting keys (`__proto__`, `constructor`, `prototype`) on plain input objects. */
+export function assertNoForbiddenInputKeys(obj: object, context: string): void {
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    if (FORBIDDEN_OWN_KEYS.has(key)) {
+      throw new RangeError(`${context} contains forbidden property key "${key}"`);
+    }
+  }
+}
 
 /**
  * Resolves Poisson's ratio from either `poissonsRatio` or `poissonRatio`,
@@ -39,9 +49,10 @@ const RATIO_TOLERANCE = 1e-12;
 export function resolvePoissonsRatio(
   input: Pick<FeaMaterialInputLike, 'poissonsRatio' | 'poissonRatio'>,
 ): number {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'material input');
   const plural = input.poissonsRatio;
   const singular = input.poissonRatio;
 
@@ -67,13 +78,37 @@ export function resolvePoissonsRatio(
 }
 
 /**
+ * Resolves an optional Poisson's ratio from either `poissonsRatio` or `poissonRatio`,
+ * falling back to `defaultValue` when neither field is provided and rejecting conflicting
+ * or out-of-range values.
+ */
+export function resolveOptionalPoissonsRatio(
+  input: Pick<FeaMaterialInputLike, 'poissonsRatio' | 'poissonRatio'> | undefined,
+  defaultValue: number,
+): number {
+  if (!Number.isFinite(defaultValue) || !(defaultValue > -1 && defaultValue < 0.5)) {
+    throw new RangeError(`default poissonsRatio must be finite in (-1, 0.5) (got ${String(defaultValue)})`);
+  }
+  if (input === undefined) return defaultValue;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new RangeError('material input must be an object');
+  }
+  assertNoForbiddenInputKeys(input, 'material input');
+  if (input.poissonsRatio === undefined && input.poissonRatio === undefined) {
+    return defaultValue;
+  }
+  return resolvePoissonsRatio(input);
+}
+
+/**
  * Normalizes an FEA material object so both `poissonsRatio` and `poissonRatio`
  * aliases are validated and exposed consistently.
  */
 export function normalizeFeaMaterialInput(input: FeaMaterialInputLike): NormalizedFeaMaterialInput {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('material input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'material input');
   if (typeof input.youngsModulusMPa !== 'number' || !Number.isFinite(input.youngsModulusMPa) || !(input.youngsModulusMPa > 0)) {
     throw new RangeError(`youngsModulusMPa must be finite and positive (got ${String(input.youngsModulusMPa)})`);
   }
@@ -103,9 +138,10 @@ export function normalizeFeaMaterialInput(input: FeaMaterialInputLike): Normaliz
 export function normalizeFeaBoundaryInput<TConstraint, TLoad>(
   input: FeaBoundaryInputLike<TConstraint, TLoad>,
 ): NormalizedFeaBoundaryInput<TConstraint, TLoad> {
-  if (!input || typeof input !== 'object') {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RangeError('boundary input must be an object');
   }
+  assertNoForbiddenInputKeys(input, 'boundary input');
   if (input.constraints !== undefined && input.fixedConstraints !== undefined) {
     throw new RangeError('provide either constraints or fixedConstraints, not both');
   }

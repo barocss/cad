@@ -11,6 +11,7 @@ import {
   type Vec2,
   type Aabb3,
 } from '@barocss/cad';
+import { resolveOptionalPoissonsRatio } from './material-input.js';
 
 export type FixVec3 = Vec3;
 export type FixVec2 = Vec2;
@@ -657,6 +658,8 @@ export function evaluateWorkholdingElasticDeflection(
   options: {
     readonly youngsModulusMPa?: number;
     readonly poissonRatio?: number;
+    /** Backward-compatible plural alias for `poissonRatio` (matching `FeaMaterialSpec`). */
+    readonly poissonsRatio?: number;
     readonly drawingToleranceMM?: number;
     readonly nx?: number;
     readonly ny?: number;
@@ -664,7 +667,7 @@ export function evaluateWorkholdingElasticDeflection(
 ): WorkholdingDeflectionFieldResult {
   const t0 = performance.now();
   const E = options.youngsModulusMPa ?? 71_700; // Al 7075-T6 (MPa = N/mm^2)
-  const nu = options.poissonRatio ?? 0.33;
+  const nu = resolveOptionalPoissonsRatio(options, 0.33);
   const tolMM = options.drawingToleranceMM ?? 0.025;
   const nx = options.nx ?? 24;
   const ny = options.ny ?? 16;

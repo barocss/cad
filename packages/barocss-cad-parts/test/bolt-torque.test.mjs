@@ -33,3 +33,31 @@ test('validation rejects non-positive inputs and oversized pitch', () => {
   assert.throws(() => computeTensileStressAreaMm2(4, 5), RangeError);
   assert.throws(() => computeBoltAxialStressMPa(1000, Number.NaN), RangeError);
 });
+
+test('computeTighteningTorqueNm and computeBoltPreloadN support options-object overloads identically', () => {
+  const posTorque = computeTighteningTorqueNm(10, 25_000, NUT_FACTORS.lubricated);
+  const optTorque = computeTighteningTorqueNm({
+    nominalDiameterMm: 10,
+    preloadN: 25_000,
+    nutFactorK: NUT_FACTORS.lubricated,
+  });
+  assertClose(optTorque, posTorque);
+
+  const posPreload = computeBoltPreloadN(optTorque, 10, NUT_FACTORS.lubricated);
+  const optPreload = computeBoltPreloadN({
+    torqueNm: optTorque,
+    nominalDiameterMm: 10,
+    nutFactorK: NUT_FACTORS.lubricated,
+  });
+  assertClose(optPreload, posPreload);
+
+  assert.throws(() => computeTighteningTorqueNm(null), RangeError);
+  assert.throws(() => computeTighteningTorqueNm({ nominalDiameterMm: 10, preloadN: 25_000 }, 25_000), /not both/);
+  assert.throws(() => computeBoltPreloadN(null), RangeError);
+  assert.throws(() => computeBoltPreloadN({ torqueNm: 50, nominalDiameterMm: 10 }, 10), /not both/);
+
+  const poisonedTorque = JSON.parse('{"nominalDiameterMm":10,"preloadN":25000,"__proto__":{"polluted":true}}');
+  const poisonedPreload = JSON.parse('{"torqueNm":50,"nominalDiameterMm":10,"constructor":{"polluted":true}}');
+  assert.throws(() => computeTighteningTorqueNm(poisonedTorque), /forbidden property key/);
+  assert.throws(() => computeBoltPreloadN(poisonedPreload), /forbidden property key/);
+});
