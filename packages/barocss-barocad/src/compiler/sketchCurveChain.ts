@@ -352,7 +352,11 @@ export function buildOpenLoopSweepCurvePath(
     origin[2] + x * xAxis[2] + y * yAxis[2],
   ];
 
-  type CubicSpan = { pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]]; ws: [number, number, number, number] };
+  type CubicSpan = {
+    pts: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]];
+    ws: [number, number, number, number];
+    spanWidth: number;
+  };
   const spans: CubicSpan[] = [];
   const segs = profileNode.segments;
   for (let i = 0; i < segs.length; i++) {
@@ -367,6 +371,7 @@ export function buildOpenLoopSweepCurvePath(
       const p1y = Number(endPt[1]);
       const dx = p1x - p0x;
       const dy = p1y - p0y;
+      const segLen = Math.hypot(dx, dy);
       spans.push({
         pts: [
           to3D(p0x, p0y),
@@ -375,6 +380,7 @@ export function buildOpenLoopSweepCurvePath(
           to3D(p1x, p1y),
         ],
         ws: [1, 1, 1, 1],
+        spanWidth: Math.max(segLen, 1e-6),
       });
     } else if (seg.kind === 'arc') {
       const endPt = seg.end ?? nextStart;
@@ -396,20 +402,31 @@ export function buildOpenLoopSweepCurvePath(
       if (Math.abs(sweep) <= 1e-9) sweep = seg.direction === 'cw' ? -twoPi : twoPi;
       const nArcs = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2) - 1e-5));
       const dTheta = sweep / nArcs;
-      const w1 = Math.cos(Math.abs(dTheta) * 0.5);
-      const tanHalf = Math.tan(dTheta * 0.5);
+      const halfAbs = Math.abs(dTheta) * 0.5;
+      const w1 = Math.cos(halfAbs);
+      const rMid = r / w1;
+      const wMid = (1 + 2 * w1) / 3;
+      const denom = 1 + 2 * w1;
+      // Match exact rational-cubic endpoint speed |C'(u)| = 2 * r * sin(|dTheta|/2) / du = 1
+      // so adjacent sub-arcs AND tangent lines share continuous C1 velocity at every join (#5992).
+      const arcSpanWidth = Math.max(2 * r * Math.sin(halfAbs), 1e-6);
+      const snapZero = (v: number): number => (Math.abs(v) <= 1e-13 * Math.max(1, r) ? 0 : v);
+      const pts2: [number, number][] = [];
+      for (let k = 0; k <= nArcs; k++) {
+        if (k === 0) pts2.push([sx, sy]);
+        else if (k === nArcs) pts2.push([ex, ey]);
+        else {
+          const th = a0 + k * dTheta;
+          pts2.push([cx + snapZero(r * Math.cos(th)), cy + snapZero(r * Math.sin(th))]);
+        }
+      }
       for (let k = 0; k < nArcs; k++) {
-        const th0 = a0 + k * dTheta;
-        const th1 = th0 + dTheta;
-        const q0x = cx + r * Math.cos(th0);
-        const q0y = cy + r * Math.sin(th0);
-        const q2x = cx + r * Math.cos(th1);
-        const q2y = cy + r * Math.sin(th1);
-        const q1x = q0x - r * Math.sin(th0) * tanHalf;
-        const q1y = q0y + r * Math.cos(th0) * tanHalf;
+        const [q0x, q0y] = pts2[k];
+        const [q2x, q2y] = pts2[k + 1];
+        const thMid = a0 + (k + 0.5) * dTheta;
+        const q1x = cx + snapZero(rMid * Math.cos(thMid));
+        const q1y = cy + snapZero(rMid * Math.sin(thMid));
         // Exact degree elevation of rational quadratic [q0(1), q1(w1), q2(1)] to rational cubic.
-        const wMid = (1 + 2 * w1) / 3;
-        const denom = 1 + 2 * w1;
         const c1x = (q0x + 2 * w1 * q1x) / denom;
         const c1y = (q0y + 2 * w1 * q1y) / denom;
         const c2x = (2 * w1 * q1x + q2x) / denom;
@@ -417,15 +434,20 @@ export function buildOpenLoopSweepCurvePath(
         spans.push({
           pts: [to3D(q0x, q0y), to3D(c1x, c1y), to3D(c2x, c2y), to3D(q2x, q2y)],
           ws: [1, wMid, wMid, 1],
+          spanWidth: arcSpanWidth,
         });
       }
     } else if (seg.kind === 'nurbs') {
       const cps = seg.controlPoints.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
       const ws = seg.weights ? seg.weights.map(Number) : cps.map(() => 1);
       if (seg.degree === 3 && cps.length === 4) {
+        const p0 = to3D(cps[0][0], cps[0][1]);
+        const p3 = to3D(cps[3][0], cps[3][1]);
+        const chord = Math.hypot(p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]);
         spans.push({
-          pts: [to3D(cps[0][0], cps[0][1]), to3D(cps[1][0], cps[1][1]), to3D(cps[2][0], cps[2][1]), to3D(cps[3][0], cps[3][1])],
+          pts: [p0, to3D(cps[1][0], cps[1][1]), to3D(cps[2][0], cps[2][1]), p3],
           ws: [ws[0], ws[1], ws[2], ws[3]],
+          spanWidth: Math.max(chord, 1),
         });
       } else if (seg.degree === 2 && cps.length === 3) {
         const denom0 = ws[0] + 2 * ws[1];
@@ -434,9 +456,13 @@ export function buildOpenLoopSweepCurvePath(
         const c1y = (ws[0] * cps[0][1] + 2 * ws[1] * cps[1][1]) / denom0;
         const c2x = (2 * ws[1] * cps[1][0] + ws[2] * cps[2][0]) / denom1;
         const c2y = (2 * ws[1] * cps[1][1] + ws[2] * cps[2][1]) / denom1;
+        const p0 = to3D(cps[0][0], cps[0][1]);
+        const p3 = to3D(cps[2][0], cps[2][1]);
+        const chord = Math.hypot(p3[0] - p0[0], p3[1] - p0[1], p3[2] - p0[2]);
         spans.push({
-          pts: [to3D(cps[0][0], cps[0][1]), to3D(c1x, c1y), to3D(c2x, c2y), to3D(cps[2][0], cps[2][1])],
+          pts: [p0, to3D(c1x, c1y), to3D(c2x, c2y), p3],
           ws: [ws[0], denom0 / 3, denom1 / 3, ws[2]],
+          spanWidth: Math.max(chord, 1),
         });
       } else {
         throw new Error(`open curve path nurbs segment ${i} must be degree 2 (3 control points) or degree 3 (4 control points)`);
@@ -446,18 +472,55 @@ export function buildOpenLoopSweepCurvePath(
   if (spans.length === 0) {
     throw new Error('open curve path must contain at least one segment');
   }
+  // Propagate knot intervals across G1-tangent joins using exact rational cubic endpoint velocities
+  // (inVec = 3*(w1/w0)*(P1 - P0), outVec = 3*(w2/w3)*(P3 - P2)) so unequal-chord C1 `bezier + bezier`,
+  // tangent `line + bezier`, and `line + arc` chains match exact C1 velocity across joins while
+  // genuine kinks keep independent widths and fail `[OPEN_SWEEP_RAIL]` (#5992, #5981).
+  const endTangents = spans.map((sp) => {
+    const [p0, p1, p2, p3] = sp.pts;
+    const [w0, w1, w2, w3] = sp.ws;
+    const fIn = w0 > 0 ? 3 * (w1 / w0) : 3;
+    const fOut = w3 > 0 ? 3 * (w2 / w3) : 3;
+    const inVec: [number, number, number] = [fIn * (p1[0] - p0[0]), fIn * (p1[1] - p0[1]), fIn * (p1[2] - p0[2])];
+    const outVec: [number, number, number] = [fOut * (p3[0] - p2[0]), fOut * (p3[1] - p2[1]), fOut * (p3[2] - p2[2])];
+    return {
+      inVec,
+      outVec,
+      inSpeed: Math.hypot(inVec[0], inVec[1], inVec[2]),
+      outSpeed: Math.hypot(outVec[0], outVec[1], outVec[2]),
+    };
+  });
+  const du: number[] = spans.map((sp) => Math.max(sp.spanWidth, 1e-6));
+  for (let s = 1; s < spans.length; s++) {
+    const prev = endTangents[s - 1];
+    const cur = endTangents[s];
+    if (prev.outSpeed > 1e-9 && cur.inSpeed > 1e-9) {
+      const cosAngle =
+        (prev.outVec[0] * cur.inVec[0] + prev.outVec[1] * cur.inVec[1] + prev.outVec[2] * cur.inVec[2]) /
+        (prev.outSpeed * cur.inSpeed);
+      if (cosAngle > 1 - 1e-6) {
+        const matched = du[s - 1] * (cur.inSpeed / prev.outSpeed);
+        if (Number.isFinite(matched) && matched > 1e-9) du[s] = matched;
+      }
+    }
+  }
+  let totalWidth = 0;
+  for (const d of du) totalWidth += d;
+  if (!(totalWidth > 1e-6)) totalWidth = spans.length;
   const controlPoints: [number, number, number][] = [spans[0].pts[0]];
   const weights: number[] = [spans[0].ws[0]];
   const knots: number[] = [0, 0, 0, 0];
+  let accum = 0;
   for (let s = 0; s < spans.length; s++) {
     const sp = spans[s];
     controlPoints.push(sp.pts[1], sp.pts[2], sp.pts[3]);
     weights.push(sp.ws[1], sp.ws[2], sp.ws[3]);
-    const u = s + 1;
+    accum += du[s];
     if (s < spans.length - 1) {
+      const u = accum / totalWidth;
       knots.push(u, u, u);
     } else {
-      knots.push(u, u, u, u);
+      knots.push(1, 1, 1, 1);
     }
   }
   return { degree: 3, knots, controlPoints, weights };

@@ -6,7 +6,7 @@ import type { ProfileSegmentInput } from './profile-loop-core.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { BrepError, buildBrep, checkBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict, brepOuterLoop } from './brep-core.js';
+import { BrepError, buildBrep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict, brepOuterLoop } from './brep-core.js';
 import { checkClosedSweepJoins, fitClosedSweep, type ClosedSweepFrameLaw, type SweepRailSpan } from './closed-rmf-fit.js';
 import { closedSweepSectionLawValid, type ClosedSweepSectionLaw } from './closed-sweep-section-law.js';
 import { prepareClosedSweepFixed } from './closed-rmf-fixed.js';
@@ -645,7 +645,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     || railDegree > 3
     || (knots.length === 3 && path.controlPoints.length === 6)
     || (knots.length === 4 && hasSupportedRationalKnots(path, knots))
-    || (law !== undefined && rail.kind === 'polynomial' && knots.length >= 3);
+    || (law !== undefined && knots.length >= 3);
   const interior = path.knots.slice(railDegree + 1, -(railDegree + 1));
   const splitKnots = splitLayout ? knots.slice(1, -1).filter(at => {
     const count = path.knots.filter(knot => knot === at).length;
@@ -661,7 +661,7 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail needs a nonzero forward tangent at the start.');
     initial = frame(unit(velocity));
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
-    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius * maxSectionScale + tolerance, interior, railDegree);
+    const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius * maxSectionScale + tolerance, interior, railDegree, law !== undefined);
     if (clearance === 'discontinuous')
       return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
     if (clearance !== 'clear')

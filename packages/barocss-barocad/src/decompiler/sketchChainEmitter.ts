@@ -216,6 +216,120 @@ export function tryEmitMixedCurveChainLines(
   return out;
 }
 
+function matchesSmoothPolylineSweepPath(
+  cp: readonly (readonly [number, number, number])[],
+  spanCount: number,
+): boolean {
+  if (spanCount < 2) return false;
+  const pts: (readonly [number, number, number])[] = [];
+  for (let s = 0; s <= spanCount; s++) pts.push(cp[s * 3]);
+  const n = pts.length;
+  const segLens: number[] = [];
+  for (let i = 0; i < n - 1; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]);
+    if (!(d > 1e-6)) return false;
+    segLens.push(d);
+  }
+  const isClosed =
+    n >= 4 && Math.hypot(pts[n - 1][0] - pts[0][0], pts[n - 1][1] - pts[0][1], pts[n - 1][2] - pts[0][2]) <= 1e-6;
+  const tangents: [number, number, number][] = new Array(n);
+  const avgUnit = (
+    a: readonly [number, number, number],
+    b: readonly [number, number, number],
+    c: readonly [number, number, number],
+    lenA: number,
+    lenB: number,
+  ): [number, number, number] => {
+    const d0: [number, number, number] = [(b[0] - a[0]) / lenA, (b[1] - a[1]) / lenA, (b[2] - a[2]) / lenA];
+    const d1: [number, number, number] = [(c[0] - b[0]) / lenB, (c[1] - b[1]) / lenB, (c[2] - b[2]) / lenB];
+    const tx = d0[0] + d1[0], ty = d0[1] + d1[1], tz = d0[2] + d1[2];
+    const tl = Math.hypot(tx, ty, tz);
+    return tl > 1e-9 ? [tx / tl, ty / tl, tz / tl] : d1;
+  };
+  for (let i = 1; i < n - 1; i++) tangents[i] = avgUnit(pts[i - 1], pts[i], pts[i + 1], segLens[i - 1], segLens[i]);
+  if (isClosed) {
+    const wrap = avgUnit(pts[n - 2], pts[0], pts[1], segLens[n - 2], segLens[0]);
+    tangents[0] = wrap;
+    tangents[n - 1] = wrap;
+  }
+  for (let i = 0; i < spanCount; i++) {
+    const p0 = pts[i], p1 = isClosed && i === n - 2 ? pts[0] : pts[i + 1], l = segLens[i];
+    let c1: [number, number, number], c2: [number, number, number];
+    if (!isClosed && i === 0) {
+      const t1 = tangents[1];
+      c2 = [p1[0] - (l / 3) * t1[0], p1[1] - (l / 3) * t1[1], p1[2] - (l / 3) * t1[2]];
+      c1 = [(p0[0] + c2[0]) / 2, (p0[1] + c2[1]) / 2, (p0[2] + c2[2]) / 2];
+    } else if (!isClosed && i === n - 2) {
+      const t0 = tangents[i];
+      c1 = [p0[0] + (l / 3) * t0[0], p0[1] + (l / 3) * t0[1], p0[2] + (l / 3) * t0[2]];
+      c2 = [(p1[0] + c1[0]) / 2, (p1[1] + c1[1]) / 2, (p1[2] + c1[2]) / 2];
+    } else {
+      const t0 = tangents[i], t1 = tangents[i + 1];
+      c1 = [p0[0] + (l / 3) * t0[0], p0[1] + (l / 3) * t0[1], p0[2] + (l / 3) * t0[2]];
+      c2 = [p1[0] - (l / 3) * t1[0], p1[1] - (l / 3) * t1[1], p1[2] - (l / 3) * t1[2]];
+    }
+    const tol = Math.max(1e-3, 1e-4 * l);
+    const a1 = cp[i * 3 + 1], a2 = cp[i * 3 + 2];
+    if (
+      Math.hypot(a1[0] - c1[0], a1[1] - c1[1], a1[2] - c1[2]) > tol ||
+      Math.hypot(a2[0] - c2[0], a2[1] - c2[1], a2[2] - c2[2]) > tol
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesCentripetalSplineSweepPath(
+  cp: readonly (readonly [number, number, number])[],
+  spanCount: number,
+): boolean {
+  if (spanCount < 2) return false;
+  const pts: (readonly [number, number, number])[] = [];
+  for (let s = 0; s <= spanCount; s++) pts.push(cp[s * 3]);
+  const n = pts.length;
+  const dt: number[] = [];
+  for (let i = 0; i < spanCount; i++) {
+    const d = Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1], pts[i + 1][2] - pts[i][2]);
+    if (!(d > 1e-6)) return false;
+    dt.push(Math.sqrt(d));
+  }
+  const vel: [number, number, number][] = new Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const tPrev = dt[i - 1], tNext = dt[i];
+    const wPrev = tNext / (tPrev + tNext), wNext = tPrev / (tPrev + tNext);
+    vel[i] = [
+      wPrev * ((pts[i][0] - pts[i - 1][0]) / tPrev) + wNext * ((pts[i + 1][0] - pts[i][0]) / tNext),
+      wPrev * ((pts[i][1] - pts[i - 1][1]) / tPrev) + wNext * ((pts[i + 1][1] - pts[i][1]) / tNext),
+      wPrev * ((pts[i][2] - pts[i - 1][2]) / tPrev) + wNext * ((pts[i + 1][2] - pts[i][2]) / tNext),
+    ];
+  }
+  for (let i = 0; i < spanCount; i++) {
+    const p0 = pts[i], p1 = pts[i + 1], tSpan = dt[i];
+    let c1: [number, number, number], c2: [number, number, number];
+    if (i === 0) {
+      c2 = [p1[0] - (tSpan * vel[1][0]) / 3, p1[1] - (tSpan * vel[1][1]) / 3, p1[2] - (tSpan * vel[1][2]) / 3];
+      c1 = [(p0[0] + c2[0]) / 2, (p0[1] + c2[1]) / 2, (p0[2] + c2[2]) / 2];
+    } else if (i === spanCount - 1) {
+      c1 = [p0[0] + (tSpan * vel[i][0]) / 3, p0[1] + (tSpan * vel[i][1]) / 3, p0[2] + (tSpan * vel[i][2]) / 3];
+      c2 = [(p1[0] + c1[0]) / 2, (p1[1] + c1[1]) / 2, (p1[2] + c1[2]) / 2];
+    } else {
+      c1 = [p0[0] + (tSpan * vel[i][0]) / 3, p0[1] + (tSpan * vel[i][1]) / 3, p0[2] + (tSpan * vel[i][2]) / 3];
+      c2 = [p1[0] - (tSpan * vel[i + 1][0]) / 3, p1[1] - (tSpan * vel[i + 1][1]) / 3, p1[2] - (tSpan * vel[i + 1][2]) / 3];
+    }
+    const chord = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+    const tol = Math.max(1e-3, 1e-4 * chord);
+    const a1 = cp[i * 3 + 1], a2 = cp[i * 3 + 2];
+    if (
+      Math.hypot(a1[0] - c1[0], a1[1] - c1[1], a1[2] - c1[2]) > tol ||
+      Math.hypot(a2[0] - c2[0], a2[1] - c2[1], a2[2] - c2[2]) > tol
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Decompile a planar piecewise rational degree-3 `SweepCurvePath` (built from open
  * `move`/`line`/`arc`/`bezier` chains) back into exact analytic sketch commands.
@@ -245,15 +359,13 @@ export function tryDecompileMixedCurveSweepPath(
     if (Math.abs(k0 - k1) > 1e-6 || Math.abs(k1 - k2) > 1e-6) return null;
   }
   if (!hasRational) {
-    // Do not steal pure smooth cubic spline sweeps (e.g. `path smooth=true` or `spline [...]`):
-    // require >= 2 spans containing at least one straight line span (like `line + bezier`).
-    if (spanCount < 2) return null;
-    let hasLine = false;
-    for (let s = 0; s < spanCount; s++) {
-      const a = cp[s * 3], b = cp[s * 3 + 1], c = cp[s * 3 + 2], d = cp[s * 3 + 3];
+    // Preserve `path [[p0],[p1]]` straight chords, `path [...] smooth=true`, and `spline [...]`,
+    // while losslessly decompiling authored 1-span & multi-span `move + bezier` chains (#5979, #5981).
+    if (spanCount === 1) {
+      const a = cp[0], b = cp[1], c = cp[2], d = cp[3];
       const dx = d[0] - a[0], dy = d[1] - a[1], dz = d[2] - a[2];
       const chord = Math.hypot(dx, dy, dz);
-      if (chord <= 1e-6) return null;
+      if (!(chord > 1e-6)) return null;
       const ux = dx / chord, uy = dy / chord, uz = dz / chord;
       const offLine = (p: readonly [number, number, number]) => {
         const vx = p[0] - a[0], vy = p[1] - a[1], vz = p[2] - a[2];
@@ -261,12 +373,10 @@ export function tryDecompileMixedCurveSweepPath(
         return Math.hypot(vx - t * ux, vy - t * uy, vz - t * uz);
       };
       const tolL = Math.max(1e-4, chord * 1e-4);
-      if (offLine(b) <= tolL && offLine(c) <= tolL) {
-        hasLine = true;
-        break;
-      }
+      if (offLine(b) <= tolL && offLine(c) <= tolL) return null;
+    } else if (matchesSmoothPolylineSweepPath(cp, spanCount) || matchesCentripetalSplineSweepPath(cp, spanCount)) {
+      return null;
     }
-    if (!hasLine) return null;
   }
   const spanX = Math.max(...cp.map((p) => p[0])) - Math.min(...cp.map((p) => p[0]));
   const spanY = Math.max(...cp.map((p) => p[1])) - Math.min(...cp.map((p) => p[1]));
