@@ -42,14 +42,27 @@ import {
 
 import {
   ALLOWED_VIEWS,
+  DEFAULT_ORTHO_FILL,
+  DEFAULT_PERSP_FILL,
   DEFAULT_VIEWS,
   VIEW_SPECS,
   parseViewSpecs,
   parseViewsJson,
+  resolveViewFill,
   resolveViewsAndSpecs,
 } from './barocad-gpu-view-specs.mjs';
 
-export { ALLOWED_VIEWS, DEFAULT_VIEWS, VIEW_SPECS, parseViewSpecs, parseViewsJson, resolveViewsAndSpecs };
+export {
+  ALLOWED_VIEWS,
+  DEFAULT_ORTHO_FILL,
+  DEFAULT_PERSP_FILL,
+  DEFAULT_VIEWS,
+  VIEW_SPECS,
+  parseViewSpecs,
+  parseViewsJson,
+  resolveViewFill,
+  resolveViewsAndSpecs,
+};
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(HERE, '..');

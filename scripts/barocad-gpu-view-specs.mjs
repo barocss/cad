@@ -8,6 +8,16 @@ import { resolve } from 'node:path';
 
 export const ALLOWED_VIEWS = Object.freeze(['iso', 'front', 'right', 'top', 'back', 'left', 'bottom']);
 export const DEFAULT_VIEWS = Object.freeze(['iso', 'front', 'right', 'top']);
+export const DEFAULT_ORTHO_FILL = 0.78;
+export const DEFAULT_PERSP_FILL = 0.84;
+
+/** Resolves effective viewport fill fraction consistently across CPU (`flat`/`shaded`/`studio`/`--mask`) and WebGPU (`RT`/`PT`/`--mask`). */
+export function resolveViewFill(viewSpec) {
+  if (typeof viewSpec?.fill === 'number' && Number.isFinite(viewSpec.fill)) {
+    return viewSpec.fill;
+  }
+  return viewSpec?.projection === 'perspective' ? DEFAULT_PERSP_FILL : DEFAULT_ORTHO_FILL;
+}
 
 export const VIEW_SPECS = Object.freeze({
   iso: { label: 'ISO', dir: [1, -1, 0.72], up: [0, 0, 1], projection: 'perspective', fovY: 32, pictureView: 'isometric' },

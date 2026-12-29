@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { findFfmpegBinary } from './barocad-assemble-video.mjs';
 import { serializeCalloutOverlaySource } from './barocad-callout-overlay.mjs';
 import { renderWithCpuMode } from './barocad-cpu-render.mjs';
-import { dirFromAzEl, orthonormalizeUp, VIEW_SPECS } from './barocad-gpu-view-specs.mjs';
+import { DEFAULT_PERSP_FILL, dirFromAzEl, orthonormalizeUp, resolveViewFill, VIEW_SPECS } from './barocad-gpu-view-specs.mjs';
 import { rewriteBarocadParamValues, stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
 const TOUR_EXTRA_VIEWS = Object.freeze({
@@ -51,7 +51,7 @@ export function selectTourSpec(compiled, tourName = '') {
 export function resolveTourStepViewSpec(cameraSpec, baseViewSpecs = VIEW_SPECS) {
   const defaultIso = baseViewSpecs.iso ?? VIEW_SPECS.iso;
   if (!cameraSpec || typeof cameraSpec !== 'object') {
-    return { ...defaultIso, fill: 0.84 };
+    return { ...defaultIso, fill: DEFAULT_PERSP_FILL };
   }
   const zoom = typeof cameraSpec.zoom === 'number' && Number.isFinite(cameraSpec.zoom) ? cameraSpec.zoom : 1;
   const fovY = typeof cameraSpec.fov === 'number' && Number.isFinite(cameraSpec.fov) ? cameraSpec.fov : undefined;
@@ -68,7 +68,7 @@ export function resolveTourStepViewSpec(cameraSpec, baseViewSpecs = VIEW_SPECS) 
       up: Math.abs(dir[2]) < 0.999 ? orthonormalizeUp([0, 0, 1], dir, 'tour') : [1, 0, 0],
       projection: 'perspective',
       fovY: fovY ?? 36,
-      fill: Math.min(0.95, Math.max(0.25, 0.84 * zoom)),
+      fill: Math.min(0.95, Math.max(0.25, DEFAULT_PERSP_FILL * zoom)),
       pos: [...cameraSpec.pos],
       target: [...cameraSpec.target],
     };
@@ -84,14 +84,14 @@ export function resolveTourStepViewSpec(cameraSpec, baseViewSpecs = VIEW_SPECS) 
       up: Math.abs(dir[2]) < 0.999 ? orthonormalizeUp([0, 0, 1], dir, 'tour') : [1, 0, 0],
       projection: 'perspective',
       fovY: fovY ?? 36,
-      fill: Math.min(0.95, Math.max(0.25, 0.84 * zoom)),
+      fill: Math.min(0.95, Math.max(0.25, DEFAULT_PERSP_FILL * zoom)),
       ...(cameraSpec.target ? { target: [...cameraSpec.target] } : {}),
     };
   }
 
   const presetKey = typeof cameraSpec.view === 'string' ? cameraSpec.view.toLowerCase() : 'iso';
   const base = baseViewSpecs[presetKey] ?? TOUR_EXTRA_VIEWS[presetKey] ?? defaultIso;
-  const baseFill = typeof base.fill === 'number' ? base.fill : (base.projection === 'perspective' ? 0.84 : 0.78);
+  const baseFill = resolveViewFill(base);
   return {
     ...base,
     ...(fovY !== undefined ? { fovY } : {}),

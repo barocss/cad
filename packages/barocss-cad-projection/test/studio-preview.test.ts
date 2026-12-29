@@ -5,6 +5,8 @@ import { createBoxBrep, createCylinderBrep } from '@barocss/cad/api';
 import {
   ArenaStudioRenderer,
   clipMeshWithSectionCap,
+  inspectionMeshesFromBreps,
+  renderInspectionSheet,
   renderStudioPreview,
   renderStudioPreviewRgba,
   renderStudioTurntableStrip,
@@ -1523,4 +1525,64 @@ test('CPU studio wave-4 regressions: smooth loft end-cap rims (#6005), 1:1 ortho
     if (lOn - lOff > 12) brightRimFlecks++;
   }
   assert.equal(brightRimFlecks, 0, `expected zero spurious bright rim-lift sawtooth flecks on 90-deg shaded cylinder/loft cap rim, got ${brightRimFlecks}`);
+});
+
+test('#6059: renderStudioPreviewRgba & renderInspectionSheet honor explicit fill fraction for 1:1 orthographic framing parity', async () => {
+  const tallBox = createBoxBrep(100, 180, 260);
+  const studioMeshes = studioPreviewMeshesFromBreps([tallBox]);
+  const inspMeshes = inspectionMeshesFromBreps([tallBox]);
+  const W = 400;
+  const H = 300;
+  const maskBbox = (mask: Uint8ClampedArray) => {
+    let minX = W, maxX = -1, minY = H, maxY = -1;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (mask[(y * W + x) * 4] > 127) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    return { wFrac: (maxX - minX + 1) / W, hFrac: (maxY - minY + 1) / H };
+  };
+  for (const fill of [0.78, 0.85]) {
+    const studioRes = renderStudioPreviewRgba(studioMeshes, {
+      width: W,
+      height: H,
+      ssaa: 2,
+      azimuth: -Math.PI / 2,
+      elevation: 0,
+      up: [0, 0, 1],
+      projection: 'orthographic',
+      fill,
+      groundShadow: false,
+      includeMask: true,
+    });
+    const sb = maskBbox(studioRes.mask!);
+    assert.ok(Math.abs(sb.hFrac - fill) <= 0.01, `expected studio ortho fill=${fill} hFrac within 1%, got ${sb.hFrac.toFixed(4)}`);
+    const expectedWFrac = (fill * H * (100 / 260)) / W;
+    assert.ok(Math.abs(sb.wFrac - expectedWFrac) <= 0.01, `expected studio ortho fill=${fill} wFrac ~${expectedWFrac.toFixed(4)}, got ${sb.wFrac.toFixed(4)}`);
+
+    const inspRes = await renderInspectionSheet(inspMeshes, [tallBox], {
+      camera: { position: [50, -900, 130], target: [50, 90, 130], up: [0, 0, 1] },
+      cellWidth: W,
+      cellHeight: H,
+      fill,
+      hiddenLines: false,
+      shading: 'flat',
+      labels: 'none',
+      frameCells: false,
+    });
+    const expectedMmPerPx = 260 / (H * fill);
+    assert.ok(
+      Math.abs(inspRes.views.camera.mmPerPx - expectedMmPerPx) <= 0.002,
+      `expected inspection fill=${fill} mmPerPx ~${expectedMmPerPx.toFixed(4)}, got ${inspRes.views.camera.mmPerPx}`,
+    );
+  }
+  await assert.rejects(
+    renderInspectionSheet(inspMeshes, [tallBox], { cellWidth: W, cellHeight: H, fill: 0, labels: 'none' }),
+    /fill must be a finite number in \(0, 1\]/,
+  );
+  await assert.rejects(
+    renderInspectionSheet(inspMeshes, [tallBox], { cellWidth: W, cellHeight: H, fill: 1.2, labels: 'none' }),
+    /fill must be a finite number in \(0, 1\]/,
+  );
 });

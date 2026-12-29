@@ -109,6 +109,8 @@ export interface StudioPreviewOptions {
   readonly fovDeg?: number;
   /** Camera distance multiplier relative to tight bounding sphere (`> 0.2`, default `1.16`). */
   readonly zoom?: number;
+  /** Optional viewport fill fraction in `(0, 1]` (overrides default padding/zoom for 1:1 WebGPU/CPU framing parity). */
+  readonly fill?: number;
   /** Normal crease threshold in degrees between distinct B-Rep faces (`0..180`, default `18`). */
   readonly creaseAngleDeg?: number;
   /** Render soft studio contact shadow under the assembly minimum Z plane (default `true`). */
@@ -685,12 +687,15 @@ export class ArenaStudioRenderer {
       ? Math.atan(Math.tan(fov * 0.5) * aspect)
       : fov * 0.5;
     const zoom = Math.max(0.2, options.zoom ?? (isOrtho ? 1.28 : 1.16));
-    const dist = isOrtho ? Math.max(radius * 4, 1) : (radius / Math.sin(halfMinFov)) * zoom;
+    const fill = options.fill !== undefined && Number.isFinite(options.fill) && options.fill > 0
+      ? Math.min(1, Math.max(0.05, options.fill))
+      : undefined;
+    let dist = isOrtho ? Math.max(radius * 4, 1) : (radius / Math.sin(halfMinFov)) * zoom;
 
     const cosEl = Math.cos(elevation);
-    const eyeX = cx + dist * cosEl * Math.cos(azimuth);
-    const eyeY = cy + dist * cosEl * Math.sin(azimuth);
-    const eyeZ = cz + dist * Math.sin(elevation);
+    let eyeX = cx + dist * cosEl * Math.cos(azimuth);
+    let eyeY = cy + dist * cosEl * Math.sin(azimuth);
+    let eyeZ = cz + dist * Math.sin(elevation);
 
     // Right-handed camera basis (honors explicit `options.up` when provided and non-parallel to `forward`).
     let fx = cx - eyeX;
@@ -747,6 +752,15 @@ export class ArenaStudioRenderer {
     let orthoMidV = cx * ux + cy * uy + cz * uz;
     let halfProjX = Math.max(1e-3, Math.abs(rx) * hxB + Math.abs(ry) * hyB + Math.abs(rz) * hzB);
     let halfProjY = Math.max(1e-3, Math.abs(ux) * hxB + Math.abs(uy) * hyB + Math.abs(uz) * hzB);
+    const halfProjD = Math.max(1e-3, Math.abs(fx) * hxB + Math.abs(fy) * hyB + Math.abs(fz) * hzB);
+    if (!isOrtho && fill !== undefined && options.zoom === undefined) {
+      const tanY = Math.tan(fov * 0.5);
+      const tanX = tanY * Math.max(1e-3, aspect);
+      dist = Math.max(halfProjY / (tanY * fill), halfProjX / (tanX * fill)) + halfProjD * 0.55;
+      eyeX = cx - fx * dist;
+      eyeY = cy - fy * dist;
+      eyeZ = cz - fz * dist;
+    }
     let orthoScale = Math.min(halfW / (halfProjX * zoom), halfH / (halfProjY * zoom));
     if (isOrtho) {
       // Compute exact projected 2D extents matching `renderInspectionSheet` (`--cpu-mode flat --mask`, padding = 28px)
@@ -776,7 +790,9 @@ export class ArenaStudioRenderer {
         halfProjX = Math.max(1e-3, (maxU - minU) * 0.5);
         halfProjY = Math.max(1e-3, (maxV - minV) * 0.5);
       }
-      if (options.zoom === undefined) {
+      if (fill !== undefined) {
+        orthoScale = Math.min((W * fill) / (halfProjX * 2), (H * fill) / (halfProjY * 2));
+      } else if (options.zoom === undefined) {
         const padPx = Math.min(28, Math.floor(Math.min(outW, outH) * 0.14)) * ssaa;
         const availW = Math.max(1, W - 2 * padPx);
         const availH = Math.max(1, H - 2 * padPx);

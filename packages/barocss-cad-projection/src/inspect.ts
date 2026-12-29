@@ -68,6 +68,8 @@ export interface InspectionOptions {
   readonly cellHeight?: number;
   /** Margin inside each cell in pixels. Default: 28. */
   readonly padding?: number;
+  /** Optional viewport fill fraction in `(0, 1]` (overrides padding-based ortho framing for 1:1 WebGPU/CPU parity). */
+  readonly fill?: number;
   /** Draw thin dashed hidden lines beneath visible outlines. Default: true. */
   readonly hiddenLines?: boolean;
   /** Face fill mode: 'none' (wireframe), 'flat' (uniform light gray), 'shaded' (normal-based CPU shading). Default: 'flat'. */
@@ -148,6 +150,7 @@ export async function renderInspectionSheet(
   const cellW = options.cellWidth ?? cellSize;
   const cellH = options.cellHeight ?? cellSize;
   const padding = options.padding ?? 28;
+  const fill = options.fill;
   const hiddenLines = options.hiddenLines ?? true;
   const shading: InspectionShading = options.shading ?? 'flat';
   const labelMode: InspectionLabelMode = options.labels ?? 'faces';
@@ -161,6 +164,9 @@ export async function renderInspectionSheet(
   }
   if (!Number.isFinite(padding) || padding < 0 || padding * 2 >= Math.min(cellW, cellH)) {
     throw new Error('padding must leave a positive drawing area inside each cell.');
+  }
+  if (fill !== undefined && (!Number.isFinite(fill) || fill <= 0 || fill > 1)) {
+    throw new Error('fill must be a finite number in (0, 1].');
   }
   if (!Number.isInteger(segmentsPerQuarter) || segmentsPerQuarter < 1 || segmentsPerQuarter > 256) {
     throw new Error('segmentsPerQuarter must be an integer between 1 and 256.');
@@ -250,9 +256,11 @@ export async function renderInspectionSheet(
 
     const spanX = Math.max(1e-9, pr.max[0] - pr.min[0]);
     const spanY = Math.max(1e-9, pr.max[1] - pr.min[1]);
-    const scale = Math.min((cellW - 2 * padding) / spanX, (cellH - 2 * padding) / spanY);
-    const cx = padding + (cellW - 2 * padding - spanX * scale) / 2;
-    const cy = padding + (cellH - 2 * padding - spanY * scale) / 2;
+    const scale = fill !== undefined
+      ? Math.min((cellW * fill) / spanX, (cellH * fill) / spanY)
+      : Math.min((cellW - 2 * padding) / spanX, (cellH - 2 * padding) / spanY);
+    const cx = (cellW - spanX * scale) / 2;
+    const cy = (cellH - spanY * scale) / 2;
     const X = (u: number) => cx + (u - pr.min[0]) * scale;
     const Y = (v: number) => cellH - cy - (v - pr.min[1]) * scale;
     const mmPerPx = Math.round(1e4 / scale) / 1e4;
