@@ -31,6 +31,10 @@ fn fbm(q: vec3f, octaves: i32, fp: f32) -> f32 {
   return s;
 }
 fn crossAxis(a: vec3f) -> vec3f { return normalize(select(cross(a, vec3f(1.0, 0.0, 0.0)), cross(a, vec3f(0.0, 1.0, 0.0)), abs(a.x) > 0.7)); }
+fn carbonDrapeU(a: vec3f) -> vec3f {
+  let refV = select(select(vec3f(0.0, 0.0, 1.0), vec3f(1.0, 0.0, 0.0), abs(a.z) > 0.7), vec3f(0.0, 1.0, 0.0), abs(a.x) > 0.7);
+  return normalize(refV - a * dot(refV, a));
+}
 fn triplanarWeights(nl: vec3f) -> vec3f {
   let nl2 = nl * nl;
   let w = nl2 * nl2 * nl2;
@@ -43,24 +47,40 @@ fn twillPlane(uv: vec2f, fp: f32) -> vec4f {
   let isWarp = select(0.0, 1.0, parity < 2);
   let alongCoord = select(f.y, f.x, parity < 2);
   let acrossCoord = select(f.x, f.y, parity < 2);
-  let arch = sin(PI * clamp(acrossCoord, 0.0, 1.0));
-  let swell = 0.62 + 0.38 * sin(PI * clamp(alongCoord, 0.0, 1.0));
+  let sAcross = sin(PI * clamp(acrossCoord, 0.0, 1.0));
+  let arch = sAcross * sAcross;
+  let swell = 0.65 + 0.35 * sin(PI * clamp(alongCoord, 0.0, 1.0));
   let strand = 0.5 + 0.5 * sin(6.2831853 * acrossCoord * 5.0);
-  let seamX = smoothstep(0.0, 0.10, min(f.x, 1.0 - f.x));
-  let seamY = smoothstep(0.0, 0.10, min(f.y, 1.0 - f.y));
+  let seamX = smoothstep(0.0, 0.14, min(f.x, 1.0 - f.x));
+  let seamY = smoothstep(0.0, 0.14, min(f.y, 1.0 - f.y));
   let edge = seamX * seamY;
   let fineFade = band(3.0, fp);
-  let h = (0.20 + 0.80 * arch * swell + (strand - 0.5) * 0.09 * fineFade) * (0.62 + 0.38 * edge);
-  let towShade = mix(0.75, 1.15, isWarp) * (0.88 + 0.18 * swell) * (0.88 + 0.12 * edge) + (strand - 0.5) * 0.07 * fineFade;
-  return vec4f(clamp(h, 0.0, 1.0), clamp(towShade, 0.72, 1.18), isWarp, edge);
+  let cellFade = band(1.0, fp);
+  let rawH = clamp((0.24 + 0.76 * arch * swell + (strand - 0.5) * 0.08 * fineFade) * (0.72 + 0.28 * edge), 0.0, 1.0);
+  let rawShade = clamp(mix(0.76, 1.15, isWarp) * (0.88 + 0.16 * swell) * (0.90 + 0.10 * edge) + (strand - 0.5) * 0.06 * fineFade, 0.72, 1.18);
+  return vec4f(mix(0.55, rawH, cellFade), mix(0.95, rawShade, cellFade), mix(0.5, isWarp, cellFade), mix(0.85, edge, cellFade));
 }
-fn triplanarCarbon(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec4f {
-  let q = p / s;
-  let w = triplanarWeights(nl);
-  let cx = twillPlane(q.yz, fp);
-  let cy = twillPlane(q.xz, fp);
-  let cz = twillPlane(q.xy, fp);
-  return cx * w.x + cy * w.y + cz * w.z;
+fn triplanarCarbon(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec4f {
+  let u = carbonDrapeU(a);
+  let v = cross(a, u);
+  let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
+  let nF = vec3f(dot(nl, u), dot(nl, v), dot(nl, a));
+  let az = abs(nF.z);
+  let tD = clamp((az - 0.14) / 0.28, 0.0, 1.0);
+  let wDrape = tD * tD * tD * (tD * (tD * 6.0 - 15.0) + 10.0);
+  let cTop = twillPlane(q.xy, fp / max(az, 0.25));
+  if (wDrape >= 0.9999) { return cTop; }
+  let sX = select(1.0, -1.0, nF.x < 0.0);
+  let sY = select(1.0, -1.0, nF.y < 0.0);
+  let ax2 = nF.x * nF.x;
+  let ay2 = nF.y * nF.y;
+  let wx = ax2 * ax2 * ax2;
+  let wy = ay2 * ay2 * ay2;
+  let wSum = max(wx + wy, 1e-6);
+  let cX = twillPlane(vec2f(-sX * q.z, q.y), fp / max(abs(nF.x), 0.25));
+  let cY = twillPlane(vec2f(q.x, -sY * q.z), fp / max(abs(nF.y), 0.25));
+  let cWall = (cX * wx + cY * wy) / wSum;
+  return mix(cWall, cTop, wDrape);
 }
 fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32 {
   let u = crossAxis(a);
@@ -244,7 +264,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     }
     case 6u: { return triplanarKnurl(p, nl, s, fp); }
     case 7u: { return vnoise(q) * 0.7 * b1 + 0.3 * vnoise(q * 2.7) * band(2.7, fp); }
-    case 8u: { return triplanarCarbon(p, nl, s, fp).x; }
+    case 8u: { return triplanarCarbon(p, nl, a, s, fp).x; }
     case 9u: { return triplanarBrushed(p, nl, a, s, fp); }
     case 10u: { return triplanarCastGrain(p, nl, s, fp); }
     case 11u: { return leather3d(p, s, fp).h; }
@@ -267,7 +287,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 5u: { return vec3f(0.08, 0.04, 0.75); }
     case 6u: { return vec3f(1.15, 0.08, 0.0); }
     case 7u: { return vec3f(0.3, 0.25, 0.0); }
-    case 8u: { return vec3f(0.52, 0.04, 0.65); }
+    case 8u: { return vec3f(0.36, 0.04, 0.65); }
     case 9u: { return vec3f(0.24, 0.04, 0.62); }
     case 10u: { return vec3f(0.88, 0.14, 0.0); }
     case 11u: { return vec3f(0.72, 0.10, 0.0); }
@@ -340,25 +360,48 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     return layer;
   }
   let h0 = relief(kind, local, nl, a, o, s, fp);
+  var gtEff = vec3f(0.0);
   if (fade > 0.0) {
     let e = select(select(select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u), 0.22 * s, kind == 15u), 0.055 * s, kind == 12u);
     let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
-    layer.n = normalize(r * normalize(nl - look.x * k * fade * gt));
+    let gtLen = length(gt);
+    gtEff = select(gt, gt * min(1.0, 1.5 / max(gtLen, 1e-6)), kind == 8u);
+    layer.n = normalize(r * normalize(nl - look.x * k * fade * gtEff));
     if (dot(layer.n, n) < 0.05) { layer.n = n; }
   }
   layer.rough = clamp(rough0 + look.y * k + (1.0 - fade) * look.x * k * 0.25, 0.04, 1.0);
   if (kind == 8u) {
-    let carb = triplanarCarbon(local, nl, s, fp);
+    let carb = triplanarCarbon(local, nl, a, s, fp);
+    let specAA = smoothstep(0.08, 0.65, fp) * k;
     layer.albedoScale = mix(1.0, carb.y, fade * k);
-    layer.rough = clamp(rough0 + mix(0.07, -0.04, carb.x) * k + (1.0 - fade) * 0.05 * k, 0.04, 1.0);
-    let an = abs(nl);
-    let uAxis = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), an.x >= an.y && an.x >= an.z);
-    let vAxis = select(select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), an.y >= an.z), vec3f(0.0, 0.0, 1.0), an.x >= an.y && an.x >= an.z);
+    let baseRough = rough0 + mix(0.08, -0.02, carb.x) * k * fade + (1.0 - fade) * 0.06 * k;
+    let gradEnergy = min(dot(gtEff, gtEff) * look.x * look.x * k * k * fade * fade, 1.0);
+    layer.rough = clamp(sqrt(baseRough * baseRough + 0.035 * specAA + 0.025 * gradEnergy * smoothstep(0.05, 0.45, fp)), 0.06, 1.0);
+    layer.coatRough = clamp(sqrt(layer.coatRough * layer.coatRough + 0.0025 * specAA), 0.04, 1.0);
+    let u = carbonDrapeU(a);
+    let v = cross(a, u);
+    let nF = vec3f(dot(nl, u), dot(nl, v), dot(nl, a));
+    let nzUp = max(nF.z, -0.85);
+    let kUp = 1.0 / (1.0 + nzUp);
+    let tU_up = vec3f(1.0 - nF.x * nF.x * kUp, -nF.x * nF.y * kUp, -nF.x);
+    let tV_up = vec3f(-nF.x * nF.y * kUp, 1.0 - nF.y * nF.y * kUp, -nF.y);
+    let nzDn = max(-nF.z, -0.85);
+    let kDn = 1.0 / (1.0 + nzDn);
+    let tU_dn = vec3f(1.0 - nF.x * nF.x * kDn, -nF.x * nF.y * kDn, nF.x);
+    let tV_dn = vec3f(-nF.x * nF.y * kDn, 1.0 - nF.y * nF.y * kDn, nF.y);
+    let useDn = nF.z < -0.82;
+    let tU_f = select(tU_up, tU_dn, useDn);
+    let tV_f = select(tV_up, tV_dn, useDn);
+    let uAxis = u * tU_f.x + v * tU_f.y + a * tU_f.z;
+    let vAxis = u * tV_f.x + v * tV_f.y + a * tV_f.z;
     let dirl = select(vAxis, uAxis, carb.z >= 0.5);
-    let d = r * (dirl - dot(dirl, nl) * nl);
+    let dw = r * dirl;
+    let d = dw - dot(dw, layer.n) * layer.n;
     let anisoMix = abs(carb.z * 2.0 - 1.0);
-    if (dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z * anisoMix * fade * k; }
+    let poleDamp = 1.0 - smoothstep(0.0, 0.08, 0.08 - abs(nF.z + 0.82));
+    let anisoAA = 1.0 - 0.45 * specAA;
+    if (dot(d, d) > 1e-12) { layer.along = normalize(d); layer.aniso = look.z * anisoMix * poleDamp * anisoAA * fade * k; }
     return layer;
   }
   if (kind == 4u) {
