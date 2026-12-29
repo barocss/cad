@@ -9,7 +9,7 @@ export type { SurfaceShader } from './shaders/surface.js';
 export { lineWGSL } from './shaders/line.js';
 export { pointWGSL } from './shaders/point.js';
 export { labelWGSL } from './shaders/label.js';
-export { oitWGSL } from './shaders/oit.js';
+export { oitWGSL, depthCopyWGSL } from './shaders/oit.js';
 export { gridWGSL } from './shaders/grid.js';
 export { pickWGSL, capProbeSamplesWGSL } from './shaders/pick.js';
 export { MAX_OUTLINES, OUTPUT_BYTES, outputWGSL } from './shaders/output.js';

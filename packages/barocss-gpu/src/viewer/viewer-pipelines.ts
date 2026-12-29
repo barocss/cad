@@ -3,6 +3,7 @@ import { INSTANCE_STRIDE, ViewerError } from './scene.js';
 import {
   OBJECT_BYTES,
   capProbeSamplesWGSL,
+  depthCopyWGSL,
   gridWGSL,
   labelWGSL,
   lineWGSL,
@@ -12,6 +13,7 @@ import {
   pointWGSL,
   surfaceWGSL,
 } from './shaders.js';
+import { REFRACT_PARAMS_BYTES } from './transmissive-layers.js';
 import {
   CAP_SAMPLES_FORMAT,
   OIT_ACCUM,
@@ -31,6 +33,7 @@ export async function createViewerPipelines(
   const pipelines = new Map<PipelineKey, Pipeline>();
   const modules = {
     surface: d.createShaderModule({ code: surfaceWGSL(), label: 'viewer surface' }),
+    refract: d.createShaderModule({ code: surfaceWGSL(undefined, false, true), label: 'viewer refract surface' }),
     line: d.createShaderModule({ code: lineWGSL, label: 'viewer line' }),
     point: d.createShaderModule({ code: pointWGSL, label: 'viewer point' }),
     label: d.createShaderModule({ code: labelWGSL, label: 'viewer label' }),
@@ -71,6 +74,12 @@ export async function createViewerPipelines(
     { binding: 9, visibility: 2, buffer: { type: 'uniform', minBindingSize: 16 } },
   ] });
   const surfaceLayout = d.createPipelineLayout({ bindGroupLayouts: [frameLayout, objectLayout, materialLayout] });
+  const refractLayout = d.createBindGroupLayout({ entries: [
+    { binding: 0, visibility: 2, texture: { sampleType: 'float' } },
+    { binding: 1, visibility: 2, sampler: { type: 'filtering' } },
+    { binding: 2, visibility: 2, buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: REFRACT_PARAMS_BYTES } },
+  ] });
+  const refractSurfaceLayout = d.createPipelineLayout({ bindGroupLayouts: [frameLayout, objectLayout, materialLayout, refractLayout] });
   // Labels add the glyph atlas (G15).
   const atlasLayout = d.createBindGroupLayout({ entries: [{ binding: 0, visibility: 2, texture: { sampleType: 'float' } }, { binding: 1, visibility: 2, sampler: { type: 'filtering' } }] });
   const labelLayout = d.createPipelineLayout({ bindGroupLayouts: [frameLayout, objectLayout, atlasLayout] });
@@ -90,7 +99,7 @@ export async function createViewerPipelines(
   const ms = { count: !antialias ? 1 : SAMPLES };
   const make = (key: PipelineKey, desc: object) => d.createRenderPipelineAsync({
     label: `viewer ${key}`,
-    layout: /^(lit|unlit|catcher|depthOnly|depthCap)/.test(key) ? surfaceLayout : layout,
+    layout: key.startsWith('litRefract') ? refractSurfaceLayout : /^(lit|unlit|catcher|depthOnly|depthCap)/.test(key) ? surfaceLayout : layout,
     ...desc,
   }).then(p => { pipelines.set(key, p); });
   const jobs: Promise<void>[] = [];
@@ -112,6 +121,13 @@ export async function createViewerPipelines(
   });
   for (const lit of [true, false]) for (const two of [false, true]) for (const t of [false, true, 'oit' as const]) for (const decal of [false, true])
     jobs.push(make(`${lit ? 'lit' : 'unlit'}${two ? '2' : ''}${t === 'oit' ? 'O' : t ? 'T' : ''}${decal ? 'D' : ''}`, surfaceDescriptor(modules.surface, lit, two, t, decal)));
+  for (const two of [false, true]) jobs.push(make(two ? 'litRefract2' : 'litRefract', {
+    vertex: vertex(modules.refract),
+    fragment: { module: modules.refract, entryPoint: 'fsLitRefract', targets: [{ format: SCENE_FORMAT, blend }] },
+    primitive: { topology: 'triangle-list', cullMode: two ? 'none' : 'back', frontFace: 'ccw' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal', depthBias: -2, depthBiasSlopeScale: -1.5 },
+    multisample: ms,
+  }));
   // CAD line-only views: keep surface depth, including clipped faces, without painting a colour plane.
   for (const two of [false, true]) jobs.push(make(two ? 'depthOnly2' : 'depthOnly', {
     vertex: vertex(modules.surface),
@@ -120,6 +136,15 @@ export async function createViewerPipelines(
     depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'greater-equal', depthBias: -2, depthBiasSlopeScale: -1.5 },
     multisample: ms,
   }));
+  const depthCopyModule = d.createShaderModule({ code: depthCopyWGSL(antialias), label: 'viewer depth copy' });
+  jobs.push(d.createRenderPipelineAsync({
+    label: 'viewer depth copy', layout: 'auto',
+    vertex: { module: depthCopyModule, entryPoint: 'vs' },
+    fragment: { module: depthCopyModule, entryPoint: 'fs', targets: [] },
+    primitive: { topology: 'triangle-list' },
+    depthStencil: { format: 'depth32float', depthWriteEnabled: true, depthCompare: 'always' },
+    multisample: ms,
+  }).then(p => { pipelines.set('depthCopy', p); }));
   const oitModule = d.createShaderModule({ code: oitWGSL, label: 'viewer oit' });
   jobs.push(d.createRenderPipelineAsync({
     label: 'viewer oit composite', layout: 'auto',
@@ -290,5 +315,5 @@ export async function createViewerPipelines(
   const scope = await d.popErrorScope();
   const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
   if (failed || scope) throw new ViewerError('PIPELINE', String(failed ? (failed.reason as Error)?.message ?? failed.reason : scope!.message));
-  return { pipelines, materialLayout, surfaceLayout, atlasLayout, surfaceDescriptor };
+  return { pipelines, materialLayout, surfaceLayout, refractLayout, atlasLayout, surfaceDescriptor };
 }

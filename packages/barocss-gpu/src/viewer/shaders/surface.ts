@@ -11,7 +11,7 @@ export interface SurfaceShader { declarations?: string; expression: string; alia
 const DEFAULT_PARAMS = 'struct MaterialParams {\n  slot: array<vec4<f32>, 4>,\n}\n';
 
 /** The surface shader, with a shader material's colour when one is given. */
-export const surfaceWGSL = (custom?: SurfaceShader, capSamples = false): string => common + (custom?.declarations ?? '') + (/struct\s+MaterialParams\b/.test(custom?.declarations ?? '') ? '' : DEFAULT_PARAMS) + /* wgsl */ `
+export const surfaceWGSL = (custom?: SurfaceShader, capSamples = false, refract = false): string => common + (custom?.declarations ?? '') + (/struct\s+MaterialParams\b/.test(custom?.declarations ?? '') ? '' : DEFAULT_PARAMS) + /* wgsl */ `
 // The material's colour map (a white texel when it has none), sRGB-decoded by its format, and the
 // 64 bytes of a shader material's parameters.
 @group(2) @binding(0) var map: texture_2d<f32>;
@@ -879,4 +879,188 @@ fn unlitColor(in: VOut) -> vec4f {
   let a = (1.0 - lit) * in.color.a * edgeFade;
   return vec4f(in.color.rgb * a, a);
 }
-`;
+` + (refract ? /* wgsl */ `
+struct RefractParams {
+  bgTop: vec4f,
+  bgBottom: vec4f,
+  optics: vec4f,
+  boundsMin: vec4f,
+  boundsMax: vec4f,
+}
+@group(3) @binding(0) var refractionTex: texture_2d<f32>;
+@group(3) @binding(1) var refractionSampler: sampler;
+@group(3) @binding(2) var<uniform> refractParams: RefractParams;
+
+fn srgbToLin3(c: vec3f) -> vec3f {
+  return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
+}
+
+fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
+  let clamped = clamp(uv, vec2f(0.001), vec2f(0.999));
+  let s = textureSampleLevel(refractionTex, refractionSampler, clamped, 0.0);
+  var bgLin = vec3f(0.0);
+  if (refractParams.bgTop.w > 0.5) {
+    let bgSrgb = mix(refractParams.bgTop.rgb, refractParams.bgBottom.rgb, clamped.y);
+    let bgRaw = srgbToLin3(bgSrgb);
+    bgLin = bgRaw / max(refractParams.bgBottom.w, 1e-3);
+  }
+  let cov = clamp(s.a, 0.0, 1.0);
+  return vec4f(s.rgb + bgLin * (1.0 - cov), cov);
+}
+
+/**
+ * Multi-layer transmissive dielectric fragment shader (#6095):
+ * samples the resolved backdrop snapshot from preceding opaque + inner transmissive layers,
+ * applies Snell screen-space refraction (with roughness blur for frosted glass), physical
+ * Beer-Lambert volumetric absorption matching path-trace.ts, and energy-conserving IOR Fresnel.
+ */
+@fragment fn fsLitRefract(in: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let analysisMode = frame.shadowActive.z & 0xffu;
+  if (analysisMode != 0u) { return litColor(in, front); }
+  let texel = textureSample(map, mapSampler, in.uv);
+  let alpha = in.color.a * texel.a;
+  var n = normalize(in.normal);
+  if (!front) { n = -n; }
+  n = mappedNormal(in, n);
+  var roughness = object.params.y;
+  var metallic = object.params.x;
+  if ((pbrMaps.flags & 2u) != 0u) { roughness *= textureSample(pbrRoughnessMap, pbrRoughnessSampler, in.uv).g; }
+  if ((pbrMaps.flags & 4u) != 0u) { metallic *= textureSample(pbrMetallicMap, pbrMetallicSampler, in.uv).b; }
+  let local = meshPoint(in.world);
+  let dpx = dpdx(local);
+  let dpy = dpdy(local);
+  let areaFp = sqrt(length(cross(dpx, dpy)));
+  let footprint = select(max(length(dpx), length(dpy)), areaFp, areaFp > 1e-9);
+  let maxFp = max(length(dpx), length(dpy));
+  if (clippedAway(in.world)) { discard; }
+  if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }
+  let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
+  var layer = plainLayer(n, roughness);
+  let finishFp = select(footprint, maxFp, u32(object.finish.x + 0.5) == 4u);
+  if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, finishFp); }
+
+  let v = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
+  let cn = layer.coatN;
+  let nov = clamp(dot(cn, v), 0.0, 1.0);
+  let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
+  let ior = clamp(refractParams.optics.x, 1.0, 2.5);
+  let attenDist = max(refractParams.optics.y, 1e-3);
+  let frost = smoothstep(0.08, 0.55, roughness) * trans;
+
+  // IOR-based dielectric Fresnel with optional AR thin-film coating.
+  let f0Raw = (ior - 1.0) / (ior + 1.0);
+  let f0 = max(f0Raw * f0Raw, 0.005);
+  let rawF = f0 + (1.0 - f0) * pow(1.0 - nov, 5.0);
+  let arScale = 1.0 - 0.80 * clamp(layer.film, 0.0, 1.0);
+  let glassF = clamp(rawF * arScale, 0.006, 0.90);
+  var glassRefl = vec3f(glassF);
+  if (layer.film > 0.0) {
+    let airyR = thinFilmAiry(nov, layer.film, ior);
+    let airyPeak = max(max(airyR.r, airyR.g), max(airyR.b, 1e-4));
+    let airyNorm = clamp(airyR / airyPeak, vec3f(0.30), vec3f(1.0));
+    let arTint = mix(vec3f(0.78, 0.88, 1.0), airyNorm, smoothstep(0.48, 0.80, clamp(layer.film, 0.0, 1.0)));
+    let filmChroma = smoothstep(0.48, 0.82, clamp(layer.film, 0.0, 1.0));
+    glassRefl = mix(vec3f(glassF) * arTint, airyR, filmChroma);
+  }
+  glassRefl = clamp(glassRefl, vec3f(0.0), vec3f(0.92));
+
+  // Snell refraction ray & slab ray-exit path length through this mesh's world AABB.
+  let eta = 1.0 / ior;
+  var rDir = refract(-v, cn, eta);
+  if (dot(rDir, rDir) < 1e-6) { rDir = -v; } else { rDir = normalize(rDir); }
+  let invD = vec3f(
+    select(1e6, 1.0 / rDir.x, abs(rDir.x) > 1e-6),
+    select(1e6, 1.0 / rDir.y, abs(rDir.y) > 1e-6),
+    select(1e6, 1.0 / rDir.z, abs(rDir.z) > 1e-6),
+  );
+  let t0v = (refractParams.boundsMin.xyz - in.world) * invD;
+  let t1v = (refractParams.boundsMax.xyz - in.world) * invD;
+  let tFarV = max(t0v, t1v);
+  let rawExit = max(0.0, min(tFarV.x, min(tFarV.y, tFarV.z)));
+  let bExtent = refractParams.boundsMax.xyz - refractParams.boundsMin.xyz;
+  let minDim = max(min(bExtent.x, min(bExtent.y, bExtent.z)), 1e-3);
+  let solidPath = clamp(rawExit * mix(0.45, 0.85, nov), minDim * 0.14, max(minDim * 2.4, attenDist * 2.8));
+  // Thin-walled optical shells (transmission > 0.92) attenuate across wall thickness rather than full bounding cavity.
+  let effPath = solidPath * mix(1.0, 0.30, smoothstep(0.90, 0.98, trans));
+
+  // Beer-Lambert volumetric absorption matching path-trace.ts: sigmaA = -log(base), T = exp(-sigmaA * L / attenDist).
+  let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
+  let beer = exp(-sigmaA * (effPath / attenDist));
+
+  // Screen-space refracted UV with roughness-driven 5-tap frosted blur.
+  let screenUv = in.clip.xy / max(frame.viewport.xy, vec2f(1.0));
+  let refrClip = frame.viewProj * vec4f(in.world + rDir * min(effPath * 0.16, attenDist * 0.40), 1.0);
+  var refrUv = screenUv;
+  if (refrClip.w > 1e-5) {
+    let cand = vec2f(refrClip.x / refrClip.w * 0.5 + 0.5, 0.5 - refrClip.y / refrClip.w * 0.5);
+    let delta = cand - screenUv;
+    let dLen = length(delta);
+    let maxDelta = 0.032 * clamp((ior - 1.0) * 2.0, 0.0, 1.5);
+    refrUv = clamp(screenUv + delta * select(1.0, maxDelta / dLen, dLen > maxDelta), vec2f(0.001), vec2f(0.999));
+  }
+  var bgSample = sampleRefractionBackdrop(refrUv);
+  if (frost > 1e-4) {
+    let blurR = frost * 0.012;
+    let b1 = sampleRefractionBackdrop(refrUv + vec2f(blurR, 0.0));
+    let b2 = sampleRefractionBackdrop(refrUv + vec2f(-blurR, 0.0));
+    let b3 = sampleRefractionBackdrop(refrUv + vec2f(0.0, blurR));
+    let b4 = sampleRefractionBackdrop(refrUv + vec2f(0.0, -blurR));
+    bgSample = bgSample * 0.36 + (b1 + b2 + b3 + b4) * 0.16;
+  }
+
+  // Studio environment reflection & refracted internal light.
+  let reflDir = reflect(-v, cn);
+  var crGlass = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(reflDir, frame.up.xyz)));
+  var envRefr = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(rDir, frame.up.xyz)));
+  if (productStyle()) {
+    crGlass = productStudioEnv(reflDir, roughness);
+    envRefr = productStudioEnv(rDir, max(roughness, 0.12));
+    if (warmStudioStyle()) {
+      // Keep AR-coated crystals restrained (#6054) while letting uncoated glass vessels show crisp specular softboxes.
+      let reflScale = select(mix(0.62, 1.0, frost), mix(0.24, 1.0, frost), layer.film > 0.01);
+      crGlass *= reflScale;
+      envRefr *= 0.68;
+    } else {
+      envRefr *= 0.68;
+    }
+  } else if (frame.up.w > 0.0) {
+    crGlass = envReflect(reflDir, roughness) * frame.up.w;
+    envRefr = envReflect(rDir, max(roughness, 0.12)) * frame.up.w * 0.65;
+  }
+
+  // Curved-wall refraction & bulk internal light transmission for colored liquids over dark opaque bases.
+  var backdropRgb = bgSample.rgb;
+  let absorptionStrength = 1.0 - min(beer.r, min(beer.g, beer.b));
+  let isOuterLayer = refractParams.optics.w > 0.5;
+  if (bgSample.a > 0.5 && !isOuterLayer) {
+    let curvedSide = pow(1.0 - nov, 1.25);
+    let internalLift = clamp(curvedSide * 0.50 * absorptionStrength + (1.0 - trans) * absorptionStrength * 1.15, 0.0, 0.62);
+    backdropRgb = mix(backdropRgb, max(backdropRgb, envRefr), internalLift);
+  }
+
+  // Subtle direct light transmittance & frosted volume scattering.
+  var frostScatter = vec3f(0.0);
+  if (frost > 1e-4) {
+    var envDiff = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, clamp(dot(cn, frame.up.xyz) * 0.5 + 0.5, 0.0, 1.0));
+    if (productStyle()) { envDiff = productStudioEnv(cn, 0.88) * 0.40; }
+    else if (frame.up.w > 0.0) { envDiff = envReflect(cn, 0.88) * frame.up.w * 0.38; }
+    var directDiff = vec3f(0.0);
+    for (var li = 0u; li < frame.counts.x; li++) {
+      let lg = frame.dirs[li];
+      let ld = normalize(-lg.direction.xyz);
+      let wrapNol = clamp((dot(cn, ld) + 0.25) / 1.25, 0.0, 1.0);
+      directDiff += lg.color.rgb * lg.color.w * wrapNol * 0.28;
+    }
+    let sideTint = mix(vec3f(0.28, 0.30, 0.34), vec3f(0.54, 0.56, 0.59), clamp(dot(cn, frame.up.xyz) * 0.5 + 0.5, 0.0, 1.0));
+    frostScatter = base * (envDiff + directDiff + sideTint * 0.36) * frost * 0.62;
+  }
+
+  // Energy-conserving dielectric composition: Beer-Lambert transmitted backdrop + Fresnel reflection + frosted scatter + emission.
+  let rimDark = mix(1.0, 0.72, pow(1.0 - nov, 2.8) * smoothstep(1.15, 1.50, ior));
+  let transmitted = backdropRgb * beer * rimDark;
+  let bodyCol = mix(transmitted, transmitted * 0.45 + frostScatter, frost * 0.72);
+  let outRgb = bodyCol * (vec3f(1.0) - glassRefl) + crGlass * glassRefl + object.emissive.rgb;
+  let outAlpha = select(clamp(max(bgSample.a, max(glassF, (1.0 - trans) + frost * 0.65)), 0.08, 1.0), 1.0, refractParams.bgTop.w > 0.5);
+  return vec4f(outRgb * select(1.0, outAlpha, refractParams.bgTop.w <= 0.5), outAlpha);
+}
+` : '');
