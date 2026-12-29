@@ -1902,7 +1902,8 @@ export class ArenaStudioRenderer {
     const H = this.internalH;
     const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB } = this;
     const { radius, isOrtho, orthoPixelWorldSize } = this.frameCtx;
-    const maxSpan = this.ssaa === 2 ? 2 : 1;
+    // Clamp strictly to 1 internal pixel so genuine narrow through-slots (e.g. 1mm slot in 200mm plate) are never sealed (#6065).
+    const maxSpan = 1;
     const depthTol = Math.max(radius * 0.04, isOrtho ? orthoPixelWorldSize * 6 : radius * 0.04);
     const fillIdx: number[] = [];
     const fillA: number[] = [];

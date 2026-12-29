@@ -6,7 +6,7 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
-import { matchesIsolateTarget, resolveVerifySceneExtras } from './barocad-callout-overlay.mjs';
+import { matchesIsolateTarget, resolveIsolateTargetsAgainstBodies, resolveVerifySceneExtras } from './barocad-callout-overlay.mjs';
 import { resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
@@ -455,12 +455,24 @@ export async function renderWithCpuMode({
 }) {
   const docBodies = compiled.doc?.bodies ?? {};
   const sceneBodies = bodies.map((b) => ({ id: docBodies[b.key]?.name ?? b.key }));
-  const extras = resolveVerifySceneExtras(compiled, { isolateTargets, ghostOpacity, sceneBodies });
   const rawExtras = resolveVerifySceneExtras(compiled, { isolateTargets, ghostOpacity });
-  const isolate = extras.isolate ?? null;
+  const existingWarnings = new Set(Array.isArray(compiled.warnings) ? compiled.warnings : []);
   const cpuWarnings = [];
-  if (rawExtras.isolate && !isolate) {
-    cpuWarnings.push(`--isolate target(s) "${rawExtras.isolate.targets.join(', ')}" matched 0 bodies; ghosting disabled.`);
+  let isolate = null;
+  if (rawExtras.isolate && rawExtras.isolate.targets.length > 0) {
+    const res = resolveIsolateTargetsAgainstBodies(rawExtras.isolate.targets, sceneBodies);
+    if (res.targets.length > 0) {
+      isolate = { ...rawExtras.isolate, targets: res.targets };
+    }
+    const baseIds = [...new Set(sceneBodies.map((b) => String(b.id).split('__')[0]).filter(Boolean))];
+    const candStr = baseIds.length > 0 ? ` (available: ${baseIds.slice(0, 8).join(', ')})` : '';
+    for (const u of res.unmatched) {
+      const suffixHits = !u.includes('.') ? baseIds.filter((id) => id.endsWith(`.${u}`)) : [];
+      const msg = suffixHits.length > 1
+        ? `render: isolate target "${u}" is ambiguous across multiple parts (candidates: ${suffixHits.slice(0, 8).join(', ')}); use a qualified body ID`
+        : `render: isolate target "${u}" matched no body in scene${candStr}`;
+      if (!existingWarnings.has(msg)) cpuWarnings.push(msg);
+    }
   }
   if (cpuMode === 'studio') {
     const section = buildStudioSectionOption(compiled, deps.hexToRgb);

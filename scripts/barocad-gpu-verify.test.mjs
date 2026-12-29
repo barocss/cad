@@ -2998,6 +2998,38 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
         repFlat.warnings.some((w) => /--isolate ignored on cpu flat backend/i.test(w)),
         `expected explicit --isolate warning on CPU flat mode, got ${JSON.stringify(repFlat.warnings)}`,
       );
+
+      // #6063 R2: unmatched & ambiguous CPU --isolate targets emit canonical unknown_reference diagnostics matching #6000.
+      const missDir = join(tmp, 'studio-miss');
+      const repMiss = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, srcPath, '--out', missDir, '--backend', 'cpu', '--cpu-mode', 'studio',
+        '--isolate', 'nonexistent_part', '--views', 'iso', '--size', '200x150', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      assert.equal(repMiss.ok, true);
+      assert.ok(
+        repMiss.warnings.some((w) => /^render: isolate target "nonexistent_part" matched no body/i.test(w)),
+        `expected canonical isolate warning, got ${JSON.stringify(repMiss.warnings)}`,
+      );
+      assert.ok(
+        Array.isArray(repMiss.diagnostics) && repMiss.diagnostics.some((d) => d.kind === 'unknown_reference'),
+        `expected unknown_reference diagnostic on unmatched CPU --isolate, got ${JSON.stringify(repMiss.diagnostics)}`,
+      );
+
+      const ambSrc = join(tmp, 'ambig.barocad');
+      writeFileSync(ambSrc, 'part a:\n  box dup size=[10,10,10]\npart b:\n  box dup size=[10,10,10] at=[20,0,0]\n', 'utf8');
+      const repAmb = JSON.parse(execFileSync(process.execPath, [
+        SCRIPT_PATH, ambSrc, '--out', join(tmp, 'studio-amb'), '--backend', 'cpu', '--cpu-mode', 'studio',
+        '--isolate', 'dup', '--views', 'iso', '--size', '200x150', '--json',
+      ], { encoding: 'utf8', timeout: 120_000 }).trim());
+      assert.equal(repAmb.ok, true);
+      assert.ok(
+        repAmb.warnings.some((w) => /^render: isolate target "dup" is ambiguous/i.test(w)),
+        `expected canonical ambiguous isolate warning, got ${JSON.stringify(repAmb.warnings)}`,
+      );
+      assert.ok(
+        Array.isArray(repAmb.diagnostics) && repAmb.diagnostics.some((d) => d.kind === 'unknown_reference'),
+        `expected unknown_reference diagnostic on ambiguous CPU --isolate, got ${JSON.stringify(repAmb.diagnostics)}`,
+      );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

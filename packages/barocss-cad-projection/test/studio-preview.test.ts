@@ -1670,6 +1670,38 @@ test('CPU studio wave-6 regressions: ortho top depth-cliff steps/slits (#6042), 
   }
   assert.equal(brightSeamPx, 0, `expected zero 1px bright white seam leaks on dark matte smooth seam (#6065), got ${brightSeamPx}`);
 
+  // 2b. #6065 R2: narrow 1.0mm through-slot on a 200x120x10mm single-body plate MUST remain visibly open (not bridged by sealInteriorSeamCracks).
+  const widePlate = createBoxBrep(200, 120, 10);
+  const narrowSlot = createBoxBrep(1.0, 60, 14);
+  const shiftedSlotMeshes = studioPreviewMeshesFromBreps([narrowSlot])[0];
+  // Cut 1.0mm wide slot centered at x=100, y=60 through the 200x120x10 plate via booleanAnalytic.
+  const shiftedSlotBrep = createBoxBrep(1.0, 60, 14, { origin: [99.5, 30, -2] });
+  const slottedPlate = booleanAnalytic(widePlate, shiftedSlotBrep, 'difference');
+  const slottedRes = renderStudioPreviewRgba(
+    studioPreviewMeshesFromBreps([slottedPlate]).map((m) => ({ ...m, color: [0.08, 0.09, 0.11], metallic: 0.1, roughness: 0.75, bodyId: 1 })),
+    {
+      width: 600,
+      height: 450,
+      ssaa: 2,
+      theme: 'light',
+      azimuth: 0,
+      elevation: Math.PI / 2 - 1e-4,
+      up: [0, 1, 0],
+      projection: 'orthographic',
+      fill: 0.78,
+      groundShadow: false,
+      includeMask: true,
+    },
+  );
+  // Count open background pixels (`mask === 0`) inside the 1.0mm vertical slot across the center of the plate.
+  let openSlotPx = 0;
+  for (let y = 180; y < 270; y++) {
+    for (let x = 294; x <= 306; x++) {
+      if (slottedRes.mask![(y * 600 + x) * 4] === 0) openSlotPx++;
+    }
+  }
+  assert.ok(shiftedSlotMeshes.positions.length > 0 && openSlotPx >= 80, `expected 1.0mm through-slot in 200x120x10 plate to stay open (#6065 R2), got ${openSlotPx} open px`);
+
   // 3. #6063: ghost=true renders translucent ghost shell dramatically distinct from opaque brass body.
   const solidMesh = studioPreviewMeshesFromBreps([createBoxBrep(24, 24, 24)])[0];
   const knobMesh = studioPreviewMeshesFromBreps([createCylinderBrep(8, 12, { center: [32, 0, 8] })])[0];
