@@ -23,6 +23,7 @@ import {
   solveThermalConduction3D,
   type ThermalBoundaryFace,
   type ThermalFaceBoundaryCondition,
+  type ThermalHeatSourceBox,
   type ThermalMaterialId,
   type ThermalMaterialSpec,
   type ThermalConductionResult,
@@ -142,6 +143,7 @@ export interface ThermalMeshConvergenceSweepInput {
   readonly boundaries: Readonly<Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>>>;
   readonly mode?: 'steady' | 'transient';
   readonly volumetricHeatWPerM3?: number;
+  readonly heatSources?: readonly ThermalHeatSourceBox[];
   readonly initialTempC?: number;
   readonly durationSec?: number;
   readonly baselineSolve?: ThermalConductionResult;
@@ -869,6 +871,7 @@ export function runThermalMeshConvergenceSweep(input: ThermalMeshConvergenceSwee
           material: input.material,
           boundaries: input.boundaries,
           ...(input.volumetricHeatWPerM3 !== undefined ? { volumetricHeatWPerM3: input.volumetricHeatWPerM3 } : {}),
+          ...(input.heatSources && input.heatSources.length > 0 ? { heatSources: input.heatSources } : {}),
           ...(input.mode ? { mode: input.mode } : {}),
           ...(input.initialTempC !== undefined ? { initialTempC: input.initialTempC } : {}),
           ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),

@@ -23,9 +23,18 @@ import {
   solveThermalConduction3D,
   type ThermalBoundaryFace,
   type ThermalFaceBoundaryCondition,
+  type ThermalHeatSourceBox,
   type ThermalMaterialId,
   type ThermalVec3,
 } from '@barocss/cad-cae/thermal';
+import {
+  analyzePcbComponentsThermal,
+  validatePcbComponentThermalSpec,
+  type PcbThermalHeatSource,
+  type PcbThermalModelKind,
+  type PcbUninspectedComponent,
+} from '@barocss/cad-model/analysis/pcbThermal';
+import type { KicadPcbThermalProvenance } from '@barocss/cad-model/doc/kicadPcbTypes';
 import {
   analyzeToleranceStackUp1D,
   type ToleranceContributor1D,
@@ -457,6 +466,10 @@ export interface AnalyzeThermalInput {
   readonly boundaries?: Readonly<Partial<Record<ThermalBoundaryFace | AxisFaceId, ThermalFaceBoundaryCondition>>>;
   readonly volumetricHeatWPerM3?: number;
   readonly initialTempC?: number;
+  /** Optional ambient temperature in deg C for PCB component junction-temperature evaluation. */
+  readonly ambientTempC?: number;
+  /** Auto-place declared PCB component heat sources into the 3D thermal solve when `doc.pcb` has thermal declarations (default: true). */
+  readonly includePcbHeatSources?: boolean;
   readonly durationSec?: number;
   readonly maxAllowedTempC?: number;
   /** Run grid refinement sweep to check max-temperature discretization error (#3729). */
@@ -470,6 +483,65 @@ export interface AnalyzeThermalInput {
 }
 
 export type ThermalCheckStatus = 'pass' | 'fail' | 'unconverged';
+
+export type PcbHeatSourcePlacementKind = 'volume' | 'surface-top' | 'surface-bottom' | 'outside-domain' | 'disabled';
+
+export interface AnalyzeThermalPcbComponentEntry {
+  readonly id: string;
+  readonly refdes: string;
+  readonly powerW: number;
+  readonly rThermalCPerW: number;
+  readonly thermalModel: PcbThermalModelKind;
+  readonly estimatedJunctionTempC: number;
+  readonly maxJunctionTempC: number;
+  readonly marginC: number;
+  readonly pass: boolean;
+  readonly status: 'pass' | 'fail';
+  /** Declaration provenance (`manual`, `datasheet`, or `estimated`) preserved verbatim. */
+  readonly source: KicadPcbThermalProvenance;
+  /** True when the declaration relies on estimated values rather than confirmed datasheet/manual measurements. */
+  readonly isEstimated: boolean;
+  readonly sourceNote?: string;
+  readonly heatSourcePlaced: boolean;
+  readonly placementKind: PcbHeatSourcePlacementKind;
+  readonly heatSource?: {
+    readonly centerMM: readonly [number, number, number];
+    readonly minMM: readonly [number, number, number];
+    readonly maxMM: readonly [number, number, number];
+    readonly powerW: number;
+    readonly source: KicadPcbThermalProvenance;
+    readonly sourceNote?: string;
+  };
+}
+
+export interface AnalyzeThermalPcbReport {
+  readonly heatSourcesIncluded: boolean;
+  readonly ambientTempC: number;
+  readonly totalPowerW: number;
+  readonly placedPowerW: number;
+  readonly components: readonly AnalyzeThermalPcbComponentEntry[];
+  readonly uninspected: readonly PcbUninspectedComponent[];
+  readonly provenanceSummary: {
+    readonly datasheetCount: number;
+    readonly manualCount: number;
+    readonly estimatedCount: number;
+    readonly hasEstimatedValues: boolean;
+  };
+  readonly summary: {
+    readonly totalComponents: number;
+    readonly declaredCount: number;
+    readonly heatSourceCount: number;
+    readonly placedHeatSourceCount: number;
+    readonly unplacedHeatSourceCount: number;
+    readonly zeroPowerCount: number;
+    readonly uninspectedCount: number;
+    readonly failingCount: number;
+    readonly peakJunctionTempC: number | null;
+    readonly minMarginC: number | null;
+    readonly ok: boolean;
+    readonly complete: boolean;
+  };
+}
 
 export interface AnalyzeThermalReport {
   readonly schema: 'barocss-cae-thermal';
@@ -497,6 +569,7 @@ export interface AnalyzeThermalReport {
   readonly warnings?: readonly string[];
   readonly meshConvergence?: ThermalMeshConvergenceReport;
   readonly meshConvergencePolicy?: MeshConvergencePolicy;
+  readonly pcbThermal?: AnalyzeThermalPcbReport;
   readonly evidence?: EvidenceReport;
 }
 
@@ -519,6 +592,102 @@ const DEFAULT_THERMAL_BOUNDARIES: Readonly<Partial<Record<ThermalBoundaryFace, T
   minX: Object.freeze({ kind: 'fixed-temp', tempC: 25 }),
   maxX: Object.freeze({ kind: 'heat-flux', fluxWPerM2: 5000 }),
 });
+
+function buildPassivePcbCoolingBoundaries(
+  ambientTempC: number,
+): Readonly<Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>>> {
+  const conv: ThermalFaceBoundaryCondition = { kind: 'convection', hWPerM2K: 10, ambientTempC };
+  return {
+    minX: conv,
+    maxX: conv,
+    minY: conv,
+    maxY: conv,
+    minZ: conv,
+    maxZ: conv,
+  };
+}
+
+function inferAmbientTempC(
+  input: AnalyzeThermalInput,
+  explicitBoundaries?: Readonly<Partial<Record<ThermalBoundaryFace, ThermalFaceBoundaryCondition>>>,
+): number {
+  if (input.ambientTempC !== undefined) return input.ambientTempC;
+  if (explicitBoundaries) {
+    const convTemps: number[] = [];
+    const fixedTemps: number[] = [];
+    for (const bc of Object.values(explicitBoundaries)) {
+      if (!bc) continue;
+      if (bc.kind === 'convection') convTemps.push(bc.ambientTempC);
+      else if (bc.kind === 'fixed-temp') fixedTemps.push(bc.tempC);
+    }
+    if (convTemps.length > 0) return Math.min(...convTemps);
+    if (fixedTemps.length > 0) return Math.min(...fixedTemps);
+  }
+  if (input.initialTempC !== undefined) return input.initialTempC;
+  return 25;
+}
+
+function mapPcbHeatSourceToDomain(
+  hs: PcbThermalHeatSource,
+  boundsMM: readonly [ThermalVec3, ThermalVec3],
+  resolution: readonly [number, number, number],
+): { readonly placed: true; readonly kind: 'volume' | 'surface-top' | 'surface-bottom'; readonly box: ThermalHeatSourceBox } | { readonly placed: false; readonly kind: 'outside-domain' } {
+  const [bMin, bMax] = boundsMM;
+  const ox0 = Math.max(bMin[0], hs.minMM[0]);
+  const ox1 = Math.min(bMax[0], hs.maxMM[0]);
+  const oy0 = Math.max(bMin[1], hs.minMM[1]);
+  const oy1 = Math.min(bMax[1], hs.maxMM[1]);
+  if (ox1 <= ox0 + 1e-9 || oy1 <= oy0 + 1e-9) {
+    return { placed: false, kind: 'outside-domain' };
+  }
+
+  const oz0 = Math.max(bMin[2], hs.minMM[2]);
+  const oz1 = Math.min(bMax[2], hs.maxMM[2]);
+  if (oz1 > oz0 + 1e-9) {
+    return {
+      placed: true,
+      kind: 'volume',
+      box: {
+        boundsMM: [[ox0, oy0, oz0], [ox1, oy1, oz1]],
+        powerW: hs.powerW,
+      },
+    };
+  }
+
+  const lz = bMax[2] - bMin[2];
+  const contactTol = Math.max(1.0, lz * 0.5);
+  const layerH = Math.min(lz / Math.max(1, resolution[2]), lz * 0.25);
+
+  if (Math.abs(hs.minMM[2] - bMax[2]) <= contactTol) {
+    const zLo = Math.max(bMin[2], bMax[2] - layerH);
+    const zHi = bMax[2];
+    if (zHi > zLo + 1e-9) {
+      return {
+        placed: true,
+        kind: 'surface-top',
+        box: {
+          boundsMM: [[ox0, oy0, zLo], [ox1, oy1, zHi]],
+          powerW: hs.powerW,
+        },
+      };
+    }
+  }
+  if (Math.abs(hs.maxMM[2] - bMin[2]) <= contactTol) {
+    const zLo = bMin[2];
+    const zHi = Math.min(bMax[2], bMin[2] + layerH);
+    if (zHi > zLo + 1e-9) {
+      return {
+        placed: true,
+        kind: 'surface-bottom',
+        box: {
+          boundsMM: [[ox0, oy0, zLo], [ox1, oy1, zHi]],
+          powerW: hs.powerW,
+        },
+      };
+    }
+  }
+  return { placed: false, kind: 'outside-domain' };
+}
 
 function normalizeThermalBoundaries(
   raw?: Readonly<Record<string, unknown>>,
@@ -637,6 +806,22 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
     });
   }
   if (
+    input.ambientTempC !== undefined
+    && (typeof input.ambientTempC !== 'number' || !Number.isFinite(input.ambientTempC))
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: `Invalid ambientTempC "${String(input.ambientTempC)}". Expected a finite number.`,
+    });
+  }
+  if (input.includePcbHeatSources !== undefined && typeof input.includePcbHeatSources !== 'boolean') {
+    throw new CliRefusalError({
+      code: 'INVALID_THERMAL_INPUT',
+      message: 'includePcbHeatSources must be a boolean.',
+    });
+  }
+  const includePcbHeatSources = input.includePcbHeatSources ?? true;
+  if (
     input.durationSec !== undefined
     && (typeof input.durationSec !== 'number' || !Number.isFinite(input.durationSec) || !(input.durationSec > 0))
   ) {
@@ -654,7 +839,9 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
       message: `Invalid maxAllowedTempC "${String(input.maxAllowedTempC)}". Expected a finite number.`,
     });
   }
-  const boundaries = normalizeThermalBoundaries(input.boundaries as Readonly<Record<string, unknown>> | undefined);
+  const explicitBoundaries = input.boundaries !== undefined
+    ? normalizeThermalBoundaries(input.boundaries as Readonly<Record<string, unknown>>)
+    : undefined;
 
   const checkConvergence = input.checkConvergence === true;
   if (input.checkConvergence !== undefined && typeof input.checkConvergence !== 'boolean') {
@@ -698,12 +885,156 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
     [bounds.max[0], bounds.max[1], bounds.max[2]],
   ];
 
+  // Connect PCB component thermal declarations when present in `doc.pcb` (#4893).
+  // Documents without any PCB thermal declarations stay 100% unchanged.
+  const hasPcbThermalDeclarations = Boolean(
+    doc.pcb && Array.isArray(doc.pcb.components) && doc.pcb.components.some(c => c.thermal !== undefined),
+  );
+  const autoHeatSources: ThermalHeatSourceBox[] = [];
+  const extraWarnings: string[] = [];
+  let pcbThermal: AnalyzeThermalPcbReport | undefined;
+
+  if (hasPcbThermalDeclarations && doc.pcb) {
+    for (const comp of doc.pcb.components) {
+      if (!comp.thermal) continue;
+      const valid = validatePcbComponentThermalSpec(comp.thermal);
+      if (!valid.ok) {
+        throw new CliRefusalError({
+          code: 'INVALID_PCB_THERMAL_SPEC',
+          message: `Invalid PCB thermal declaration on "${comp.refdes}": ${valid.error}`,
+        });
+      }
+    }
+
+    const ambientTempC = inferAmbientTempC(input, explicitBoundaries);
+    const rawPcb = analyzePcbComponentsThermal(doc.pcb, { ambientTempC });
+    const components: AnalyzeThermalPcbComponentEntry[] = [];
+    let placedPowerW = 0;
+    let placedHeatSourceCount = 0;
+    let unplacedHeatSourceCount = 0;
+    let datasheetCount = 0;
+    let manualCount = 0;
+    let estimatedCount = 0;
+    const estimatedRefdeses: string[] = [];
+    const outsideRefdeses: string[] = [];
+
+    for (const item of rawPcb.results) {
+      if (item.source === 'datasheet') datasheetCount += 1;
+      else if (item.source === 'manual') manualCount += 1;
+      else {
+        estimatedCount += 1;
+        estimatedRefdeses.push(item.refdes);
+      }
+
+      let heatSourcePlaced = false;
+      let placementKind: PcbHeatSourcePlacementKind = includePcbHeatSources ? 'outside-domain' : 'disabled';
+      if (includePcbHeatSources && item.heatSource) {
+        const mapped = mapPcbHeatSourceToDomain(item.heatSource, boundsMM, resolution);
+        placementKind = mapped.kind;
+        if (mapped.placed) {
+          heatSourcePlaced = true;
+          placedHeatSourceCount += 1;
+          placedPowerW += item.heatSource.powerW;
+          autoHeatSources.push(mapped.box);
+        } else {
+          unplacedHeatSourceCount += 1;
+          outsideRefdeses.push(item.refdes);
+        }
+      }
+
+      components.push({
+        id: item.id,
+        refdes: item.refdes,
+        powerW: item.powerW,
+        rThermalCPerW: item.rThermalCPerW,
+        thermalModel: item.thermalModel,
+        estimatedJunctionTempC: item.estimatedJunctionTempC,
+        maxJunctionTempC: item.maxJunctionTempC,
+        marginC: item.marginC,
+        pass: item.pass,
+        status: item.pass ? 'pass' : 'fail',
+        source: item.source,
+        isEstimated: item.source === 'estimated',
+        ...(item.sourceNote !== undefined ? { sourceNote: item.sourceNote } : {}),
+        heatSourcePlaced,
+        placementKind,
+        ...(item.heatSource
+          ? {
+              heatSource: {
+                centerMM: item.heatSource.centerMM,
+                minMM: item.heatSource.minMM,
+                maxMM: item.heatSource.maxMM,
+                powerW: item.heatSource.powerW,
+                source: item.heatSource.source,
+                ...(item.heatSource.sourceNote !== undefined ? { sourceNote: item.heatSource.sourceNote } : {}),
+              },
+            }
+          : {}),
+      });
+    }
+
+    const peakJunctionTempC = components.length > 0
+      ? roundNum(Math.max(...components.map(c => c.estimatedJunctionTempC)), 2)
+      : null;
+
+    if (estimatedRefdeses.length > 0) {
+      extraWarnings.push(
+        `PCB thermal declaration(s) for ${estimatedRefdeses.join(', ')} use estimated provenance; verify against datasheets before sign-off.`,
+      );
+    }
+    if (rawPcb.uninspected.length > 0) {
+      extraWarnings.push(
+        `${rawPcb.uninspected.length} PCB component(s) lack thermal declarations and remain uninspected: ${rawPcb.uninspected.map(u => u.refdes).join(', ')}.`,
+      );
+    }
+    if (outsideRefdeses.length > 0) {
+      extraWarnings.push(
+        `PCB heat source(s) for ${outsideRefdeses.join(', ')} lie outside analyzed body "${bodyKey}" bounds and were excluded from the 3D conduction grid.`,
+      );
+    }
+
+    pcbThermal = {
+      heatSourcesIncluded: includePcbHeatSources,
+      ambientTempC: roundNum(ambientTempC, 3),
+      totalPowerW: rawPcb.totalPowerW,
+      placedPowerW: roundNum(placedPowerW, 4),
+      components,
+      uninspected: rawPcb.uninspected,
+      provenanceSummary: {
+        datasheetCount,
+        manualCount,
+        estimatedCount,
+        hasEstimatedValues: estimatedCount > 0,
+      },
+      summary: {
+        totalComponents: rawPcb.summary.totalComponents,
+        declaredCount: rawPcb.summary.declaredCount,
+        heatSourceCount: rawPcb.summary.heatSourceCount,
+        placedHeatSourceCount,
+        unplacedHeatSourceCount,
+        zeroPowerCount: rawPcb.summary.zeroPowerCount,
+        uninspectedCount: rawPcb.summary.uninspectedCount,
+        failingCount: rawPcb.summary.failingCount,
+        peakJunctionTempC,
+        minMarginC: rawPcb.summary.minMarginC,
+        ok: rawPcb.summary.ok,
+        complete: rawPcb.summary.complete,
+      },
+    };
+  }
+
+  const boundaries = explicitBoundaries
+    ?? (autoHeatSources.length > 0
+      ? buildPassivePcbCoolingBoundaries(pcbThermal?.ambientTempC ?? 25)
+      : DEFAULT_THERMAL_BOUNDARIES);
+
   const solved = solveThermalConduction3D({
     boundsMM,
     resolution,
     material: materialId,
     boundaries,
     ...(input.volumetricHeatWPerM3 !== undefined ? { volumetricHeatWPerM3: input.volumetricHeatWPerM3 } : {}),
+    ...(autoHeatSources.length > 0 ? { heatSources: autoHeatSources } : {}),
     ...(input.mode ? { mode: input.mode } : {}),
     ...(input.initialTempC !== undefined ? { initialTempC: input.initialTempC } : {}),
     ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
@@ -720,6 +1051,7 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
         boundaries,
         ...(input.mode ? { mode: input.mode } : {}),
         ...(input.volumetricHeatWPerM3 !== undefined ? { volumetricHeatWPerM3: input.volumetricHeatWPerM3 } : {}),
+        ...(autoHeatSources.length > 0 ? { heatSources: autoHeatSources } : {}),
         ...(input.initialTempC !== undefined ? { initialTempC: input.initialTempC } : {}),
         ...(input.durationSec !== undefined ? { durationSec: input.durationSec } : {}),
         baselineSolve: solved,
@@ -737,6 +1069,7 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
   }
 
   let thermalStatus: ThermalCheckStatus;
+  const pcbFailed = Boolean(pcbThermal && includePcbHeatSources && !pcbThermal.summary.ok);
   if (!solved.converged) {
     thermalStatus = 'unconverged';
   } else if (meshConvergence && !meshConvergence.meshConverged) {
@@ -745,9 +1078,14 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
     const peakTempC = meshConvergence
       ? Math.max(solved.maxTempC, ...meshConvergence.levels.map(l => l.maxTempC))
       : solved.maxTempC;
-    thermalStatus = maxAllowedTempC === null || peakTempC <= maxAllowedTempC ? 'pass' : 'fail';
+    const bodyOk = maxAllowedTempC === null || peakTempC <= maxAllowedTempC;
+    thermalStatus = bodyOk && !pcbFailed ? 'pass' : 'fail';
   }
   const passed = thermalStatus === 'pass';
+  const combinedWarnings = [
+    ...(meshConvergence?.warnings ?? []),
+    ...extraWarnings,
+  ];
 
   return {
     schema: 'barocss-cae-thermal',
@@ -774,11 +1112,12 @@ export function analyzeThermalForDoc(doc: StudioDoc, input: AnalyzeThermalInput 
       ? {
           meshConverged: meshConvergence.meshConverged,
           recommendedResolution: meshConvergence.recommendedResolution,
-          warnings: meshConvergence.warnings,
           meshConvergence,
         }
       : {}),
+    ...(meshConvergence || combinedWarnings.length > 0 ? { warnings: combinedWarnings } : {}),
     meshConvergencePolicy: DEFAULT_MESH_CONVERGENCE_POLICY,
+    ...(pcbThermal ? { pcbThermal } : {}),
     evidence: buildAnalysisEvidenceReport({
       kind: 'thermal',
       passed,
