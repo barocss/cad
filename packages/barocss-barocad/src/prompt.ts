@@ -260,12 +260,12 @@ BaroCAD v10 DSL Grammar:
     [hand=left|right] [as <id>]
   scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
     [h=<e>] [width=<e>] [depth=<e>] [start=<deg>] [span=<deg>] [clockwise=true] [mode=decal|engrave] [axis=x|y|z]
-    [labels=none|deg] [label_every=<N>] [label_size=<e>] [label_min=<e> label_max=<e>] [label_orientation=upright|radial] [color=...] [material=...]  # labels=deg requires mode=decal
+    [labels=none|deg|[...]] [label_every=<N>] [label_size=<e>] [label_min=<e> label_max=<e>] [label_orientation=upright|radial] [color=...] [material=...]  # labels=deg requires mode=decal
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
-  emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]
+  emboss <targetId> text="<str>" [depth=<mm>] [size=<mm>] [face=top|...|curved] [arc_r=<e> arc_start=<deg>] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]
   engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]
-    # text: A-Z/0-9, Korean Hangul 가-힣/ㄱ-ㅣ, ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " < > | ~ ^ @ & ! ? ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻
+    # text: A-Z/0-9, Korean Hangul 가-힣/ㄱ-ㅣ, ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " < > | ~ ^ @ & ! ? ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻ ∞
   union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3
 

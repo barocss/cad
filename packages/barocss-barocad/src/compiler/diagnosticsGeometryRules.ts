@@ -246,8 +246,8 @@ export function matchSpecificGeometryRefusal(
       'face',
     );
   }
-  if (/\bscale_ticks\s+requires\s+an?\s+external\b/i.test(msg)) {
-    return geomRefused('Target a body with an external curved or conical face (outer surface), or adjust face=curved|conical and axis=.', 'face');
+  if (/\b(?:scale_ticks|emboss|engrave)\s+requires\s+an?\s+external\b/i.test(msg)) {
+    return geomRefused('Target a body with an external curved or conical face (outer surface), or adjust face= and axis=.', 'face');
   }
   if (/\bscale_ticks\b.*(?:annular ring width|annular bore)/i.test(msg)) {
     return geomRefused(

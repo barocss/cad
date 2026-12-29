@@ -26,6 +26,7 @@ import {
   formatInterferencePairLabel,
   isManifoldOk,
   resolveBodyAccumulatedTransform,
+  summarizeClearanceMetrics,
   summarizeDeferredClearance,
 } from './barocad-gpu-verify-helpers.mjs';
 import {
@@ -3292,5 +3293,51 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
     assert.ok(Math.abs(colGrp.finish.axis[0] - c22) < 1e-6 && Math.abs(colGrp.finish.axis[2] - s22) < 1e-6, `col: override must NOT double-rotate finishAxis (${colGrp.finish.axis})`);
     assert.deepEqual(colGrp.finish.origin, [54, 0, 68], 'col: override must NOT double-translate finishOrigin');
     assert.ok(Math.abs(matGrp.finish.axis[0] - c22) < 1e-6 && Math.abs(matGrp.finish.axis[2] - s22) < 1e-6, `mat: override must rotate its own finishAxis once (${matGrp.finish.axis})`);
+  });
+
+  it('#5908: exposes volumetricInterferenceCount, unresolvedInterferenceCount, touchingCount, and contactPairs in helper and --json report', () => {
+    const summary = summarizeClearanceMetrics({
+      pairs: [
+        { bodyA: 'base.b1', bodyB: 'top.b2', minClearanceMm: 0, interferenceVolumeMm3: 0, status: 'touching' },
+        { bodyA: 'a', bodyB: 'b', minClearanceMm: 0, interferenceVolumeMm3: 42.5, status: 'interference' },
+        { bodyA: 'c', bodyB: 'd', minClearanceMm: 0, interferenceVolumeMm3: 0, status: 'interference', volumeDeferred: true },
+      ],
+      overlappingPairs: [
+        { bodyA: 'a', bodyB: 'b', minClearanceMm: 0, interferenceVolumeMm3: 42.5, status: 'interference' },
+        { bodyA: 'c', bodyB: 'd', minClearanceMm: 0, interferenceVolumeMm3: 0, status: 'interference', volumeDeferred: true },
+      ],
+    });
+    assert.equal(summary.volumetricInterferenceCount, 1);
+    assert.equal(summary.unresolvedInterferenceCount, 1);
+    assert.equal(summary.touchingCount, 1);
+    assert.deepEqual(summary.contactPairs, [{ bodyA: 'base.b1', bodyB: 'top.b2', minClearanceMm: 0 }]);
+
+    // Live CLI --backend cpu --json on exact #5908 touching boxes repro
+    const work = mkdtempSync(join(tmpdir(), 'barocad-5908-'));
+    try {
+      const inp = join(work, 'touch.barocad');
+      writeFileSync(inp, [
+        'part base:',
+        '  box b1 size=[40, 40, 10] at=[0, 0, 5]',
+        'part top:',
+        '  box b2 size=[20, 20, 10] at=[0, 0, 15]',
+      ].join('\n'), 'utf8');
+      const outDir = join(work, 'out');
+      const raw = execFileSync(
+        process.execPath,
+        [resolve(fileURLToPath(new URL('./barocad-gpu-verify.mjs', import.meta.url))), inp, '--backend', 'cpu', '--views', 'iso', '--size', '160x120', '--out', outDir, '--json'],
+        { encoding: 'utf8' },
+      );
+      const report = JSON.parse(raw.trim());
+      assert.equal(report.ok, true);
+      assert.equal(report.interferenceCount, 0);
+      assert.equal(report.volumetricInterferenceCount, 0);
+      assert.equal(report.unresolvedInterferenceCount, 0);
+      assert.equal(report.touchingCount, 1);
+      assert.equal(report.contactPairs.length, 1);
+      assert.equal(report.contactPairs[0].minClearanceMm, 0);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
   });
 });

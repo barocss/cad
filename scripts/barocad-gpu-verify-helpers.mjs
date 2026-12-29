@@ -1120,6 +1120,31 @@ export function formatClearanceInterferenceWarning(clearance, totalInterferenceV
   return `Assembly clearance detected ${overlapping.length} overlapping pair(s), total interference ${totalInterferenceVolumeMm3} mm^3: ${topPairs}.`;
 }
 
+export function summarizeClearanceMetrics(clearance) {
+  const overlapping = clearance?.overlappingPairs ?? [];
+  const touching = clearance?.touchingPairs ?? (clearance?.pairs ?? []).filter((p) => p.status === 'touching');
+  const volumetricInterferenceCount = typeof clearance?.volumetricInterferenceCount === 'number'
+    ? clearance.volumetricInterferenceCount
+    : overlapping.filter((p) => p.interferenceVolumeMm3 > 0).length;
+  const unresolvedInterferenceCount = typeof clearance?.unresolvedInterferenceCount === 'number'
+    ? clearance.unresolvedInterferenceCount
+    : overlapping.filter((p) => p.interferenceVolumeMm3 <= 0).length;
+  const touchingCount = typeof clearance?.touchingCount === 'number'
+    ? clearance.touchingCount
+    : touching.length;
+  const contactPairs = touching.map((p) => ({
+    bodyA: p.bodyA,
+    bodyB: p.bodyB,
+    minClearanceMm: Number((p.minClearanceMm ?? 0).toFixed(6)),
+  }));
+  return {
+    volumetricInterferenceCount,
+    unresolvedInterferenceCount,
+    touchingCount,
+    contactPairs,
+  };
+}
+
 export function summarizeDeferredClearance(clearance) {
   const deferredPairs = (clearance?.overlappingPairs ?? []).filter(
     (p) => p.volumeDeferred || p.exactVolumeStatus === 'deferred_budget',

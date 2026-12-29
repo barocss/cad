@@ -16,6 +16,11 @@ import {
   type ScaleTicksArcSpec,
 } from './scaleTicksPlanarHelper.js';
 import {
+  buildCurvedCustomLabelIndices,
+  computeCustomLabelAnglesDeg,
+  parseScaleTicksLabelsSpec,
+} from './textArcDecalHelper.js';
+import {
   VALID_SCALE_TICKS_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
@@ -258,7 +263,7 @@ interface Vec3 {
   readonly z: number;
 }
 
-interface CurvedHostSpec {
+export interface CurvedHostSpec {
   readonly kind: 'cylinder' | 'cone';
   readonly center: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
@@ -381,17 +386,18 @@ function radiusAlongGroup(g: RevolutionGroup, t: number): number {
   return g.kind === 'cone' ? g.radius + t * Math.tan(g.halfAngle) : g.radius;
 }
 
-function extractTargetCurvedHost(
+export function extractTargetCurvedHost(
   ctx: SliceEvaluatorContext,
   targetNodeIdx: number,
   targetId: string,
   faceMode: 'curved' | 'conical',
   explicitAxis?: 'x' | 'y' | 'z',
   coneSide: 'auto' | 'outward' | 'inward' = 'auto',
+  opName = 'scale_ticks',
 ): CurvedHostSpec {
   const brep = extractTargetBrep(ctx, targetNodeIdx);
   if (!brep) {
-    throw new Error(`scale_ticks could not evaluate target "${targetId}"`);
+    throw new Error(`${opName} could not evaluate target "${targetId}"`);
   }
   const outerCylinders: RevolutionGroup[] = [];
   const outerCones: RevolutionGroup[] = [];
@@ -475,8 +481,8 @@ function extractTargetCurvedHost(
     const kindLabel = faceMode === 'conical' ? (coneSide === 'inward' ? 'inward conical' : 'conical') : 'cylindrical or conical';
     throw new Error(
       explicitAxis
-        ? `scale_ticks found no ${coneSide === 'inward' ? '' : 'external '}${kindLabel} face aligned with axis=${explicitAxis} on "${targetId}"`
-        : `scale_ticks requires an ${coneSide === 'inward' ? '' : 'external '}${kindLabel} face on "${targetId}"`,
+        ? `${opName} found no ${coneSide === 'inward' ? '' : 'external '}${kindLabel} face aligned with axis=${explicitAxis} on "${targetId}"`
+        : `${opName} requires an ${coneSide === 'inward' ? '' : 'external '}${kindLabel} face on "${targetId}"`,
     );
   }
   candidates.sort((x, y) => y.approxArea - x.approxArea || radiusAlongGroup(y, y.tMax) - radiusAlongGroup(x, x.tMax));
@@ -729,19 +735,19 @@ export function tryEmitScaleTicksStatement(
     throw new Error(`scale_ticks mode=engrave supports count <= ${MAX_ENGRAVE_TICKS} (got ${count}); use mode=decal for denser scales`);
   }
 
-  const labelsRaw = kv.labels !== undefined ? unquote(kv.labels).toLowerCase() : 'none';
-  if (labelsRaw !== 'none' && labelsRaw !== 'deg') {
-    throw new Error(`scale_ticks labels must be "none" or "deg" (got ${kv.labels})`);
-  }
-  const labelsMode: 'none' | 'deg' = labelsRaw;
-  if (labelsMode === 'deg' && mode === 'engrave') {
+  const labelsSpec = parseScaleTicksLabelsSpec(kv.labels, MAX_SCALE_LABELS);
+  const hasLabels = labelsSpec.mode !== 'none';
+  if (labelsSpec.mode === 'deg' && mode === 'engrave') {
     throw new Error('scale_ticks labels=deg is supported only with mode=decal');
   }
-  if (labelsMode === 'none') {
-    if (kv.label_every !== undefined) throw new Error('scale_ticks label_every requires labels=deg');
-    if (kv.label_size !== undefined) throw new Error('scale_ticks label_size requires labels=deg');
+  if (labelsSpec.mode === 'custom' && (kv.label_min !== undefined || kv.label_max !== undefined)) {
+    throw new Error('Invalid scale_ticks labels "custom" (expected omission of label_min/label_max with custom labels=[...])');
+  }
+  if (!hasLabels) {
+    if (kv.label_every !== undefined) throw new Error('scale_ticks label_every requires labels=deg or labels=[...]');
+    if (kv.label_size !== undefined) throw new Error('scale_ticks label_size requires labels=deg or labels=[...]');
     if (kv.label_min !== undefined || kv.label_max !== undefined) throw new Error('scale_ticks label_min/label_max requires labels=deg');
-    if (kv.label_orientation !== undefined) throw new Error('scale_ticks label_orientation requires labels=deg');
+    if (kv.label_orientation !== undefined) throw new Error('scale_ticks label_orientation requires labels=deg or labels=[...]');
   }
   const startDeg = kv.start !== undefined ? evalAngleExpr(kv.start, env, 'scale_ticks start') : 0;
   if (!Number.isFinite(startDeg)) throw new Error(`scale_ticks start must be finite (got ${kv.start})`);
@@ -769,7 +775,7 @@ export function tryEmitScaleTicksStatement(
     if (!brep) throw new Error(`scale_ticks could not evaluate target "${targetId}"`);
     emitPlanarScaleTicks({
       targetId, targetRec, brep, kv, env, scope, ctx, localBodies,
-      count, majorEvery, mode, labelsMode, arc, labelOrientation, explicitLabelOrientation,
+      count, majorEvery, mode, labelsSpec, arc, labelOrientation, explicitLabelOrientation,
       maxScaleLabels: MAX_SCALE_LABELS, allocateUniqueTickId, glyphContours: GLYPH_CONTOURS,
     });
     return true;
@@ -796,7 +802,7 @@ export function tryEmitScaleTicksStatement(
   let labelMin = 0;
   let labelMax = 360;
   const hasCustomLabelRange = kv.label_min !== undefined || kv.label_max !== undefined;
-  if (labelsMode === 'deg') {
+  if (hasLabels) {
     if (kv.label_every !== undefined) {
       const leRaw = evalScalarExpr(kv.label_every, env, 'scale_ticks label_every');
       if (!Number.isFinite(leRaw) || !Number.isInteger(leRaw) || leRaw < 1 || leRaw > count) {
@@ -807,7 +813,7 @@ export function tryEmitScaleTicksStatement(
       labelEvery = majorEvery > 0 ? majorEvery : Math.max(1, Math.round(count / 12));
     }
     const labelCount = Math.ceil(count / labelEvery);
-    if (labelCount > MAX_SCALE_LABELS) {
+    if (labelsSpec.mode === 'deg' && labelCount > MAX_SCALE_LABELS) {
       throw new Error(`scale_ticks labels=deg produces ${labelCount} labels (max ${MAX_SCALE_LABELS}); increase label_every`);
     }
     if (kv.label_size !== undefined) {
@@ -819,7 +825,7 @@ export function tryEmitScaleTicksStatement(
     } else {
       labelSize = Math.min(2.6, Math.max(1.2, slantLen * 0.28));
     }
-    if (hasCustomLabelRange) {
+    if (labelsSpec.mode === 'deg' && hasCustomLabelRange) {
       if (kv.label_min !== undefined) {
         const minRaw = evalScalarExpr(kv.label_min, env, 'scale_ticks label_min');
         if (!Number.isFinite(minRaw)) throw new Error(`scale_ticks label_min must be finite (got ${kv.label_min})`);
@@ -887,12 +893,16 @@ export function tryEmitScaleTicksStatement(
   }
 
   const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, tStart, explicitAxis, arc);
-  const ticksIdx = labelsMode === 'deg'
-    ? reduceBalancedUnion(ctx, [
-        ticksBaseIdx,
-        ...buildLabelDecalIndices(ctx, host, count, depth, labelEvery!, bandLayout.tLabel!, bandLayout.effLabelSize!, labelMin, labelMax, arc),
-      ])
-    : ticksBaseIdx;
+  const labelIndices = labelsSpec.mode === 'deg'
+    ? buildLabelDecalIndices(ctx, host, count, depth, labelEvery!, bandLayout.tLabel!, bandLayout.effLabelSize!, labelMin, labelMax, arc)
+    : labelsSpec.mode === 'custom'
+      ? buildCurvedCustomLabelIndices(
+          ctx, host,
+          computeCustomLabelAnglesDeg(labelsSpec.customLabels!, count, majorEvery, kv.label_every !== undefined ? labelEvery : undefined, arc),
+          depth, bandLayout.tLabel!, bandLayout.effLabelSize!, mode,
+        )
+      : [];
+  const ticksIdx = labelIndices.length > 0 ? reduceBalancedUnion(ctx, [ticksBaseIdx, ...labelIndices]) : ticksBaseIdx;
   const arcMeta = {
     ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
     ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
@@ -923,8 +933,9 @@ export function tryEmitScaleTicksStatement(
         ...(explicitAxis ? { axis: explicitAxis } : {}),
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
-        ...(labelsMode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize } : {}),
-        ...(labelsMode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
+        ...(labelsSpec.mode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize } : {}),
+        ...(labelsSpec.mode === 'custom' ? { customLabels: labelsSpec.customLabels, ...(kv.label_every !== undefined ? { labelEvery } : {}), labelSize } : {}),
+        ...(labelsSpec.mode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
       },
     });
     return true;
@@ -950,6 +961,7 @@ export function tryEmitScaleTicksStatement(
         ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
         ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
         ...(arc.clockwise ? { clockwise: 1 } : {}),
+        ...(labelsSpec.mode === 'custom' ? { labelsJson: JSON.stringify(labelsSpec.customLabels), ...(kv.label_every !== undefined ? { labelEvery } : {}), labelSize } : {}),
         mode: 'engrave',
         ...(explicitAxis ? { axis: explicitAxis } : {}),
       },

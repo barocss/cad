@@ -1,0 +1,561 @@
+import type { DocPlane, ModelNode } from '@barocss/cad-model/doc';
+import {
+  layoutVectorTextCharGroups,
+  layoutVectorTextStrokes,
+  type GlyphStroke2D,
+} from '../glyphs.js';
+import type { BarocadFaceDirection } from '../types.js';
+import {
+  evalAngleExpr,
+  evalLengthExpr,
+  parseQuotedString,
+  parseStrictBool,
+} from './parseHelpers.js';
+import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
+
+export interface ScaleTicksLabelsSpec {
+  readonly mode: 'none' | 'deg' | 'custom';
+  readonly customLabels?: readonly string[];
+}
+
+export interface ArcSweepSpec {
+  readonly startDeg: number;
+  readonly spanDeg: number;
+  readonly clockwise: boolean;
+}
+
+export interface CurvedTextHostLike {
+  readonly kind: 'cylinder' | 'cone';
+  readonly center: readonly [number, number, number];
+  readonly axis: readonly [number, number, number];
+  readonly e1: { readonly x: number; readonly y: number; readonly z: number };
+  readonly e2: { readonly x: number; readonly y: number; readonly z: number };
+  readonly outerRadius: number;
+  readonly halfAngle: number;
+  readonly normalSign: 1 | -1;
+  readonly tMin: number;
+  readonly tMax: number;
+}
+
+export interface PlanarTextHostLike {
+  readonly center: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly uAxis: readonly [number, number, number];
+  readonly vAxis: readonly [number, number, number];
+}
+
+function cross3Arr(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): [number, number, number] {
+  return [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+}
+
+function norm3Arr(v: readonly [number, number, number]): [number, number, number] {
+  const l = Math.hypot(v[0], v[1], v[2]);
+  return l > 1e-12 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
+}
+
+function frameToEulerXYZDeg(
+  xAxis: readonly [number, number, number],
+  normal: readonly [number, number, number],
+): [number, number, number] {
+  const n = norm3Arr(normal);
+  const x = norm3Arr(xAxis);
+  const y = norm3Arr(cross3Arr(n, x));
+  const r20 = Math.max(-1, Math.min(1, x[2]));
+  const beta = Math.asin(-r20);
+  const cosB = Math.cos(beta);
+  let alpha: number;
+  let gamma: number;
+  if (Math.abs(cosB) > 1e-6) {
+    alpha = Math.atan2(y[2], n[2]);
+    gamma = Math.atan2(x[1], x[0]);
+  } else {
+    alpha = 0;
+    gamma = Math.atan2(-y[0], y[1]);
+  }
+  const toDeg = 180 / Math.PI;
+  return [alpha * toDeg, beta * toDeg, gamma * toDeg];
+}
+
+function reduceBalancedUnionLocal(ctx: SliceEvaluatorContext, indices: readonly number[]): number {
+  let layer = [...indices];
+  while (layer.length > 1) {
+    const next: number[] = [];
+    for (let i = 0; i < layer.length; i += 2) {
+      if (i + 1 < layer.length) {
+        next.push(ctx.pushNode({ kind: 'union', left: { node: layer[i], side: 'solid' }, right: { node: layer[i + 1], side: 'solid' } }));
+      } else {
+        next.push(layer[i]);
+      }
+    }
+    layer = next;
+  }
+  return layer[0];
+}
+
+const CANONICAL_XY_PLANE: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+
+function emitStrokesOnPlane(
+  ctx: SliceEvaluatorContext,
+  strokes: readonly GlyphStroke2D[],
+  plane: DocPlane,
+  extHeight: number,
+  out: number[],
+): void {
+  if (strokes.length === 0) return;
+  const localIndices: number[] = [];
+  for (const stroke of strokes) {
+    const skNode: Extract<ModelNode, { kind: 'sketch' }> =
+      stroke.kind === 'rect'
+        ? {
+            kind: 'sketch',
+            profile: 'rectangle',
+            min: [stroke.min[0], stroke.min[1]],
+            max: [stroke.max[0], stroke.max[1]],
+            plane: CANONICAL_XY_PLANE,
+          }
+        : {
+            kind: 'sketch',
+            profile: 'polygon',
+            points: stroke.points.map((p) => [p[0], p[1]] as [number, number]),
+            plane: CANONICAL_XY_PLANE,
+          };
+    const skIdx = ctx.pushNode(skNode);
+    localIndices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: extHeight }));
+  }
+  const mergedLocal = reduceBalancedUnionLocal(ctx, localIndices);
+  const rotDeg = frameToEulerXYZDeg(plane.xAxis, plane.normal);
+  const placed = ctx.applyTransforms(mergedLocal, rotDeg, [plane.origin[0], plane.origin[1], plane.origin[2]]);
+  out.push(placed);
+}
+
+function splitQuotedArrayItems(inner: string): string[] {
+  const items: string[] = [];
+  let inQuote: '"' | "'" | null = null;
+  let start = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (inQuote !== null) {
+      if (ch === '\\') { i++; continue; }
+      if (ch === inQuote) inQuote = null;
+    } else if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    } else if (ch === ',') {
+      const seg = inner.slice(start, i).trim();
+      if (!seg) {
+        throw new Error('Invalid scale_ticks labels "empty_item" (expected non-empty quoted strings without empty or trailing commas)');
+      }
+      items.push(seg);
+      start = i + 1;
+    }
+  }
+  if (inQuote !== null) {
+    throw new Error('Invalid scale_ticks labels "unclosed_quote" (expected closed quote in string array)');
+  }
+  const tail = inner.slice(start).trim();
+  if (!tail) {
+    throw new Error('Invalid scale_ticks labels "trailing_comma" (expected non-empty quoted strings without trailing commas)');
+  }
+  items.push(tail);
+  return items;
+}
+
+/**
+ * Parses `scale_ticks labels=` supporting `none`, `deg`, or a non-empty string array `["T1.4", "2", ...]`.
+ */
+export function parseScaleTicksLabelsSpec(raw: string | undefined, maxLabels: number): ScaleTicksLabelsSpec {
+  if (raw === undefined) return { mode: 'none' };
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[') || trimmed.endsWith(']')) {
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+      throw new Error(`Invalid scale_ticks labels "${raw}" (expected bracketed string array ["a", "b", ...])`);
+    }
+    const inner = trimmed.slice(1, -1).trim();
+    if (!inner) {
+      throw new Error('Invalid scale_ticks labels "[]" (expected at least 1 non-empty string)');
+    }
+    const tokens = splitQuotedArrayItems(inner);
+    if (tokens.length > maxLabels) {
+      throw new Error(`Invalid scale_ticks labels "${tokens.length}" (expected 1..${maxLabels} items)`);
+    }
+    const parsed: string[] = [];
+    for (const tok of tokens) {
+      const t = tok.trim();
+      const isQuoted =
+        (t.startsWith('"') && t.endsWith('"') && t.length >= 2) ||
+        (t.startsWith("'") && t.endsWith("'") && t.length >= 2);
+      const s = isQuoted ? parseQuotedString(t) : undefined;
+      if (!s || s.trim().length === 0) {
+        const safeTok = t.replace(/"/g, "'") || 'empty';
+        throw new Error(`Invalid scale_ticks labels "${safeTok}" (expected non-empty quoted string)`);
+      }
+      parsed.push(s);
+    }
+    return { mode: 'custom', customLabels: parsed };
+  }
+  const unquoted = (parseQuotedString(trimmed) ?? trimmed).trim().toLowerCase();
+  if (unquoted === 'none') return { mode: 'none' };
+  if (unquoted === 'deg') return { mode: 'deg' };
+  throw new Error(`Invalid scale_ticks labels "${raw}" (expected none | deg | ["label1", ...]; labels must be none, deg, or a string array)`);
+}
+
+/**
+ * Computes angular placement (in degrees) for N custom string labels along a scale arc.
+ */
+export function computeCustomLabelAnglesDeg(
+  customLabels: readonly string[],
+  count: number,
+  majorEvery: number,
+  explicitLabelEvery: number | undefined,
+  arc: ArcSweepSpec,
+): readonly { readonly text: string; readonly angleDeg: number }[] {
+  const isFullCircle = Math.abs(arc.spanDeg - 360) <= 1e-6;
+  const dir = arc.clockwise ? -1 : 1;
+  const denom = isFullCircle ? count : Math.max(1, count - 1);
+  if (explicitLabelEvery !== undefined) {
+    const slots: number[] = [];
+    for (let i = 0; i < count; i += explicitLabelEvery) slots.push(i);
+    if (!isFullCircle && slots.length > 0) {
+      const last = slots[slots.length - 1];
+      if (last < count - 1 && count - 1 - last >= Math.max(1, Math.ceil(explicitLabelEvery * 0.5))) {
+        slots.push(count - 1);
+      }
+    }
+    const kMax = Math.min(slots.length, customLabels.length);
+    return Array.from({ length: kMax }, (_, k) => ({
+      text: customLabels[k],
+      angleDeg: arc.startDeg + (dir * arc.spanDeg * slots[k]) / denom,
+    }));
+  }
+  const step = majorEvery > 0 ? majorEvery : Math.max(1, Math.round(count / Math.max(1, customLabels.length)));
+  const majorSlots: number[] = [];
+  for (let i = 0; i < count; i += step) majorSlots.push(i);
+  if (!isFullCircle && majorSlots.length > 0 && majorSlots[majorSlots.length - 1] < count - 1) {
+    majorSlots.push(count - 1);
+  }
+  if (majorSlots.length === customLabels.length) {
+    return customLabels.map((text, k) => ({
+      text,
+      angleDeg: arc.startDeg + (dir * arc.spanDeg * majorSlots[k]) / denom,
+    }));
+  }
+  const n = customLabels.length;
+  const denomN = isFullCircle ? n : Math.max(1, n - 1);
+  return customLabels.map((text, k) => ({
+    text,
+    angleDeg: arc.startDeg + (n <= 1 ? 0 : (dir * arc.spanDeg * k) / denomN),
+  }));
+}
+
+function emitWrappedTextOnCurvedHost(
+  ctx: SliceEvaluatorContext,
+  host: CurvedTextHostLike,
+  text: string,
+  size: number,
+  tAxial: number,
+  thetaCenterRad: number,
+  d0: number,
+  extHeight: number,
+  out: number[],
+): void {
+  const { e1, e2 } = host;
+  const u = host.axis;
+  const c = host.center;
+  const cosA = Math.cos(host.halfAngle);
+  const sinA = Math.sin(host.halfAngle);
+  const tanA = Math.tan(host.halfAngle);
+  const isCone = host.kind === 'cone';
+  const rSurf = Math.max(1e-3, isCone ? host.outerRadius + tAxial * tanA : host.outerRadius);
+  const upSign = isCone ? (Math.abs(u[2]) > 0.5 ? (u[2] >= 0 ? 1 : -1) : 1) : 1;
+  const ns = host.normalSign;
+
+  const frameAt = (theta: number) => {
+    const cs = Math.cos(theta);
+    const sn = Math.sin(theta);
+    const rx = cs * e1.x + sn * e2.x;
+    const ry = cs * e1.y + sn * e2.y;
+    const rz = cs * e1.z + sn * e2.z;
+    const gx = cosA * u[0] + sinA * rx;
+    const gy = cosA * u[1] + sinA * ry;
+    const gz = cosA * u[2] + sinA * rz;
+    const nx = ns * (cosA * rx - sinA * u[0]);
+    const ny = ns * (cosA * ry - sinA * u[1]);
+    const nz = ns * (cosA * rz - sinA * u[2]);
+    const upVec: [number, number, number] = [gx * upSign, gy * upSign, gz * upSign];
+    const nVec: [number, number, number] = [nx, ny, nz];
+    const rightVec = norm3Arr(cross3Arr(upVec, nVec));
+    const tangVec: [number, number, number] = [
+      -sn * e1.x + cs * e2.x,
+      -sn * e1.y + cs * e2.y,
+      -sn * e1.z + cs * e2.z,
+    ];
+    return { r: [rx, ry, rz] as const, n: nVec, right: rightVec, tang: tangVec };
+  };
+
+  const base = frameAt(thetaCenterRad);
+  const sSign = (base.right[0] * base.tang[0] + base.right[1] * base.tang[1] + base.right[2] * base.tang[2]) >= 0 ? 1 : -1;
+  const layout = layoutVectorTextCharGroups(text, size);
+  for (const ch of layout.chars) {
+    const thetaC = thetaCenterRad + (sSign * ch.centerX) / rSurf;
+    const f = frameAt(thetaC);
+    const plane: DocPlane = {
+      origin: [
+        c[0] + u[0] * tAxial + f.r[0] * rSurf + f.n[0] * d0,
+        c[1] + u[1] * tAxial + f.r[1] * rSurf + f.n[1] * d0,
+        c[2] + u[2] * tAxial + f.r[2] * rSurf + f.n[2] * d0,
+      ],
+      normal: f.n,
+      xAxis: f.right,
+    };
+    emitStrokesOnPlane(ctx, ch.strokes, plane, extHeight, out);
+  }
+}
+
+/**
+ * Builds extruded custom string label tool bodies wrapped flush onto a curved cylinder or cone host.
+ */
+export function buildCurvedCustomLabelIndices(
+  ctx: SliceEvaluatorContext,
+  host: CurvedTextHostLike,
+  placements: readonly { readonly text: string; readonly angleDeg: number }[],
+  depth: number,
+  tLabel: number,
+  labelSize: number,
+  mode: 'decal' | 'engrave',
+): number[] {
+  const margin = Math.min(0.15, Math.max(0.05, depth * 0.5));
+  const d0 = mode === 'engrave' ? -depth : 0.02;
+  const extHeight = mode === 'engrave' ? depth + margin : depth;
+  const out: number[] = [];
+  for (const p of placements) {
+    emitWrappedTextOnCurvedHost(ctx, host, p.text, labelSize, tLabel, (p.angleDeg * Math.PI) / 180, d0, extHeight, out);
+  }
+  return out;
+}
+
+/**
+ * Builds extruded custom string label tool bodies placed on a planar circular dial host.
+ */
+export function buildPlanarCustomLabelIndices(
+  ctx: SliceEvaluatorContext,
+  host: PlanarTextHostLike,
+  outerR: number,
+  h: number,
+  placements: readonly { readonly text: string; readonly angleDeg: number }[],
+  depth: number,
+  labelSize: number,
+  labelOrientation: 'radial' | 'upright',
+  uprightU: readonly [number, number, number],
+  mode: 'decal' | 'engrave',
+): number[] {
+  const { center: c, normal: n, uAxis: u, vAxis: v } = host;
+  const gap = Math.max(0.4, labelSize * 0.35);
+  const rLabel = Math.max(labelSize * 0.75, outerR - h - gap - 0.5 * labelSize);
+  const margin = Math.min(0.15, Math.max(0.05, depth * 0.5));
+  const d0 = mode === 'engrave' ? -depth : 0.02;
+  const extHeight = mode === 'engrave' ? depth + margin : depth;
+  const out: number[] = [];
+  for (const p of placements) {
+    const theta = (p.angleDeg * Math.PI) / 180;
+    const cs = Math.cos(theta);
+    const sn = Math.sin(theta);
+    const rx = cs * u[0] + sn * v[0];
+    const ry = cs * u[1] + sn * v[1];
+    const rz = cs * u[2] + sn * v[2];
+    const xAxis: [number, number, number] = labelOrientation === 'radial'
+      ? [sn * u[0] - cs * v[0], sn * u[1] - cs * v[1], sn * u[2] - cs * v[2]]
+      : [uprightU[0], uprightU[1], uprightU[2]];
+    const plane: DocPlane = {
+      origin: [c[0] + rx * rLabel + n[0] * d0, c[1] + ry * rLabel + n[1] * d0, c[2] + rz * rLabel + n[2] * d0],
+      normal: [n[0], n[1], n[2]],
+      xAxis,
+    };
+    const strokes = layoutVectorTextStrokes(p.text, labelSize, [0, 0]);
+    emitStrokesOnPlane(ctx, strokes, plane, extHeight, out);
+  }
+  return out;
+}
+
+/**
+ * Builds per-glyph tangent strokes arranged along a circular arc (`arc_r`, `arc_start`, `clockwise`)
+ * on a planar face (`0 deg` = 12 o'clock `+vAxis`, clockwise sweeps toward `+uAxis`).
+ */
+export function buildPlanarArcTextStrokeIndices(
+  ctx: SliceEvaluatorContext,
+  basePlane: DocPlane,
+  offset2D: readonly [number, number],
+  text: string,
+  size: number,
+  arcR: number,
+  arcStartDeg: number,
+  clockwise: boolean,
+  extHeight: number,
+): number[] {
+  const n = basePlane.normal;
+  const u = basePlane.xAxis;
+  const v = norm3Arr(cross3Arr(n, u));
+  const orig = basePlane.origin;
+  const cx = orig[0] + u[0] * offset2D[0] + v[0] * offset2D[1];
+  const cy = orig[1] + u[1] * offset2D[0] + v[1] * offset2D[1];
+  const cz = orig[2] + u[2] * offset2D[0] + v[2] * offset2D[1];
+
+  const layout = layoutVectorTextCharGroups(text, size);
+  const startRad = (arcStartDeg * Math.PI) / 180;
+  const out: number[] = [];
+  for (const ch of layout.chars) {
+    const s = ch.centerX + 0.5 * layout.totalWidth;
+    const ang = clockwise ? startRad + s / arcR : startRad - s / arcR;
+    const sn = Math.sin(ang);
+    const cs = Math.cos(ang);
+    const px = cx + arcR * (sn * u[0] + cs * v[0]);
+    const py = cy + arcR * (sn * u[1] + cs * v[1]);
+    const pz = cz + arcR * (sn * u[2] + cs * v[2]);
+    // clockwise=true: xAxis = +cos*u - sin*v -> yAxis = cross(n, xAxis) = +radial (outward, upright at 12 o'clock).
+    // clockwise=false: xAxis = -cos*u + sin*v -> yAxis = -radial (inward, upright at 6 o'clock).
+    const sgn = clockwise ? 1 : -1;
+    const xAxis = norm3Arr([
+      sgn * (cs * u[0] - sn * v[0]),
+      sgn * (cs * u[1] - sn * v[1]),
+      sgn * (cs * u[2] - sn * v[2]),
+    ]);
+    const charPlane: DocPlane = {
+      origin: [px, py, pz],
+      normal: [n[0], n[1], n[2]],
+      xAxis,
+    };
+    emitStrokesOnPlane(ctx, ch.strokes, charPlane, extHeight, out);
+  }
+  return out;
+}
+
+/**
+ * Builds per-glyph tangent strokes wrapped flush around a cylindrical/conical host surface
+ * for `emboss|engrave ... face=curved mode=decal`.
+ */
+export function buildCylindricalTextDecalIndices(
+  ctx: SliceEvaluatorContext,
+  host: CurvedTextHostLike,
+  text: string,
+  size: number,
+  offset2D: readonly [number, number],
+  arcStartDeg: number,
+  extHeight: number,
+): number[] {
+  const tMid = 0.5 * (host.tMin + host.tMax) + offset2D[1];
+  const rSurf = Math.max(1e-3, host.kind === 'cone' ? host.outerRadius + tMid * Math.tan(host.halfAngle) : host.outerRadius);
+  // Vertical cylinder (axis ~ Z): e1 is -Y (#6023 camera-front), so theta=0 faces -Y and +theta reads left->right (+X).
+  // Horizontal cylinder (axis ~ X or Y): e2 is +Z (top of barrel), so theta=PI/2 faces +Z.
+  const baseTheta = Math.abs(host.axis[2]) > 0.5 ? 0 : Math.PI / 2;
+  const thetaCenter = baseTheta + (arcStartDeg * Math.PI) / 180 + offset2D[0] / rSurf;
+  const out: number[] = [];
+  emitWrappedTextOnCurvedHost(ctx, host, text, size, tMid, thetaCenter, 0.02, extHeight, out);
+  return out;
+}
+
+export interface ParsedTextArcCurvedOpts {
+  readonly arcR?: number;
+  readonly arcStartDeg: number;
+  readonly clockwise: boolean;
+  readonly axis?: 'x' | 'y' | 'z';
+}
+
+export function parseTextArcAndCurvedOpts(
+  op: 'emboss' | 'engrave',
+  kv: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, number>>,
+  faceRaw: BarocadFaceDirection | 'curved',
+  modeRaw: 'solid' | 'decal',
+): ParsedTextArcCurvedOpts {
+  let arcR: number | undefined;
+  if (kv.arc_r !== undefined) {
+    if (faceRaw === 'curved') {
+      throw new Error(`Invalid ${op} arc_r "${kv.arc_r}" (expected omission when using face=curved)`);
+    }
+    arcR = evalLengthExpr(kv.arc_r, env, `${op} arc_r`);
+    if (!Number.isFinite(arcR) || arcR <= 0) {
+      throw new Error(`${op} arc_r must be a positive finite length (got ${kv.arc_r})`);
+    }
+  }
+  const arcStartDeg = kv.arc_start !== undefined ? evalAngleExpr(kv.arc_start, env, `${op} arc_start`) : 0;
+  if (!Number.isFinite(arcStartDeg)) {
+    throw new Error(`${op} arc_start must be a finite angle (got ${kv.arc_start})`);
+  }
+  if (kv.arc_start !== undefined && arcR === undefined && faceRaw !== 'curved') {
+    throw new Error(`Invalid ${op} arc_start "${kv.arc_start}" (expected arc_r=<mm> or face=curved)`);
+  }
+  if (kv.clockwise !== undefined && arcR === undefined) {
+    throw new Error(`Invalid ${op} clockwise "${kv.clockwise}" (expected arc_r=<mm>)`);
+  }
+  const clockwise = kv.clockwise !== undefined ? parseStrictBool(kv.clockwise, 'clockwise', true) : true;
+  let axis: 'x' | 'y' | 'z' | undefined;
+  if (kv.axis !== undefined) {
+    if (faceRaw !== 'curved') {
+      throw new Error(`Invalid ${op} axis "${kv.axis}" (expected face=curved when specifying axis)`);
+    }
+    const ax = (parseQuotedString(kv.axis) ?? kv.axis).trim().toLowerCase();
+    if (ax !== 'x' && ax !== 'y' && ax !== 'z') {
+      throw new Error(`Invalid ${op} axis "${kv.axis}" (expected x | y | z)`);
+    }
+    axis = ax;
+  }
+  if (faceRaw === 'curved' && modeRaw !== 'decal') {
+    throw new Error(`Invalid ${op} mode "${modeRaw}" (expected decal with face=curved, or use surface_emboss projection=wrap)`);
+  }
+  return { arcR, arcStartDeg, clockwise, axis };
+}
+
+export function registerTextDecalBody(params: {
+  readonly op: 'emboss' | 'engrave';
+  readonly targetId: string;
+  readonly target: BodyRecord;
+  readonly combinedNodeIdx: number;
+  readonly label: string;
+  readonly depth: number;
+  readonly size: number;
+  readonly face: BarocadFaceDirection | 'curved';
+  readonly offset2D: readonly [number, number];
+  readonly opts: ParsedTextArcCurvedOpts;
+  readonly kv: Readonly<Record<string, string>>;
+  readonly scope: GeometryScopeSpec;
+  readonly ctx: SliceEvaluatorContext;
+  readonly localBodies: Map<string, BodyRecord>;
+}): void {
+  const { op, targetId, target, combinedNodeIdx, label, depth, size, face, offset2D, opts, kv, scope, ctx, localBodies } = params;
+  const look = ctx.resolveAppearance(kv, scope);
+  const rawMatName = kv.material !== undefined ? (parseQuotedString(kv.material) ?? kv.material).trim() : undefined;
+  let k = 1;
+  let decalId = `__text_decal_${targetId}_${k}`;
+  while (localBodies.has(decalId)) {
+    k++;
+    decalId = `__text_decal_${targetId}_${k}`;
+  }
+  const fullTargetId = scope.prefix ? `${scope.prefix}.${targetId}` : targetId;
+  localBodies.set(decalId, {
+    nodeIdx: combinedNodeIdx,
+    rootIdx: combinedNodeIdx,
+    color: look.color,
+    material: look.material,
+    decalOf: fullTargetId,
+    decalTargetNodeIdx: target.nodeIdx,
+    decalText: {
+      ...(op === 'engrave' ? { op: 'engrave' as const } : {}),
+      text: label,
+      depth,
+      size,
+      face,
+      ...(Math.abs(offset2D[0]) > 1e-6 || Math.abs(offset2D[1]) > 1e-6 ? { at: [offset2D[0], offset2D[1]] as const } : {}),
+      ...(opts.arcR !== undefined ? { arcR: opts.arcR } : {}),
+      ...(Math.abs(opts.arcStartDeg) > 1e-6 ? { arcStart: opts.arcStartDeg } : {}),
+      ...(opts.arcR !== undefined && !opts.clockwise ? { clockwise: false } : {}),
+      ...(opts.axis ? { axis: opts.axis } : {}),
+      ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
+      ...(rawMatName ? { materialName: rawMatName } : {}),
+    },
+  });
+}

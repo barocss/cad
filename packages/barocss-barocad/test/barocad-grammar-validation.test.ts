@@ -3223,7 +3223,7 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[profile=sharp|round]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[face=curved|conical|planar]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[mode=decal|engrave]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg] [label_every=<N>] [label_size=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg|[...]] [label_every=<N>] [label_size=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_min=<e> label_max=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('labels=deg requires mode=decal'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
@@ -5011,4 +5011,41 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     assert.equal(badClevisDepth.diagnostic?.remediation?.action, 'adjust_value');
     assert.equal(badClevisDepth.diagnostic?.remediation?.parameter, 'rodBoreDepth');
   }
+
+  // 18. #5999: scale_ticks custom labels & arc/curved text decal validation classifies as invalid_params, prompt updated within budget
+  const tooManyLabels = `[${Array.from({ length: 121 }, (_, idx) => `"${idx}"`).join(', ')}]`;
+  for (const badSrc of [
+    'cylinder c r=20 h=10\nscale_ticks c count=12 labels=[]',
+    'cylinder c r=20 h=10\nscale_ticks c count=12 labels=[123]',
+    'cylinder c r=20 h=10\nscale_ticks c count=12 labels=["A",]',
+    'cylinder c r=20 h=10\nscale_ticks c count=12 labels=["", "A"]',
+    `cylinder c r=20 h=10\nscale_ticks c count=12 labels=${tooManyLabels}`,
+    'cylinder c r=20 h=10\nscale_ticks c count=12 labels=["A"] label_min=0',
+    'cylinder c r=20 h=10\nscale_ticks c count=12 mode=engrave labels=deg',
+    'box b size=[20, 20, 10]\nemboss b text="HI" face=top arc_r=0 mode=decal',
+    'box b size=[20, 20, 10]\nemboss b text="HI" face=top arc_r=-5 mode=decal',
+    'box b size=[20, 20, 10]\nemboss b text="HI" face=top arc_start=10 mode=decal',
+    'box b size=[20, 20, 10]\nemboss b text="HI" face=top clockwise=false mode=decal',
+    'box b size=[20, 20, 10]\nemboss b text="HI" face=top axis=z mode=decal',
+    'cylinder c r=20 h=10\nemboss c text="HI" face=curved arc_r=20 mode=decal',
+    'cylinder c r=20 h=10\nemboss c text="HI" face=curved depth=1 mode=solid',
+  ]) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
+    }
+  }
+  const embossBoxCurved = compileBarocad('box b size=[20, 20, 10]\nemboss b text="HI" face=curved mode=decal');
+  assert.equal(embossBoxCurved.ok, false);
+  if (!embossBoxCurved.ok) {
+    assert.match(embossBoxCurved.errors[0]!, /\bemboss requires an external\b/i);
+    assert.doesNotMatch(embossBoxCurved.errors[0]!, /\bscale_ticks\b/i);
+    assert.equal(embossBoxCurved.diagnostic?.kind, 'geometry_refused', JSON.stringify(embossBoxCurved.diagnostic));
+  }
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg|[...]]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[arc_r=<e> arc_start=<deg>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('∞'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

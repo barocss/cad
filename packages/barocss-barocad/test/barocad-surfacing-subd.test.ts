@@ -813,25 +813,25 @@ test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round
       'split_box_curve',
       'box b size=[40, 30, 10]\nsketch p on xy at=[0, 0, 10]:\n  path [[-25, 0], [0, 5], [25, 0]]\nsplit_face b face=top curve=p dir=[0, 0, -1]',
       1,
-      6,
+      7,
     ],
     [
       'split_box_curve_names',
       'box b size=[40, 30, 10]\nsketch p on xy at=[0, 0, 10]:\n  path [[-25, 0], [0, 5], [25, 0]]\nsplit_face b face=top curve=p dir=[0, 0, -1] names=[top_front, top_back] as b2',
       1,
-      6,
+      7,
     ],
     [
       'split_box_curves_inline',
       'box b size=[40, 30, 10]\nsplit_face b face=top curves=[[[-25, 0, 5], [0, 4, 5], [25, 0, 5]]]',
       1,
-      6,
+      7,
     ],
     [
       'split_box_part_placed',
       'part panel:\n  box b size=[40, 30, 10]\n  sketch p on xy at=[0, 0, 10]:\n    path [[-25, 0], [0, 5], [25, 0]]\n  split_face b face=top curve=p dir=[0, 0, -1]\nplace panel as p1 at=[0, 0, 0]\nplace panel as p2 at=[60, 0, 0] rot=[0, 0, 90]',
       2,
-      6,
+      7,
     ],
   ];
   for (const [label, src, expBodies, expFacesEach] of splitCases) {

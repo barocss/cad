@@ -11,6 +11,11 @@ import {
   parseQuotedString,
 } from './parseHelpers.js';
 import {
+  buildPlanarCustomLabelIndices,
+  computeCustomLabelAnglesDeg,
+  type ScaleTicksLabelsSpec,
+} from './textArcDecalHelper.js';
+import {
   VALID_FACE_DIRECTIONS,
   type BodyRecord,
   type GeometryScopeSpec,
@@ -764,7 +769,7 @@ export function emitPlanarScaleTicks(params: {
   readonly count: number;
   readonly majorEvery: number;
   readonly mode: 'decal' | 'engrave';
-  readonly labelsMode: 'none' | 'deg';
+  readonly labelsSpec: ScaleTicksLabelsSpec;
   readonly arc: ScaleTicksArcSpec;
   readonly labelOrientation: 'radial' | 'upright';
   readonly explicitLabelOrientation: boolean;
@@ -778,7 +783,7 @@ export function emitPlanarScaleTicks(params: {
 }): void {
   const {
     targetId, targetRec, brep, kv, env, scope, ctx, localBodies,
-    count, majorEvery, mode, labelsMode, arc, labelOrientation, explicitLabelOrientation,
+    count, majorEvery, mode, labelsSpec, arc, labelOrientation, explicitLabelOrientation,
     maxScaleLabels, allocateUniqueTickId, glyphContours,
   } = params;
   const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
@@ -847,14 +852,15 @@ export function emitPlanarScaleTicks(params: {
   let labelMin = 0;
   let labelMax = 360;
   const hasCustomLabelRange = kv.label_min !== undefined || kv.label_max !== undefined;
-  if (labelsMode === 'deg') {
+  const hasLabels = labelsSpec.mode !== 'none';
+  if (hasLabels) {
     labelEvery = kv.label_every !== undefined
       ? evalScalarExpr(kv.label_every, env, 'scale_ticks label_every')
       : (majorEvery > 0 ? majorEvery : Math.max(1, Math.round(count / 12)));
     if (!Number.isFinite(labelEvery) || !Number.isInteger(labelEvery) || labelEvery < 1 || labelEvery > count) {
       throw new Error(`scale_ticks label_every must be an integer in [1, ${count}] (got ${kv.label_every})`);
     }
-    if (Math.ceil(count / labelEvery) > maxScaleLabels) {
+    if (labelsSpec.mode === 'deg' && Math.ceil(count / labelEvery) > maxScaleLabels) {
       throw new Error(`scale_ticks labels=deg produces too many labels (max ${maxScaleLabels})`);
     }
     labelSize = kv.label_size !== undefined
@@ -863,7 +869,7 @@ export function emitPlanarScaleTicks(params: {
     if (!Number.isFinite(labelSize) || labelSize <= 0 || labelSize > outerR * 0.5) {
       throw new Error(`scale_ticks label_size must be in (0, ${(outerR * 0.5).toFixed(2)}] mm`);
     }
-    if (hasCustomLabelRange) {
+    if (labelsSpec.mode === 'deg' && hasCustomLabelRange) {
       if (kv.label_min !== undefined) labelMin = evalScalarExpr(kv.label_min, env, 'scale_ticks label_min');
       if (kv.label_max !== undefined) labelMax = evalScalarExpr(kv.label_max, env, 'scale_ticks label_max');
       if (!Number.isFinite(labelMin) || !Number.isFinite(labelMax) || Math.abs(labelMax - labelMin) <= 1e-9) {
@@ -872,12 +878,18 @@ export function emitPlanarScaleTicks(params: {
     }
   }
   const ticksBaseIdx = buildPlanarTickToolIdx(ctx, pHost, outerR, count, majorEvery, h, width, depth, mode, arc);
-  const ticksIdx = labelsMode === 'deg'
-    ? reduceBalancedUnionLocal(ctx, [
-        ticksBaseIdx,
-        ...buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours, arc, labelOrientation),
-      ])
-    : ticksBaseIdx;
+  const labelIndices = labelsSpec.mode === 'deg'
+    ? buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours, arc, labelOrientation)
+    : labelsSpec.mode === 'custom'
+      ? buildPlanarCustomLabelIndices(
+          ctx, pHost, outerR, h,
+          computeCustomLabelAnglesDeg(labelsSpec.customLabels!, count, majorEvery, kv.label_every !== undefined ? labelEvery : undefined, arc),
+          depth, labelSize!, labelOrientation,
+          labelOrientation === 'upright' && Math.abs(pHost.normal[2]) <= 0.9 ? basisForPlanarNormal(pHost.normal).uAxis : pHost.uAxis,
+          mode,
+        )
+      : [];
+  const ticksIdx = labelIndices.length > 0 ? reduceBalancedUnionLocal(ctx, [ticksBaseIdx, ...labelIndices]) : ticksBaseIdx;
   const arcMeta = {
     ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
     ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
@@ -907,15 +919,15 @@ export function emitPlanarScaleTicks(params: {
         ...arcMeta,
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
-        ...(labelsMode === 'deg'
+        ...(hasLabels
           ? {
-              labels: 'deg' as const,
+              ...(labelsSpec.mode === 'deg' ? { labels: 'deg' as const } : { customLabels: labelsSpec.customLabels }),
               ...(kv.label_every !== undefined ? { labelEvery } : {}),
               ...(kv.label_size !== undefined ? { labelSize } : {}),
               ...(explicitLabelOrientation || labelOrientation !== 'upright' ? { labelOrientation } : {}),
             }
           : {}),
-        ...(labelsMode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
+        ...(labelsSpec.mode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
       },
     });
     return;
@@ -941,6 +953,14 @@ export function emitPlanarScaleTicks(params: {
         ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
         ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
         ...(arc.clockwise ? { clockwise: 1 } : {}),
+        ...(labelsSpec.mode === 'custom'
+          ? {
+              labelsJson: JSON.stringify(labelsSpec.customLabels),
+              ...(kv.label_every !== undefined ? { labelEvery } : {}),
+              ...(kv.label_size !== undefined ? { labelSize } : {}),
+              ...(explicitLabelOrientation || labelOrientation !== 'upright' ? { labelOrientation } : {}),
+            }
+          : {}),
         mode: 'engrave',
       },
     },

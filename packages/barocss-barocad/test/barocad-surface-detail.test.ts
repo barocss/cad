@@ -2264,3 +2264,134 @@ test('#6020: scale_ticks supports start/span/clockwise/label_orientation (270-de
     assert.ok((rt.roundTripVolRelErr ?? Infinity) <= 1e-6);
   }
 });
+
+test('#5999: scale_ticks custom label arrays (curved/conical/planar, decal & engrave), planar circular-arc text decal, and cylindrical curved text decal round-trip losslessly', () => {
+  // 1. Cinema lens T-stop custom labels on curved axis=x (decal) + focus scale with infinity symbol (engrave)
+  const cases: readonly (readonly [string, string, number, RegExp])[] = [
+    [
+      'curved T-stop custom decal',
+      [
+        'cylinder tstop_scale r=38 h=14 axis=x',
+        'scale_ticks tstop_scale face=curved count=24 major_every=3 mode=decal axis=x labels=["T1.4", "2", "2.8", "4", "5.6", "8", "11", "16"] label_size=2.6 color="#f4f6f8"',
+      ].join('\n'),
+      2,
+      /labels=\["T1\.4", "2", "2\.8", "4", "5\.6", "8", "11", "16"\]/,
+    ],
+    [
+      'curved focus custom engrave with infinity',
+      [
+        'cylinder focus_ring r=35 h=16 axis=z',
+        'scale_ticks focus_ring face=curved count=12 major_every=3 mode=engrave start=30 span=270 clockwise=true labels=["1ft", "2ft", "5ft", "∞"] label_size=2.4 depth=0.25',
+      ].join('\n'),
+      1,
+      /mode=engrave[^\n]*labels=\["1ft", "2ft", "5ft", "∞"\]/,
+    ],
+    [
+      'conical custom labels decal',
+      [
+        'cone ring r1=34 r2=28 h=14',
+        'scale_ticks ring face=conical count=12 major_every=3 mode=decal labels=["T1.4", "2.8", "5.6", "11"] label_size=2.2 color="#f4f6f8"',
+      ].join('\n'),
+      2,
+      /face=conical[^\n]*labels=\["T1\.4", "2\.8", "5\.6", "11"\]/,
+    ],
+    [
+      'planar Roman custom decal upright',
+      [
+        'cylinder dial r=22 h=4',
+        'scale_ticks dial face=planar count=12 major_every=3 mode=decal labels=["XII", "III", "VI", "IX"] label_size=2.4 label_orientation=upright color="#f5f5f5"',
+      ].join('\n'),
+      2,
+      /face=planar[^\n]*labels=\["XII", "III", "VI", "IX"\]/,
+    ],
+    [
+      'planar custom engrave radial',
+      [
+        'cylinder dial r=22 h=4',
+        'scale_ticks dial face=planar count=12 major_every=3 mode=engrave labels=["0", "3", "6", "9"] label_size=2.2 label_orientation=radial depth=0.25',
+      ].join('\n'),
+      1,
+      /face=planar[^\n]*mode=engrave[^\n]*labels=\["0", "3", "6", "9"\][^\n]*label_orientation=radial/,
+    ],
+    [
+      'planar circular-arc text decal (cinema front ring)',
+      [
+        'material mark_white base="#f4f6f8" metalness=0.05 roughness=0.4',
+        'cylinder front_ring r=44 h=6 axis=x',
+        'cylinder bore r=32 h=10 axis=x',
+        'subtract front_ring bore',
+        'emboss front_ring text="BARO CINE 50mm T1.4" face=front arc_r=38 arc_start=-40 mode=decal size=3.2 material=mark_white',
+      ].join('\n'),
+      2,
+      /emboss front_ring text="BARO CINE 50mm T1\.4"[^\n]*face=front arc_r=38 arc_start=-40 mode=decal/,
+    ],
+    [
+      'planar bottom arc CCW engrave decal',
+      [
+        'cylinder ring r=30 h=4',
+        'engrave ring text="OPTICS" face=top arc_r=22 arc_start=195 clockwise=false mode=decal size=2.8 color="#222222"',
+      ].join('\n'),
+      2,
+      /engrave ring text="OPTICS"[^\n]*arc_r=22 arc_start=195 clockwise=false mode=decal/,
+    ],
+    [
+      'cylindrical curved text decal axis=x (BARO 50mm T1.4)',
+      [
+        'material mark_white base="#f4f6f8" metalness=0.05 roughness=0.4',
+        'cylinder barrel r=36 h=40 axis=x',
+        'emboss barrel text="BARO 50mm T1.4" face=curved mode=decal size=3.0 material=mark_white',
+      ].join('\n'),
+      2,
+      /emboss barrel text="BARO 50mm T1\.4"[^\n]*face=curved mode=decal/,
+    ],
+    [
+      'cylindrical curved single-char decal at tilted arc_start=35',
+      [
+        'cylinder barrel r=36 h=40 axis=x',
+        'emboss barrel text="M" face=curved arc_start=35 mode=decal size=3.0 color="#ffffff"',
+      ].join('\n'),
+      2,
+      /emboss barrel text="M"[^\n]*face=curved arc_start=35 mode=decal/,
+    ],
+  ];
+
+  for (const [label, src, expectedBodies, decPattern] of cases) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#5999 [${label}] compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    assert.deepEqual(c.warnings, [], `#5999 [${label}] unexpected warnings: ${c.warnings.join(' | ')}`);
+    const cl = analyzeBarocadAssemblyClearance(c);
+    assert.equal(cl.overlappingPairs.length, 0, `#5999 [${label}] unexpected host interference`);
+    const dec = decompileStudioDocToBarocad(c.doc);
+    assert.match(dec, decPattern, `#5999 [${label}] decompiled text missing pattern:\n${dec}`);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5999 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, expectedBodies, `#5999 [${label}] bodyCount`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5999 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+
+  // 2. Vertical cylinder face=curved text decal anchors on -Y front side (#6023 convention)
+  const cZ = compileBarocad('cylinder barrel r=24 h=30 axis=z\nemboss barrel text="BARO" face=curved mode=decal size=3.0 color="#ffffff"');
+  assert.equal(cZ.ok, true, cZ.ok ? '' : cZ.errors.join('; '));
+  if (cZ.ok) {
+    const decalBody = cZ.evalResult.bodies[1];
+    assert.ok(decalBody.centroid && decalBody.centroid[1] < -20, `expected -Y front azimuth, got centroid=${JSON.stringify(decalBody.centroid)}`);
+  }
+
+  // 3. R2: quote-and-escape-aware custom label arrays with commas and brackets inside quoted strings round-trip losslessly
+  for (const [label, arrExpr] of [
+    ['quoted decimal commas', '["1,0", "2,0"]'],
+    ['quoted letter commas', '["A,B", "C,D"]'],
+    ['quoted closing bracket', '["A]", "B"]'],
+  ] as const) {
+    const src = `cylinder dial r=22 h=14\nscale_ticks dial face=curved count=8 major_every=4 mode=decal labels=${arrExpr} label_size=2.2`;
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `#5999 R2 [${label}] compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (!c.ok) continue;
+    const dec = decompileStudioDocToBarocad(c.doc);
+    assert.ok(dec.includes(`labels=${arrExpr}`), `#5999 R2 [${label}] decompiled missing labels=${arrExpr}:\n${dec}`);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5999 R2 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5999 R2 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});

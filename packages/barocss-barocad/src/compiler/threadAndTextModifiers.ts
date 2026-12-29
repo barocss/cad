@@ -14,6 +14,13 @@ import {
   parseVec3,
   revolvePlaneForAxis,
 } from './parseHelpers.js';
+import { extractTargetCurvedHost } from './scaleTicksBuilder.js';
+import {
+  buildCylindricalTextDecalIndices,
+  buildPlanarArcTextStrokeIndices,
+  parseTextArcAndCurvedOpts,
+  registerTextDecalBody,
+} from './textArcDecalHelper.js';
 import {
   VALID_FACE_DIRECTIONS,
   VALID_TEXT_OP_KEYS,
@@ -726,18 +733,6 @@ export function tryEmitThreadOrTextModifier(
     if (!label || label.trim().length === 0) {
       throw new Error(`${op} requires non-empty text="..."`);
     }
-    const depth = evalLengthExpr(kv.depth ?? kv.d ?? '', env, `${op} depth`);
-    if (!Number.isFinite(depth) || depth <= 0) {
-      throw new Error(`${op} requires positive finite depth`);
-    }
-    const size = kv.size !== undefined ? evalLengthExpr(kv.size, env, `${op} size`) : 6;
-    if (!Number.isFinite(size) || size <= 0) {
-      throw new Error(`${op} requires positive finite size`);
-    }
-    const faceRaw = (kv.face ? kv.face.replace(/^["']|["']$/g, '').trim().toLowerCase() : 'top') as BarocadFaceDirection;
-    if (!VALID_FACE_DIRECTIONS.has(faceRaw)) {
-      throw new Error(`Invalid ${op} face "${kv.face}" (expected top | bottom | front | back | left | right)`);
-    }
     const modeRaw = kv.mode !== undefined
       ? (parseQuotedString(kv.mode) ?? kv.mode).trim().toLowerCase()
       : 'solid';
@@ -747,6 +742,24 @@ export function tryEmitThreadOrTextModifier(
     if (modeRaw !== 'decal' && (kv.color !== undefined || kv.material !== undefined)) {
       throw new Error(`${op} color/material requires mode=decal`);
     }
+    const depthRaw = kv.depth ?? kv.d;
+    const depth = depthRaw !== undefined
+      ? evalLengthExpr(depthRaw, env, `${op} depth`)
+      : modeRaw === 'decal'
+        ? 0.12
+        : evalLengthExpr('', env, `${op} depth`);
+    if (!Number.isFinite(depth) || depth <= 0) {
+      throw new Error(`${op} requires positive finite depth`);
+    }
+    const size = kv.size !== undefined ? evalLengthExpr(kv.size, env, `${op} size`) : 6;
+    if (!Number.isFinite(size) || size <= 0) {
+      throw new Error(`${op} requires positive finite size`);
+    }
+    const faceRaw = (kv.face ? kv.face.replace(/^["']|["']$/g, '').trim().toLowerCase() : 'top') as BarocadFaceDirection | 'curved';
+    if (faceRaw !== 'curved' && !VALID_FACE_DIRECTIONS.has(faceRaw)) {
+      throw new Error(`Invalid ${op} face "${kv.face}" (expected top | bottom | front | back | left | right | curved)`);
+    }
+    const extraOpts = parseTextArcAndCurvedOpts(op, kv, env, faceRaw, modeRaw);
     let offset2D: [number, number] = [0, 0];
     if (kv.at !== undefined) {
       try {
@@ -761,8 +774,19 @@ export function tryEmitThreadOrTextModifier(
         throw err;
       }
     }
-    const strokes = layoutVectorTextStrokes(label, size, offset2D);
-    if (strokes.length === 0) {
+    if (faceRaw === 'curved') {
+      const host = extractTargetCurvedHost(ctx, target.nodeIdx, targetId, 'curved', extraOpts.axis, 'auto', op);
+      const extHeight = op === 'engrave' ? Math.min(depth, 0.05) : depth;
+      const strokeIndices = buildCylindricalTextDecalIndices(ctx, host, label, size, offset2D, extraOpts.arcStartDeg, extHeight);
+      if (strokeIndices.length === 0) throw new Error(`${op} text "${label}" produced no drawable strokes`);
+      registerTextDecalBody({
+        op, targetId, target, combinedNodeIdx: reduceBalancedUnion(ctx, strokeIndices),
+        label, depth, size, face: 'curved', offset2D, opts: extraOpts, kv, scope, ctx, localBodies,
+      });
+      return true;
+    }
+    const strokes = extraOpts.arcR === undefined ? layoutVectorTextStrokes(label, size, offset2D) : [];
+    if (extraOpts.arcR === undefined && strokes.length === 0) {
       throw new Error(`${op} text "${label}" produced no drawable strokes`);
     }
     const fastAabb = tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx);
@@ -815,7 +839,7 @@ export function tryEmitThreadOrTextModifier(
       ctx.warnings.push(
         `${op} text "${label}" on "${targetId}" ${faceRaw} face targets a non-planar surface (no flat "${faceRaw}" face at body extremum); planar text may float off the curved surface — target a flat face (e.g. top/bottom) or use surface_emboss face=outer projection=wrap with a text sketch`,
       );
-    } else {
+    } else if (extraOpts.arcR === undefined) {
       const fMinU = planarInfo ? planarInfo.minU : -halfFaceW;
       const fMaxU = planarInfo ? planarInfo.maxU : halfFaceW;
       const fMinV = planarInfo ? planarInfo.minV : -halfFaceH;
@@ -899,54 +923,25 @@ export function tryEmitThreadOrTextModifier(
         : buildFacePlane(bounds, faceRaw, -depth);
     const extHeight = isDecal ? (op === 'engrave' ? Math.min(depth, 0.05) : depth) : depth + margin;
 
-    const strokeBodyIndices: number[] = [];
-    for (const stroke of strokes) {
-      const skNode: Extract<ModelNode, { kind: 'sketch' }> =
-        stroke.kind === 'rect'
-          ? {
-              kind: 'sketch',
-              profile: 'rectangle',
-              min: [stroke.min[0], stroke.min[1]],
-              max: [stroke.max[0], stroke.max[1]],
-              plane,
-            }
-          : {
-              kind: 'sketch',
-              profile: 'polygon',
-              points: stroke.points.map((p) => [p[0], p[1]] as [number, number]),
-              plane,
-            };
-      const skIdx = ctx.pushNode(skNode);
-      strokeBodyIndices.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: extHeight }));
-    }
+    const strokeBodyIndices = extraOpts.arcR !== undefined
+      ? buildPlanarArcTextStrokeIndices(ctx, plane, offset2D, label, size, extraOpts.arcR, extraOpts.arcStartDeg, extraOpts.clockwise, extHeight)
+      : (() => {
+          const indices: number[] = [];
+          for (const stroke of strokes) {
+            const skNode: Extract<ModelNode, { kind: 'sketch' }> =
+              stroke.kind === 'rect'
+                ? { kind: 'sketch', profile: 'rectangle', min: [stroke.min[0], stroke.min[1]], max: [stroke.max[0], stroke.max[1]], plane }
+                : { kind: 'sketch', profile: 'polygon', points: stroke.points.map((p) => [p[0], p[1]] as [number, number]), plane };
+            indices.push(ctx.pushNode({ kind: 'extrude', sketch: ctx.pushNode(skNode), height: extHeight }));
+          }
+          return indices;
+        })();
+    if (strokeBodyIndices.length === 0) throw new Error(`${op} text "${label}" produced no drawable strokes`);
     const combinedStrokeToolIdx = reduceBalancedUnion(ctx, strokeBodyIndices);
     if (isDecal) {
-      const look = ctx.resolveAppearance(kv, scope);
-      const rawMatName = kv.material !== undefined ? (parseQuotedString(kv.material) ?? kv.material).trim() : undefined;
-      let k = 1;
-      let decalId = `__text_decal_${targetId}_${k}`;
-      while (localBodies.has(decalId)) {
-        k++;
-        decalId = `__text_decal_${targetId}_${k}`;
-      }
-      const fullTargetId = scope.prefix ? `${scope.prefix}.${targetId}` : targetId;
-      localBodies.set(decalId, {
-        nodeIdx: combinedStrokeToolIdx,
-        rootIdx: combinedStrokeToolIdx,
-        color: look.color,
-        material: look.material,
-        decalOf: fullTargetId,
-        decalTargetNodeIdx: target.nodeIdx,
-        decalText: {
-          ...(op === 'engrave' ? { op: 'engrave' as const } : {}),
-          text: label,
-          depth,
-          size,
-          face: faceRaw,
-          ...(Math.abs(offset2D[0]) > 1e-6 || Math.abs(offset2D[1]) > 1e-6 ? { at: [offset2D[0], offset2D[1]] as const } : {}),
-          ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
-          ...(rawMatName ? { materialName: rawMatName } : {}),
-        },
+      registerTextDecalBody({
+        op, targetId, target, combinedNodeIdx: combinedStrokeToolIdx,
+        label, depth, size, face: faceRaw, offset2D, opts: extraOpts, kv, scope, ctx, localBodies,
       });
       return true;
     }
