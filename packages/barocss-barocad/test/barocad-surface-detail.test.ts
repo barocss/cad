@@ -2034,3 +2034,105 @@ test('#6071: surface_emboss projection=wrap accepts semantic face=side on revolv
     assert.ok(!badSel.errors.join(' ').includes('n1.side'), `leaked internal face ID: ${badSel.errors.join(' ')}`);
   }
 });
+
+test('#6083 & #6084: decalOf transfers across union/place with 0 BBox drift & 0 false interference, and concave cutout decal warning points away from cutout', () => {
+  // 1. #6083 exact repro: emboss plate mode=decal -> union base_blk plate -> place badge as b1 at=[15, 0, 0]
+  const placedUnionDecal = [
+    'part badge:',
+    '  box base_blk size=[40, 20, 12] at=[0, 0, 6]',
+    '  box plate size=[40, 12, 16] at=[0, 0, 18]',
+    '  emboss plate text="GONIO-01" depth=0.4 size=3.2 face=right mode=decal color="#e2c88b"',
+    '  union base_blk plate',
+    'place badge as b1 at=[15, 0, 0]',
+  ].join('\n');
+  const c83 = compileBarocad(placedUnionDecal);
+  assert.equal(c83.ok, true, c83.ok ? '' : c83.errors.join('; '));
+  if (c83.ok) {
+    const hostEntry = Object.entries(c83.doc.bodies ?? {}).find(([, m]) => m.name === 'b1.base_blk');
+    const decalEntry = Object.entries(c83.doc.bodies ?? {}).find(([, m]) => m.name.includes('__text_decal_'));
+    assert.ok(hostEntry && decalEntry);
+    assert.equal(c83.doc.render?.materials?.[`barocad:decal:${decalEntry![0]}`], hostEntry![0]);
+    const clr = analyzeBarocadAssemblyClearance(c83);
+    assert.equal(clr.hasInterference, false);
+    assert.equal(clr.pairs.length, 0, 'placed unioned decal must be exempted from parent host clearance');
+  }
+  const v83 = verifyBarocadScript(placedUnionDecal, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v83.ok, true, `#6083 round-trip failed: ${v83.errors.join('; ')}`);
+  assert.ok((v83.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6083 rtErr=${v83.roundTripVolRelErr}`);
+
+  // 2. #6083 chained union + scale_ticks mode=decal + rotated nested subassembly placement
+  const chainedSubasmTicks = [
+    'part dial_asm:',
+    '  cylinder dial r=18 h=10 at=[0, 0, 15]',
+    '  scale_ticks dial count=12 major_every=3 h=4 width=0.5 depth=0.2 mode=decal color="#e2c88b"',
+    '  box hub size=[44, 44, 10] at=[0, 0, 5]',
+    '  union hub dial',
+    '  box foot size=[52, 20, 6] at=[0, 0, 3]',
+    '  union foot hub as body_all',
+    'subassembly sub:',
+    '  place dial_asm as d at=[10, 0, 0] rot=[0, 0, 30]',
+    'place sub as top at=[20, 5, 0] rot=[0, 15, 0]',
+  ].join('\n');
+  const cChain = compileBarocad(chainedSubasmTicks);
+  assert.equal(cChain.ok, true, cChain.ok ? '' : cChain.errors.join('; '));
+  if (cChain.ok) {
+    const clrChain = analyzeBarocadAssemblyClearance(cChain);
+    assert.equal(clrChain.hasInterference, false);
+    assert.equal(clrChain.pairs.length, 0);
+  }
+  const vChain = verifyBarocadScript(chainedSubasmTicks, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vChain.ok, true, `#6083 chained subassembly failed: ${vChain.errors.join('; ')}`);
+  assert.ok((vChain.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. #6084 standalone AND unioned trimmed concave U-saddle decal warning at=[0, 0]
+  const uSaddleBase = [
+    'part saddle:',
+    '  sketch sk on xz:',
+    '    move [-30, 0]',
+    '    line [-30, 18]',
+    '    line [-24, 18]',
+    '    line [-24, 6]',
+    '    line [24, 6]',
+    '    line [24, 18]',
+    '    line [30, 18]',
+    '    line [30, 0]',
+    '    close',
+    '  extrude body from sk depth=20 symmetric=true',
+  ].join('\n');
+  const standaloneCutout = compileBarocad(
+    `${uSaddleBase}\n  emboss body text="GONIO-01" depth=0.25 size=2.4 face=right at=[0, 0] mode=decal`,
+  );
+  assert.equal(standaloneCutout.ok, true);
+  if (standaloneCutout.ok) {
+    const w = standaloneCutout.warnings.find((m) => /GONIO-01/.test(m)) ?? '';
+    assert.match(w, /corner fillet \/ cutout/i);
+    assert.match(w, /away from the cutout\/hole onto the solid face region/i);
+    assert.equal(/toward face center/i.test(w), false);
+  }
+
+  const trimmedCutout = compileBarocad([
+    uSaddleBase,
+    '  box lug size=[20, 12, 6] at=[-35, 0, 3]',
+    '  union body lug',
+    '  emboss body text="GONIO-01" depth=0.25 size=2.4 face=right at=[0, 0] mode=decal',
+  ].join('\n'));
+  assert.equal(trimmedCutout.ok, true);
+  if (trimmedCutout.ok) {
+    const w = trimmedCutout.warnings.find((m) => /GONIO-01/.test(m)) ?? '';
+    assert.match(w, /corner fillet \/ cutout/i);
+    assert.match(w, /away from the cutout\/hole onto the solid face region/i);
+    assert.equal(/toward face center/i.test(w), false);
+  }
+
+  const outOfAabb = compileBarocad([
+    uSaddleBase,
+    '  box lug size=[20, 12, 6] at=[-35, 0, 3]',
+    '  union body lug',
+    '  emboss body text="GONIO-01" depth=0.25 size=2.4 face=right at=[35, -6] mode=decal',
+  ].join('\n'));
+  assert.equal(outOfAabb.ok, true);
+  if (outOfAabb.ok) {
+    const w = outOfAabb.warnings.find((m) => /GONIO-01/.test(m)) ?? '';
+    assert.match(w, /toward face center/i);
+  }
+});

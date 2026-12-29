@@ -10,6 +10,7 @@ import {
   planeFor,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import type { SketchRecord } from './types.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -164,6 +165,37 @@ function parseInlineNurbsGuide(
   return { controlPoints: pts, degree, knots, ...(weights ? { weights } : {}) };
 }
 
+function evalBSplineBasisSpan(
+  n: number,
+  p: number,
+  knots: readonly number[],
+  u: number,
+): { readonly span: number; readonly basis: number[] } {
+  let span = p;
+  if (u >= knots[n]) {
+    span = n - 1;
+  } else {
+    while (span + 1 < n && knots[span + 1] <= u) span++;
+  }
+  const N = new Array<number>(p + 1).fill(0);
+  N[0] = 1;
+  const left = new Array<number>(p + 1).fill(0);
+  const right = new Array<number>(p + 1).fill(0);
+  for (let j = 1; j <= p; j++) {
+    left[j] = u - knots[span + 1 - j];
+    right[j] = knots[span + j] - u;
+    let saved = 0;
+    for (let r = 0; r < j; r++) {
+      const denom = right[r + 1] + left[j - r];
+      const temp = denom > 1e-15 ? N[r] / denom : 0;
+      N[r] = saved + right[r + 1] * temp;
+      saved = left[j - r] * temp;
+    }
+    N[j] = saved;
+  }
+  return { span, basis: N };
+}
+
 /**
  * Centripetal (alpha = 0.5) global B-spline curve interpolation (Piegl & Tiller Algorithm A9.1)
  * so inline 3D point lists `[[x,y,z], ...]` pass through every specified waypoint (#6029).
@@ -227,26 +259,9 @@ export function interpolatePoints3DToNurbs(pts: readonly Point3[], label: string
       A[n - 1][n - 1] = 1;
       continue;
     }
-    let span = p;
-    while (span + 1 < n && knots[span + 1] <= u) span++;
-    const N = new Array<number>(p + 1).fill(0);
-    N[0] = 1;
-    const left = new Array<number>(p + 1).fill(0);
-    const right = new Array<number>(p + 1).fill(0);
-    for (let j = 1; j <= p; j++) {
-      left[j] = u - knots[span + 1 - j];
-      right[j] = knots[span + j] - u;
-      let saved = 0;
-      for (let r = 0; r < j; r++) {
-        const denom = right[r + 1] + left[j - r];
-        const temp = denom > 1e-15 ? N[r] / denom : 0;
-        N[r] = saved + right[r + 1] * temp;
-        saved = left[j - r] * temp;
-      }
-      N[j] = saved;
-    }
+    const { span, basis } = evalBSplineBasisSpan(n, p, knots, u);
     for (let j = 0; j <= p; j++) {
-      A[k][span - p + j] = N[j];
+      A[k][span - p + j] = basis[j];
     }
   }
 
@@ -310,6 +325,62 @@ export function interpolatePoints3DToNurbs(pts: readonly Point3[], label: string
  * or exact `nurbs(pts=[...], knots=[...], degree=<1..5>[, weights=[...]])` (raw control points).
  * Returns `'skip'` when referencing a sketch that already failed upstream.
  */
+function extractOpenLoopCurvePath(sk: SketchRecord): {
+  readonly degree: number;
+  readonly knots: number[];
+  readonly controlPoints: [number, number, number][];
+  readonly weights: number[];
+} | null {
+  if (sk.splineSweepPath) {
+    const sp = sk.splineSweepPath;
+    return {
+      degree: sp.degree,
+      knots: [...sp.knots],
+      controlPoints: sp.controlPoints.map((p) => [p[0], p[1], p[2]] as [number, number, number]),
+      weights: [...sp.weights],
+    };
+  }
+  if (
+    sk.profileNode.profile === 'loop' &&
+    sk.profileNode.closed === false &&
+    sk.profileNode.segments.length >= 1
+  ) {
+    const sp = buildOpenLoopSweepCurvePath(sk.profileNode, sk.plane);
+    return {
+      degree: sp.degree,
+      knots: [...sp.knots],
+      controlPoints: sp.controlPoints.map((p) => [p[0], p[1], p[2]] as [number, number, number]),
+      weights: [...sp.weights],
+    };
+  }
+  return null;
+}
+
+function evalRationalNurbsPoint3D(
+  curve: {
+    readonly degree: number;
+    readonly knots: readonly number[];
+    readonly controlPoints: readonly (readonly [number, number, number])[];
+    readonly weights: readonly number[];
+  },
+  u: number,
+): [number, number, number] {
+  const n = curve.controlPoints.length;
+  const p = curve.degree;
+  const { span, basis } = evalBSplineBasisSpan(n, p, curve.knots, u);
+  let wx = 0, wy = 0, wz = 0, wSum = 0;
+  for (let j = 0; j <= p; j++) {
+    const idx = span - p + j;
+    const bw = basis[j] * curve.weights[idx];
+    wx += bw * curve.controlPoints[idx][0];
+    wy += bw * curve.controlPoints[idx][1];
+    wz += bw * curve.controlPoints[idx][2];
+    wSum += bw;
+  }
+  const inv = wSum > 1e-15 ? 1 / wSum : 1;
+  return [wx * inv, wy * inv, wz * inv];
+}
+
 export function parseCurveSpec3D(
   raw: string,
   env: Readonly<Record<string, number>>,
@@ -340,18 +411,11 @@ export function parseCurveSpec3D(
     if (failedSketches.has(trimmed)) return 'skip';
     throw new Error(`Unknown curve sketch "${trimmed}" in ${label}`);
   }
-  if (!sk.isPath || (!sk.splineSweepPath && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
+  const openLoopCurve = extractOpenLoopCurvePath(sk);
+  if (!sk.isPath || (!openLoopCurve && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
     throw new Error(`${label} sketch "${trimmed}" must be an open path or spline sketch`);
   }
-  if (sk.splineSweepPath) {
-    const sp = sk.splineSweepPath;
-    return {
-      degree: sp.degree,
-      knots: [...sp.knots],
-      controlPoints: sp.controlPoints.map((p) => [p[0], p[1], p[2]] as [number, number, number]),
-      weights: [...sp.weights],
-    };
-  }
+  if (openLoopCurve) return openLoopCurve;
   const pts = sk.pathPoints3D!.map((p) => [p[0], p[1], p[2]] as [number, number, number]);
   return interpolatePoints3DToNurbs(pts, label);
 }
@@ -426,16 +490,34 @@ function resolveGuideCurveData(
     if (failedSketches.has(trimmed)) return 'skip';
     throw new Error(`Unknown guide sketch "${trimmed}" in ${label}`);
   }
-  if (!sk.isPath || (!sk.splineSweepPath && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
+  const openLoopCurve = extractOpenLoopCurvePath(sk);
+  if (!sk.isPath || (!openLoopCurve && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
     throw new Error(`${label} sketch "${trimmed}" must be a path or open spline sketch`);
   }
-  if (sk.splineSweepPath) {
-    const sp = sk.splineSweepPath;
+  if (openLoopCurve) {
+    const isRational = openLoopCurve.weights.some((w) => Math.abs(w - 1) > 1e-9);
+    if (!worldCoords && isRational) {
+      const sampleCount = Math.max(9, openLoopCurve.controlPoints.length * 2 + 1);
+      const u0 = openLoopCurve.knots[openLoopCurve.degree];
+      const u1 = openLoopCurve.knots[openLoopCurve.controlPoints.length];
+      const sampled: [number, number, number][] = [];
+      for (let i = 0; i < sampleCount; i++) {
+        const u = u0 + ((u1 - u0) * i) / (sampleCount - 1);
+        sampled.push(evalRationalNurbsPoint3D(openLoopCurve, u));
+      }
+      const poly = interpolatePoints3DToNurbs(sampled, label);
+      return {
+        controlPoints: poly.controlPoints.map(mapPt),
+        degree: poly.degree,
+        knots: poly.knots,
+        weights: poly.weights,
+      };
+    }
     return {
-      controlPoints: sp.controlPoints.map((p) => mapPt([p[0], p[1], p[2]])),
-      degree: sp.degree,
-      knots: [...sp.knots],
-      weights: [...sp.weights],
+      controlPoints: openLoopCurve.controlPoints.map(mapPt),
+      degree: openLoopCurve.degree,
+      knots: openLoopCurve.knots,
+      weights: openLoopCurve.weights,
     };
   }
   const pts = sk.pathPoints3D!.map((p) => mapPt([p[0], p[1], p[2]]));

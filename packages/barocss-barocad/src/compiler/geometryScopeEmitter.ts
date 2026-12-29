@@ -943,6 +943,7 @@ export function emitGeometryLines(
   flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
   flushGcsSketch(activeSketch, sketches, failedSketches, state.errors);
   const tailLineNo = lines.length > 0 ? lines[lines.length - 1].lineNo : undefined;
+  const emittedNames: string[] = [];
   for (const [childId, rec] of localBodies) {
     if (rec.consumed) continue;
     if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
@@ -951,9 +952,19 @@ export function emitGeometryLines(
     }
     const fullName = scope.prefix ? `${scope.prefix}.${childId}` : childId;
     emitScopedBodyWithMirror(fullName, rec, scope, sliceCtx, state.emittedBodies);
+    emittedNames.push(fullName);
     if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
       recordNodeBudgetError(state.errors, tailLineNo);
       return;
+    }
+  }
+  for (const fullName of emittedNames) {
+    const em = state.emittedBodies.get(fullName);
+    if (em?.decalOf) {
+      const host = state.emittedBodies.get(em.decalOf);
+      if (host && em.decalTargetNodeIdx !== host.nodeIdx) {
+        em.decalTargetNodeIdx = host.nodeIdx;
+      }
     }
   }
 }

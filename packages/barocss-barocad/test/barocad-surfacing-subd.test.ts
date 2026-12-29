@@ -2058,3 +2058,76 @@ test('#6038: YZ/XZ/rotated smooth+guide loft (single & 2-guide, closed spline & 
     }
   }
 });
+
+test('#6077: loft and surface_loft guide= accept open move+bezier and move+arc curve chain sketches with strict B-Rep and lossless round-trip', () => {
+  // 1. Exact #6077 repro: YZ loft smooth=true with open move+bezier guide sketch
+  const bezYzSrc = [
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  circle r=15',
+    'sketch s1 on yz at=[40, 0, 0]:',
+    '  circle r=10',
+    'sketch g on xy:',
+    '  move [0, 15]',
+    '  bezier c1=[15, 22] c2=[28, 18] to=[40, 10]',
+    'loft duct from [s0, s1] guide=g smooth=true',
+  ].join('\n');
+  const vBez = verifyBarocadScript(bezYzSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vBez.ok, true, `#6077 move+bezier failed: ${vBez.errors.join('; ')}`);
+  assert.ok((vBez.totalVolumeMm3 ?? 0) > 20_000);
+  assert.ok((vBez.roundTripVolRelErr ?? Infinity) <= 1e-6, `bez rtErr=${vBez.roundTripVolRelErr}`);
+
+  // 2. Open move+arc guide sketch on YZ (exact rational weights) and XY (polynomial interpolated), matching volume parity
+  const arcYzSrc = [
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  circle r=15',
+    'sketch s1 on yz at=[40, 0, 0]:',
+    '  circle r=10',
+    'sketch g on xy:',
+    '  move [0, 15]',
+    '  arc to=[40, 10] via=[20, 20]',
+    'loft duct from [s0, s1] guide=g smooth=true',
+  ].join('\n');
+  const vArcYz = verifyBarocadScript(arcYzSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vArcYz.ok, true, `#6077 move+arc YZ failed: ${vArcYz.errors.join('; ')}`);
+  assert.ok((vArcYz.roundTripVolRelErr ?? Infinity) <= 1e-6, `arcYz rtErr=${vArcYz.roundTripVolRelErr}`);
+
+  const arcXySrc = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=15',
+    'sketch s1 on xy at=[0, 0, 40]:',
+    '  circle r=10',
+    'sketch g on xz:',
+    '  move [15, 0]',
+    '  arc to=[10, 40] via=[20, 20]',
+    'loft duct from [s0, s1] guide=g smooth=true',
+  ].join('\n');
+  const vArcXy = verifyBarocadScript(arcXySrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vArcXy.ok, true, `#6077 move+arc XY failed: ${vArcXy.errors.join('; ')}`);
+  assert.ok((vArcXy.roundTripVolRelErr ?? Infinity) <= 1e-6, `arcXy rtErr=${vArcXy.roundTripVolRelErr}`);
+  assert.ok(
+    Math.abs((vArcYz.totalVolumeMm3 ?? 0) - (vArcXy.totalVolumeMm3 ?? 0)) / Math.max(1, vArcYz.totalVolumeMm3 ?? 1) < 1e-6,
+    `YZ vs XY move+arc guide volumes must match: ${vArcYz.totalVolumeMm3} vs ${vArcXy.totalVolumeMm3}`,
+  );
+
+  // 3. Non-smooth XY loft guide= with rational move+arc sketch exercises polynomial resampling branch cleanly
+  const arcXyRuledSrc = arcXySrc.replace(' smooth=true', '');
+  const vArcXyRuled = verifyBarocadScript(arcXyRuledSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vArcXyRuled.ok, true, `#6077 non-smooth XY move+arc failed: ${vArcXyRuled.errors.join('; ')}`);
+  assert.ok((vArcXyRuled.roundTripVolRelErr ?? Infinity) <= 1e-6, `arcXyRuled rtErr=${vArcXyRuled.roundTripVolRelErr}`);
+
+  // 4. surface_loft guide= with open move+bezier sketch -> thicken
+  const surfBezSrc = [
+    'sketch s0 on yz at=[0, 0, 0]:',
+    '  circle r=15',
+    'sketch s1 on yz at=[40, 0, 0]:',
+    '  circle r=10',
+    'sketch g on xy:',
+    '  move [0, 15]',
+    '  bezier c1=[15, 22] c2=[28, 18] to=[40, 10]',
+    'surface_loft skin from [s0, s1] guide=g',
+    'thicken skin t=2 dir=out as shell_duct',
+  ].join('\n');
+  const vSurf = verifyBarocadScript(surfBezSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSurf.ok, true, `#6077 surface_loft move+bezier failed: ${vSurf.errors.join('; ')}`);
+  assert.ok((vSurf.roundTripVolRelErr ?? Infinity) <= 1e-6, `surf rtErr=${vSurf.roundTripVolRelErr}`);
+});

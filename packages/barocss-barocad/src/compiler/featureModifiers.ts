@@ -66,6 +66,27 @@ function requireActiveBody(
   return rec;
 }
 
+function transferDecalHost(
+  localBodies: Map<string, BodyRecord>,
+  scope: GeometryScopeSpec,
+  fromLocalIds: readonly string[],
+  toLocalId: string,
+  newHostNodeIdx: number,
+  invalidateFoldable: boolean,
+): void {
+  const fullFrom = new Set(fromLocalIds.map((id) => (scope.prefix ? `${scope.prefix}.${id}` : id)));
+  const fullTo = scope.prefix ? `${scope.prefix}.${toLocalId}` : toLocalId;
+  for (const [depId, depRec] of localBodies) {
+    if (depId === toLocalId || !depRec.decalOf || !fullFrom.has(depRec.decalOf)) continue;
+    localBodies.set(depId, {
+      ...depRec,
+      decalOf: fullTo,
+      decalTargetNodeIdx: newHostNodeIdx,
+      ...(invalidateFoldable ? { decalText: undefined, decalScaleTicks: undefined } : {}),
+    });
+  }
+}
+
 export function tryEmitBodyModifierStatement(
   lineNo: number,
   text: string,
@@ -159,6 +180,7 @@ export function tryEmitBodyModifierStatement(
     const keepSrcIdx = ctx.pushNode({ kind: 'translate', parent: { node: origNodeIdx, side: origSide }, offset: [0, 0, 0] });
     src.nodeIdx = keepSrcIdx;
     src.side = 'solid';
+    transferDecalHost(localBodies, scope, [srcId], srcId, keepSrcIdx, false);
     const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
     const finalIdx = hasRot
       ? ctx.applyTransforms(origNodeIdx, rot, at, origSide)
@@ -232,6 +254,7 @@ export function tryEmitBodyModifierStatement(
     target.consumed = true;
     const finalIdx = ctx.applyTransforms(mirrorIdx, rot, at);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: target.rootIdx, color: look.color, material: look.material });
+    transferDecalHost(localBodies, scope, [targetId], id, finalIdx, true);
     return true;
   }
 
@@ -266,7 +289,9 @@ export function tryEmitBodyModifierStatement(
           });
     b.consumed = true;
     if (asId && asId !== aId) a.consumed = true;
-    localBodies.set(asId ?? aId, { nodeIdx, rootIdx: a.rootIdx, side: 'solid', color: a.color, material: a.material });
+    const outId = asId ?? aId;
+    localBodies.set(outId, { nodeIdx, rootIdx: a.rootIdx, side: 'solid', color: a.color, material: a.material });
+    transferDecalHost(localBodies, scope, [aId, bId], outId, nodeIdx, true);
     return true;
   }
 
@@ -621,6 +646,7 @@ export function tryEmitBodyModifierStatement(
       material: look.material,
       ...(partCount ? { partCount } : {}),
     });
+    transferDecalHost(localBodies, scope, [targetId], id, finalIdx, true);
     return true;
   }
 
