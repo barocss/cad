@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -177,22 +177,30 @@ test('#4685 & #4687: skill evals harness executes all 5 workflow cases (100% pas
 });
 
 test('#4843: mechanical design rules checklist is embedded & synced in assemblies.md + checking.md and measurably improves A/B pass rate', async () => {
-  // 1. Verify root skills/ and package skills/ mirrors are byte-identical for all checklist-bearing skills
-  const syncedFiles = [
-    'skills/barocss-cad/SKILL.md',
-    'skills/barocss-cad/domains/assemblies.md',
-    'skills/barocss-cad/domains/checking.md',
-    'skills/barocss-assembly-clearance-bom/SKILL.md',
-  ];
-  for (const rel of syncedFiles) {
-    const rootPath = join(REPO_ROOT, rel);
-    const pkgPath = join(PKG_ROOT, rel);
-    assert.ok(existsSync(rootPath), `Missing root skill file ${rootPath}`);
-    assert.ok(existsSync(pkgPath), `Missing package skill file ${pkgPath}`);
+  // 1. Verify full recursive parity between root skills/ and packages/barocss-cad-cli/skills/
+  const listRelativeFiles = (baseDir: string, relDir = ''): string[] => {
+    const out: string[] = [];
+    for (const entry of readdirSync(join(baseDir, relDir), { withFileTypes: true })) {
+      const rel = relDir ? join(relDir, entry.name) : entry.name;
+      if (entry.isDirectory()) out.push(...listRelativeFiles(baseDir, rel));
+      else out.push(rel);
+    }
+    return out.sort();
+  };
+  const rootSkillFiles = listRelativeFiles(join(REPO_ROOT, 'skills'));
+  const pkgSkillFiles = listRelativeFiles(join(PKG_ROOT, 'skills'));
+  assert.deepEqual(
+    rootSkillFiles,
+    pkgSkillFiles,
+    'Root skills/ and packages/barocss-cad-cli/skills/ file inventories must match identically',
+  );
+  for (const rel of rootSkillFiles) {
+    const rootPath = join(REPO_ROOT, 'skills', rel);
+    const pkgPath = join(PKG_ROOT, 'skills', rel);
     assert.equal(
       readFileSync(rootPath, 'utf8'),
       readFileSync(pkgPath, 'utf8'),
-      `Root and package skill file drifted: ${rel}`,
+      `Root and package skill file drifted: skills/${rel}`,
     );
   }
 

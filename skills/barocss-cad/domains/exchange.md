@@ -15,3 +15,15 @@ Use this skill when importing or exporting neutral CAD formats (STEP, STL, GLB, 
 ## Best Practices
 - Always run `check` (`exitCode === 0`) before exporting production STEP/STL/DXF artifacts.
 - Inspect `bytes` and `sha256` in export receipts to verify reproducible builds in CI.
+
+## External Mesh Inspection & Repair Loop (`.stl` / `.obj`)
+When receiving external triangle meshes (3D scans, AI-generated meshes, or third-party STL/OBJ exports), always gate and repair them before Boolean modeling or B-Rep conversion:
+1. **Strict Pre-Flight Gate (`mesh_check` / `barocss-cad mesh-check <file.stl|obj> --strict`)**:
+   - Inspects `holes`, `nonManifoldEdges`, `inconsistentEdges`, `degenerate`, `duplicates`, `floaters`, and `selfIntersections`.
+   - Use `--strict` (`strict: true`) in CI and pre-conversion pipelines so any topological or hygiene defect returns `passed: false` (CLI exit code `1`).
+2. **Non-Destructive Repair (`mesh_repair` / `barocss-cad mesh-repair <in.stl> --out <repaired.stl> --strict`)**:
+   - Never overwrite the original source file (`out` must be a distinct path).
+   - `mesh_repair` runs `weld → degenerate → fins → orient → fill → floaters` and automatically re-diagnoses the saved output (`after`).
+3. **Stopping Condition & Human Review Escalation**:
+   - Stop when `after.passed === true` (`repairableDefectsRemaining === 0` and `unrepairableDefectsRemaining === 0`).
+   - Do **not** re-run `mesh_repair` in an infinite loop when `unrepairableDefectsRemaining > 0` (such as `selfIntersections > 0`, where `needsHumanReview === true`) or when an intentional functional opening should be preserved via `steps.fill = { skip: [holeIndex] }`; escalate those cases for human review.
