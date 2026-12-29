@@ -2394,3 +2394,87 @@ test('#5908: AssemblyClearanceReport separates touchingCount/touchingPairs, volu
     assert.equal(clr.volumetricInterferenceCount + clr.unresolvedInterferenceCount, clr.overlappingPairs.length);
   }
 });
+
+test('#6146: non-contacting coaxial hollow curved pipes (0.08 mm clearance) certify 0.000 mm^3 clear without deferred budget warnings while penetrating and wall-embedded cases still report interference', () => {
+  // 1. Exact 10-line #6146 repro (inner bore 4.68 mm vs inner liner outer 4.60 mm = 0.08 mm clearance)
+  const exact6146 = [
+    'material blk base="#1B1D21" metalness=0.25 roughness=0.42',
+    'material ss base="#DCE0E6" metalness=0.94 roughness=0.18',
+    'pipe sp_out path=[[-62.8,0,66.6],[-77.3,0,71.1],[-90.8,0,87.1],[-95.9,0,120.0],[-105.0,0,159.9],[-127.3,0,180.2],[-136.5,0,182.0]] r=5.43 wall=0.75 smooth=true material=blk',
+    'split sp_out normal=[-0.1215, 0, 0.9926] at=195.8 keep=negative as sp_out_cut',
+    'pipe sp_in path=[[-64.0,0,66.8],[-77.3,0,71.1],[-90.8,0,87.1],[-95.9,0,120.0],[-105.0,0,159.9],[-127.3,0,180.2],[-136.5,0,182.0]] r=4.60 wall=0.68 smooth=true material=ss',
+    'split sp_in normal=[-0.1215, 0, 0.9926] at=195.75 keep=negative as sp_in_cut',
+  ].join('\n');
+  const cExact = compileBarocad(exact6146);
+  assert.equal(cExact.ok, true);
+  if (cExact.ok) {
+    for (const opts of [{ maxDistanceMm: 2.0 }, { maxDistanceMm: 2.0, pairBudgetMs: 10 }, { maxDistanceMm: 2.0, maxExactBooleanMs: 10 }]) {
+      const clr = analyzeBarocadAssemblyClearance(cExact, opts);
+      assert.equal(clr.hasInterference, false);
+      assert.equal(clr.overlappingPairs.length, 0);
+      assert.equal(clr.unresolvedInterferenceCount, 0);
+      assert.equal(clr.exactVolumeDeferredCount ?? 0, 0);
+      assert.equal(clr.warnings?.length ?? 0, 0);
+    }
+  }
+
+  // 2. High-face-count 9-waypoint coaxial curved pipes (67x67 = 4489 > 4096 face-pair cap, 0.08 mm uniform clearance)
+  const longCoaxial = [
+    'pipe sp_out path=[[-62.8,0,66.6],[-70,0,68],[-77.3,0,71.1],[-85,0,79],[-90.8,0,87.1],[-95.9,0,120.0],[-105.0,0,159.9],[-127.3,0,180.2],[-136.5,0,182.0]] r=5.43 wall=0.75 smooth=true',
+    'split sp_out normal=[-0.1215, 0, 0.9926] at=195.8 keep=negative as sp_out_cut',
+    'pipe sp_in path=[[-62.8,0,66.6],[-70,0,68],[-77.3,0,71.1],[-85,0,79],[-90.8,0,87.1],[-95.9,0,120.0],[-105.0,0,159.9],[-127.3,0,180.2],[-136.5,0,182.0]] r=4.60 wall=0.68 smooth=true',
+    'split sp_in normal=[-0.1215, 0, 0.9926] at=195.75 keep=negative as sp_in_cut',
+  ].join('\n');
+  const cLong = compileBarocad(longCoaxial);
+  assert.equal(cLong.ok, true);
+  if (cLong.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cLong, { maxDistanceMm: 2.0 });
+    assert.equal(clr.hasInterference, false);
+    assert.equal(clr.unresolvedInterferenceCount, 0);
+    assert.equal(clr.exactVolumeDeferredCount ?? 0, 0);
+    assert.equal(clr.warnings?.length ?? 0, 0);
+    assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm > 0.04 && clr.minClearanceMm < 0.09);
+  }
+
+  // 3. Adversarial counter-check: r_in = 4.72 (0.04 mm radial penetration into 4.68 mm inner wall) MUST detect interference
+  const cPen = compileBarocad(exact6146.replace('r=4.60', 'r=4.72'));
+  assert.equal(cPen.ok, true);
+  if (cPen.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cPen, { maxDistanceMm: 2.0 });
+    assert.equal(clr.hasInterference, true);
+    assert.equal(clr.overlappingPairs.length, 1);
+    assert.ok(clr.totalInterferenceVolumeMm3 > 100, `expected > 100 mm^3 overlap, got ${clr.totalInterferenceVolumeMm3}`);
+  }
+  const cLongPen = compileBarocad(longCoaxial.replace('r=4.60', 'r=4.72'));
+  assert.equal(cLongPen.ok, true);
+  if (cLongPen.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cLongPen, { maxDistanceMm: 2.0 });
+    assert.equal(clr.hasInterference, true, 'high-face penetrating coaxial pipe must never be falsely cleared');
+  }
+
+  // 4. Adversarial counter-check: solid pellet inside solid wall vs floating inside hollow bore
+  const wallPellet = compileBarocad([
+    'pipe sp_out path=[[-62.8,0,66.6],[-70,0,68],[-77.3,0,71.1],[-85,0,79],[-90.8,0,87.1],[-95.9,0,120.0],[-105.0,0,159.9],[-127.3,0,180.2],[-136.5,0,182.0]] r=5.43 wall=0.75 smooth=true',
+    'split sp_out normal=[-0.1215, 0, 0.9926] at=195.8 keep=negative as sp_out_cut',
+    'sphere pellet r=0.18 at=[-95.9, 5.055, 120.0]',
+  ].join('\n'));
+  assert.equal(wallPellet.ok, true);
+  if (wallPellet.ok) {
+    const clr = analyzeBarocadAssemblyClearance(wallPellet, { maxDistanceMm: 2.0 });
+    assert.equal(clr.hasInterference, true, 'pellet inside solid pipe wall must report interference');
+    const exactSphereVol = (4 / 3) * Math.PI * 0.18 ** 3;
+    assert.ok(Math.abs(clr.totalInterferenceVolumeMm3 - exactSphereVol) / exactSphereVol < 1e-3);
+  }
+  const borePellet = compileBarocad([
+    'pipe sp_out path=[[-62.8,0,66.6],[-70,0,68],[-77.3,0,71.1],[-85,0,79],[-90.8,0,87.1],[-95.9,0,120.0],[-105.0,0,159.9],[-127.3,0,180.2],[-136.5,0,182.0]] r=5.43 wall=0.75 smooth=true',
+    'split sp_out normal=[-0.1215, 0, 0.9926] at=195.8 keep=negative as sp_out_cut',
+    'sphere pellet r=1.0 at=[-95.9, 0, 120.0]',
+  ].join('\n'));
+  assert.equal(borePellet.ok, true);
+  if (borePellet.ok) {
+    const clr = analyzeBarocadAssemblyClearance(borePellet, { maxDistanceMm: 5.0 });
+    assert.equal(clr.hasInterference, false, 'pellet floating inside hollow bore must certify clear');
+    assert.equal(clr.unresolvedInterferenceCount, 0);
+    assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm > 3.0 && clr.minClearanceMm < 4.0);
+  }
+});

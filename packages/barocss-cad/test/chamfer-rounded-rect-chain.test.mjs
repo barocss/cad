@@ -737,3 +737,115 @@ test('#5839: smooth loft + shell open=top rim fillet succeeds across outer and i
     assert.equal(lims[0], lims[1], `R=${rOut}/${rIn} outerFirst vs innerFirst limits must match exactly`);
   }
 });
+
+test('#6146: composite bezier+line extruded planar-cap loops fillet cleanly across subtle convex G0 seams, G1 open-chain seams, and both caps', () => {
+  const mkB = (p0, p1, p2, p3) => ({
+    kind: 'nurbs',
+    start: p0,
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [p0, p1, p2, p3],
+  });
+  const xzPlane = { origin: [0, -7, 0], xAxis: [1, 0, 0], yAxis: [0, 0, 1], normal: [0, -1, 0] };
+
+  // 1. C-handle with 7.6 deg convex G0 bezier->line junction at (78,48) & 6.3 deg reflex G0 at (76,62), both caps r=4.6 mm
+  const hndSegs = [
+    { kind: 'line', start: [55, 168] },
+    mkB([78, 168], [108, 168], [118, 145], [118, 112]),
+    mkB([118, 112], [118, 78], [108, 52], [78, 48]),
+    { kind: 'line', start: [78, 48] },
+    { kind: 'line', start: [55, 48] },
+    { kind: 'line', start: [55, 62] },
+    mkB([76, 62], [94, 64], [102, 82], [102, 112]),
+    mkB([102, 112], [102, 140], [94, 154], [76, 154]),
+    { kind: 'line', start: [76, 154] },
+    { kind: 'line', start: [55, 154] },
+  ];
+  const hndBase = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', plane: xzPlane, profile: 'loop', segments: hndSegs },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 14 },
+    ],
+  }).outputs[0].brep;
+  const baseVol = brepMassProperties(hndBase, 1).volume;
+  const topEdges = hndBase.edges.filter(e => e.name?.includes('ex.top')).map(e => e.name);
+  const botEdges = hndBase.edges.filter(e => e.name?.includes('ex.bottom')).map(e => e.name);
+  assert.equal(topEdges.length, 10);
+  assert.equal(botEdges.length, 10);
+
+  const afterBot = finishBrepEdges(hndBase, botEdges, 4.6, 'fillet', 'f_left');
+  assert.equal(checkBrep(afterBot, { strict: true }).valid, true);
+  const volAfterBot = brepMassProperties(afterBot, 1).volume;
+  assert.ok(volAfterBot < baseVol && volAfterBot > baseVol * 0.85, `volAfterBot=${volAfterBot} baseVol=${baseVol}`);
+
+  const remTop = afterBot.edges.filter(e => e.name?.includes('ex.top')).map(e => e.name);
+  assert.equal(remTop.length, 10);
+  const afterBoth = finishBrepEdges(afterBot, remTop, 4.6, 'fillet', 'f_right');
+  assert.equal(checkBrep(afterBoth, { strict: true }).valid, true);
+  const volAfterBoth = brepMassProperties(afterBoth, 1).volume;
+  assert.ok(volAfterBoth < volAfterBot && volAfterBoth > baseVol * 0.75, `volAfterBoth=${volAfterBoth} volAfterBot=${volAfterBot}`);
+  // Symmetric left+right r=4.6 fillets remove equal material on both caps
+  const dv1 = baseVol - volAfterBot;
+  const dv2 = volAfterBot - volAfterBoth;
+  assert.ok(Math.abs(dv1 - dv2) / dv1 < 1e-4, `expected symmetric cap fillet removals: dv1=${dv1}, dv2=${dv2}`);
+  // STEP round-trip fidelity
+  const rtVol = brepMassProperties(importStep(exportStep(afterBoth)), 1).volume;
+  assert.ok(Math.abs(rtVol - volAfterBoth) / volAfterBoth < 1e-5, `STEP RT vol drift: ${rtVol} vs ${volAfterBoth}`);
+
+  // 2. Open-chain G1 bezier-bezier seam regression (rolling-ball-ring faceSeam bisection at r=1, 2, 4.6)
+  const hnd2Segs = [
+    mkB([55, 168], [98, 172], [122, 148], [122, 110]),
+    mkB([122, 110], [122, 72], [98, 48], [55, 52]),
+    { kind: 'line', start: [55, 52] },
+    mkB([55, 66], [88, 63], [106, 82], [106, 110]),
+    mkB([106, 110], [106, 138], [88, 157], [55, 154]),
+    { kind: 'line', start: [55, 154] },
+  ];
+  const hnd2 = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sk2', kind: 'sketch', plane: xzPlane, profile: 'loop', segments: hnd2Segs },
+      { id: 'ex2', kind: 'extrude', sketch: 'sk2', height: 14 },
+    ],
+  }).outputs[0].brep;
+  for (const r of [1.0, 2.0, 4.6]) {
+    const f = finishBrepEdges(hnd2, ['ex2.side3|ex2.top', 'ex2.side4|ex2.top'], r, 'fillet', `h2_${Math.round(r * 10)}`);
+    assert.equal(checkBrep(f, { strict: true }).valid, true, `open-chain G1 bezier-bezier seam failed at r=${r}`);
+  }
+
+  // 3. Convex G0 bezier->line corners across shallow (5 deg), borderline (12 deg), and sharp (25 deg) regimes on a tilted off-origin plane
+  const xyPlane = { origin: [0, 0, 0], xAxis: [1, 0, 0], yAxis: [0, 1, 0], normal: [0, 0, 1] };
+  const tiltedPlane = { origin: [12, -18, 7], xAxis: [0.6, 0, 0.8], yAxis: [0, 1, 0], normal: [-0.8, 0, 0.6] };
+  for (const deg of [5, 12, 25]) {
+    const rad = (deg * Math.PI) / 180;
+    const p2 = [10 + 15 * Math.cos(rad), 30 - 15 * Math.sin(rad)];
+    const segs = [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [40, 0] },
+      mkB([40, 30], [32, 30], p2, [10, 30]),
+      { kind: 'line', start: [10, 30] },
+      { kind: 'line', start: [0, 30] },
+    ];
+    const part = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'skt', kind: 'sketch', plane: deg === 5 ? tiltedPlane : xyPlane, profile: 'loop', segments: segs },
+        { id: 'ext', kind: 'extrude', sketch: 'skt', height: 14 },
+      ],
+    }).outputs[0].brep;
+    const capEdges = part.edges.filter(e => e.name?.includes('ext.top')).map(e => e.name);
+    const filleted = finishBrepEdges(part, capEdges, 4.6, 'fillet', `ang_${deg}`);
+    assert.equal(checkBrep(filleted, { strict: true }).valid, true, `convex ${deg}deg bezier+line failed`);
+    assert.ok(brepMassProperties(filleted, 1).volume < brepMassProperties(part, 1).volume);
+  }
+});

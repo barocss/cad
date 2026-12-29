@@ -1849,6 +1849,95 @@ function countNonPlanarFaces(brep: Brep): number {
   return n;
 }
 
+function hasSolidMaterialContainment(outer: PreparedMesh, inner: PreparedMesh, touchTol: number): boolean {
+  const ob = outer.bounds;
+  const P = inner.mesh.positions;
+  const I = inner.mesh.indices;
+  const faceToShell = new Map<string, string>();
+  for (let i = 0; i < inner.brep.faces.length; i++) faceToShell.set(inner.brep.faces[i].id, inner.brep.faces[i].shell);
+  const shellTriRanges = new Map<string, { triStart: number; triEnd: number }[]>();
+  for (let fi = 0; fi < inner.mesh.faces.length; fi++) {
+    const mf = inner.mesh.faces[fi];
+    const sid = faceToShell.get(mf.faceId) ?? '0';
+    const triStart = Math.floor(mf.indexOffset / 3);
+    const triEnd = triStart + Math.floor(mf.indexCount / 3);
+    if (triEnd > triStart) appendToMapArray(shellTriRanges, sid, { triStart, triEnd });
+  }
+  const perShell = Math.max(4, Math.ceil(16 / Math.max(1, shellTriRanges.size)));
+  for (const ranges of shellTriRanges.values()) {
+    let totalTris = 0;
+    for (let r = 0; r < ranges.length; r++) totalTris += ranges[r].triEnd - ranges[r].triStart;
+    const stride = Math.max(1, Math.floor(totalTris / perShell));
+    let seen = 0;
+    let tested = 0;
+    for (let r = 0; r < ranges.length && tested < perShell; r++) {
+      for (let t = ranges[r].triStart; t < ranges[r].triEnd && tested < perShell; t++) {
+        if ((seen++ % stride) !== 0) continue;
+        const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
+        const ax = P[i0], ay = P[i0 + 1], az = P[i0 + 2];
+        const bx = P[i1], by = P[i1 + 1], bz = P[i1 + 2];
+        const cx = P[i2], cy = P[i2 + 1], cz = P[i2 + 2];
+        const mx = (ax + bx + cx) / 3, my = (ay + by + cy) / 3, mz = (az + bz + cz) / 3;
+        if (mx <= ob.minX || mx >= ob.maxX || my <= ob.minY || my >= ob.maxY || mz <= ob.minZ || mz >= ob.maxZ) continue;
+        const nx = (by - ay) * (cz - az) - (bz - az) * (cy - ay);
+        const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+        const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+        const nLen = Math.hypot(nx, ny, nz);
+        const step = nLen > 1e-12 ? Math.min(1e-3, 0.05 * Math.sqrt(0.5 * nLen)) : 0;
+        const pt: Point = step > 0 ? [mx - (nx / nLen) * step, my - (ny / nLen) * step, mz - (nz / nLen) * step] : [mx, my, mz];
+        tested++;
+        if (isPointStrictlyInsideMesh(pt, outer, touchTol)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Watertight-mesh BVH exact clearance certificate (#6146):
+ * Certifies `0.000 mm³` interference between two closed curved solids ONLY when refined dual-BVH
+ * triangle-triangle minimum distance strictly exceeds conservative chordal sagitta on BOTH surfaces
+ * (`dMesh > 2*(sagA + sagB) + touchTol`) AND neither solid has any shell contained in the other's
+ * solid material (parity/winding against the closed mesh — hollow bores are properly NOT solid).
+ */
+function certifyWatertightCurvedClearance(
+  brepA: Brep,
+  brepB: Brep,
+  touchTol: number,
+  alreadyCrossedAtSegs = 0,
+  projectedTris12 = 0,
+): { readonly minClearanceMm: number; readonly closestPointA: Point; readonly closestPointB: Point } | null {
+  if (
+    alreadyCrossedAtSegs >= 12 ||
+    projectedTris12 > 30_000 ||
+    !brepA.shells.length || !brepB.shells.length ||
+    !brepA.shells.every(s => s.closed) || !brepB.shells.every(s => s.closed)
+  ) {
+    return null;
+  }
+  const totalCurved = countNonPlanarFaces(brepA) + countNonPlanarFaces(brepB);
+  for (const fineSegs of [12, 16, 24] as const) {
+    if (fineSegs <= alreadyCrossedAtSegs) continue;
+    if (fineSegs > 12 && totalCurved * fineSegs > 3600) break;
+    const fineA = prepareClearanceMesh(brepA, fineSegs);
+    const fineB = prepareClearanceMesh(brepB, fineSegs);
+    const seeded = seedUpperBoundClearance(fineA.mesh.positions, fineB.mesh.positions, fineA.bounds, fineB.bounds);
+    const res = dualBvhMinDistance(fineA, fineB, touchTol, true, seeded.bestSq, seeded.bestA, seeded.bestB);
+    if (res.strictCrossing) return null;
+    const dMesh = Math.sqrt(Math.max(0, res.bestSq));
+    if (!(dMesh > touchTol)) return null;
+    const sepTol = 2 * (fineA.maxCurvedSagittaMm + fineB.maxCurvedSagittaMm) + touchTol;
+    if (dMesh > sepTol) {
+      if (hasSolidMaterialContainment(fineA, fineB, touchTol) || hasSolidMaterialContainment(fineB, fineA, touchTol)) {
+        return null;
+      }
+      return { minClearanceMm: dMesh, closestPointA: res.bestA, closestPointB: res.bestB };
+    }
+    if (fineA.triCount + fineB.triCount > 60_000) break;
+  }
+  return null;
+}
+
 function measurePreparedClearance(
   prepA: PreparedMesh,
   prepB: PreparedMesh,
@@ -1939,10 +2028,31 @@ function measurePreparedClearance(
   let exactIntersectionAreaMm2: number | undefined;
   let exactIntersectionDepthMm: number | undefined;
   let exactBooleanChecked = false;
+  let certifiedMeshClearance: { readonly minClearanceMm: number; readonly closestPointA: Point; readonly closestPointB: Point } | null = null;
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
   const planarCrossingExact = strictCrossing && crossingPairSagitta <= touchTol * 0.5;
+  const curSegs = Math.min(prepA.segs, prepB.segs);
+  const crossedSegs = strictCrossing ? curSegs : 0;
+  const projectedTris12 = (prepA.triCount + prepB.triCount) * (12 / Math.max(1, curSegs));
+  // Fast zero-re-tessellation certificate when caller already supplied a fine (>= 12) closed mesh
+  // whose dual-BVH minimum distance strictly exceeds 2*(sagA + sagB) + touchTol with no solid containment.
   if (
     exactCurvedBoolean &&
+    !interfering &&
+    !strictCrossing &&
+    Math.min(prepA.segs, prepB.segs) >= 12 &&
+    dist > 2 * sagBound + touchTol &&
+    prepA.brep.shells.length > 0 && prepB.brep.shells.length > 0 &&
+    prepA.brep.shells.every(s => s.closed) && prepB.brep.shells.every(s => s.closed) &&
+    !hasSolidMaterialContainment(prepA, prepB, touchTol) &&
+    !hasSolidMaterialContainment(prepB, prepA, touchTol)
+  ) {
+    exactBooleanChecked = true;
+    exactIntersectionVolumeMm3 = 0;
+  }
+  if (
+    exactCurvedBoolean &&
+    !exactBooleanChecked &&
     !planarCrossingExact &&
     sagBound > touchTol * 0.5 &&
     (interfering || dist <= sagBound * 2.5 + touchTol)
@@ -1951,6 +2061,7 @@ function measurePreparedClearance(
     let interPt: Point | null = null;
     let exactAabbDisjoint = false;
     let exactAabbGapSq = 0;
+    const facePairProduct = prepA.brep.faces.length * prepB.brep.faces.length;
     const maxCurveExpansion = sagBound + touchTol;
     if (boxGapSq > maxCurveExpansion * maxCurveExpansion) {
       booleanConfirmed = false;
@@ -1972,7 +2083,19 @@ function measurePreparedClearance(
     }
     if (booleanConfirmed === null && interfering && hasDeepInteriorWitnessBeyondSagitta(prepA, prepB, bestA, touchTol)) {
       booleanConfirmed = true;
-    } else if (booleanConfirmed === null && prepA.brep.faces.length * prepB.brep.faces.length <= 4096) {
+    }
+    // Pre-Boolean watertight-mesh clearance certificate on complex curved pairs (e.g. coaxial hollow pipes, #6146):
+    // proves zero interference in ~150 ms without hitting exact Boolean complexity caps or budget timeouts.
+    if (booleanConfirmed === null && facePairProduct > 1024) {
+      const cert = certifyWatertightCurvedClearance(prepA.brep, prepB.brep, touchTol, crossedSegs, projectedTris12);
+      if (cert) {
+        certifiedMeshClearance = cert;
+        booleanConfirmed = false;
+        exactBooleanChecked = true;
+        exactIntersectionVolumeMm3 = 0;
+      }
+    }
+    if (booleanConfirmed === null && facePairProduct <= 4096) {
       let outerCancelled = false;
       try {
         const budget = Number.isFinite(pairBudgetMs) && pairBudgetMs > 0 ? pairBudgetMs : 5000;
@@ -2011,6 +2134,16 @@ function measurePreparedClearance(
         booleanConfirmed = null;
       }
     }
+    // Fallback certificate if exact Boolean exceeded budget or failed on a <= 1024 curved pair.
+    if (booleanConfirmed === null && facePairProduct <= 1024) {
+      const cert = certifyWatertightCurvedClearance(prepA.brep, prepB.brep, touchTol, crossedSegs, projectedTris12);
+      if (cert) {
+        certifiedMeshClearance = cert;
+        booleanConfirmed = false;
+        exactBooleanChecked = true;
+        exactIntersectionVolumeMm3 = 0;
+      }
+    }
 
     if (booleanConfirmed === true) {
       interfering = true;
@@ -2018,6 +2151,11 @@ function measurePreparedClearance(
       if (interPt) { finalA = interPt; finalB = interPt; }
     } else if (booleanConfirmed === false) {
       interfering = false;
+      if (certifiedMeshClearance) {
+        finalDist = certifiedMeshClearance.minClearanceMm;
+        finalA = certifiedMeshClearance.closestPointA;
+        finalB = certifiedMeshClearance.closestPointB;
+      } else {
       let exactBest = Infinity;
       let exactA: Point = bestA;
       let exactB: Point = bestB;
@@ -2162,6 +2300,21 @@ function measurePreparedClearance(
           finalB = fineRes.bestB;
         }
       }
+      }
+    }
+  }
+
+  // Even when `exactCurvedBoolean` was false, never emit a coarse-tessellation chord false-positive
+  // interference/deferred result on closed curved solids that pass the watertight-mesh clearance certificate (#6146).
+  if (interfering && !exactBooleanChecked && !planarCrossingExact && sagBound > touchTol * 0.5) {
+    const cert = certifyWatertightCurvedClearance(prepA.brep, prepB.brep, touchTol, crossedSegs, projectedTris12);
+    if (cert) {
+      interfering = false;
+      exactBooleanChecked = true;
+      exactIntersectionVolumeMm3 = 0;
+      finalDist = cert.minClearanceMm;
+      finalA = cert.closestPointA;
+      finalB = cert.closestPointB;
     }
   }
 

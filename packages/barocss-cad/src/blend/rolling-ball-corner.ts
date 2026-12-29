@@ -180,8 +180,9 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
   // An open chain's ends run past (R10.2b): marched on along the faces' junction until the section clears the end.
   if (!closed) for (const [k, plane] of (input.past ?? []).entries()) if (plane) {
     const si = k ? spans.length - 1 : 0, sp = spans[si] as Extract<Span, { kind: 'edge' }>, x = k ? L : 0, { Asp, Bsp, solve } = solverOn(sp, seedOf(si, x));
-    const got = solve(x, undefined, false);
-    if (!got) throw leaves(path.at(x).X);
+    const endX = path.at(x).X;
+    const got = solve(x, undefined, false) ?? solverOn(sp, { pA: endX, pB: endX }).solve(x, undefined, false);
+    if (!got) throw leaves(endX);
     const first: FirstStation[] = [{ ...got, s: x }];
     const stop = marchPast(k as 0 | 1, plane, { path, ext, As: Asp, Bs: Bsp, first, solveAt: (y, prev, check) => solve(y, prev, check), sigma, r: rAt(k ? L : 0), g, h, N0, scaleMM, name, leaves: y => leaves(path.at(y < 0 ? 0 : L).X) });
     if (k) { sp.x1 = stop; sp.hi = Infinity; } else { sp.x0 = stop; sp.lo = -Infinity; }

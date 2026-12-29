@@ -259,10 +259,10 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       const key = state(cur);
       if (closed ? cur.a === q.a && cur.b === q.b : key === state(q)) break;
       let lo = cur.s, hi = endS;
-      const tangentSeam = (startTangentSingularity || endTangentSingularity) && (cur.a !== q.a || cur.b !== q.b);
+      const interiorSeam = (startTangentSingularity || endTangentSingularity || (cur.s >= 0 && endS <= L)) && (cur.a !== q.a || cur.b !== q.b);
       for (let k = 0; k < 60; k++) {
         const m = (lo + hi) / 2, { X, t } = at(m), st = solvePair(As[cur.a].sheet, Bs[cur.b].sheet, m, X, t, cur.st.uvA, cur.st.uvB);
-        if (st && (closed || tangentSeam ? strictlyInside(As[cur.a], st.uvA) && strictlyInside(Bs[cur.b], st.uvB) : state({ st, a: cur.a, b: cur.b }) === key)) lo = m; else hi = m;
+        if (st && (closed || interiorSeam ? strictlyInside(As[cur.a], st.uvA) && strictlyInside(Bs[cur.b], st.uvB) : state({ st, a: cur.a, b: cur.b }) === key)) lo = m; else hi = m;
       }
       // (Where a contact leaves its face across an end run past — the face's edge in that end's plane — the break is put
       // in the plane itself: found on the face's sampled outline it lay up to 1e-5 off, and the plane that clips the tool
