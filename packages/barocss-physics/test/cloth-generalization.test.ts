@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 import {
   CLOTH_LIMITS,
   PhysicsError,
+  compileClothColliders,
   createGeneralClothSimulation,
   createPinnedSheetSphereInput,
   createRectClothMesh,
+  measureClothColliderDiagnostic,
+  projectClothCollider,
   recordGeneralClothReplay,
   simulateGeneralCloth,
   verifyGeneralClothReplay,
@@ -630,4 +633,87 @@ test('fail-closed input guards reject NaN, negative compliance, degenerate trian
     () => createRectClothMesh({ nx: 200, nz: 200, widthM: 1, depthM: 1 }),
     /exceeds limit/,
   );
+
+  // pin.complianceMPerN MUST be validated unconditionally even when weight === 1 or weight === 0
+  assertInvalidClothConfig(() => createGeneralClothSimulation({
+    mesh: { restPositionsM: validTriPos, triangles: validTris },
+    material: validMat,
+    pins: [{ vertexIndex: 0, weight: 1, complianceMPerN: Number.NaN }],
+  }), /complianceMPerN/);
+  assertInvalidClothConfig(() => createGeneralClothSimulation({
+    mesh: { restPositionsM: validTriPos, triangles: validTris },
+    material: validMat,
+    pins: [{ vertexIndex: 0, weight: 1, complianceMPerN: null as unknown as number }],
+  }), /complianceMPerN/);
+  assertInvalidClothConfig(() => createGeneralClothSimulation({
+    mesh: { restPositionsM: validTriPos, triangles: validTris },
+    material: validMat,
+    pins: [{ vertexIndex: 0, weight: 0, complianceMPerN: -0.01 }],
+  }), /complianceMPerN/);
+});
+
+test('exact segment-to-triangle capsule detection/projection and zero-velocity hard-pin targetM offset', () => {
+  // Blocker #1a: Skewed corner-crossing capsule over triangle (0,0,0),(1,0,0),(0,0,1)
+  const triPos = new Float64Array([0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const triIdx = new Uint32Array([0, 1, 2]);
+  const invMass = new Float64Array([1, 1, 1]);
+  const [skewCapsule] = compileClothColliders([
+    { id: 'skew-cap', kind: 'capsule', startM: [0.9, 0.02, -0.5], endM: [0.9, 0.02, 0.5], radiusM: 0.05, clearanceM: 0.002 },
+  ]);
+  const beforeDiag = measureClothColliderDiagnostic(triPos, triIdx, skewCapsule);
+  assert.ok(
+    beforeDiag.maxTrianglePenetrationM !== null && Math.abs(beforeDiag.maxTrianglePenetrationM - 0.032) < 1e-12,
+    `expected exact 0.032 m penetration, got ${beforeDiag.maxTrianglePenetrationM}`,
+  );
+  // Project out repeatedly -> penetration driven to ~0
+  const pushed = triPos.slice();
+  for (let iter = 0; iter < 8; iter++) {
+    projectClothCollider(pushed, invMass, triIdx, skewCapsule);
+  }
+  const afterDiag = measureClothColliderDiagnostic(pushed, triIdx, skewCapsule);
+  assert.ok(
+    afterDiag.maxTrianglePenetrationM !== null && afterDiag.maxTrianglePenetrationM <= 1e-9,
+    `expected pushed penetration <= 1e-9, got ${afterDiag.maxTrianglePenetrationM}`,
+  );
+
+  // Blocker #1b: Capsule piercing straight through triangle interior -> exact distance = 0, pen = r + clearance = 0.052 m
+  const [pierceCapsule] = compileClothColliders([
+    { id: 'pierce-cap', kind: 'capsule', startM: [0.25, -0.5, 0.25], endM: [0.25, 0.5, 0.25], radiusM: 0.05, clearanceM: 0.002 },
+  ]);
+  const pierceDiag = measureClothColliderDiagnostic(triPos, triIdx, pierceCapsule);
+  assert.ok(
+    pierceDiag.maxTrianglePenetrationM !== null && Math.abs(pierceDiag.maxTrianglePenetrationM - 0.052) < 1e-12,
+    `expected exact 0.052 m piercing penetration, got ${pierceDiag.maxTrianglePenetrationM}`,
+  );
+
+  // Blocker #2: Hard fixed pins (weight: 1) with offset targetM maintain strictly 0 velocity & never trip NUMERIC_LIMIT
+  const smallMat = { arealDensityKgM2: 0.2, stretchComplianceMPerN: 0.001, bendComplianceMPerN: 0.1 };
+  const offsetState = simulateGeneralCloth({
+    id: 'offset-hard-pin-small',
+    mesh: { restPositionsM: [0, 0.5, 0, 1, 0.5, 0, 0, 0.5, 1], triangles: [0, 1, 2] },
+    material: smallMat,
+    pins: [{ vertexIndex: 0, weight: 1, targetM: [0.5, 0.5, 0] }],
+    simulation: { substeps: 1, iterations: 2 },
+  }, 1);
+  assert.equal(offsetState.positionsM[0], 0.5);
+  assert.equal(offsetState.positionsM[1], 0.5);
+  assert.equal(offsetState.positionsM[2], 0);
+  assert.equal(offsetState.velocitiesMps[0], 0);
+  assert.equal(offsetState.velocitiesMps[1], 0);
+  assert.equal(offsetState.velocitiesMps[2], 0);
+  assert.equal(offsetState.diagnostics.maxFixedPinDriftM, 0);
+
+  // Large offset targetM ([20, 0.5, 0]) on stationary pinned vertex must NOT throw NUMERIC_LIMIT
+  const largeOffsetState = simulateGeneralCloth({
+    id: 'offset-hard-pin-large',
+    mesh: { restPositionsM: [0, 0.5, 0, 1, 0.5, 0, 0, 0.5, 1], triangles: [0, 1, 2] },
+    material: { arealDensityKgM2: 0.2, stretchComplianceMPerN: 1.0, bendComplianceMPerN: 1.0 },
+    pins: [{ vertexIndex: 0, weight: 1, targetM: [20.0, 0.5, 0] }],
+    simulation: { substeps: 1, iterations: 2 },
+  }, 1);
+  assert.equal(largeOffsetState.positionsM[0], 20.0);
+  assert.equal(largeOffsetState.velocitiesMps[0], 0);
+  assert.equal(largeOffsetState.velocitiesMps[1], 0);
+  assert.equal(largeOffsetState.velocitiesMps[2], 0);
+  assert.equal(largeOffsetState.diagnostics.maxFixedPinDriftM, 0);
 });

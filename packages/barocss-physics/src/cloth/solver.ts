@@ -114,6 +114,12 @@ export class ClothSolver {
       const frictionKeep = useFriction ? 1 - cfg.frictionCoefficient : 1;
       for (let i = 0; i < nv; i++) {
         const j = 3 * i;
+        if (sheet.inverseMasses[i] === 0) {
+          velocities[j] = 0;
+          velocities[j + 1] = 0;
+          velocities[j + 2] = 0;
+          continue;
+        }
         const scale = useFriction && this.contactMask[i] ? frictionKeep : 1;
         velocities[j] = scale * (p[j] - this.before[j]) / dt;
         velocities[j + 1] = scale * (p[j + 1] - this.before[j + 1]) / dt;

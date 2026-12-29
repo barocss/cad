@@ -770,6 +770,12 @@ export function createGeneralClothSimulation(input: GeneralClothInput): GeneralC
       ? [initialPositions[3 * vi], initialPositions[3 * vi + 1], initialPositions[3 * vi + 2]]
       : assertVec3(pin.targetM, `pins[${i}].targetM`, id);
 
+    let explicitPinCompliance: number | undefined;
+    if (pin.complianceMPerN !== undefined) {
+      explicitPinCompliance = assertFiniteNumber(pin.complianceMPerN, `pins[${i}].complianceMPerN`, id);
+      if (explicitPinCompliance < 0) failConfig(`pins[${i}].complianceMPerN must be >= 0`, [id]);
+    }
+
     pinRecords.push({ vertexIndex: vi, weight, targetX: tx, targetY: ty, targetZ: tz });
     if (weight >= 1) {
       inverseMasses[vi] = 0;
@@ -779,10 +785,9 @@ export function createGeneralClothSimulation(input: GeneralClothInput): GeneralC
         pinAnchors.push({ vertexIndex: vi, weight: 1, targetX: tx, targetY: ty, targetZ: tz, complianceMPerN: 0, lambda: 0 });
       }
     } else if (weight > 0) {
-      const complianceMPerN = pin.complianceMPerN === undefined
+      const complianceMPerN = explicitPinCompliance === undefined
         ? ((1 - weight) / weight) * Math.max(1e-5, stretchComplianceMPerN)
-        : assertFiniteNumber(pin.complianceMPerN, `pins[${i}].complianceMPerN`, id);
-      if (complianceMPerN < 0) failConfig(`pins[${i}].complianceMPerN must be >= 0`, [id]);
+        : explicitPinCompliance;
       pinAnchors.push({ vertexIndex: vi, weight, targetX: tx, targetY: ty, targetZ: tz, complianceMPerN, lambda: 0 });
     }
   }

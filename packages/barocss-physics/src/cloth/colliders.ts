@@ -633,6 +633,122 @@ function projectVerticesAgainstCollider(
   }
 }
 
+/** Exact O(1) closest points between two 3D line segments P1Q1 and P2Q2 (Ericson §5.1.9). */
+function closestSegmentSegment(
+  p1x: number, p1y: number, p1z: number,
+  q1x: number, q1y: number, q1z: number,
+  p2x: number, p2y: number, p2z: number,
+  q2x: number, q2y: number, q2z: number,
+): { t: number; d2: number; c2x: number; c2y: number; c2z: number } {
+  const d1x = q1x - p1x, d1y = q1y - p1y, d1z = q1z - p1z;
+  const d2x = q2x - p2x, d2y = q2y - p2y, d2z = q2z - p2z;
+  const rx = p1x - p2x, ry = p1y - p2y, rz = p1z - p2z;
+  const a = d1x * d1x + d1y * d1y + d1z * d1z;
+  const e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+  const eps = 1e-18;
+  let s = 0, t = 0;
+  if (a <= eps && e <= eps) {
+    s = 0; t = 0;
+  } else if (a <= eps) {
+    s = 0;
+    t = Math.max(0, Math.min(1, f / e));
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz;
+    if (e <= eps) {
+      t = 0;
+      s = Math.max(0, Math.min(1, -c / a));
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denom = a * e - b * b;
+      s = denom > eps ? Math.max(0, Math.min(1, (b * f - c * e) / denom)) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = Math.max(0, Math.min(1, -c / a));
+      } else if (t > 1) {
+        t = 1;
+        s = Math.max(0, Math.min(1, (b - c) / a));
+      }
+    }
+  }
+  const c1x = p1x + d1x * s, c1y = p1y + d1y * s, c1z = p1z + d1z * s;
+  const c2x = p2x + d2x * t, c2y = p2y + d2y * t, c2z = p2z + d2z * t;
+  const dx = c1x - c2x, dy = c1y - c2y, dz = c1z - c2z;
+  return { t, d2: dx * dx + dy * dy + dz * dz, c2x, c2y, c2z };
+}
+
+/** Exact O(1) closest point on triangle (A, B, C) to line segment (S0, S1), returning triangle barycentrics & point. */
+function closestPointSegmentTriangle(
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  s0x: number, s0y: number, s0z: number,
+  s1x: number, s1y: number, s1z: number,
+): { u: number; v: number; w: number; qx: number; qy: number; qz: number } {
+  // 1. Check exact segment-triangle plane interior intersection (distance === 0)
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const nx = aby * acz - abz * acy;
+  const ny = abz * acx - abx * acz;
+  const nz = abx * acy - aby * acx;
+  const n2 = nx * nx + ny * ny + nz * nz;
+  if (n2 > 1e-24) {
+    const d0 = (s0x - ax) * nx + (s0y - ay) * ny + (s0z - az) * nz;
+    const d1 = (s1x - ax) * nx + (s1y - ay) * ny + (s1z - az) * nz;
+    const diff = d0 - d1;
+    if (((d0 <= 0 && d1 >= 0) || (d0 >= 0 && d1 <= 0)) && Math.abs(diff) > 1e-18) {
+      const s = d0 / diff;
+      if (s >= 0 && s <= 1) {
+        const ix = s0x + s * (s1x - s0x);
+        const iy = s0y + s * (s1y - s0y);
+        const iz = s0z + s * (s1z - s0z);
+        const bix = bx - ix, biy = by - iy, biz = bz - iz;
+        const cix = cx - ix, ciy = cy - iy, ciz = cz - iz;
+        const aix = ax - ix, aiy = ay - iy, aiz = az - iz;
+        const uRaw = ((biy * ciz - biz * ciy) * nx + (biz * cix - bix * ciz) * ny + (bix * ciy - biy * cix) * nz) / n2;
+        const vRaw = ((ciy * aiz - ciz * aiy) * nx + (ciz * aix - cix * aiz) * ny + (cix * aiy - ciy * aix) * nz) / n2;
+        const wRaw = 1 - uRaw - vRaw;
+        if (uRaw >= -1e-12 && vRaw >= -1e-12 && wRaw >= -1e-12) {
+          const u = Math.max(0, uRaw), v = Math.max(0, vRaw), w = Math.max(0, wRaw);
+          const sum = u + v + w || 1;
+          return { u: u / sum, v: v / sum, w: w / sum, qx: ix, qy: iy, qz: iz };
+        }
+      }
+    }
+  }
+
+  // 2. Segment endpoints S0 and S1 projected onto triangle ABC
+  const h0 = closestPointOnTriangleBarycentric(ax, ay, az, bx, by, bz, cx, cy, cz, s0x, s0y, s0z);
+  let bestD2 = (h0.qx - s0x) ** 2 + (h0.qy - s0y) ** 2 + (h0.qz - s0z) ** 2;
+  let best = h0;
+
+  const h1 = closestPointOnTriangleBarycentric(ax, ay, az, bx, by, bz, cx, cy, cz, s1x, s1y, s1z);
+  const d1sq = (h1.qx - s1x) ** 2 + (h1.qy - s1y) ** 2 + (h1.qz - s1z) ** 2;
+  if (d1sq < bestD2) {
+    bestD2 = d1sq;
+    best = h1;
+  }
+
+  // 3. Segment S0S1 against all 3 triangle edges (AB, BC, CA)
+  const eAB = closestSegmentSegment(s0x, s0y, s0z, s1x, s1y, s1z, ax, ay, az, bx, by, bz);
+  if (eAB.d2 < bestD2) {
+    bestD2 = eAB.d2;
+    best = { u: 1 - eAB.t, v: eAB.t, w: 0, qx: eAB.c2x, qy: eAB.c2y, qz: eAB.c2z };
+  }
+  const eBC = closestSegmentSegment(s0x, s0y, s0z, s1x, s1y, s1z, bx, by, bz, cx, cy, cz);
+  if (eBC.d2 < bestD2) {
+    bestD2 = eBC.d2;
+    best = { u: 0, v: 1 - eBC.t, w: eBC.t, qx: eBC.c2x, qy: eBC.c2y, qz: eBC.c2z };
+  }
+  const eCA = closestSegmentSegment(s0x, s0y, s0z, s1x, s1y, s1z, cx, cy, cz, ax, ay, az);
+  if (eCA.d2 < bestD2) {
+    best = { u: eCA.t, v: 0, w: 1 - eCA.t, qx: eCA.c2x, qy: eCA.c2y, qz: eCA.c2z };
+  }
+
+  return best;
+}
+
 /** Sample barycentric points (edge quarters/midpoints + centroid) to prevent chord sagitta tunneling on boxes/meshes. */
 const TRI_SAMPLE_BARY: readonly (readonly [number, number, number])[] = [
   [0.5, 0.5, 0],
@@ -719,24 +835,10 @@ export function projectClothCollider(
       continue;
     }
     if (c.kind === 'capsule') {
-      // Exact alternating closest point between capsule segment and triangle
-      const cx0 = (p[ia] + p[ib] + p[id]) / 3;
-      const cy0 = (p[ia + 1] + p[ib + 1] + p[id + 1]) / 3;
-      const cz0 = (p[ia + 2] + p[ib + 2] + p[id + 2]) / 3;
-      let s = c.abLenSq > 0
-        ? Math.max(0, Math.min(1, ((cx0 - c.ax) * c.abx + (cy0 - c.ay) * c.aby + (cz0 - c.az) * c.abz) / c.abLenSq))
-        : 0;
-      let hit = closestPointOnTriangleBarycentric(
-        p[ia], p[ia + 1], p[ia + 2], p[ib], p[ib + 1], p[ib + 2], p[id], p[id + 1], p[id + 2],
-        c.ax + s * c.abx, c.ay + s * c.aby, c.az + s * c.abz,
+      const hit = closestPointSegmentTriangle(
+        ax, ay, az, bx, by, bz, dx, dy, dz,
+        c.ax, c.ay, c.az, c.bx, c.by, c.bz,
       );
-      if (c.abLenSq > 0) {
-        s = Math.max(0, Math.min(1, ((hit.qx - c.ax) * c.abx + (hit.qy - c.ay) * c.aby + (hit.qz - c.az) * c.abz) / c.abLenSq));
-        hit = closestPointOnTriangleBarycentric(
-          p[ia], p[ia + 1], p[ia + 2], p[ib], p[ib + 1], p[ib + 2], p[id], p[id + 1], p[id + 2],
-          c.ax + s * c.abx, c.ay + s * c.aby, c.az + s * c.abz,
-        );
-      }
       const q = queryPointCollider(c, hit.qx, hit.qy, hit.qz);
       if (q.pen > 0) pushTriangleBarycentric(p, w, a, b, d, hit.u, hit.v, hit.w, q.pen, q.nx, q.ny, q.nz);
       continue;
@@ -798,23 +900,10 @@ export function measureClothColliderDiagnostic(
         const pen = (c.radiusM + c.clearanceM) - Math.hypot(hit.qx - c.cx, hit.qy - c.cy, hit.qz - c.cz);
         if (pen > maxTriPen) maxTriPen = pen;
       } else if (c.kind === 'capsule') {
-        const cx0 = (p[ia] + p[ib] + p[id]) / 3;
-        const cy0 = (p[ia + 1] + p[ib + 1] + p[id + 1]) / 3;
-        const cz0 = (p[ia + 2] + p[ib + 2] + p[id + 2]) / 3;
-        let s = c.abLenSq > 0
-          ? Math.max(0, Math.min(1, ((cx0 - c.ax) * c.abx + (cy0 - c.ay) * c.aby + (cz0 - c.az) * c.abz) / c.abLenSq))
-          : 0;
-        let hit = closestPointOnTriangleBarycentric(
+        const hit = closestPointSegmentTriangle(
           p[ia], p[ia + 1], p[ia + 2], p[ib], p[ib + 1], p[ib + 2], p[id], p[id + 1], p[id + 2],
-          c.ax + s * c.abx, c.ay + s * c.aby, c.az + s * c.abz,
+          c.ax, c.ay, c.az, c.bx, c.by, c.bz,
         );
-        if (c.abLenSq > 0) {
-          s = Math.max(0, Math.min(1, ((hit.qx - c.ax) * c.abx + (hit.qy - c.ay) * c.aby + (hit.qz - c.az) * c.abz) / c.abLenSq));
-          hit = closestPointOnTriangleBarycentric(
-            p[ia], p[ia + 1], p[ia + 2], p[ib], p[ib + 1], p[ib + 2], p[id], p[id + 1], p[id + 2],
-            c.ax + s * c.abx, c.ay + s * c.aby, c.az + s * c.abz,
-          );
-        }
         const q = queryPointCollider(c, hit.qx, hit.qy, hit.qz);
         if (q.pen > maxTriPen) maxTriPen = q.pen;
       } else {
