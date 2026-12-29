@@ -252,22 +252,37 @@ function scoreConvexQuad(
  * signed normal alignment + corner rectangularity, preserving exact outward winding and 2-manifold topology.
  */
 export function pairTrianglesToQuads(
-  positions: Float64Array,
-  indices: Uint32Array,
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
   maxDihedralDeg = 45,
 ): QuadFaceMesh {
   if (!(Number.isFinite(maxDihedralDeg) && maxDihedralDeg >= 0 && maxDihedralDeg < 180)) {
     throw meshBrepError('maxDihedralDeg must be a finite angle in [0, 180)');
   }
+  const nv = positions.length / 3;
   const nt = indices.length / 3;
+  if (!Number.isInteger(nv) || !Number.isInteger(nt)) {
+    throw meshBrepError('the mesh needs three numbers per vertex and three vertices per triangle');
+  }
+  for (let i = 0; i < positions.length; i++) {
+    if (!Number.isFinite(positions[i])) {
+      throw meshBrepError('the mesh has a coordinate that is not a finite number');
+    }
+  }
+  for (let i = 0; i < indices.length; i++) {
+    const v = indices[i];
+    if (!(v >= 0 && v < nv && Number.isInteger(v))) {
+      throw meshBrepError('the mesh has a triangle vertex index out of range');
+    }
+  }
+  const P = Float64Array.from(positions);
   const minDot = Math.cos((maxDihedralDeg * Math.PI) / 180);
   const normals = new Float64Array(nt * 3);
   for (let t = 0; t < nt; t++) {
-    const n = triNormal(positions, indices[3 * t], indices[3 * t + 1], indices[3 * t + 2]);
+    const n = triNormal(P, indices[3 * t], indices[3 * t + 1], indices[3 * t + 2]);
     normals[3 * t] = n[0]; normals[3 * t + 1] = n[1]; normals[3 * t + 2] = n[2];
   }
   // Map directed edges a->b to triangle index and opposite vertex c.
-  const nv = positions.length / 3;
   const dirEdge = new Map<number, { t: number; opp: number }>();
   const candidates: Array<{ t1: number; t2: number; q0: number; q1: number; q2: number; q3: number; score: number }> = [];
   for (let t = 0; t < nt; t++) {
@@ -286,7 +301,7 @@ export function pairTrianglesToQuads(
           if (al > 1e-12) {
             // t1 has directed edge b->a with opposite d (winding b, a, d); t has a->b with opposite c (winding a, b, c).
             // Merged quad keeping exact outward winding: [a, d, b, c].
-            const rectScore = scoreConvexQuad(positions, a, d, b, c, ax / al, ay / al, az / al);
+            const rectScore = scoreConvexQuad(P, a, d, b, c, ax / al, ay / al, az / al);
             if (rectScore >= 0) {
               candidates.push({ t1, t2: t, q0: a, q1: d, q2: b, q3: c, score: dot + rectScore });
             }
@@ -309,7 +324,7 @@ export function pairTrianglesToQuads(
   for (let t = 0; t < nt; t++) {
     if (!used[t]) faces.push([indices[3 * t], indices[3 * t + 1], indices[3 * t + 2]]);
   }
-  return { positions: Float64Array.from(positions), faces };
+  return { positions: P, faces };
 }
 
 /** Measure quad count, residual triangles, non-manifold edges, and bidirectional max Hausdorff deviation (mm). */

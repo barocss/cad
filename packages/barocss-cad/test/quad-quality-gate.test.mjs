@@ -253,4 +253,27 @@ test('custom converter deviation measurement and loose-only / non-finite admissi
   const badPos = Float64Array.from(P);
   badPos[0] = Number.NaN;
   assert.throws(() => runQuadConversionWithGate(badPos, I), e => isMeshBrepError(e));
+
+  // Direct pairTrianglesToQuads Pillar-3 admission guards
+  const triPos = Float64Array.from([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  assert.throws(
+    () => pairTrianglesToQuads(triPos, Uint32Array.from([0, 1])),
+    e => isMeshBrepError(e) && /three vertices per triangle/.test(e.message),
+  );
+  assert.throws(
+    () => pairTrianglesToQuads(Float64Array.from([0, 0, 0, 1, 0]), Uint32Array.from([0, 1, 0])),
+    e => isMeshBrepError(e) && /three numbers per vertex/.test(e.message),
+  );
+  for (const badCoord of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    assert.throws(
+      () => pairTrianglesToQuads(Float64Array.from([badCoord, 0, 0, 1, 0, 0, 0, 1, 0]), Uint32Array.from([0, 1, 2])),
+      e => isMeshBrepError(e) && /finite/.test(e.message),
+    );
+  }
+  for (const badIdx of [[0, 1, 99], [-1, 1, 2], [0, 1.5, 2], [0, Number.NaN, 2]]) {
+    assert.throws(
+      () => pairTrianglesToQuads(triPos, badIdx),
+      e => isMeshBrepError(e) && /index out of range/.test(e.message),
+    );
+  }
 });
