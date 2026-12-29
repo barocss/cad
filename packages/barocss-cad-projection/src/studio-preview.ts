@@ -8,7 +8,10 @@ import {
   clamp01,
   evaluateProceduralFinish,
   ggxAniso,
+  inferRotationalFinishAxis,
+  isRotationalCpuFinish,
   isTransparentParams,
+  linearToSrgbByte,
   resolveCpuFinish,
   resolveFilm,
   resolveIor,
@@ -99,7 +102,9 @@ export interface StudioPreviewOptions {
   readonly elevation?: number;
   /** Optional explicit camera world-space up vector (aligns top/bottom roll with orthographic view specs). */
   readonly up?: readonly [number, number, number];
-  /** Vertical field of view in degrees (`10..90`, default `34`). */
+  /** Camera projection mode (`'perspective'` or `'orthographic'`, default `'perspective'`). */
+  readonly projection?: 'perspective' | 'orthographic';
+  /** Vertical field of view in degrees (`10..90`, default `34`). Ignored when `projection === 'orthographic'`. */
   readonly fovDeg?: number;
   /** Camera distance multiplier relative to tight bounding sphere (`> 0.2`, default `1.16`). */
   readonly zoom?: number;
@@ -555,14 +560,15 @@ export class ArenaStudioRenderer {
 
     const azimuth = options.azimuth ?? -Math.PI * 0.28;
     const elevation = options.elevation ?? Math.PI * 0.21;
+    const isOrtho = options.projection === 'orthographic';
     const fovDeg = Math.min(90, Math.max(10, options.fovDeg ?? 34));
     const fov = (fovDeg * Math.PI) / 180;
     const aspect = W / H;
     const halfMinFov = aspect < 1
       ? Math.atan(Math.tan(fov * 0.5) * aspect)
       : fov * 0.5;
-    const zoom = Math.max(0.2, options.zoom ?? 1.16);
-    const dist = (radius / Math.sin(halfMinFov)) * zoom;
+    const zoom = Math.max(0.2, options.zoom ?? (isOrtho ? 1.28 : 1.16));
+    const dist = isOrtho ? Math.max(radius * 4, 1) : (radius / Math.sin(halfMinFov)) * zoom;
 
     const cosEl = Math.cos(elevation);
     const eyeX = cx + dist * cosEl * Math.cos(azimuth);
@@ -617,6 +623,16 @@ export class ArenaStudioRenderer {
     const focal = (H * 0.5) / Math.tan(fov * 0.5);
     const halfW = W * 0.5;
     const halfH = H * 0.5;
+    const hxB = (maxX - minX) * 0.5;
+    const hyB = (maxY - minY) * 0.5;
+    const hzB = (maxZ - minZ) * 0.5;
+    const halfProjX = Math.max(1e-3, Math.abs(rx) * hxB + Math.abs(ry) * hyB + Math.abs(rz) * hzB);
+    const halfProjY = Math.max(1e-3, Math.abs(ux) * hxB + Math.abs(uy) * hyB + Math.abs(uz) * hzB);
+    const orthoScale = Math.min(halfW / (halfProjX * zoom), halfH / (halfProjY * zoom));
+    const orthoPixelWorldSize = 1 / Math.max(1e-9, orthoScale);
+    const orthoViewX = -fx;
+    const orthoViewY = -fy;
+    const orthoViewZ = -fz;
 
     // Soft studio ground contact shadow under (cx, cy, minZ)
     if (options.groundShadow !== false) {
@@ -625,10 +641,21 @@ export class ArenaStudioRenderer {
       const dz = minZ - eyeZ;
       const vz = dx * fx + dy * fy + dz * fz;
       if (vz > 1e-3) {
-        const sx = halfW + ((dx * rx + dy * ry + dz * rz) / vz) * focal;
-        const sy = halfH - ((dx * ux + dy * uy + dz * uz) / vz) * focal;
-        const srX = Math.max(8, ((radius * 0.92) / vz) * focal);
-        const srY = Math.max(5, srX * Math.max(0.28, Math.abs(Math.sin(elevation))));
+        const sdx = cx - cx;
+        const sdy = cy - cy;
+        const sdz = minZ - cz;
+        const sx = isOrtho
+          ? halfW + (sdx * rx + sdy * ry + sdz * rz) * orthoScale
+          : halfW + ((dx * rx + dy * ry + dz * rz) / vz) * focal;
+        const sy = isOrtho
+          ? halfH - (sdx * ux + sdy * uy + sdz * uz) * orthoScale
+          : halfH - ((dx * ux + dy * uy + dz * uz) / vz) * focal;
+        const srX = isOrtho
+          ? Math.max(8, halfProjX * 1.15 * orthoScale)
+          : Math.max(8, ((radius * 0.92) / vz) * focal);
+        const srY = isOrtho
+          ? Math.max(5, Math.min(halfProjY * 1.15 * orthoScale, srX * Math.max(0.28, Math.abs(Math.sin(elevation)))))
+          : Math.max(5, srX * Math.max(0.28, Math.abs(Math.sin(elevation))));
         const x0 = Math.max(0, Math.floor(sx - srX));
         const x1 = Math.min(W - 1, Math.ceil(sx + srX));
         const y0 = Math.max(0, Math.floor(sy - srY));
@@ -801,26 +828,6 @@ export class ArenaStudioRenderer {
       }
 
       const isTransparent = isTransparentParams(opacity, transmission);
-      // When wood_grain omits an explicit axis, align longitudinal grain along the mesh's longest axis
-      // (so horizontal walnut cabinets show natural flowing plank grain on top/front rather than bullseye end-grain).
-      let resolvedFinishAxis = mesh.finishAxis;
-      if (!resolvedFinishAxis && typeof mesh.finish === 'string' && mesh.finish.trim().toLowerCase() === 'wood_grain' && Number.isFinite(mMinX)) {
-        const spanX = mMaxX - mMinX;
-        const spanY = mMaxY - mMinY;
-        const spanZ = mMaxZ - mMinZ;
-        resolvedFinishAxis = spanX >= spanY && spanX >= spanZ
-          ? [1, 0, 0]
-          : spanY >= spanZ
-            ? [0, 1, 0]
-            : [0, 0, 1];
-      }
-      const finishCfg = resolveCpuFinish(
-        mesh.finish,
-        mesh.finishScale,
-        mesh.finishStrength,
-        resolvedFinishAxis,
-        mesh.finishOrigin ?? meshCenter,
-      );
 
       this.ensureScratch(vCount, triCount);
       const scr = isTransparent ? new Float32Array(vCount * 4) : this.projScratch;
@@ -829,6 +836,7 @@ export class ArenaStudioRenderer {
 
       // Resolve per-triangle B-Rep faceId
       const fovMap = mesh.faceOfVertex;
+      const hasFaceIds = Boolean((mesh.faceRanges && mesh.faceRanges.length > 0) || (fovMap && fovMap.length >= vCount));
       if (mesh.faceRanges && mesh.faceRanges.length > 0) {
         triFace.fill(0, 0, triCount);
         for (const fr of mesh.faceRanges) {
@@ -910,17 +918,61 @@ export class ArenaStudioRenderer {
         }
       }
 
-      // Project vertices into screen space
-      for (let v = 0; v < vCount; v++) {
-        const dx = pos[v * 3] - eyeX;
-        const dy = pos[v * 3 + 1] - eyeY;
-        const dz = pos[v * 3 + 2] - eyeZ;
-        const vz = dx * fx + dy * fy + dz * fz;
-        const invZ = vz > 1e-3 ? 1 / vz : 0;
-        scr[v * 4] = halfW + (dx * rx + dy * ry + dz * rz) * invZ * focal;
-        scr[v * 4 + 1] = halfH - (dx * ux + dy * uy + dz * uz) * invZ * focal;
-        scr[v * 4 + 2] = vz;
-        scr[v * 4 + 3] = invZ;
+      // Resolve procedural finish axis:
+      // - For rotational finishes (turned / straight_knurl / knurled / diamond_knurl / radial_brush),
+      //   infer the dominant planar-cap or cylindrical symmetry axis when finishAxis is omitted (#5976).
+      // - For wood_grain, align longitudinal grain along the mesh's longest axis.
+      let resolvedFinishAxis = mesh.finishAxis;
+      if (!resolvedFinishAxis && typeof mesh.finish === 'string') {
+        const finKey = mesh.finish.trim().toLowerCase();
+        if (finKey === 'wood_grain' && Number.isFinite(mMinX)) {
+          const spanX = mMaxX - mMinX;
+          const spanY = mMaxY - mMinY;
+          const spanZ = mMaxZ - mMinZ;
+          resolvedFinishAxis = spanX >= spanY && spanX >= spanZ
+            ? [1, 0, 0]
+            : spanY >= spanZ
+              ? [0, 1, 0]
+              : [0, 0, 1];
+        } else if (isRotationalCpuFinish(finKey)) {
+          resolvedFinishAxis = inferRotationalFinishAxis(pos, ind, vNorm, triFace, hasExplicitNormals, hasFaceIds);
+        }
+      }
+      const finishCfg = resolveCpuFinish(
+        mesh.finish,
+        mesh.finishScale,
+        mesh.finishStrength,
+        resolvedFinishAxis,
+        mesh.finishOrigin ?? meshCenter,
+      );
+
+      // Project vertices into screen space (parallel orthographic or perspective)
+      if (isOrtho) {
+        for (let v = 0; v < vCount; v++) {
+          const px = pos[v * 3];
+          const py = pos[v * 3 + 1];
+          const pz = pos[v * 3 + 2];
+          const ox = px - cx;
+          const oy = py - cy;
+          const oz = pz - cz;
+          const vz = (px - eyeX) * fx + (py - eyeY) * fy + (pz - eyeZ) * fz;
+          scr[v * 4] = halfW + (ox * rx + oy * ry + oz * rz) * orthoScale;
+          scr[v * 4 + 1] = halfH - (ox * ux + oy * uy + oz * uz) * orthoScale;
+          scr[v * 4 + 2] = vz;
+          scr[v * 4 + 3] = 1;
+        }
+      } else {
+        for (let v = 0; v < vCount; v++) {
+          const dx = pos[v * 3] - eyeX;
+          const dy = pos[v * 3 + 1] - eyeY;
+          const dz = pos[v * 3 + 2] - eyeZ;
+          const vz = dx * fx + dy * fy + dz * fz;
+          const invZ = vz > 1e-3 ? 1 / vz : 0;
+          scr[v * 4] = halfW + (dx * rx + dy * ry + dz * rz) * invZ * focal;
+          scr[v * 4 + 1] = halfH - (dx * ux + dy * uy + dz * uz) * invZ * focal;
+          scr[v * 4 + 2] = vz;
+          scr[v * 4 + 3] = invZ;
+        }
       }
 
       const color = mesh.color ?? DEFAULT_STUDIO_PREVIEW_PALETTE[mi % DEFAULT_STUDIO_PREVIEW_PALETTE.length];
@@ -987,7 +1039,9 @@ export class ArenaStudioRenderer {
           const mX = (p0x + pos[i1 * 3] + pos[i2 * 3]) / 3;
           const mY = (p0y + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3;
           const mZ = (p0z + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3;
-          const isFront = fnX * (eyeX - mX) + fnY * (eyeY - mY) + fnZ * (eyeZ - mZ) >= 0;
+          const isFront = isOrtho
+            ? (fnX * orthoViewX + fnY * orthoViewY + fnZ * orthoViewZ >= 0)
+            : (fnX * (eyeX - mX) + fnY * (eyeY - mY) + fnZ * (eyeZ - mZ) >= 0);
           transTris.push({ meshData, triIndex: t, avgZ: (z0 + z1 + z2) / 3, isFront });
         }
         continue;
@@ -1044,17 +1098,26 @@ export class ArenaStudioRenderer {
         fnY *= invFn;
         fnZ *= invFn;
 
-        // Centroid view direction for two-sided orientation & fast half-vector
-        const midX = (p0x + p1x + p2x) / 3;
-        const midY = (p0y + p1y + p2y) / 3;
-        const midZ = (p0z + p1z + p2z) / 3;
-        let viewX = eyeX - midX;
-        let viewY = eyeY - midY;
-        let viewZ = eyeZ - midZ;
-        const vLen = Math.hypot(viewX, viewY, viewZ) || 1;
-        viewX /= vLen;
-        viewY /= vLen;
-        viewZ /= vLen;
+        // Centroid view direction for two-sided orientation
+        let viewX: number;
+        let viewY: number;
+        let viewZ: number;
+        if (isOrtho) {
+          viewX = orthoViewX;
+          viewY = orthoViewY;
+          viewZ = orthoViewZ;
+        } else {
+          const midX = (p0x + p1x + p2x) / 3;
+          const midY = (p0y + p1y + p2y) / 3;
+          const midZ = (p0z + p1z + p2z) / 3;
+          viewX = eyeX - midX;
+          viewY = eyeY - midY;
+          viewZ = eyeZ - midZ;
+          const vLen = Math.hypot(viewX, viewY, viewZ) || 1;
+          viewX /= vLen;
+          viewY /= vLen;
+          viewZ /= vLen;
+        }
 
         const flip = fnX * viewX + fnY * viewY + fnZ * viewZ < 0 ? -1 : 1;
         const gNx = fnX * flip;
@@ -1119,8 +1182,12 @@ export class ArenaStudioRenderer {
               const b0 = w0 * signedInvArea;
               const b1 = w1 * signedInvArea;
               const b2 = 1 - b0 - b1;
-              const interpInvZ = b0 * invZ0 + b1 * invZ1 + b2 * invZ2;
-              const z = interpInvZ > 0 ? 1 / interpInvZ : 1e30;
+              const z = isOrtho
+                ? (b0 * z0 + b1 * z1 + b2 * z2)
+                : (() => {
+                    const interpInvZ = b0 * invZ0 + b1 * invZ1 + b2 * invZ2;
+                    return interpInvZ > 0 ? 1 / interpInvZ : 1e30;
+                  })();
               const idx = rowOff + px;
               if (z < depth[idx]) {
                 depth[idx] = z;
@@ -1142,26 +1209,36 @@ export class ArenaStudioRenderer {
                   wnZ = gNz;
                 }
 
-                // Store geometric face normal in crease buffer so B-Rep face crease check stays exact
-                nxBuf[idx] = gNx;
-                nyBuf[idx] = gNy;
-                nzBuf[idx] = gNz;
+                // Store smooth pre-finish surface normal so sharp B-Rep creases trigger accurately
+                // while G1/G2 tangent seams across curved bezier/revolve patches stay seamless (#5980).
+                nxBuf[idx] = wnX;
+                nyBuf[idx] = wnY;
+                nzBuf[idx] = wnZ;
 
-                // Perspective-correct world position -> per-pixel view/half vectors (eliminates diagonal seams on large planar triangles!)
-                const pb0 = b0 * invZ0 * z;
-                const pb1 = b1 * invZ1 * z;
+                // World position -> per-pixel view/half vectors (linear for ortho, perspective-correct for perspective)
+                const pb0 = isOrtho ? b0 : b0 * invZ0 * z;
+                const pb1 = isOrtho ? b1 : b1 * invZ1 * z;
                 const pb2 = 1 - pb0 - pb1;
                 const wx = pb0 * p0x + pb1 * p1x + pb2 * p2x;
                 const wy = pb0 * p0y + pb1 * p1y + pb2 * p2y;
                 const wz = pb0 * p0z + pb1 * p1z + pb2 * p2z;
 
-                let pvX = eyeX - wx;
-                let pvY = eyeY - wy;
-                let pvZ = eyeZ - wz;
-                const pvLen = Math.hypot(pvX, pvY, pvZ) || 1;
-                pvX /= pvLen;
-                pvY /= pvLen;
-                pvZ /= pvLen;
+                let pvX: number;
+                let pvY: number;
+                let pvZ: number;
+                if (isOrtho) {
+                  pvX = orthoViewX;
+                  pvY = orthoViewY;
+                  pvZ = orthoViewZ;
+                } else {
+                  pvX = eyeX - wx;
+                  pvY = eyeY - wy;
+                  pvZ = eyeZ - wz;
+                  const pvLen = Math.hypot(pvX, pvY, pvZ) || 1;
+                  pvX /= pvLen;
+                  pvY /= pvLen;
+                  pvZ /= pvLen;
+                }
 
                 let effBaseR = baseR;
                 let effBaseG = baseG;
@@ -1182,7 +1259,7 @@ export class ArenaStudioRenderer {
                     wnY,
                     wnZ,
                     roughness,
-                    z / focal,
+                    isOrtho ? orthoPixelWorldSize : z / focal,
                     finishOut,
                   );
                   wnX = finishOut.nx;
@@ -1416,18 +1493,33 @@ export class ArenaStudioRenderer {
             }
           }
 
-          // Detect shallow engraved pocket recesses & rim transitions on the same body for dark-panel legibility (#5843).
+          // Detect shallow engraved pocket recesses & rim transitions across DISTINCT B-Rep faces on the same body (#5843).
+          // Uses linear depth-extrapolation step discontinuity (`fn !== f0`) so smooth tilted triangles on curved
+          // bezier/revolve surfaces never trigger piecewise-linear facet darkening patches (#5980).
           const z0 = depth[idx];
           let deeperCount = 0;
           let shallowerCount = 0;
-          const nOffs = [idx - stride, idx + stride, idx - stride * W, idx + stride * W];
+          const stepOffs = [-stride, stride, -stride * W, stride * W];
           for (let k = 0; k < 4; k++) {
-            const ni = nOffs[k];
+            const dOff = stepOffs[k];
+            const ni = idx + dOff;
             const fn = faceBuf[ni];
-            if (fn < 0 || (fn >> 16) !== body0) continue;
-            const dz = z0 - depth[ni];
-            if (dz > cavMinDz && dz < cavMaxDz) deeperCount++;
-            else if (-dz > cavMinDz && -dz < cavMaxDz) shallowerCount++;
+            if (fn < 0 || fn === f0 || (fn >> 16) !== body0) continue;
+            const oi = idx - dOff;
+            const fo = faceBuf[oi];
+            let stepDz = 0;
+            if (fo === f0) {
+              // Extrapolate the current face's smooth plane across `idx` so continuous curved seams have `stepDz ~ 0`.
+              const zExtrap = 2 * z0 - depth[oi];
+              stepDz = zExtrap - depth[ni];
+            } else if (fo >= 0 && fo !== f0 && (fo >> 16) === body0) {
+              // 1-pixel-wide engraved groove bounded on both sides by another face on the same body.
+              stepDz = z0 - 0.5 * (depth[ni] + depth[oi]);
+            } else {
+              continue;
+            }
+            if (stepDz > cavMinDz && stepDz < cavMaxDz) deeperCount++;
+            else if (-stepDz > cavMinDz && -stepDz < cavMaxDz) shallowerCount++;
           }
           if (deeperCount > 0) {
             const cavKeep = 1 - deeperCount * 0.14;
@@ -1589,6 +1681,9 @@ export class ArenaStudioRenderer {
         const alpha2 = alpha * alpha;
         const faceId = m.bodyTagBase + (m.triFace[t] & 0xffff);
         const invArea = 1 / area;
+        const z0 = scr[i0 * 4 + 2];
+        const z1 = scr[i1 * 4 + 2];
+        const z2 = scr[i2 * 4 + 2];
         const invZ0 = scr[i0 * 4 + 3];
         const invZ1 = scr[i1 * 4 + 3];
         const invZ2 = scr[i2 * 4 + 3];
@@ -1617,8 +1712,12 @@ export class ArenaStudioRenderer {
               const b0 = w0 * signedInvArea;
               const b1 = w1 * signedInvArea;
               const b2 = 1 - b0 - b1;
-              const interpInvZ = b0 * invZ0 + b1 * invZ1 + b2 * invZ2;
-              const z = interpInvZ > 0 ? 1 / interpInvZ : 1e30;
+              const z = isOrtho
+                ? (b0 * z0 + b1 * z1 + b2 * z2)
+                : (() => {
+                    const interpInvZ = b0 * invZ0 + b1 * invZ1 + b2 * invZ2;
+                    return interpInvZ > 0 ? 1 / interpInvZ : 1e30;
+                  })();
               const idx = rowOff + px;
               // Skip back-facing glass triangles coplanar with an opaque support face (eliminates diagonal z-fighting stripes).
               const glassDepthBias = isFront ? 0 : radius * 4e-4;
@@ -1638,20 +1737,29 @@ export class ArenaStudioRenderer {
                   wnZ = gNz;
                 }
 
-                const pb0 = b0 * invZ0 * z;
-                const pb1 = b1 * invZ1 * z;
+                const pb0 = isOrtho ? b0 : b0 * invZ0 * z;
+                const pb1 = isOrtho ? b1 : b1 * invZ1 * z;
                 const pb2 = 1 - pb0 - pb1;
                 const wx = pb0 * p0x + pb1 * p1x + pb2 * p2x;
                 const wy = pb0 * p0y + pb1 * p1y + pb2 * p2y;
                 const wz = pb0 * p0z + pb1 * p1z + pb2 * p2z;
 
-                let pvX = eyeX - wx;
-                let pvY = eyeY - wy;
-                let pvZ = eyeZ - wz;
-                const pvLen = Math.hypot(pvX, pvY, pvZ) || 1;
-                pvX /= pvLen;
-                pvY /= pvLen;
-                pvZ /= pvLen;
+                let pvX: number;
+                let pvY: number;
+                let pvZ: number;
+                if (isOrtho) {
+                  pvX = orthoViewX;
+                  pvY = orthoViewY;
+                  pvZ = orthoViewZ;
+                } else {
+                  pvX = eyeX - wx;
+                  pvY = eyeY - wy;
+                  pvZ = eyeZ - wz;
+                  const pvLen = Math.hypot(pvX, pvY, pvZ) || 1;
+                  pvX /= pvLen;
+                  pvY /= pvLen;
+                  pvZ /= pvLen;
+                }
 
                 let effBaseR = m.baseR;
                 let effBaseG = m.baseG;
@@ -1671,7 +1779,7 @@ export class ArenaStudioRenderer {
                     wnY,
                     wnZ,
                     m.roughness,
-                    z / focal,
+                    isOrtho ? orthoPixelWorldSize : z / focal,
                     finishOut,
                   );
                   wnX = finishOut.nx;
@@ -1799,9 +1907,23 @@ export class ArenaStudioRenderer {
                   const keep = 1 - scatterAlpha;
                   const specScale = isFront ? (isFrosted ? 0.24 : 0.78) : 0.10;
 
-                  linR[idx] = dstR * transR * keep + effBaseR * diff * scatterAlpha + envOut.r * reflWeight * filmOut.r + spec * specScale * filmOut.r + arSheen * 0.18 + scatterEmR;
-                  linG[idx] = dstG * transG * keep + effBaseG * diff * scatterAlpha + envOut.g * reflWeight * filmOut.g + spec * specScale * filmOut.g + arSheen * 0.72 + scatterEmG;
-                  linB[idx] = dstB * transB * keep + effBaseB * diff * scatterAlpha + envOut.b * reflWeight * 1.04 * filmOut.b + spec * specScale * 1.05 * filmOut.b + arSheen + scatterEmB;
+                  let outLinR = dstR * transR * keep + effBaseR * diff * scatterAlpha + envOut.r * reflWeight * filmOut.r + spec * specScale * filmOut.r + arSheen * 0.18 + scatterEmR;
+                  let outLinG = dstG * transG * keep + effBaseG * diff * scatterAlpha + envOut.g * reflWeight * filmOut.g + spec * specScale * filmOut.g + arSheen * 0.72 + scatterEmG;
+                  let outLinB = dstB * transB * keep + effBaseB * diff * scatterAlpha + envOut.b * reflWeight * 1.04 * filmOut.b + spec * specScale * 1.05 * filmOut.b + arSheen + scatterEmB;
+                  // On light studio backdrops, clear high-transmission glass (`borosilicate_glass`, `transmission >= 0.8`)
+                  // gains physical light-field cool-slate grazing Fresnel rim darkening so glass envelopes stay crisp (#5968).
+                  if (!darkTheme && isFront && m.transmission >= 0.80 && effRough <= 0.18) {
+                    const rimCurve = Math.pow(oneMinusV, 1.85);
+                    const dstLuma = 0.2126 * dstR + 0.7152 * dstG + 0.0722 * dstB;
+                    const bgBright = clamp01((dstLuma - 0.15) * 1.35);
+                    const rimDark = clamp01(rimCurve * (0.44 + 0.44 * bgBright));
+                    outLinR = outLinR * (1 - rimDark) + 0.08 * rimDark + spec * 0.22;
+                    outLinG = outLinG * (1 - rimDark * 0.94) + 0.12 * rimDark + spec * 0.22;
+                    outLinB = outLinB * (1 - rimDark * 0.86) + 0.18 * rimDark + spec * 0.25;
+                  }
+                  linR[idx] = outLinR;
+                  linG[idx] = outLinG;
+                  linB[idx] = outLinB;
                   if (scatterEmR + scatterEmG + scatterEmB > 0.12) emMask[idx] = 1;
                   faceBuf[idx] = faceId;
                 } else {
@@ -1869,10 +1991,10 @@ export class ArenaStudioRenderer {
           }
         }
       }
-      const rad = ssaa === 2 ? 7 : 4;
+      const rad = ssaa === 2 ? 6 : 3;
       const invSpan = 1 / (rad * 2 + 1);
-      // 2-pass separable box blur -> smooth Gaussian-like emissive halo
-      for (let pass = 0; pass < 2; pass++) {
+      // 3-pass separable box blur -> smooth C2 isotropic Gaussian emissive halo (zero rectangular box-corner artifacts, #5974)
+      for (let pass = 0; pass < 3; pass++) {
         for (let by = 0; by < bh; by++) {
           const row = by * bw;
           for (let bx = 0; bx < bw; bx++) {
@@ -1940,15 +2062,18 @@ export class ArenaStudioRenderer {
                 linB[idx] += gb * 0.48;
               }
             } else if (darkTheme) {
-              rBuf[idx] = Math.min(255, rBuf[idx] + Math.round(Math.pow(clamp01(gr * 0.48), 1 / 2.2) * 155));
-              gBuf[idx] = Math.min(255, gBuf[idx] + Math.round(Math.pow(clamp01(gg * 0.48), 1 / 2.2) * 155));
-              bBuf[idx] = Math.min(255, bBuf[idx] + Math.round(Math.pow(clamp01(gb * 0.48), 1 / 2.2) * 155));
+              // Tonemap ONLY the emissive bloom contribution and add linearly onto the already-display-encoded
+              // dark backdrop (guarantees exact 0-byte continuity at gPeak -> 0+ and strictly monotonic brightening).
+              toneMapHdrRgb(gr * 0.46, gg * 0.46, gb * 0.46, hdrOut);
+              rBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[rBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.r]);
+              gBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[gBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.g]);
+              bBuf[idx] = linearToSrgbByte(SRGB_TO_LINEAR_LUT[bBuf[idx]] + SRGB_TO_LINEAR_LUT[hdrOut.b]);
             } else {
-              // Subtle chromatic emissive halo onto light backdrop (never clips to invisible white-on-white).
-              const halo = clamp01(Math.pow(clamp01(gPeak * 0.55), 0.75) * 0.36);
-              const nr = Math.pow(clamp01(gr / gPeak), 1 / 2.2) * 255;
-              const ng = Math.pow(clamp01(gg / gPeak), 1 / 2.2) * 255;
-              const nb = Math.pow(clamp01(gb / gPeak), 1 / 2.2) * 255;
+              // Smooth exponential chromatic halo onto light backdrop (finite slope at 0, zero #FFFFFF box-clipping, #5974).
+              const halo = (1 - Math.exp(-gPeak * 0.65)) * 0.34;
+              const nr = linearToSrgbByte(gr / gPeak);
+              const ng = linearToSrgbByte(gg / gPeak);
+              const nb = linearToSrgbByte(gb / gPeak);
               rBuf[idx] = Math.round(rBuf[idx] * (1 - halo) + nr * halo);
               gBuf[idx] = Math.round(gBuf[idx] * (1 - halo) + ng * halo);
               bBuf[idx] = Math.round(bBuf[idx] * (1 - halo) + nb * halo);

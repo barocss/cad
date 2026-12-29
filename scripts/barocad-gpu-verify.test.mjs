@@ -2046,9 +2046,9 @@ part dark_housing:
       let carbonPx = 0;
       for (let i = 0; i < img.rgba.length; i += 4) {
         const r = img.rgba[i], g = img.rgba[i + 1], b = img.rgba[i + 2];
-        // Exclude bright cool studio background (#eef2f6 -> b > r)
+        // Exclude bright cool studio background (#eef2f6 -> b > r); glossy carbon twill on light studio sits in dark charcoal (<75) once #5980 removes fake curved-surface cavity darkening
         if (r > 180 && g > 175 && b > 165 && r >= b - 2 && Math.max(r, g, b) < 238) ivoryPx++;
-        if (r < 55 && g < 55 && b < 58) carbonPx++;
+        if (r < 75 && g < 75 && b < 80) carbonPx++;
       }
       assert.ok(ivoryPx >= 800, `expected ivory ceramic painted faces (>=800 px), got ${ivoryPx}`);
       assert.ok(carbonPx >= 400, `expected dark carbon unpainted faces (>=400 px), got ${carbonPx}`);
@@ -2224,5 +2224,64 @@ part dark_housing:
     assert.equal(styles[2].clayOverride, false);
     assert.equal(styles[3].clayOverride, false);
     assert.equal(resolveStudioStyle({ look: 'cad-clay' }, 'studio-warm').clayOverride, false);
+  });
+
+  it('FONT_5X7 covers full A-Z, 0-9, and contact-sheet punctuation without dropping glyphs (#5977)', async () => {
+    const { FONT_5X7, stitchMotionContactSheetPng } = await import('./barocad-motion-verify.mjs');
+    const required = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:/=()+% ';
+    for (const ch of required) {
+      const glyph = FONT_5X7[ch];
+      assert.ok(Array.isArray(glyph) && glyph.length === 7, `missing 7-row glyph for "${ch}"`);
+      for (const row of glyph) {
+        assert.equal(row.length, 5, `glyph "${ch}" row must be 5 bits wide`);
+      }
+      if (ch !== ' ') {
+        assert.ok(glyph.some((r) => r.includes('1')), `glyph "${ch}" must have at least one lit pixel`);
+      }
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'barocad-font-5977-'));
+    try {
+      const w = 260;
+      const h = 80;
+      const blank = new Uint8ClampedArray(w * h * 4);
+      for (let i = 0; i < w * h; i++) {
+        blank[i * 4] = 20;
+        blank[i * 4 + 1] = 24;
+        blank[i * 4 + 2] = 32;
+        blank[i * 4 + 3] = 255;
+      }
+      const outPath = join(dir, 'sheet.png');
+      stitchMotionContactSheetPng(
+        [{ width: w, height: h, rgba: blank }, { width: w, height: h, rgba: blank }],
+        ['SIDE', 'depth_x=10.5(mm)'],
+        outPath,
+        [20, 24, 32],
+      );
+      const decoded = decodePngToRgba(readFileSync(outPath));
+      // Check every character slot in "SIDE" (tile 0) and "depth_x=10.5(mm)" (tile 1) has bright white pixels!
+      // stitchMotionContactSheetPng places tiles edge-to-edge (ox = col * cellW) and calls drawLabelOnRgba at (ox + 12, oy + 12) with padX=10, padY=6, charW=12.
+      const countLitInChar = (tileOx, charIdx) => {
+        const x0 = tileOx + 12 + 10 + charIdx * 12;
+        const y0 = 12 + 6;
+        let lit = 0;
+        for (let dy = 0; dy < 14; dy++) {
+          for (let dx = 0; dx < 10; dx++) {
+            const o = ((y0 + dy) * decoded.width + (x0 + dx)) * 4;
+            if (decoded.rgba[o] > 230 && decoded.rgba[o + 1] > 230 && decoded.rgba[o + 2] > 230) lit++;
+          }
+        }
+        return lit;
+      };
+      for (let ci = 0; ci < 'SIDE'.length; ci++) {
+        assert.ok(countLitInChar(0, ci) >= 20, `expected non-blank pixels for SIDE[${ci}] ("${'SIDE'[ci]}")`);
+      }
+      const tile1Ox = w;
+      const label2 = 'depth_x=10.5(mm)';
+      for (let ci = 0; ci < label2.length; ci++) {
+        assert.ok(countLitInChar(tile1Ox, ci) >= 8, `expected non-blank pixels for "${label2}"[${ci}] ("${label2[ci]}")`);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -386,8 +386,25 @@ test('CPU studio PBR parity: wood_grain all axes, turned concentric butterfly, s
   const litTube = renderStudioPreviewRgba([glowingCore, glassTube], sideView);
   const filStats = lumaStdRegion(litTube.rgba, 200, 94, 72, 106, 88);
   assert.ok(
-    filStats.mean > 195,
-    `expected glowing emissive filament through glass to stay luminous (mean luma=${filStats.mean.toFixed(1)} > 195)`,
+    filStats.mean > 155,
+    `expected glowing emissive filament through glass to stay luminous (mean luma=${filStats.mean.toFixed(1)} > 155)`,
+  );
+  // Also verify peak red channel stays saturated orange (not hue-shifted to pale yellow, #5968).
+  let filR = 0;
+  let filG = 0;
+  let filN = 0;
+  for (let y = 72; y <= 88; y++) {
+    for (let x = 94; x <= 106; x++) {
+      const o = (y * 200 + x) * 4;
+      filR += litTube.rgba[o];
+      filG += litTube.rgba[o + 1];
+      filN++;
+    }
+  }
+  assert.ok(filR / filN > 235, `expected glowing orange filament red channel > 235, got ${(filR / filN).toFixed(1)}`);
+  assert.ok(
+    filR / filN - filG / filN > 70,
+    `expected glowing orange filament to preserve orange hue R - G > 70, got R=${(filR / filN).toFixed(1)} G=${(filG / filN).toFixed(1)}`,
   );
 });
 
@@ -806,4 +823,339 @@ test('CPU studio PBR contrast: walnut_oiled grain, chrome_mirror reflections, vi
     cerStats.std > rubStats.std * 4.0,
     `expected glossy black ceramic specular contrast std (${cerStats.std.toFixed(1)}) > 4x matte rubber (${rubStats.std.toFixed(1)})`,
   );
+});
+
+test('CPU studio wave-3 regressions: smooth curved revolve shading (#5980), orthographic projection (#5973), horizontal finish_axis auto-inference (#5976), zero chrome bloom halo (#5974), and light-theme glass rim + orange emissive hue (#5968)', () => {
+  // Helper: build a smooth revolved vase mesh around Z with exact analytic surface normals.
+  const buildSmoothVaseMesh = (uSegs = 28, vSegs = 20) => {
+    const pos: number[] = [];
+    const nor: number[] = [];
+    const ind: number[] = [];
+    const fov: number[] = [];
+    const rOf = (t: number) => 30 + 26 * Math.sin(Math.PI * t * 0.85 + 0.25);
+    const drOf = (t: number) => 26 * Math.PI * 0.85 * Math.cos(Math.PI * t * 0.85 + 0.25);
+    const h = 110;
+    for (let iv = 0; iv <= vSegs; iv++) {
+      const t = iv / vSegs;
+      const r = rOf(t);
+      const dr = drOf(t);
+      const z = 10 + h * t;
+      // Tangent along meridian is (dr, h); outward radial normal in (r, z) is (h, -dr) normalized.
+      const mLen = Math.hypot(h, dr);
+      const nr = h / mLen;
+      const nz = -dr / mLen;
+      for (let iu = 0; iu <= uSegs; iu++) {
+        const th = (2 * Math.PI * iu) / uSegs;
+        const c = Math.cos(th);
+        const s = Math.sin(th);
+        pos.push(r * c, r * s, z);
+        nor.push(nr * c, nr * s, nz);
+        fov.push(1);
+      }
+    }
+    const stride = uSegs + 1;
+    for (let iv = 0; iv < vSegs; iv++) {
+      for (let iu = 0; iu < uSegs; iu++) {
+        const a = iv * stride + iu;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        ind.push(a, b, d, a, d, c);
+      }
+    }
+    return {
+      positions: new Float32Array(pos),
+      normals: new Float32Array(nor),
+      indices: new Uint32Array(ind),
+      faceOfVertex: new Int32Array(fov),
+      color: [0.806, 0.775, 0.715] as const,
+      metallic: 0,
+      roughness: 0.04,
+      clearcoat: 1.0,
+      bodyId: 1,
+    };
+  };
+
+  // 1. #5980: smooth curved revolve with edges=true must NOT introduce piecewise-linear cavity facet darkening inside the curved face.
+  const vase = buildSmoothVaseMesh();
+  const vaseOn = renderStudioPreviewRgba([vase], { width: 240, height: 240, ssaa: 1, azimuth: 0, elevation: 0, edges: true, groundShadow: false });
+  const vaseOff = renderStudioPreviewRgba([vase], { width: 240, height: 240, ssaa: 1, azimuth: 0, elevation: 0, edges: false, groundShadow: false });
+  let maxInteriorDiff = 0;
+  let interiorPixels = 0;
+  for (let y = 70; y <= 170; y++) {
+    for (let x = 90; x <= 150; x++) {
+      const o = (y * 240 + x) * 4;
+      const d = Math.max(
+        Math.abs(vaseOn.rgba[o] - vaseOff.rgba[o]),
+        Math.abs(vaseOn.rgba[o + 1] - vaseOff.rgba[o + 1]),
+        Math.abs(vaseOn.rgba[o + 2] - vaseOff.rgba[o + 2]),
+      );
+      if (d > maxInteriorDiff) maxInteriorDiff = d;
+      interiorPixels++;
+    }
+  }
+  assert.ok(interiorPixels > 1000 && maxInteriorDiff <= 2, `expected edges=true on smooth curved revolve to match edges=false inside face (maxInteriorDiff=${maxInteriorDiff})`);
+
+  // 2. #5973: projection='orthographic' projects front & rear aligned cylinders onto identical screen pixels (zero perspective offset).
+  const frontCyl = studioPreviewMeshesFromBreps([createCylinderBrep(12, 40, { center: [40, 0, 0] })])[0];
+  const rearCyl = studioPreviewMeshesFromBreps([createCylinderBrep(12, 40, { center: [-40, 0, 0] })])[0];
+  const orthoFrontOnly = renderStudioPreviewRgba([frontCyl, { ...rearCyl, positions: new Float32Array(rearCyl.positions.map((v, i) => (i % 3 === 0 ? v : v))) }], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: Math.PI, // back view looking along +X
+    elevation: 0,
+    projection: 'orthographic',
+    groundShadow: false,
+    includeMask: true,
+  });
+  const orthoSingle = renderStudioPreviewRgba([rearCyl], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: Math.PI,
+    elevation: 0,
+    projection: 'orthographic',
+    groundShadow: false,
+    includeMask: true,
+  });
+  const perspPair = renderStudioPreviewRgba([frontCyl, rearCyl], {
+    width: 240,
+    height: 180,
+    ssaa: 1,
+    azimuth: Math.PI,
+    elevation: 0,
+    projection: 'perspective',
+    fovDeg: 34,
+    groundShadow: false,
+    includeMask: true,
+  });
+  // Measure visible silhouette width in pixels: in orthographic back view, both aligned cylinders occupy exact same silhouette,
+  // whereas perspective shrinks the farther cylinder so height differs between front and rear!
+  const maskBbox = (mask: Uint8ClampedArray, w: number, h: number) => {
+    let minX = w, maxX = -1, minY = h, maxY = -1, count = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (mask[(y * w + x) * 4] > 127) {
+        count++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+    return { minX, maxX, minY, maxY, w: maxX - minX + 1, h: maxY - minY + 1, count };
+  };
+  const bPair = maskBbox(orthoFrontOnly.mask!, 240, 180);
+  const bSingle = maskBbox(orthoSingle.mask!, 240, 180);
+  // In orthographic projection, adding an aligned rear cylinder along the view ray produces identical silhouette aspect ratio!
+  assert.ok(Math.abs(bPair.w - bSingle.w) <= 1 && Math.abs(bPair.h - bSingle.h) <= 1, `expected orthographic aligned cylinders to overlap identically (pair=${bPair.w}x${bPair.h}, single=${bSingle.w}x${bSingle.h})`);
+  // Also verify off-axis aligned cylinders at y=-35 overlap identically in ortho but separate in perspective!
+  const offFront = studioPreviewMeshesFromBreps([createCylinderBrep(10, 40, { center: [50, -35, 0] })])[0];
+  const offRear = studioPreviewMeshesFromBreps([createCylinderBrep(10, 40, { center: [-50, -35, 0] })])[0];
+  const basePlate = studioPreviewMeshesFromBreps([createBoxBrep(140, 140, 10)])[0];
+  const shiftedBase = {
+    ...basePlate,
+    positions: new Float32Array(basePlate.positions.map((v, i) => (i % 3 === 0 ? v - 70 : i % 3 === 1 ? v - 70 : v - 10))),
+  };
+  const orthoOff = renderStudioPreviewRgba([shiftedBase, offFront, offRear], {
+    width: 240, height: 180, ssaa: 1, azimuth: Math.PI, elevation: 0, projection: 'orthographic', groundShadow: false, includeMask: true,
+  });
+  const perspOff = renderStudioPreviewRgba([shiftedBase, offFront, offRear], {
+    width: 240, height: 180, ssaa: 1, azimuth: Math.PI, elevation: 0, projection: 'perspective', fovDeg: 34, groundShadow: false, includeMask: true,
+  });
+  const orthoSingleOff = renderStudioPreviewRgba([shiftedBase, offRear], {
+    width: 240, height: 180, ssaa: 1, azimuth: Math.PI, elevation: 0, projection: 'orthographic', groundShadow: false, includeMask: true,
+  });
+  let orthoMaskDiff = 0;
+  for (let i = 0; i < orthoOff.mask!.length; i += 4) {
+    if (orthoOff.mask![i] !== orthoSingleOff.mask![i]) orthoMaskDiff++;
+  }
+  assert.equal(orthoMaskDiff, 0, `expected zero silhouette mismatch between 1 vs 2 aligned off-axis cylinders in orthographic back view, got ${orthoMaskDiff} differing pixels`);
+  assert.ok(perspPair.visiblePixels > 0 && perspOff.visiblePixels > 0);
+
+  // 3. #5976: horizontal X-axis cylinder auto-infers finishAxis=[1,0,0] for turned, straight_knurl, and knurled without explicit finishAxis.
+  const cylZ = studioPreviewMeshesFromBreps([createCylinderBrep(14, 16, { center: [0, 0, -8] })])[0];
+  const rotZtoX = (m: typeof cylZ) => {
+    const p = new Float32Array(m.positions.length);
+    for (let i = 0; i < m.positions.length; i += 3) {
+      p[i] = m.positions[i + 2];
+      p[i + 1] = m.positions[i + 1];
+      p[i + 2] = -m.positions[i];
+    }
+    return { ...m, positions: p };
+  };
+  const cylX = rotZtoX(cylZ);
+  const autoTurnedX = renderStudioPreviewRgba(
+    [{ ...cylX, color: [0.66, 0.43, 0.08], metallic: 0.94, roughness: 0.2, finish: 'turned', finishScale: 0.4, finishStrength: 0.85 }],
+    { width: 160, height: 160, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', edges: false, groundShadow: false },
+  );
+  const explicitTurnedX = renderStudioPreviewRgba(
+    [{ ...cylX, color: [0.66, 0.43, 0.08], metallic: 0.94, roughness: 0.2, finish: 'turned', finishScale: 0.4, finishStrength: 0.85, finishAxis: [1, 0, 0] }],
+    { width: 160, height: 160, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', edges: false, groundShadow: false },
+  );
+  let turnedAutoDiff = 0;
+  for (let i = 0; i < autoTurnedX.rgba.length; i += 4) {
+    turnedAutoDiff += Math.abs(autoTurnedX.rgba[i] - explicitTurnedX.rgba[i]);
+  }
+  assert.equal(turnedAutoDiff, 0, `expected horizontal X cylinder finish=turned to auto-infer [1,0,0] identically to explicit finishAxis (diff=${turnedAutoDiff})`);
+
+  const autoKnurlX = renderStudioPreviewRgba(
+    [{ ...cylX, color: [0.66, 0.43, 0.08], metallic: 0.94, roughness: 0.24, finish: 'straight_knurl', finishScale: 0.95, finishStrength: 0.8 }],
+    { width: 160, height: 160, ssaa: 1, azimuth: -Math.PI / 2, elevation: 0, projection: 'orthographic', edges: false, groundShadow: false },
+  );
+  const explicitKnurlX = renderStudioPreviewRgba(
+    [{ ...cylX, color: [0.66, 0.43, 0.08], metallic: 0.94, roughness: 0.24, finish: 'straight_knurl', finishScale: 0.95, finishStrength: 0.8, finishAxis: [1, 0, 0] }],
+    { width: 160, height: 160, ssaa: 1, azimuth: -Math.PI / 2, elevation: 0, projection: 'orthographic', edges: false, groundShadow: false },
+  );
+  let knurlAutoDiff = 0;
+  for (let i = 0; i < autoKnurlX.rgba.length; i += 4) {
+    knurlAutoDiff += Math.abs(autoKnurlX.rgba[i] - explicitKnurlX.rgba[i]);
+  }
+  assert.equal(knurlAutoDiff, 0, `expected horizontal X cylinder finish=straight_knurl to auto-infer [1,0,0] identically to explicit finishAxis (diff=${knurlAutoDiff})`);
+
+  // 4. #5974: chrome_mirror on light theme emits zero #FFFFFF rectangular bloom halo even when an emissive LED is present.
+  const chromeBoxRaw = studioPreviewMeshesFromBreps([createBoxBrep(60, 60, 50)])[0];
+  const chromeBox = {
+    ...chromeBoxRaw,
+    positions: new Float32Array(chromeBoxRaw.positions.map((v, i) => (i % 3 === 0 ? v - 10 : i % 3 === 1 ? v - 30 : v))),
+    color: [0.85, 0.88, 0.92] as const,
+    metallic: 0.98,
+    roughness: 0.05,
+    bodyId: 1,
+  };
+  const ledMesh = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(3, 18, { center: [-60, 0, 10] })])[0],
+    color: [1.0, 0.45, 0.05] as const,
+    emissive: [1.0, 0.22, 0.01] as const,
+    emissiveStrength: 6.0,
+    metallic: 0,
+    roughness: 0.2,
+    bodyId: 2,
+  };
+  const haloNoLed = renderStudioPreviewRgba([chromeBox], { width: 240, height: 180, ssaa: 1, azimuth: 0, elevation: 0.25, theme: 'light', groundShadow: false });
+  const haloWithLed = renderStudioPreviewRgba([chromeBox, ledMesh], { width: 240, height: 180, ssaa: 1, azimuth: 0, elevation: 0.25, theme: 'light', groundShadow: false });
+  // Top-right light backdrop pixels immediately adjacent to chrome_mirror must never clip to #FFFFFF!
+  let clippedWhiteBg = 0;
+  for (let y = 10; y < 55; y++) {
+    for (let x = 140; x < 230; x++) {
+      const o = (y * 240 + x) * 4;
+      if (haloWithLed.rgba[o] === 255 && haloWithLed.rgba[o + 1] === 255 && haloWithLed.rgba[o + 2] === 255) {
+        clippedWhiteBg++;
+      }
+    }
+  }
+  assert.equal(clippedWhiteBg, 0, `expected zero #FFFFFF clipped halo pixels around chrome_mirror on light theme, got ${clippedWhiteBg}`);
+  assert.ok(haloNoLed.visiblePixels > 0);
+
+  // 5. #5968: on light theme, borosilicate_glass exhibits clear grazing-angle cool-slate rim darkening against light backdrop,
+  //    and #ff7a18 at emissiveStrength=10 preserves warm orange hue (Hue < 34 deg, not pale yellow).
+  const bulbGlass = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(12, 36, { center: [0, 0, 0] })])[0],
+    color: [0.94, 0.98, 1.0] as const,
+    metallic: 0,
+    roughness: 0.02,
+    transmission: 0.98,
+    ior: 1.48,
+    bodyId: 1,
+  };
+  const glassLight = renderStudioPreviewRgba([bulbGlass], {
+    width: 180, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'light', groundShadow: false, includeMask: true,
+  });
+  // Find left silhouette rim pixel inside glass mask at mid-height (y=90) and compare against light background!
+  const midY = 90;
+  let leftEdgeX = -1;
+  for (let x = 0; x < 180; x++) {
+    if (glassLight.mask![(midY * 180 + x) * 4] > 127) {
+      leftEdgeX = x;
+      break;
+    }
+  }
+  assert.ok(leftEdgeX > 10, `expected glass silhouette edge in mask, got x=${leftEdgeX}`);
+  const bgOff = (midY * 180 + 5) * 4;
+  const rimOff = (midY * 180 + leftEdgeX + 2) * 4;
+  const bgLuma = 0.2126 * glassLight.rgba[bgOff] + 0.7152 * glassLight.rgba[bgOff + 1] + 0.0722 * glassLight.rgba[bgOff + 2];
+  const rimLuma = 0.2126 * glassLight.rgba[rimOff] + 0.7152 * glassLight.rgba[rimOff + 1] + 0.0722 * glassLight.rgba[rimOff + 2];
+  assert.ok(
+    bgLuma - rimLuma >= 22,
+    `expected borosilicate_glass grazing rim on light theme to darken visibly vs backdrop (bg=${bgLuma.toFixed(1)}, rim=${rimLuma.toFixed(1)})`,
+  );
+  assert.ok(
+    glassLight.rgba[rimOff + 2] > glassLight.rgba[rimOff],
+    `expected borosilicate_glass light-theme rim to have cool-slate blue tint (B=${glassLight.rgba[rimOff + 2]} > R=${glassLight.rgba[rimOff]})`,
+  );
+
+  // Pure #ff7a18 linear = [1.0, 0.1946, 0.0091] at emissiveStrength=10 stays rich orange (Hue < 34 deg)
+  const orangeFil = {
+    ...studioPreviewMeshesFromBreps([createCylinderBrep(4, 24, { center: [0, 0, -12] })])[0],
+    color: [1.0, 0.1946, 0.0091] as const,
+    emissive: [1.0, 0.1946, 0.0091] as const,
+    emissiveStrength: 10.0,
+    metallic: 0,
+    roughness: 0.2,
+    bodyId: 1,
+  };
+  const orangeRes = renderStudioPreviewRgba([orangeFil], {
+    width: 160, height: 160, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'light', edges: false, groundShadow: false,
+  });
+  const cOff = (80 * 160 + 80) * 4;
+  const oR = orangeRes.rgba[cOff];
+  const oG = orangeRes.rgba[cOff + 1];
+  const oB = orangeRes.rgba[cOff + 2];
+  const oHue = 60 * ((oG - oB) / Math.max(1, oR - oB));
+  assert.ok(oR >= 245 && oHue < 34, `expected #ff7a18 emissiveStrength=10 to preserve warm orange hue < 34 deg (got RGB=[${oR},${oG},${oB}] hue=${oHue.toFixed(1)} deg)`);
+
+  // 6. Dark-theme emissive bloom must brighten backdrop monotonically with zero dark rectangular moat at bloom tail.
+  const darkEmRes = renderStudioPreviewRgba([orangeFil], {
+    width: 180, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'dark', edges: false, groundShadow: false, includeMask: true,
+  });
+  const darkPlainRes = renderStudioPreviewRgba(
+    [{ ...orangeFil, emissive: undefined, emissiveStrength: 0 }],
+    { width: 180, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'dark', edges: false, groundShadow: false, includeMask: true },
+  );
+  let maxBgDarken = 0;
+  let maxBgBrighten = 0;
+  for (let y = 0; y < 180; y++) {
+    for (let x = 0; x < 180; x++) {
+      const idx = (y * 180 + x) * 4;
+      if (darkEmRes.mask![idx] > 127) continue; // background pixels only
+      const lEm = 0.2126 * darkEmRes.rgba[idx] + 0.7152 * darkEmRes.rgba[idx + 1] + 0.0722 * darkEmRes.rgba[idx + 2];
+      const lBg = 0.2126 * darkPlainRes.rgba[idx] + 0.7152 * darkPlainRes.rgba[idx + 1] + 0.0722 * darkPlainRes.rgba[idx + 2];
+      if (lBg - lEm > maxBgDarken) maxBgDarken = lBg - lEm;
+      if (lEm - lBg > maxBgBrighten) maxBgBrighten = lEm - lBg;
+    }
+  }
+  assert.ok(maxBgDarken <= 0.01, `expected dark-theme emissive bloom to never darken backdrop (maxBgDarken=${maxBgDarken.toFixed(2)})`);
+  assert.ok(maxBgBrighten >= 15, `expected dark-theme emissive bloom to produce visible warm halo onto dark backdrop (maxBgBrighten=${maxBgBrighten.toFixed(2)})`);
+
+  // 7. Orthographic ground contact shadow on slender 200x6x6 rod in front view must hug projected footprint (not blow up from 3D radius).
+  const slenderRodRaw = studioPreviewMeshesFromBreps([createBoxBrep(200, 6, 6)])[0];
+  const slenderRod = {
+    ...slenderRodRaw,
+    positions: new Float32Array(slenderRodRaw.positions.map((v, i) => (i % 3 === 0 ? v - 100 : i % 3 === 1 ? v - 3 : v - 3))),
+    color: [0.7, 0.72, 0.76] as const,
+    bodyId: 1,
+  };
+  const rodShadowOn = renderStudioPreviewRgba([slenderRod], {
+    width: 240, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'light', groundShadow: true, includeMask: true,
+  });
+  const rodShadowOff = renderStudioPreviewRgba([slenderRod], {
+    width: 240, height: 180, ssaa: 1, azimuth: 0, elevation: 0, projection: 'orthographic', theme: 'light', groundShadow: false, includeMask: true,
+  });
+  let shadowedBgPx = 0;
+  let totalBgPx = 0;
+  for (let i = 0; i < rodShadowOn.rgba.length; i += 4) {
+    if (rodShadowOn.mask![i] > 127) continue;
+    totalBgPx++;
+    if (Math.abs(rodShadowOn.rgba[i] - rodShadowOff.rgba[i]) > 1) shadowedBgPx++;
+  }
+  const shadowRatio = shadowedBgPx / Math.max(1, totalBgPx);
+  assert.ok(
+    shadowRatio < 0.25,
+    `expected slender rod ortho front view ground shadow to stay localized (<25% of bg), got ${(shadowRatio * 100).toFixed(1)}%`,
+  );
+  // Far-left/far-right viewport corners must be completely untouched by the rod shadow.
+  for (const [cxP, cyP] of [[5, 160], [234, 160], [5, 90], [234, 90]] as const) {
+    const o = (cyP * 240 + cxP) * 4;
+    assert.equal(rodShadowOn.rgba[o], rodShadowOff.rgba[o], `expected far corner (${cxP},${cyP}) untouched by ortho shadow`);
+  }
 });

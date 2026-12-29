@@ -501,7 +501,48 @@ test('#5845 #5846 #5847: turned auto-axis detection, brushed_metal contrast, and
   assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder([1, 0, 0], 2, 100)), [1, 0, 0]) > 0.9999, 'slender shaft must still resolve axial end-cap axis');
   const tilted = [1 / Math.SQRT2, 0, 1 / Math.SQRT2];
   assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCylinder(tilted, 10, 20)), tilted) > 0.9999);
-  // Explicit axis wins verbatim; non-turned falls back to Z; empty geometry falls back to Z.
+  // #5976: rotational finishes (straight_knurl, knurled, diamond_knurl, radial_brush) auto-infer axis on X/Y/tilted cylinders & capless barrels
+  for (const kind of ['straight_knurl', 'knurled', 'diamond_knurl', 'radial_brush']) {
+    assert.ok(align(resolveFinishAxis({ kind }, false, makeCylinder([1, 0, 0], 14, 16)), [1, 0, 0]) > 0.9999, `${kind} X-axis`);
+    assert.ok(align(resolveFinishAxis({ kind }, false, makeCylinder([0, 1, 0], 14, 16)), [0, 1, 0]) > 0.9999, `${kind} Y-axis`);
+    assert.ok(align(resolveFinishAxis({ kind }, false, makeCylinder(tilted, 10, 20)), tilted) > 0.9999, `${kind} tilted`);
+    assert.deepEqual(resolveFinishAxis({ kind, axis: [0, 1, 0] }, true, makeCylinder([1, 0, 0], 14, 16)), [0, 1, 0], `${kind} explicit axis override`);
+  }
+  // Capless cylindrical sleeve (zero flat cap triangles) still infers exact revolution axis via normal covariance; sphere falls back to Z.
+  const makeCaplessSleeve = (axis, r, h, segs = 32) => {
+    const l = Math.hypot(...axis);
+    const a = axis.map((c) => c / l);
+    const ref = Math.abs(a[0]) > 0.7 ? [0, 1, 0] : [1, 0, 0];
+    const ux = a[1] * ref[2] - a[2] * ref[1], uy = a[2] * ref[0] - a[0] * ref[2], uz = a[0] * ref[1] - a[1] * ref[0];
+    const ul = Math.hypot(ux, uy, uz);
+    const u = [ux / ul, uy / ul, uz / ul];
+    const v = [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]];
+    const pos = [], norm = [];
+    const pt = (c, rad, th) => [
+      c[0] + rad * (Math.cos(th) * u[0] + Math.sin(th) * v[0]),
+      c[1] + rad * (Math.cos(th) * u[1] + Math.sin(th) * v[1]),
+      c[2] + rad * (Math.cos(th) * u[2] + Math.sin(th) * v[2]),
+    ];
+    const radDir = (th) => [
+      Math.cos(th) * u[0] + Math.sin(th) * v[0],
+      Math.cos(th) * u[1] + Math.sin(th) * v[1],
+      Math.cos(th) * u[2] + Math.sin(th) * v[2],
+    ];
+    const c0 = [-0.5 * h * a[0], -0.5 * h * a[1], -0.5 * h * a[2]];
+    const c1 = [0.5 * h * a[0], 0.5 * h * a[1], 0.5 * h * a[2]];
+    for (let i = 0; i < segs; i++) {
+      const t0 = (2 * Math.PI * i) / segs, t1 = (2 * Math.PI * (i + 1)) / segs;
+      const p00 = pt(c0, r, t0), p01 = pt(c0, r, t1), p10 = pt(c1, r, t0), p11 = pt(c1, r, t1);
+      const n0 = radDir(t0), n1 = radDir(t1);
+      pos.push(...p00, ...p01, ...p11, ...p00, ...p11, ...p10);
+      norm.push(...n0, ...n1, ...n1, ...n0, ...n1, ...n0);
+    }
+    return prepareGeometry({ positions: pos, normals: norm });
+  };
+  assert.ok(align(resolveFinishAxis({ kind: 'straight_knurl' }, false, makeCaplessSleeve([0, 1, 0], 14, 16)), [0, 1, 0]) > 0.999);
+  assert.ok(align(resolveFinishAxis({ kind: 'turned' }, false, makeCaplessSleeve([1, 0, 0], 14, 16)), [1, 0, 0]) > 0.999);
+
+  // Explicit axis wins verbatim; non-rotational falls back to Z; empty geometry falls back to Z.
   assert.deepEqual(resolveFinishAxis({ kind: 'turned', axis: [0, 1, 0] }, true, makeCylinder([1, 0, 0], 15, 12)), [0, 1, 0]);
   assert.deepEqual(resolveFinishAxis({ kind: 'brushed_metal' }, false, makeCylinder([1, 0, 0], 15, 12)), [0, 0, 1]);
   assert.deepEqual(resolveFinishAxis({ kind: 'turned' }, false, null), [0, 0, 1]);
