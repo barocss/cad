@@ -2315,3 +2315,176 @@ test('#6097: sweep supports closed-loop paths (move/bezier/close, circle, rect r
     'sketch p on xy:\n  polygon [[-30,-20],[30,-20],[30,20],[15,20],[15,-5],[-15,-5],[-15,20],[-30,20]]\nsketch s on xz:\n  circle r=4\nsweep ok_u profile=s path=p',
   );
 });
+
+test('#6155: multi-line spline/polygon/path bracket arrays inside sketch blocks compile cleanly, preserve line numbers, and emit single diagnostic without cascade when unterminated', () => {
+  // 1. Exact #6155 repro matches single-line spline volume identically and round-trips cleanly
+  const repro6155 = [
+    'sketch body_sk on xz at=[0, 29.1, 0]:',
+    '  spline [',
+    '    [-77.0, 3.4],',
+    '    [-79.5, 46.5],',
+    '    [-48.0, 78.5],',
+    '    [32.0, 41.7],',
+    '    [79.5, 62.0],',
+    '    [77.0, 3.4]',
+    '  ] closed=true',
+    'extrude body_shell from body_sk height=58.2',
+  ].join('\n');
+  const singleLine6155 = [
+    'sketch body_sk on xz at=[0, 29.1, 0]:',
+    '  spline [[-77.0, 3.4], [-79.5, 46.5], [-48.0, 78.5], [32.0, 41.7], [79.5, 62.0], [77.0, 3.4]] closed=true',
+    'extrude body_shell from body_sk height=58.2',
+  ].join('\n');
+  const cMulti = compileBarocad(repro6155);
+  assert.equal(cMulti.ok, true, `#6155 repro failed: ${cMulti.ok ? '' : cMulti.errors.join('; ')}`);
+  const vMulti = verifyBarocadScript(repro6155, { strictBrep: true, checkRoundTrip: true });
+  const vSingle = verifyBarocadScript(singleLine6155, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vMulti.ok, true, `#6155 verify failed: ${vMulti.errors.join('; ')}`);
+  assert.equal(vSingle.ok, true);
+  assert.equal(vMulti.bodyCount, 1);
+  assert.ok(vMulti.totalVolumeMm3 > 0);
+  assert.ok(
+    Math.abs(vMulti.totalVolumeMm3 - vSingle.totalVolumeMm3) / vSingle.totalVolumeMm3 <= 1e-12,
+    `multi-line spline volume ${vMulti.totalVolumeMm3} diverged from single-line ${vSingle.totalVolumeMm3}`,
+  );
+  assert.ok((vMulti.roundTripVolRelErr ?? Infinity) <= 1e-9, `rtErr=${vMulti.roundTripVolRelErr}`);
+  const fp6155 = verifyBarocadRoundTripFixedPoint(repro6155, { strictBrep: true });
+  assert.equal(fp6155.ok, true, `#6155 fixed-point failed: ${fp6155.errors.join('; ')}`);
+
+  // 2. Comments (# and //), blank lines, trailing comma, split point, subsequent hole, inside part block, plus multi-line polygon & path
+  const richMultiSrc = [
+    'part dispenser:',
+    '  sketch s_spline on xz at=[0, 29.1, 0]:',
+    '    spline [',
+    '      # bottom left',
+    '      [-77.0, 3.4], // start',
+    '      [',
+    '        -79.5,',
+    '        46.5',
+    '      ],',
+    '',
+    '      [-48.0, 78.5], [32.0, 41.7],',
+    '      [79.5, 62.0],',
+    '      [77.0, 3.4], # trailing comma',
+    '    ] closed=true',
+    '    hole circle r=5 cx=0 cy=30',
+    '  extrude body_shell from s_spline height=58.2',
+    '  sketch s_poly on xy:',
+    '    polygon [',
+    '      [0, 0],',
+    '      [30, 0],',
+    '      [30, 20],',
+    '      [0, 20],',
+    '    ] corner_r=2',
+    '  extrude base_plate from s_poly height=4 at=[0, 0, -10]',
+    '  sketch s_path on xz:',
+    '    path [',
+    '      [0, 0],',
+    '      [20, 0],',
+    '      [20, 20]',
+    '    ] smooth=true',
+    '  sketch s_sec on yz:',
+    '    circle r=2',
+    '  sweep tube profile=s_sec path=s_path at=[100, 0, 0]',
+  ].join('\n');
+  const vRich = verifyBarocadScript(richMultiSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRich.ok, true, `rich multi-line sketch arrays failed: ${vRich.errors.join('; ')}`);
+  assert.equal(vRich.bodyCount, 3);
+  assert.ok((vRich.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. Accurate source line numbers preserved for diagnostics after and inside multi-line spline
+  const errAfterSrc = [
+    'sketch body_sk on xz:',      // line 1
+    '  spline [',                 // line 2
+    '    [-20, 0],',              // line 3
+    '    [20, 0],',               // line 4
+    '    [0, 30]',                // line 5
+    '  ] closed=true',            // line 6
+    'extrude ok from body_sk h=10', // line 7
+    'bogus_cmd foo bar=1',        // line 8
+  ].join('\n');
+  const cAfter = compileBarocad(errAfterSrc);
+  assert.equal(cAfter.ok, false);
+  if (!cAfter.ok) {
+    assert.equal(cAfter.errors.length, 1);
+    assert.match(cAfter.errors[0], /^Line 8:/, `expected Line 8 diagnostic, got: ${cAfter.errors[0]}`);
+  }
+
+  const errInsideSrc = [
+    'sketch body_sk on xz:',      // line 1
+    '  spline [',                 // line 2
+    '    [0, 0],',                // line 3
+    '    [10, 0],',               // line 4
+    '    [20, 0]',                // line 5 (collinear -> invalid closed spline)
+    '  ] closed=true',            // line 6
+    'extrude ok from body_sk h=10',
+  ].join('\n');
+  const cInside = compileBarocad(errInsideSrc);
+  assert.equal(cInside.ok, false);
+  if (!cInside.ok) {
+    assert.equal(cInside.errors.length, 1);
+    assert.match(cInside.errors[0], /^Line 2:/, `expected Line 2 diagnostic, got: ${cInside.errors[0]}`);
+  }
+
+  // 4. Unterminated multi-line spline emits ONE clear diagnostic with ZERO cascading Unknown sketch primitive errors
+  const unterminatedCases: readonly { readonly label: string; readonly src: string; readonly expectedLine: number }[] = [
+    {
+      label: 'unterminated_before_extrude',
+      expectedLine: 2,
+      src: [
+        'sketch body_sk on xz at=[0, 29.1, 0]:',
+        '  spline [',
+        '    [-77.0, 3.4],',
+        '    [-79.5, 46.5],',
+        '    [-48.0, 78.5]',
+        'extrude body_shell from body_sk height=58.2',
+      ].join('\n'),
+    },
+    {
+      label: 'unterminated_at_eof',
+      expectedLine: 2,
+      src: [
+        'sketch body_sk on xz:',
+        '  spline [',
+        '    [-77.0, 3.4],',
+        '    [-79.5, 46.5]',
+      ].join('\n'),
+    },
+    {
+      label: 'unterminated_inside_part',
+      expectedLine: 3,
+      src: [
+        'part housing:',
+        '  sketch body_sk on xz:',
+        '    spline [',
+        '      [-77.0, 3.4],',
+        '      [-79.5, 46.5]',
+        '  extrude body_shell from body_sk height=20',
+      ].join('\n'),
+    },
+    {
+      label: 'unterminated_nested_point',
+      expectedLine: 2,
+      src: [
+        'sketch body_sk on xz:',
+        '  spline [',
+        '    [-77.0, 3.4],',
+        '    [-79.5, 46.5',
+        '  ] closed=true',
+        'extrude body_shell from body_sk height=20',
+      ].join('\n'),
+    },
+  ];
+  for (const tc of unterminatedCases) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `[${tc.label}] must fail`);
+    if (!r.ok) {
+      assert.equal(r.errors.length, 1, `[${tc.label}] expected 1 error without cascade, got ${r.errors.length}: ${r.errors.join(' | ')}`);
+      assert.match(r.errors[0], new RegExp(`^Line ${tc.expectedLine}:.*Unterminated spline array`), `[${tc.label}] got: ${r.errors[0]}`);
+      assert.ok(
+        !r.errors.some((e) => e.includes('Unknown sketch primitive')),
+        `[${tc.label}] must not emit cascading Unknown sketch primitive`,
+      );
+    }
+  }
+});

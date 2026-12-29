@@ -2796,3 +2796,80 @@ test('#5997: face_knurl & face_thread resolve face=curved/outer/inner on hollow 
     assert.equal(rDualBores.diagnostic?.kind, 'invalid_params');
   }
 });
+
+test('#6142: planar upright scale_ticks multi-digit labels clear inner tick ring r - h on side arcs even when explicit label_r would collide', () => {
+  const tickR = 37.5;
+  const tickH = 4.5;
+  const tickInnerR = tickR - tickH; // 33.0 mm
+  const labelSize = 4.2;
+  const expectedMargin = Math.max(0.5, labelSize * 0.35); // 1.47 mm
+
+  // 1. Exact #6142 repro with explicit label_r=28.5
+  const repro6142 = [
+    'cylinder dial_face r=43.3 h=2.0 axis=x at=[0, 0, 0]',
+    'scale_ticks dial_face face="planar" side="-x" axis=x count=48 major_every=6 r=37.5 h=4.5 width=0.55 mode="decal" color="#22252a" start=150 span=240 clockwise=true labels=deg label_min=960 label_max=1040 label_every=12 label_size=4.2 label_orientation="upright" label_r=28.5',
+  ].join('\n');
+  const c = compileBarocad(repro6142, { strictBrep: true });
+  assert.equal(c.ok, true, `#6142 compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+  if (c.ok) {
+    const loopSks = c.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+    assert.ok(loopSks.length >= 20, `expected glyph loop sketches for 5 multi-digit labels, got ${loopSks.length}`);
+    const centerRadii = new Set<number>();
+    let maxVertexR = 0;
+    for (const sk of loopSks) {
+      const plane = sk.plane!;
+      const orig = plane.origin;
+      const n = plane.normal;
+      const ux = plane.xAxis;
+      const uy: [number, number, number] = [
+        n[1] * ux[2] - n[2] * ux[1],
+        n[2] * ux[0] - n[0] * ux[2],
+        n[0] * ux[1] - n[1] * ux[0],
+      ];
+      // Dial face lies on X = const plane (side="-x"), so radial distance from dial center is hypot(y, z).
+      centerRadii.add(Number(Math.hypot(orig[1], orig[2]).toFixed(3)));
+      for (const seg of sk.kind === 'sketch' && sk.profile === 'loop' ? sk.segments : []) {
+        const wy = orig[1] + seg.start[0] * ux[1] + seg.start[1] * uy[1];
+        const wz = orig[2] + seg.start[0] * ux[2] + seg.start[1] * uy[2];
+        const rVert = Math.hypot(wy, wz);
+        if (rVert > maxVertexR) maxVertexR = rVert;
+        assert.ok(
+          rVert <= tickInnerR - expectedMargin + 1e-4,
+          `label vertex r=${rVert.toFixed(3)} mm collided with tickInnerR=${tickInnerR} mm (limit ${(tickInnerR - expectedMargin).toFixed(3)} mm)`,
+        );
+      }
+    }
+    assert.ok(maxVertexR < tickInnerR - 1.4, `maxVertexR=${maxVertexR.toFixed(3)} mm must stay strictly inside ${tickInnerR - 1.4} mm`);
+    // Top (980.4) & bottom (1040) labels stay at requested label_r=28.5 while side-arc labels (1000.9, 1021.3, 960) pull inward
+    const radiiArr = [...centerRadii];
+    assert.ok(radiiArr.some((r) => Math.abs(r - 28.5) < 1e-2), `expected safe top/bottom labels to stay at label_r=28.5, got ${JSON.stringify(radiiArr)}`);
+    assert.ok(radiiArr.some((r) => r < 24.0), `expected wide side-arc labels (1000.9, 1021.3) to pull inward (< 24 mm), got ${JSON.stringify(radiiArr)}`);
+  }
+  const v6142 = verifyBarocadScript(repro6142, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6142.ok, true, `#6142 verify failed: ${v6142.errors.join('; ')}`);
+  assert.equal(v6142.roundTripVolRelErr, 0);
+  const fp6142 = verifyBarocadRoundTripFixedPoint(repro6142, { strictBrep: true });
+  assert.equal(fp6142.ok, true, `#6142 fixed-point failed: ${fp6142.errors.join('; ')}`);
+
+  // 2. Omitted label_r and safe explicit label_r=20 (must stay at exact 20 mm for all labels)
+  const safeExplicit = repro6142.replace('label_r=28.5', 'label_r=20');
+  const cSafe = compileBarocad(safeExplicit, { strictBrep: true });
+  assert.equal(cSafe.ok, true, cSafe.ok ? '' : cSafe.errors.join('; '));
+  if (cSafe.ok) {
+    const sks = cSafe.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+    assert.ok(sks.length >= 20);
+    for (const sk of sks) {
+      const rCenter = Math.hypot(sk.plane!.origin[1], sk.plane!.origin[2]);
+      assert.ok(Math.abs(rCenter - 20) < 1e-4, `safe explicit label_r=20 must stay at 20 mm, got ${rCenter}`);
+    }
+  }
+
+  // 3. Custom multi-digit labels=["960", "980.4", "1000.9", "1021.3", "1040"] with explicit label_r=28.5 also clear tickInnerR
+  const customMultiDigit = [
+    'cylinder dial_face r=43.3 h=2.0 axis=x at=[0, 0, 0]',
+    'scale_ticks dial_face face="planar" side="-x" axis=x count=48 major_every=6 r=37.5 h=4.5 width=0.55 mode="decal" color="#22252a" start=150 span=240 clockwise=true labels=["960", "980.4", "1000.9", "1021.3", "1040"] label_every=12 label_size=4.2 label_orientation="upright" label_r=28.5',
+  ].join('\n');
+  const vCustom = verifyBarocadScript(customMultiDigit, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vCustom.ok, true, `#6142 custom labels verify failed: ${vCustom.errors.join('; ')}`);
+  assert.equal(vCustom.roundTripVolRelErr, 0);
+});
