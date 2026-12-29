@@ -584,6 +584,20 @@ export function inferCarbonWrapGeometry(
   const [ax, ay, az] = axis;
   const [ox, oy, oz] = origin;
 
+  // Orthonormal (u, v) basis in the plane perpendicular to axis for 2D angular coverage covariance.
+  const refX = Math.abs(ax) > 0.7 ? 0 : 1;
+  const refY = Math.abs(ax) > 0.7 ? 1 : 0;
+  let ux = ay * 0 - az * refY;
+  let uy = az * refX - ax * 0;
+  let uz = ax * refY - ay * refX;
+  const uLen = Math.hypot(ux, uy, uz) || 1;
+  ux /= uLen;
+  uy /= uLen;
+  uz /= uLen;
+  const vx = ay * uz - az * uy;
+  const vy = az * ux - ax * uz;
+  const vz = ax * uy - ay * ux;
+
   // When explicit vertex normals are absent but B-Rep face IDs exist, identify planar faces directly.
   const facePlanar = !hasExplicitNormals && hasFaceIds
     ? new Map<number, { nx: number; ny: number; nz: number; planar: boolean }>()
@@ -622,6 +636,9 @@ export function inferCarbonWrapGeometry(
   let curvedSideArea = 0;
   let radialCoherenceSum = 0;
   let radWeightedSum = 0;
+  let covU2 = 0;
+  let covV2 = 0;
+  let covUV = 0;
 
   for (let t = 0; t < triCount; t++) {
     const i0 = indices[t * 3] * 3;
@@ -689,14 +706,26 @@ export function inferCarbonWrapGeometry(
     if (!(npLen > 1e-4)) continue;
 
     const radDot = Math.abs((npx * rx + npy * ry + npz * rz) / (npLen * rDist));
+    const nu = (npx * ux + npy * uy + npz * uz) / npLen;
+    const nv = (npx * vx + npy * vy + npz * vz) / npLen;
     curvedSideArea += area2;
     radialCoherenceSum += area2 * radDot;
     radWeightedSum += area2 * rDist;
+    covU2 += area2 * nu * nu;
+    covV2 += area2 * nv * nv;
+    covUV += area2 * nu * nv;
   }
 
   if (!(totalArea > 1e-12) || curvedSideArea < totalArea * 0.08) return undefined;
   const coherence = radialCoherenceSum / curvedSideArea;
   if (coherence < 0.80) return undefined;
+  // Require genuine 2D angular coverage around the wrap axis (rejects mismatched explicitAxis like finish_axis=x
+  // on a Z-cylinder where projected curved normals collapse onto a single 1D line with lamMin ≈ 0).
+  const tr = covU2 + covV2;
+  const disc = Math.sqrt(Math.max(0, (covU2 - covV2) * (covU2 - covV2) + 4 * covUV * covUV));
+  const lamMax = 0.5 * (tr + disc);
+  const lamMin = 0.5 * (tr - disc);
+  if (lamMax <= 1e-12 || lamMin < 0.20 * lamMax) return undefined;
   const wrapRadius = radWeightedSum / curvedSideArea;
   if (!(wrapRadius > 1e-4) || !Number.isFinite(wrapRadius)) return undefined;
   return { axis, wrapRadius };
@@ -1560,7 +1589,8 @@ export function evaluateProceduralFinish(
         let wyW = ny2 * ny2 * ny2;
         let wzW = nz2 * nz2 * nz2;
         const wSum = wxW + wyW + wzW;
-        const invW = wSum > 1e-12 ? 1 / wSum : 1;
+        if (!(wSum > 1e-12)) return;
+        const invW = 1 / wSum;
         wxW *= invW;
         wyW *= invW;
         wzW *= invW;
