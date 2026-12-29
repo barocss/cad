@@ -48,7 +48,7 @@ function parseNumericTuple(raw, len) {
   return nums.every((n) => Number.isFinite(n)) ? nums : null;
 }
 
-function extractBracketValue(text, key) {
+function extractBracketSpan(text, key) {
   const re = new RegExp(`\\b${key}\\s*=\\s*\\[`, 'i');
   const m = re.exec(text);
   if (!m) return null;
@@ -58,10 +58,23 @@ function extractBracketValue(text, key) {
     if (text[i] === '[') depth++;
     else if (text[i] === ']') {
       depth--;
-      if (depth === 0) return text.slice(start, i + 1);
+      if (depth === 0) {
+        const end = i + 1;
+        return { start, end, raw: text.slice(start, end) };
+      }
     }
   }
   return null;
+}
+
+function extractBracketValue(text, key) {
+  return extractBracketSpan(text, key)?.raw ?? null;
+}
+
+function replaceBracketValue(text, key, replacement) {
+  const span = extractBracketSpan(text, key);
+  if (!span) return text;
+  return `${text.slice(0, span.start)}${replacement}${text.slice(span.end)}`;
 }
 
 function extractVec3Components(text, key) {
@@ -204,6 +217,50 @@ function statementTargetsIdentifier(code, ident) {
   return false;
 }
 
+function findPartBlock(lines, partName) {
+  const escaped = partName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const headerRe = new RegExp(`^(\\s*)part\\s+${escaped}(?:\\s[^:]*)?:`);
+  for (let i = 0; i < lines.length; i++) {
+    const [code] = splitCommentOutsideQuotes(lines[i]);
+    const hm = headerRe.exec(code);
+    if (!hm) continue;
+    const headerIndent = hm[1] ?? '';
+    let bodyIndent = '';
+    let lastBodyLineIdx = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      const [bodyCode] = splitCommentOutsideQuotes(lines[j]);
+      if (bodyCode.trim() === '') continue;
+      const lineIndent = /^(\s*)/.exec(lines[j])?.[1] ?? '';
+      if (lineIndent.length <= headerIndent.length) break;
+      if (!bodyIndent || lineIndent.length < bodyIndent.length) bodyIndent = lineIndent;
+      lastBodyLineIdx = j;
+    }
+    return {
+      headerLineIdx: i,
+      lastBodyLineIdx,
+      headerIndent,
+      bodyIndent: bodyIndent || `${headerIndent}  `,
+    };
+  }
+  return null;
+}
+
+function collectTargetStatementLines(rawLines, codeLines, targetName) {
+  const matched = codeLines.filter((c) => statementTargetsIdentifier(c, targetName));
+  const dotIdx = targetName.indexOf('.');
+  if (dotIdx > 0 && dotIdx < targetName.length - 1) {
+    const partName = targetName.slice(0, dotIdx);
+    const bodyName = targetName.slice(dotIdx + 1);
+    const block = findPartBlock(rawLines, partName);
+    if (block) {
+      for (let i = block.headerLineIdx + 1; i <= block.lastBodyLineIdx; i++) {
+        if (statementTargetsIdentifier(codeLines[i], bodyName)) matched.push(codeLines[i]);
+      }
+    }
+  }
+  return matched;
+}
+
 /**
  * Resolves mate-limit-driven motion sweep specs for scripts whose `mate revolute|slider|cylindrical`
  * declares `limits=[min, max]` without explicit `[min..max]` ranges on `param` lines.
@@ -217,7 +274,8 @@ export function resolveMateDrivenSweepSpecs(source, compiled, allParamDefs) {
   const paramByName = new Map(allParamDefs.map((d) => [d.name, d]));
   const allParamSet = new Set(paramByName.keys());
   const letDeps = buildLetParamDeps(source, allParamSet);
-  const codeLines = source.split(/\r?\n/).map((l) => splitCommentOutsideQuotes(l)[0].trim());
+  const rawLines = source.split(/\r?\n/);
+  const codeLines = rawLines.map((l) => splitCommentOutsideQuotes(l)[0].trim());
 
   const specs = [];
   const usedParams = new Set();
@@ -236,7 +294,7 @@ export function resolveMateDrivenSweepSpecs(source, compiled, allParamDefs) {
 
     for (const targetName of targetOrder) {
       if (boundParam || drivenByRangedParam) break;
-      const targetLines = codeLines.filter((c) => statementTargetsIdentifier(c, targetName));
+      const targetLines = collectTargetStatementLines(rawLines, codeLines, targetName);
       // Pass 1: exact axis slot in rot=/at=. Pass 2: any slot in rot=/at=.
       for (const exactAxisOnly of [true, false]) {
         if (boundParam || drivenByRangedParam) break;
@@ -338,16 +396,14 @@ function updateSymbolicVec3Component(rawBracket, axisIdx, delta) {
 
 function rewriteHeaderTransformOpts(optsText, spec, axisIdx, val) {
   let out = optsText;
-  const existingAtRaw = extractBracketValue(out, 'at');
-  const existingRotRaw = extractBracketValue(out, 'rot');
-  const numAt = parseNumericTuple(existingAtRaw, 3);
-  const numRot = parseNumericTuple(existingRotRaw, 3);
+  const atSpan = extractBracketSpan(out, 'at');
+  const numAt = parseNumericTuple(atSpan?.raw, 3);
   if (spec.mateKind === 'slider') {
-    if (existingAtRaw) {
+    if (atSpan) {
       const rep = numAt
         ? (() => { const a = [...numAt]; a[axisIdx] += val; return fmtVec3(a); })()
-        : updateSymbolicVec3Component(existingAtRaw, axisIdx, val);
-      if (rep) out = out.replace(existingAtRaw, rep);
+        : updateSymbolicVec3Component(atSpan.raw, axisIdx, val);
+      if (rep) out = `${out.slice(0, atSpan.start)}${rep}${out.slice(atSpan.end)}`;
     } else {
       const a = [0, 0, 0];
       a[axisIdx] = val;
@@ -355,21 +411,41 @@ function rewriteHeaderTransformOpts(optsText, spec, axisIdx, val) {
     }
     return out;
   }
-  if (existingAtRaw && numAt) {
-    out = out.replace(existingAtRaw, fmtVec3(rotatePointAroundAxis(numAt, spec.at, spec.axis, val)));
-  } else if (!existingAtRaw) {
+  if (atSpan && numAt) {
+    const repAt = fmtVec3(rotatePointAroundAxis(numAt, spec.at, spec.axis, val));
+    out = `${out.slice(0, atSpan.start)}${repAt}${out.slice(atSpan.end)}`;
+  } else if (!atSpan) {
     const rotated = rotatePointAroundAxis([0, 0, 0], spec.at, spec.axis, val);
     if (rotated.some((c) => Math.abs(c) > 1e-9)) out = `${out} at=${fmtVec3(rotated)}`;
   }
-  if (existingRotRaw) {
+  const rotSpan = extractBracketSpan(out, 'rot');
+  const numRot = parseNumericTuple(rotSpan?.raw, 3);
+  if (rotSpan) {
     const rep = numRot
       ? (() => { const r = [...numRot]; r[axisIdx] += val; return fmtVec3(r); })()
-      : updateSymbolicVec3Component(existingRotRaw, axisIdx, val);
-    if (rep) out = out.replace(existingRotRaw, rep);
+      : updateSymbolicVec3Component(rotSpan.raw, axisIdx, val);
+    if (rep) out = replaceBracketValue(out, 'rot', rep);
   } else {
     const r = [0, 0, 0];
     r[axisIdx] = val;
     out = `${out} rot=${fmtVec3(r)}`;
+  }
+  return out;
+}
+
+function buildRigidTransformLines(targetId, spec, axisIdx, val, indent = '') {
+  const out = [];
+  if (spec.mateKind === 'slider') {
+    const delta = [0, 0, 0];
+    delta[axisIdx] = val;
+    out.push(`${indent}transform ${targetId} at=${fmtVec3(delta)}`);
+  } else {
+    const rotVec = [0, 0, 0];
+    rotVec[axisIdx] = val;
+    const hasPivot = spec.at.some((c) => Math.abs(c) > 1e-9);
+    if (hasPivot) out.push(`${indent}transform ${targetId} at=${fmtVec3([-spec.at[0], -spec.at[1], -spec.at[2]])}`);
+    out.push(`${indent}transform ${targetId} rot=${fmtVec3(rotVec)}`);
+    if (hasPivot) out.push(`${indent}transform ${targetId} at=${fmtVec3(spec.at)}`);
   }
   return out;
 }
@@ -415,17 +491,20 @@ export function applyRigidMateSweepsToSource(source, sweepParams, paramValues) {
         break;
       }
       if (!handledPart) {
-        if (spec.mateKind === 'slider') {
-          const delta = [0, 0, 0];
-          delta[axisIdx] = val;
-          trailingTransforms.push(`transform ${target} at=${fmtVec3(delta)}`);
-        } else {
-          const rotVec = [0, 0, 0];
-          rotVec[axisIdx] = val;
-          const hasPivot = spec.at.some((c) => Math.abs(c) > 1e-9);
-          if (hasPivot) trailingTransforms.push(`transform ${target} at=${fmtVec3([-spec.at[0], -spec.at[1], -spec.at[2]])}`);
-          trailingTransforms.push(`transform ${target} rot=${fmtVec3(rotVec)}`);
-          if (hasPivot) trailingTransforms.push(`transform ${target} at=${fmtVec3(spec.at)}`);
+        let handledQualified = false;
+        const dotIdx = target.indexOf('.');
+        if (dotIdx > 0 && dotIdx < target.length - 1) {
+          const partName = target.slice(0, dotIdx);
+          const bodyName = target.slice(dotIdx + 1);
+          const block = findPartBlock(lines, partName);
+          if (block) {
+            const tfLines = buildRigidTransformLines(bodyName, spec, axisIdx, val, block.bodyIndent);
+            lines.splice(block.lastBodyLineIdx + 1, 0, ...tfLines);
+            handledQualified = true;
+          }
+        }
+        if (!handledQualified) {
+          trailingTransforms.push(...buildRigidTransformLines(target, spec, axisIdx, val));
         }
       }
     }

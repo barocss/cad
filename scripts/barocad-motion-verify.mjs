@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { buildViewerRigConfig } from './barocad-gpu-style.mjs';
+import { clipBodiesForSection } from './barocad-cpu-render.mjs';
 import {
   EMPTY_MOTION_SWEEP_WARNING,
   applyRigidMateSweepsToSource,
@@ -870,7 +871,8 @@ async function renderMotionWithCpuFallback(core, sceneEntries, labels, viewSpec,
       decodedTiles.push(null);
       continue;
     }
-    const res = await core.renderPictureView(entry.compiled.doc, entry.bodies, {
+    const renderBodies = clipBodiesForSection(entry.compiled, entry.bodies);
+    const res = await core.renderPictureView(entry.compiled.doc, renderBodies, {
       ...(viewSpec.camera ? { camera: viewSpec.camera } : { view: viewSpec.pictureView }),
       size: cellSize,
       hiddenLines: false,

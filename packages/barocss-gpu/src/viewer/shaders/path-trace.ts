@@ -300,7 +300,8 @@ fn envImportancePdf(d: vec3f) -> f32 {
   let w = params.clipMeta.z;
   let h = params.clipMeta.w;
   if (w == 0u || h == 0u || abs(params.env.x) <= 0.5) { return 0.0; }
-  let az = select(0.0, atan2(d.y, d.x), abs(d.x) + abs(d.y) > 1e-7);
+  let hasAz = abs(d.x) + abs(d.y) > 1e-7;
+  let az = select(0.0, atan2(d.y, select(1.0, d.x, hasAz)), hasAz);
   let u = az / (2.0 * PI) + 0.5;
   let v = acos(clamp(d.z, -1.0, 1.0)) / PI;
   let x = min(w - 1u, u32(max(0.0, u * f32(w))));
@@ -313,7 +314,8 @@ fn envImportancePdf(d: vec3f) -> f32 {
 }
 fn environment(d: vec3f) -> vec3f {
   if (abs(params.env.x) > 0.5) {
-    let az = select(0.0, atan2(d.y, d.x), abs(d.x) + abs(d.y) > 1e-7);
+    let hasAz = abs(d.x) + abs(d.y) > 1e-7;
+    let az = select(0.0, atan2(d.y, select(1.0, d.x, hasAz)), hasAz);
     let uv = vec2f(az / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI);
     return sampleEnvTex(uv);
   }

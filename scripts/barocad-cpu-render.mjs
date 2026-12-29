@@ -9,7 +9,7 @@ import { buildSectionClipPlane } from './barocad-gpu-verify-helpers.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
 /** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` for CPU section rendering. */
-function clipMeshByPlane(mesh, section) {
+export function clipMeshByPlane(mesh, section) {
   const pos = mesh.positions;
   const idx = mesh.indices;
   const nrm = mesh.normals && mesh.normals.length === pos.length ? mesh.normals : null;
@@ -24,10 +24,30 @@ function clipMeshByPlane(mesh, section) {
     p: [pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]],
     n: nrm ? [nrm[vi * 3], nrm[vi * 3 + 1], nrm[vi * 3 + 2]] : null,
   });
+  const norm3 = (v, fallback) => {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (len > 1e-9) return [v[0] / len, v[1] / len, v[2] / len];
+    if (fallback) {
+      const fl = Math.hypot(fallback[0], fallback[1], fallback[2]);
+      if (fl > 1e-9) return [fallback[0] / fl, fallback[1] / fl, fallback[2] / fl];
+    }
+    return [0, 0, 1];
+  };
   const lerpV = (a, b, t) => ({
     p: [a.p[0] + (b.p[0] - a.p[0]) * t, a.p[1] + (b.p[1] - a.p[1]) * t, a.p[2] + (b.p[2] - a.p[2]) * t],
-    n: a.n && b.n ? [a.n[0] + (b.n[0] - a.n[0]) * t, a.n[1] + (b.n[1] - a.n[1]) * t, a.n[2] + (b.n[2] - a.n[2]) * t] : null,
+    n: a.n && b.n
+      ? norm3(
+          [a.n[0] + (b.n[0] - a.n[0]) * t, a.n[1] + (b.n[1] - a.n[1]) * t, a.n[2] + (b.n[2] - a.n[2]) * t],
+          a.n,
+        )
+      : null,
   });
+  const samePos = (u, v) => {
+    const dx = u.p[0] - v.p[0];
+    const dy = u.p[1] - v.p[1];
+    const dz = u.p[2] - v.p[2];
+    return dx * dx + dy * dy + dz * dz <= 1e-14;
+  };
   const pushV = (v) => {
     const k = outPos.length / 3;
     outPos.push(v.p[0], v.p[1], v.p[2]);
@@ -42,21 +62,37 @@ function clipMeshByPlane(mesh, section) {
       { v: readV(i2), d: distOf(i2) },
     ];
     const poly = [];
+    const pushPoly = (v) => {
+      if (poly.length === 0 || !samePos(poly[poly.length - 1], v)) poly.push(v);
+    };
     for (let e = 0; e < 3; e++) {
       const a = verts[e];
       const b = verts[(e + 1) % 3];
       const aIn = a.d >= -1e-6;
       const bIn = b.d >= -1e-6;
-      if (aIn) poly.push(a.v);
+      if (aIn) pushPoly(a.v);
       if (aIn !== bIn) {
         const denom = a.d - b.d;
         const frac = Math.abs(denom) > 1e-12 ? a.d / denom : 0.5;
-        poly.push(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac))));
+        pushPoly(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac))));
       }
     }
+    while (poly.length > 1 && samePos(poly[0], poly[poly.length - 1])) {
+      poly.pop();
+    }
     if (poly.length >= 3) {
-      const k0 = pushV(poly[0]);
+      let k0 = -1;
+      const p0 = poly[0].p;
       for (let k = 1; k + 1 < poly.length; k++) {
+        const p1 = poly[k].p;
+        const p2 = poly[k + 1].p;
+        const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+        const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        if (cx * cx + cy * cy + cz * cz <= 1e-12) continue;
+        if (k0 < 0) k0 = pushV(poly[0]);
         outIdx.push(k0, pushV(poly[k]), pushV(poly[k + 1]));
       }
     }
@@ -86,7 +122,7 @@ function clipMeshByPlane(mesh, section) {
   };
 }
 
-function clipBodiesForSection(compiled, bodies) {
+export function clipBodiesForSection(compiled, bodies) {
   const section = buildSectionClipPlane(compiled?.render, compiled?.doc);
   if (!section) return bodies;
   return bodies.map((b) => ({ ...b, mesh: clipMeshByPlane(b.mesh, section) }));

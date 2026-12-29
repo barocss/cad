@@ -463,10 +463,10 @@ export function buildSectionClipPlane(renderSpec, doc) {
   const normal = axis === 'x' ? [sign, 0, 0] : axis === 'y' ? [0, sign, 0] : [0, 0, sign];
   return {
     axis,
-    rawOffset: offset,
+    rawOffset: offset || 0,
     flip: raw.flip === true,
     normal,
-    offset: offset * sign,
+    offset: offset * sign || 0,
     cap: typeof raw.cap === 'string' && raw.cap.trim() ? raw.cap.trim() : '#f5b938',
   };
 }
