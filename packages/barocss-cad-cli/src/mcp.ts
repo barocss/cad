@@ -205,6 +205,9 @@ import {
   getRenderJobStatus,
   startRenderJob,
 } from './renderJobs.ts';
+import { runAssemblyTool } from '@barocss/cad-model/chat/assembly';
+import { runRobotTool } from '@barocss/cad-model/chat/robot';
+import type { OutcomeLedgerRecord } from '@barocss/cad-model/analysis/outcomeLedger';
 import {
   PCB_REFUSAL_CODES,
   handlePcbLifecycleTool,
@@ -233,6 +236,14 @@ import {
   type OperatorTicketStatus,
   type OperatorTicketTransitionKind,
 } from './operatorTicketLifecycle.ts';
+import {
+  handleRobotMcpTool,
+  type RobotMcpToolName,
+} from './robotMcpTools.ts';
+import {
+  handleOptimizationLifecycleTool,
+  type OptimizationMetricProvider,
+} from './optimizationLifecycle.ts';
 
 export interface McpOptions {
   structured?: boolean;
@@ -261,6 +272,8 @@ export interface McpOptions {
   renderJobDir?: string;
   /** Server-configured autonomy level (`1`–`4`) governing proposal self-commit gates (`#4794`). Defaults to `CAD_AUTONOMY` env or `3`. */
   autonomyLevel?: 1 | 2 | 3 | 4;
+  /** Optional custom `OptimizationMetricProvider` instances (FEA, thermal, aero, CFD, etc.) for optimization tools (`#4787`). */
+  metricProviders?: readonly OptimizationMetricProvider[];
 }
 
 export interface McpStepLogEntry {
@@ -306,6 +319,8 @@ interface McpSession {
   inBatch: boolean;
   tx: Transactions;
   autonomyLevel: 1 | 2 | 3 | 4;
+  metricProviders: readonly OptimizationMetricProvider[];
+  outcomeLedger: OutcomeLedgerRecord[];
 }
 
 const MAX_SESSION_CHECKPOINTS = 16;
@@ -4816,6 +4831,258 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           return toolRefusal(toOperatorTicketRefusal(err));
         }
       }
+      case 'assembly_list_mates': {
+        const baseState = makeSessionBaseState(session);
+        const listArgs: Record<string, unknown> = {};
+        if (args.faces_of !== undefined) listArgs.faces_of = args.faces_of;
+        if (args.include_steps !== undefined) listArgs.include_steps = args.include_steps;
+        if (args.step_index !== undefined) listArgs.step_index = args.step_index;
+        const outcome = await runAssemblyTool(baseState, 'get_assembly', listArgs, evaluate);
+        const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
+        if (outcome.isError) {
+          return toolRefusal(toOutcomeRefusal(parsed, 'ASSEMBLY_REFUSED', 'Failed to list assembly parts and mates.'));
+        }
+        return toolOk({
+          ok: true,
+          ...parsed,
+          revision: revisionOf(session.doc),
+        });
+      }
+      case 'assembly_insert_instance': {
+        const baseState = makeSessionBaseState(session);
+        const insertArgs: Record<string, unknown> = { name: args.name };
+        if (args.copy_of !== undefined) insertArgs.copy_of = args.copy_of;
+        if (args.position !== undefined) insertArgs.position = args.position;
+        if (args.rotation !== undefined) insertArgs.rotation = args.rotation;
+        if (args.grounded !== undefined) insertArgs.grounded = args.grounded;
+        const outcome = await runAssemblyTool(baseState, 'add_part', insertArgs, evaluate);
+        const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
+        if (outcome.isError) {
+          return toolRefusal(toOutcomeRefusal(parsed, 'ASSEMBLY_REFUSED', 'Failed to insert assembly part instance.'));
+        }
+        let nextDoc = outcome.doc;
+        let featureResult: Record<string, unknown> | undefined;
+        if (Array.isArray(args.features) && args.features.length > 0) {
+          const partId = typeof parsed.part === 'string' ? parsed.part : '';
+          const inst = (nextDoc.instances ?? []).find(i => i.id === partId);
+          if (!inst) {
+            return toolRefusal({ code: 'ASSEMBLY_REFUSED', message: `Inserted instance "${partId}" not found in document.` });
+          }
+          const partState = makeChatState(nextDoc, baseState.bodies);
+          const normalized = normalizeMcpFeatures(
+            args.features,
+            inst.doc.nodes,
+            inst.doc.parameters ?? {},
+          );
+          const featOutcome = await dispatchTool(
+            partState,
+            'add_features',
+            { features: normalized, part: partId },
+            evaluate,
+          );
+          const featParsed = JSON.parse(featOutcome.content) as Record<string, unknown>;
+          if (featOutcome.isError) {
+            return toolRefusal(toOutcomeRefusal(featParsed, 'FEATURE_REFUSED', 'Failed to build inline features for assembly instance.'));
+          }
+          nextDoc = featOutcome.state.doc;
+          featureResult = featParsed;
+        }
+        const committed = commitSessionDoc(session, nextDoc);
+        return toolOk({
+          ok: true,
+          ...parsed,
+          ...(featureResult ? { features: featureResult } : {}),
+          revision: committed.revision,
+          digest: committed.digest,
+          savedPath: committed.path,
+        });
+      }
+      case 'assembly_add_mate': {
+        const baseState = makeSessionBaseState(session);
+        const outcome = await runAssemblyTool(baseState, 'add_mate', args, evaluate);
+        const parsed = JSON.parse(outcome.content) as Record<string, unknown>;
+        if (outcome.isError) {
+          return toolRefusal(toOutcomeRefusal(parsed, 'ASSEMBLY_MATE_REFUSED', 'Failed to add assembly mate.'));
+        }
+        const committed = commitSessionDoc(session, outcome.doc);
+        return toolOk({
+          ok: true,
+          ...parsed,
+          revision: committed.revision,
+          digest: committed.digest,
+          savedPath: committed.path,
+        });
+      }
+      case 'robot_list_joints':
+      case 'robot_export_urdf':
+      case 'get_joints':
+      case 'forward_kinematics':
+      case 'link_inertia':
+      case 'gravity_torques':
+      case 'motion_torques':
+      case 'check_path':
+      case 'export_urdf':
+      case 'export_mjcf':
+      case 'set_pose': {
+        const canonicalTool: RobotMcpToolName =
+          name === 'robot_list_joints'
+            ? 'get_joints'
+            : name === 'robot_export_urdf'
+              ? 'export_urdf'
+              : name;
+        const canWriteOut = name === 'robot_export_urdf' || name === 'export_urdf' || name === 'export_mjcf';
+        const outPathRaw = canWriteOut && typeof args.out === 'string' && args.out.trim() ? args.out.trim() : undefined;
+        // Validate file-scope sandbox fail-fast before running URDF/MJCF generation.
+        const scopedOutPath = outPathRaw ? scopePath(session, outPathRaw) : null;
+        const robotArgs: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(args)) {
+          if (canWriteOut && k === 'out') continue;
+          robotArgs[k] = v;
+        }
+        const baseState = makeSessionBaseState(session);
+        const res = await handleRobotMcpTool(canonicalTool, robotArgs, {
+          runRobotTool: async (rName, rArgs) => {
+            const out = await runRobotTool(session.doc, baseState.bodies, rName, rArgs, evaluate);
+            if ('error' in out) return { error: out.error };
+            return { content: out.content, changed: out.changed, summary: out.summary };
+          },
+        });
+        if (!res.ok) {
+          return toolRefusal({
+            code: res.refusal.code,
+            message: res.refusal.message,
+            ...(res.refusal.hint ? { hint: res.refusal.hint } : {}),
+          });
+        }
+        let savedOut: string | null = null;
+        if (scopedOutPath && res.content && typeof res.content === 'object') {
+          const rec = res.content as Record<string, unknown>;
+          const xml = canonicalTool === 'export_urdf' ? rec.urdf : rec.mjcf;
+          if (typeof xml === 'string') {
+            savedOut = scopedOutPath;
+            writeAtomicBytes(savedOut, Buffer.from(xml, 'utf8'));
+          }
+        }
+        return toolOk({
+          ok: true,
+          tool: name,
+          canonicalTool: res.tool,
+          category: res.category,
+          content: res.content,
+          changed: res.changed,
+          summary: res.summary,
+          ...(res.exportHashes ? { exportHashes: res.exportHashes } : {}),
+          ...(canWriteOut ? { out: savedOut } : {}),
+          revision: revisionOf(session.doc),
+        });
+      }
+      case 'optimize_goal_seek':
+      case 'optimize_multivariate':
+      case 'optimize_pareto_sweep': {
+        if (name === 'optimize_pareto_sweep') {
+          if (
+            args.applyRecommended !== undefined &&
+            typeof args.applyRecommended !== 'boolean'
+          ) {
+            return toolRefusal({
+              code: 'OPT_INVALID_INPUT',
+              message: 'applyRecommended must be a boolean.',
+            });
+          }
+          if (
+            args.applyCandidateIndex !== undefined &&
+            (typeof args.applyCandidateIndex !== 'number' ||
+              !Number.isInteger(args.applyCandidateIndex) ||
+              args.applyCandidateIndex < 0)
+          ) {
+            return toolRefusal({
+              code: 'OPT_INVALID_INPUT',
+              message: 'applyCandidateIndex must be a non-negative integer.',
+            });
+          }
+        }
+        const hasExplicitDoc = isRecord(args.doc);
+        const targetDoc: StudioDoc = hasExplicitDoc ? (args.doc as unknown as StudioDoc) : session.doc;
+        const optOutcome = await handleOptimizationLifecycleTool(
+          name,
+          { ...args, doc: targetDoc },
+          evaluate,
+          { metricProviders: session.metricProviders },
+        );
+        if (!optOutcome.ok) {
+          return toolRefusal(optOutcome.refusal);
+        }
+        session.outcomeLedger.push(optOutcome.outcomeLedgerEntry);
+
+        if (name === 'optimize_goal_seek' && 'result' in optOutcome && 'parameter' in optOutcome.result) {
+          const shouldApply = !hasExplicitDoc && args.apply !== false;
+          const committed = shouldApply ? commitSessionDoc(session, optOutcome.result.doc) : null;
+          const resultSummary = Object.fromEntries(
+            Object.entries(optOutcome.result).filter(([k]) => k !== 'doc'),
+          );
+          return toolOk({
+            ok: true,
+            applied: shouldApply,
+            result: resultSummary,
+            delta: optOutcome.delta,
+            evidence: optOutcome.evidence,
+            outcomeLedgerEntry: optOutcome.outcomeLedgerEntry,
+            sweepLedgerEntry: optOutcome.sweepLedgerEntry,
+            outcomeLedgerCount: session.outcomeLedger.length,
+            revision: committed ? committed.revision : revisionOf(session.doc),
+            ...(committed ? { digest: committed.digest, savedPath: committed.path } : {}),
+          });
+        }
+
+        if (name === 'optimize_multivariate' && 'result' in optOutcome && 'variables' in optOutcome.result) {
+          const shouldApply = !hasExplicitDoc && args.apply !== false;
+          const committed = shouldApply ? commitSessionDoc(session, optOutcome.result.doc) : null;
+          const resultSummary = Object.fromEntries(
+            Object.entries(optOutcome.result).filter(([k]) => k !== 'doc'),
+          );
+          return toolOk({
+            ok: true,
+            applied: shouldApply,
+            result: resultSummary,
+            delta: optOutcome.delta,
+            evidence: optOutcome.evidence,
+            outcomeLedgerEntry: optOutcome.outcomeLedgerEntry,
+            sweepLedgerEntry: optOutcome.sweepLedgerEntry,
+            outcomeLedgerCount: session.outcomeLedger.length,
+            revision: committed ? committed.revision : revisionOf(session.doc),
+            ...(committed ? { digest: committed.digest, savedPath: committed.path } : {}),
+          });
+        }
+
+        if (name === 'optimize_pareto_sweep' && 'frontier' in optOutcome) {
+          const shouldApply = !hasExplicitDoc && (args.applyRecommended === true || args.applyCandidateIndex !== undefined);
+          const committed = shouldApply ? commitSessionDoc(session, optOutcome.bestDoc) : null;
+          return toolOk({
+            ok: true,
+            strategy: optOutcome.strategy,
+            ...(optOutcome.seed !== undefined ? { seed: optOutcome.seed } : {}),
+            totalSamples: optOutcome.totalSamples,
+            feasibleSamples: optOutcome.feasibleSamples,
+            failedSamples: optOutcome.failedSamples,
+            samples: optOutcome.samples,
+            frontier: optOutcome.frontier,
+            recommended: optOutcome.recommended,
+            selectedCandidate: optOutcome.selectedCandidate,
+            selectedCandidateIndex: optOutcome.selectedCandidateIndex,
+            applied: shouldApply,
+            appliedParameters: shouldApply && optOutcome.selectedCandidate ? optOutcome.selectedCandidate.variables : null,
+            deltas: optOutcome.deltas,
+            evidence: optOutcome.evidence,
+            outcomeLedgerEntry: optOutcome.outcomeLedgerEntry,
+            sweepLedgerEntry: optOutcome.sweepLedgerEntry,
+            outcomeLedgerCount: session.outcomeLedger.length,
+            revision: committed ? committed.revision : revisionOf(session.doc),
+            ...(committed ? { digest: committed.digest, savedPath: committed.path } : {}),
+          });
+        }
+
+        return toolRefusal({ code: 'OPT_TOOL_UNKNOWN', message: `Unexpected optimization outcome for "${name}".` });
+      }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());
         if (pluginRes) return pluginRes;
@@ -4920,6 +5187,8 @@ export async function createMcpDispatcher(options: McpOptions = {}): Promise<Mcp
     inBatch: false,
     tx: newTransactions(),
     autonomyLevel: resolveServerAutonomyLevel(options.autonomyLevel),
+    metricProviders: options.metricProviders ?? [],
+    outcomeLedger: [],
   };
 
   const pluginDisposers: Array<() => void> = [];
