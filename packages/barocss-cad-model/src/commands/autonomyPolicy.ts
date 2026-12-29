@@ -621,6 +621,7 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'render_job_export', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Write rendered PNG artifact from a completed render job to disk' },
   { name: 'export_variants', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Batch-export design table variant manufacturing artifacts to disk' },
   { name: 'mesh_repair', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Repair and write an external STL or OBJ triangle mesh file' },
+  { name: 'mesh_quad_gate', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Diagnose, optionally auto-repair, and export a converted quad .obj mesh artifact' },
   { name: 'plugin_install', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Install a WASM plugin into the session approval store' },
   { name: 'plugin_run', riskTier: 'consequential', consequentialKind: 'external_transfer', description: 'Execute a sandboxed WASM plugin entrypoint' },
   { name: 'export_3mf', riskTier: 'consequential', consequentialKind: 'manufacturing_export', description: 'Export multi-body print package as 3MF file' },
