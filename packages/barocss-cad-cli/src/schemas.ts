@@ -236,12 +236,16 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'check',
     title: 'Run Strict CAD Check',
-    description: 'Run strict B-rep validity, drawing diagnostics, assembly solve/interference, and requirement checks.',
+    description: 'Run strict B-rep validity, drawing diagnostics, assembly solve/interference, requirement checks, and optional deterministic assembly design-rules validation.',
     inputSchema: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Optional .bcad file path (defaults to current active session document).' },
         strict: { type: 'boolean', description: 'Strict gate mode: fail non-zero if any evidence check has status NOT_RUN (default: false).' },
+        designRules: {
+          type: ['boolean', 'object'],
+          description: 'Run deterministic assembly design-rules checks (disassembly/interlock, DOF/axial retention, over-constraint, worst-case tolerance interference, fastener tool access, and sequential state carryover). Pass true or a DocDesignRulesOptions object.',
+        },
       },
       additionalProperties: false,
     },
@@ -254,6 +258,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       drawing: { type: 'object' },
       assembly: { type: 'object' },
       requirements: { type: 'object' },
+      designRules: { type: 'object' },
       evidence: { type: 'object' },
       mcpEnvelope: { type: 'object' },
       refusals: { type: 'array', items: REFUSAL_SCHEMA },
@@ -1044,6 +1049,68 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
       passed: { type: 'boolean' },
     }, ['nominal', 'mean', 'worstCase', 'rss', 'capability', 'contributors', 'passed']),
     annotations: { title: 'Run 1D Tolerance Stack-Up Analysis', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'check_design_rules',
+    title: 'Validate Assembly Design Rules',
+    description:
+      'Run deterministic assembly design-rules checks on the active document or a .bcad file: collision-free disassembly/assembly sequence & interlock (DBG), per-part DOF completeness & axial retention, over-constraint/loop detection, worst-case tolerance interference, fastener/tool access cone raycasting, and sequential multi-step residual state carryover (thermal, residual_stress, wear, fixture_clamp, charge_pressure). Returns PASS | FAIL | UNVERIFIED with quantitative evidence and actionable remediation per rule.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional .bcad file path (defaults to current active session document).' },
+        strict: { type: 'boolean', description: 'Strict gate mode: mark isError true if any rule is UNVERIFIED/UNKNOWN (default: false).' },
+        tolerancePairs: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Per-pair worst-case tolerance stackups ({ pair: [idA, idB], nominalClearanceMm?, worstCaseStackMm?, contributors? }). Uses measured BVH nominal clearances when nominalClearanceMm is omitted.',
+        },
+        defaultToleranceStackMm: {
+          type: 'number',
+          minimum: 0,
+          description: 'Optional uniform worst-case tolerance stackup (mm) applied across all non-ignored assembly pairs when tolerancePairs is omitted.',
+        },
+        fasteners: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Fastener tool-access cone specs ({ fastenerId, origin: [x,y,z], accessDirection: [dx,dy,dz], toolRadiusMm?, requiredClearanceMm?, ignorePartIds? }).',
+        },
+        fastenerEvidence: {
+          type: 'array',
+          items: { type: 'object' },
+          description: 'Optional precomputed fastener access evidence entries.',
+        },
+        processSequence: {
+          type: 'object',
+          description: 'Ordered multi-step process sequence for sequential residual state carryover evaluation ({ steps, declaredCarryoverAxes?, assumeReset? }).',
+        },
+        baseComponentId: { type: 'string', description: 'Optional stationary base component ID for disassembly planning.' },
+        slidingToleranceMM: { type: 'number', minimum: 0, description: 'Sliding clearance shrink epsilon for DBG disassembly planning (mm, default: 0.05).' },
+        minClearanceMM: { type: 'number', minimum: 0, description: 'Minimum nominal clearance threshold (mm, default: 0.5).' },
+        ignoreClearancePairs: { type: 'array', items: { type: 'array', items: { type: 'string' } }, description: 'Part ID pairs intentionally excluded from clearance checks.' },
+        allowedFreeDofParts: { type: 'array', items: { type: 'string' }, description: 'Part IDs intentionally allowed free kinematic DOF (e.g. hinges, sliders).' },
+        evidenceOverride: { type: 'object', description: 'Optional pure precomputed DesignRulesInput evidence override.' },
+      },
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string', const: 'barocss-cad-design-rules' },
+      version: { type: 'integer', const: 1 },
+      revision: { type: 'string' },
+      digest: { type: 'string' },
+      overallStatus: { type: 'string', enum: ['PASS', 'FAIL', 'UNKNOWN'] },
+      overallVerdict: { type: 'string', enum: ['PASS', 'FAIL', 'UNVERIFIED'] },
+      passCount: { type: 'integer' },
+      failCount: { type: 'integer' },
+      unknownCount: { type: 'integer' },
+      unverifiedCount: { type: 'integer' },
+      checks: { type: 'array', items: { type: 'object' } },
+      stepCarryover: { type: 'object' },
+      assemblySummary: { type: 'object' },
+      evidence: { type: 'object' },
+      mcpEnvelope: { type: 'object' },
+    }, ['overallStatus', 'overallVerdict', 'passCount', 'failCount', 'unknownCount', 'unverifiedCount', 'checks', 'assemblySummary']),
+    annotations: { title: 'Validate Assembly Design Rules', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'move_edge',
@@ -2690,9 +2757,9 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
   const cliCommands = [
     {
       name: 'check',
-      usage: 'barocss-cad check <file.bcad> [--strict]',
-      description: 'Strict B-rep validity, drawing, assembly solve/interference, specification requirement, and 5-state evidence check.',
-      exitCodes: { 0: 'All checks passed', 1: 'Refused / B-rep / drawing / assembly error / strict NOT_RUN', 2: 'Usage error', 3: 'Hard requirement failed' },
+      usage: 'barocss-cad check <file.bcad> [--strict] [--design-rules] [--design-rules-config <rules.json>] [--tolerance-stack <mm>]',
+      description: 'Strict B-rep validity, drawing, assembly solve/interference, specification requirement, optional deterministic assembly design-rules (disassembly/interlock, DOF/over-constraint, tolerance interference, fastener access, state carryover), and 5-state evidence check.',
+      exitCodes: { 0: 'All checks passed', 1: 'Refused / B-rep / drawing / assembly / design-rules error / strict NOT_RUN', 2: 'Usage error', 3: 'Hard requirement failed' },
     },
     {
       name: 'compare-bodies',

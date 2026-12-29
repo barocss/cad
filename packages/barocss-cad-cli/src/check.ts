@@ -27,6 +27,11 @@ import {
   verifyAnalysisEvidenceFreshness,
   type AnalysisKind,
 } from './analysisEvidence.ts';
+import {
+  evaluateDocDesignRules,
+  type DocDesignRulesOptions,
+  type DocDesignRulesReport,
+} from './designRules.ts';
 import { roundNum, toCliRefusal, type CliRefusal } from './refusal.ts';
 
 export interface BrepOutputCheck {
@@ -70,6 +75,8 @@ export interface CheckDocumentOptions {
     /** Pre-computed hash-bound `EvidenceReport`s verified for freshness against the current doc/spec. */
     readonly reports?: Partial<Record<AnalysisKind, EvidenceReport>>;
   };
+  /** Optional deterministic assembly design-rules validation (#4841): disassembly/interlock, DOF/over-constraint, tolerance interference, fastener access, and sequential state carryover. */
+  readonly designRules?: boolean | DocDesignRulesOptions;
 }
 
 const DEFAULT_CHECKER_VERSION = 'barocss-cad-check-v1';
@@ -126,6 +133,8 @@ export interface CheckReport {
     warnings: string[];
     strictBlocked: boolean;
   };
+  /** Optional deterministic assembly design-rules validation report (#4841). */
+  designRules?: DocDesignRulesReport;
   /** Canonical 5-state hash-bound evidence report separating Gate (correctness) from Coverage (progress). */
   evidence: EvidenceReport;
   refusals: CliRefusal[];
@@ -791,6 +800,87 @@ export async function checkDocument(
     }
   }
 
+  // 5. Optional deterministic assembly design-rules validation (#4841)
+  let designRulesReport: DocDesignRulesReport | undefined;
+  let designRulesFailed = false;
+  if (options.designRules) {
+    const drOptions: DocDesignRulesOptions =
+      typeof options.designRules === 'object' ? options.designRules : {};
+    try {
+      designRulesReport = evaluateDocDesignRules(doc, drOptions);
+      if (designRulesReport.overallStatus === 'FAIL') {
+        designRulesFailed = true;
+        const failedChecks = designRulesReport.checks.filter((c) => c.status === 'FAIL');
+        refusals.push({
+          code: 'DESIGN_RULES_FAILED',
+          message: `Assembly design rules failed (${failedChecks.length} rule${failedChecks.length === 1 ? '' : 's'}): ${failedChecks.map((c) => `${c.ruleId}: ${c.summary}`).join('; ')}`,
+          details: {
+            failCount: designRulesReport.failCount,
+            unverifiedCount: designRulesReport.unverifiedCount,
+            failedRules: failedChecks.map((c) => ({
+              ruleId: c.ruleId,
+              verdict: c.verdict,
+              summary: c.summary,
+              remediation: c.remediation,
+              details: c.details,
+              evidence: c.evidence,
+            })),
+          },
+        });
+        evidenceChecks.push({
+          id: 'design_rules',
+          name: 'Assembly Design Rules',
+          status: 'FAIL',
+          gap: 'failed',
+          observation: {
+            metric: 'design_rules_failed',
+            observed: designRulesReport.failCount,
+            expected: 0,
+            detail: failedChecks.map((c) => `${c.ruleId}(${c.details.join(', ') || c.summary})`).join('; '),
+          },
+          reason: failedChecks.map((c) => c.remediation ?? c.summary).join(' '),
+        });
+      } else if (designRulesReport.overallStatus === 'UNKNOWN') {
+        const unverifiedChecks = designRulesReport.checks.filter((c) => c.status === 'UNKNOWN');
+        evidenceChecks.push({
+          id: 'design_rules',
+          name: 'Assembly Design Rules',
+          status: 'NOT_RUN',
+          gap: 'cannot_measure',
+          observation: {
+            metric: 'design_rules_unverified',
+            observed: designRulesReport.unverifiedCount,
+            expected: 0,
+            detail: unverifiedChecks.map((c) => c.ruleId).join(', '),
+          },
+          reason: `${unverifiedChecks.length} design rule(s) unverified (${unverifiedChecks.map((c) => c.ruleId).join(', ')}).`,
+        });
+      } else {
+        evidenceChecks.push({
+          id: 'design_rules',
+          name: 'Assembly Design Rules',
+          status: 'PASS',
+          observation: {
+            metric: 'design_rules_passed',
+            observed: designRulesReport.passCount,
+            expected: designRulesReport.checks.length,
+          },
+        });
+      }
+    } catch (error) {
+      designRulesFailed = true;
+      const r = toCliRefusal(error, 'DESIGN_RULES_ERROR');
+      refusals.push(r);
+      evidenceChecks.push({
+        id: 'design_rules',
+        name: 'Assembly Design Rules',
+        status: 'ERROR',
+        gap: 'cannot_measure',
+        reason: r.message,
+      });
+    }
+  }
+
   const openDraftDimsForEv = unconfirmed(doc);
   const draftWarnForEv = draftWarning(doc);
   if (openDraftDimsForEv.length > 0) {
@@ -845,7 +935,7 @@ export async function checkDocument(
     strictBlocked: strictGroundingFailed,
   };
 
-  const coreOk = brepValid && drawing.ok && assemblyOk;
+  const coreOk = brepValid && drawing.ok && assemblyOk && !designRulesFailed;
   const strictNotRunFailed = strict && (evidence.gate.counts.NOT_RUN > 0 || evidence.checks.length === 0);
   const ok = coreOk && !requirements.hardFail && !strictNotRunFailed && !strictGroundingFailed;
   const exitCode: 0 | 1 | 3 = !coreOk || strictNotRunFailed || strictGroundingFailed ? 1 : requirements.hardFail ? 3 : 0;
@@ -877,6 +967,7 @@ export async function checkDocument(
     },
     requirements,
     grounding,
+    ...(designRulesReport ? { designRules: designRulesReport } : {}),
     evidence,
     refusals,
   };

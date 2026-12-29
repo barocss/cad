@@ -100,8 +100,9 @@ import {
   type AnalyzeThermalInput,
   type AnalyzeToleranceInput,
 } from './cae.ts';
-import { classifyMcpEvidenceEnvelope } from '@barocss/cad';
+import { buildEvidenceReport, classifyMcpEvidenceEnvelope, type EvidenceCheckInput } from '@barocss/cad';
 import { checkDocument } from './check.ts';
+import { evaluateDocDesignRules, type DocDesignRulesOptions } from './designRules.ts';
 import {
   loadBodyFromFile,
   resolveBodyFromDoc,
@@ -984,13 +985,126 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         if (args.strict !== undefined && typeof args.strict !== 'boolean') {
           return toolRefusal({ code: 'VALUE', message: '`strict` must be a boolean.' });
         }
+        let designRulesOpt: boolean | DocDesignRulesOptions | undefined;
+        if (args.designRules !== undefined) {
+          if (typeof args.designRules === 'boolean') {
+            designRulesOpt = args.designRules;
+          } else if (isRecord(args.designRules)) {
+            designRulesOpt = args.designRules as unknown as DocDesignRulesOptions;
+          } else {
+            return toolRefusal({ code: 'VALUE', message: '`designRules` must be a boolean or an options object.' });
+          }
+        }
         const target = await resolveTargetDoc(session, args.path);
         const report = await checkDocument(target.doc, target.path, {
           strict: args.strict === true,
           surface: 'mcp',
+          ...(designRulesOpt !== undefined ? { designRules: designRulesOpt } : {}),
         });
         const mcpEnvelope = classifyMcpEvidenceEnvelope(report.evidence);
         const payload = { ...report, mcpEnvelope };
+        return {
+          content: [{ type: 'text', text: JSON.stringify(payload) }],
+          structuredContent: payload,
+          isError: mcpEnvelope.isError,
+        };
+      }
+
+      case 'check_design_rules': {
+        if (args.strict !== undefined && typeof args.strict !== 'boolean') {
+          return toolRefusal({ code: 'VALUE', message: '`strict` must be a boolean.' });
+        }
+        const strict = args.strict === true;
+        const target = await resolveTargetDoc(session, args.path);
+        const options: DocDesignRulesOptions = {
+          ...(Array.isArray(args.tolerancePairs)
+            ? { tolerancePairs: args.tolerancePairs as DocDesignRulesOptions['tolerancePairs'] }
+            : {}),
+          ...(typeof args.defaultToleranceStackMm === 'number'
+            ? { defaultToleranceStackMm: args.defaultToleranceStackMm }
+            : {}),
+          ...(Array.isArray(args.fasteners)
+            ? { fasteners: args.fasteners as DocDesignRulesOptions['fasteners'] }
+            : {}),
+          ...(Array.isArray(args.fastenerEvidence)
+            ? { fastenerEvidence: args.fastenerEvidence as DocDesignRulesOptions['fastenerEvidence'] }
+            : {}),
+          ...(isRecord(args.processSequence)
+            ? { processSequence: args.processSequence as unknown as DocDesignRulesOptions['processSequence'] }
+            : {}),
+          ...(typeof args.baseComponentId === 'string'
+            ? { baseComponentId: args.baseComponentId }
+            : {}),
+          ...(typeof args.slidingToleranceMM === 'number'
+            ? { slidingToleranceMM: args.slidingToleranceMM }
+            : {}),
+          ...(typeof args.minClearanceMM === 'number'
+            ? { minClearanceMM: args.minClearanceMM }
+            : {}),
+          ...(Array.isArray(args.ignoreClearancePairs)
+            ? { ignoreClearancePairs: args.ignoreClearancePairs as DocDesignRulesOptions['ignoreClearancePairs'] }
+            : {}),
+          ...(Array.isArray(args.allowedFreeDofParts)
+            ? { allowedFreeDofParts: args.allowedFreeDofParts as readonly string[] }
+            : {}),
+          ...(isRecord(args.evidenceOverride)
+            ? { evidenceOverride: args.evidenceOverride as unknown as DocDesignRulesOptions['evidenceOverride'] }
+            : {}),
+        };
+
+        let report: ReturnType<typeof evaluateDocDesignRules>;
+        try {
+          report = evaluateDocDesignRules(target.doc, options);
+        } catch (err) {
+          return toolRefusal(toCliRefusal(err, 'DESIGN_RULES_INVALID'));
+        }
+
+        const evidenceChecks: EvidenceCheckInput[] = report.checks.map((c) =>
+          c.status === 'PASS'
+            ? {
+                id: `design_rule:${c.ruleId}`,
+                name: `Design Rule: ${c.ruleId}`,
+                status: 'PASS',
+                observation: {
+                  metric: c.ruleId,
+                  observed: 0,
+                  expected: 0,
+                  detail: c.summary,
+                },
+              }
+            : c.status === 'FAIL'
+              ? {
+                  id: `design_rule:${c.ruleId}`,
+                  name: `Design Rule: ${c.ruleId}`,
+                  status: 'FAIL',
+                  gap: 'failed',
+                  observation: {
+                    metric: c.ruleId,
+                    observed: Math.max(1, c.details.length),
+                    expected: 0,
+                    detail: c.details.join(', ') || c.summary,
+                  },
+                  reason: c.remediation ?? c.summary,
+                }
+              : {
+                  id: `design_rule:${c.ruleId}`,
+                  name: `Design Rule: ${c.ruleId}`,
+                  status: 'NOT_RUN',
+                  gap: 'cannot_measure',
+                  reason: c.remediation ?? c.summary,
+                },
+        );
+        const evidence = buildEvidenceReport({
+          checkerVersion: 'barocss-cad-design-rules-v1',
+          surface: 'mcp',
+          strict,
+          inputs: {
+            docCanonical: `${report.revision}:${report.digest}`,
+          },
+          checks: evidenceChecks,
+        });
+        const mcpEnvelope = classifyMcpEvidenceEnvelope(evidence);
+        const payload = { ...report, evidence, mcpEnvelope };
         return {
           content: [{ type: 'text', text: JSON.stringify(payload) }],
           structuredContent: payload,
