@@ -741,17 +741,11 @@ export function tryEmitThreadOrTextModifier(
     const modeRaw = kv.mode !== undefined
       ? (parseQuotedString(kv.mode) ?? kv.mode).trim().toLowerCase()
       : 'solid';
-    if (op === 'engrave') {
-      if (kv.mode !== undefined || kv.color !== undefined || kv.material !== undefined) {
-        throw new Error('engrave does not support mode, color, or material');
-      }
-    } else {
-      if (modeRaw !== 'solid' && modeRaw !== 'decal') {
-        throw new Error(`Invalid emboss mode "${kv.mode}" (expected solid | decal)`);
-      }
-      if (modeRaw !== 'decal' && (kv.color !== undefined || kv.material !== undefined)) {
-        throw new Error('emboss color/material requires mode=decal');
-      }
+    if (modeRaw !== 'solid' && modeRaw !== 'decal') {
+      throw new Error(`Invalid ${op} mode "${kv.mode}" (expected solid | decal)`);
+    }
+    if (modeRaw !== 'decal' && (kv.color !== undefined || kv.material !== undefined)) {
+      throw new Error(`${op} color/material requires mode=decal`);
     }
     let offset2D: [number, number] = [0, 0];
     if (kv.at !== undefined) {
@@ -885,12 +879,12 @@ export function tryEmitThreadOrTextModifier(
     const normalAxisIdx: 0 | 1 | 2 =
       faceRaw === 'front' || faceRaw === 'back' ? 0 : faceRaw === 'left' || faceRaw === 'right' ? 1 : 2;
     const faceSpan = Math.max(1e-6, bounds.max[normalAxisIdx] - bounds.min[normalAxisIdx]);
-    if (op === 'engrave' && depth >= faceSpan - 1e-6) {
+    const isDecal = modeRaw === 'decal';
+    if (op === 'engrave' && !isDecal && depth >= faceSpan - 1e-6) {
       throw new Error(
         `engrave depth (${depth} mm) must be strictly less than body thickness along ${faceRaw} (${faceSpan.toFixed(2)} mm) to avoid through-cut`,
       );
     }
-    const isDecal = op === 'emboss' && modeRaw === 'decal';
     const baseMargin = Math.min(0.2, Math.max(0.05, depth * 0.5));
     const margin = op === 'emboss' ? Math.min(baseMargin, faceSpan * 0.45) : baseMargin;
     const plane = isDecal
@@ -898,7 +892,7 @@ export function tryEmitThreadOrTextModifier(
       : op === 'emboss'
         ? buildFacePlane(bounds, faceRaw, -margin)
         : buildFacePlane(bounds, faceRaw, -depth);
-    const extHeight = isDecal ? depth : depth + margin;
+    const extHeight = isDecal ? (op === 'engrave' ? Math.min(depth, 0.05) : depth) : depth + margin;
 
     const strokeBodyIndices: number[] = [];
     for (const stroke of strokes) {
@@ -939,6 +933,7 @@ export function tryEmitThreadOrTextModifier(
         decalOf: fullTargetId,
         decalTargetNodeIdx: target.nodeIdx,
         decalText: {
+          ...(op === 'engrave' ? { op: 'engrave' as const } : {}),
           text: label,
           depth,
           size,

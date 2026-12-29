@@ -149,3 +149,36 @@ test('#5304: keywayCut refuses outer wall breakthrough, corner breakthrough, adj
   const openSlot = keywayCut(hub, { face: 'be.side0', width: 6, depth: 20, allowOpenSlot: true }, 'kw_open');
   assert.equal(openSlot.report.openSlot, true);
 });
+
+test('#5964: keywayCut supports external cylindrical shaft faces with exact closed-form volume, stepped seats, rotation, and breakthrough refusals', () => {
+  // 1) Stepped shaft: Ø14×30, Ø18×40, Ø14×30 along +Z
+  const stepped = shaftSolid({ steps: [{ diameter: 14, length: 30 }, { diameter: 18, length: 40 }, { diameter: 14, length: 30 }] }, { id: 'sh' });
+  const baseVol = vol(stepped.brep);
+  const F = (r, v) => (v * Math.sqrt(r * r - v * v) + r * r * Math.asin(v / r)) / 2;
+  const expectedExtRemoved = (r, L, b, t1) => L * ((F(r, b / 2) - F(r, -b / 2)) - b * (r - t1));
+
+  // Cut central Ø18×40 step (`seat2`)
+  const kwMid = keywayCut(stepped.brep, { face: 'sh.seat2', width: 5, depth: 2.5 }, 'kw_mid');
+  assert.equal(checkBrep(kwMid.brep, { strict: true }).valid, true);
+  assert.equal(kwMid.report.external, true);
+  assert.equal(kwMid.report.floorRadius, 6.5);
+  near(baseVol - vol(kwMid.brep), expectedExtRemoved(9, 40, 5, 2.5), 1e-5 * expectedExtRemoved(9, 40, 5, 2.5), 'seat2 removed vol');
+
+  // Cut end Ø14×30 step (`seat1`) at angle=90° (stops cleanly at shoulder without notching seat2)
+  const kwEnd = keywayCut(stepped.brep, { face: 'sh.seat1', width: 5, depth: 2.5, angle: 90 }, 'kw_end');
+  assert.equal(checkBrep(kwEnd.brep, { strict: true }).valid, true);
+  assert.equal(kwEnd.report.external, true);
+  near(baseVol - vol(kwEnd.brep), expectedExtRemoved(7, 30, 5, 2.5), 1e-5 * expectedExtRemoved(7, 30, 5, 2.5), 'seat1 removed vol');
+
+  // 2) Refusals: depth >= radius, width >= floor chord, and hollow-shaft coaxial bore breakthrough
+  assert.throws(() => keywayCut(stepped.brep, { face: 'sh.seat2', width: 5, depth: 9.5 }, 'kw_deep'), code('KEY_FIT'));
+  assert.throws(() => keywayCut(stepped.brep, { face: 'sh.seat1', width: 12, depth: 2.5 }, 'kw_wide'), code('KEY_FIT'));
+  const hollow = hubBody(); // outer Ø40 (r=20), coaxial bore Ø20 (r=10), L=18
+  assert.throws(
+    () => keywayCut(hollow, { face: 'oe.side0', width: 6, depth: 10.5 }, 'kw_hollow'),
+    e => code('KEY_FIT')(e) && /adjacent hole/i.test(e.message),
+  );
+  const hollowOk = keywayCut(hollow, { face: 'oe.side0', width: 6, depth: 4 }, 'kw_hollow_ok');
+  assert.equal(checkBrep(hollowOk.brep, { strict: true }).valid, true);
+  near(vol(hollow) - vol(hollowOk.brep), expectedExtRemoved(20, 18, 6, 4), 1e-5 * expectedExtRemoved(20, 18, 6, 4), 'hollow outer keyway vol');
+});

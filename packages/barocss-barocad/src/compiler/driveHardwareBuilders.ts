@@ -693,109 +693,74 @@ function emitCoupling(
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: nodeIdx, color: look.color, material: look.material });
 }
 
-function resolveBoreFaceName(body: SliceBody, faceOptRaw: string | undefined, targetId: string): string {
-  const bores = body.mesh.faces.filter((f) => f.exact?.kind === 'cylinder' && f.exact.out === -1 && Boolean(f.name));
-  if (faceOptRaw !== undefined) {
-    const req = unquote(faceOptRaw);
-    const exact = bores.find((f) => f.name === req) ?? bores.find((f) => f.name!.replace(/#\d+$/, '') === req);
-    if (exact?.name) return exact.name;
-    const anyMatch = body.mesh.faces.find((f) => f.name === req || f.name?.replace(/#\d+$/, '') === req);
-    if (anyMatch?.name) return anyMatch.name;
-    const reqSuffix = req.replace(/^n\d+\./, '');
-    const reqBaseSuffix = reqSuffix.replace(/#\d+$/, '');
-    const bySuffix = bores.filter((f) => {
-      const s = f.name!.replace(/^n\d+\./, '');
-      return s === reqSuffix || s.replace(/#\d+$/, '') === reqBaseSuffix;
-    });
-    const uniqueBases = new Set(bySuffix.map((f) => f.name!.replace(/#\d+$/, '')));
-    if (uniqueBases.size === 1) return bySuffix[0].name!;
-    throw new Error(`keyway could not find bore face "${req}" on "${targetId}"`);
+function pickPrimaryCylFace(faces: readonly SliceBody['mesh']['faces'][number][]): string {
+  const byBase = new Map<string, { name: string; r: number; area: number }>();
+  for (const f of faces) {
+    if (!f.name || f.exact?.kind !== 'cylinder') continue;
+    const base = f.name.replace(/#\d+$/, '');
+    const prev = byBase.get(base);
+    byBase.set(base, { name: prev?.name ?? f.name, r: f.exact.r, area: (prev?.area ?? 0) + (Number.isFinite(f.area) ? f.area : 0) });
   }
-  const uniqueBases = new Map<string, string>();
-  for (const f of bores) {
-    const base = f.name!.replace(/#\d+$/, '');
-    if (!uniqueBases.has(base)) uniqueBases.set(base, f.name!);
-  }
-  if (uniqueBases.size === 0) {
-    throw new Error(`keyway target "${targetId}" has no cylindrical bore face`);
-  }
-  if (uniqueBases.size > 1) {
-    const namedBores = [...uniqueBases.entries()].filter(([base]) => /\.bore$/.test(base));
-    if (namedBores.length === 1) return namedBores[0][1];
-    throw new Error(
-      `keyway target "${targetId}" has ${uniqueBases.size} bores; specify face="<boreFaceName>" (${[...uniqueBases.keys()].join(', ')})`,
-    );
-  }
-  return [...uniqueBases.values()][0];
+  return [...byBase.entries()].sort((a, b) => (b[1].r - a[1].r) || (b[1].area - a[1].area) || (a[0] < b[0] ? -1 : 1))[0][1].name;
 }
 
-function emitKeyway(
-  rawHeader: string,
-  env: Readonly<Record<string, number>>,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-): void {
+function resolveBoreFaceName(body: SliceBody, faceOptRaw: string | undefined, targetId: string): string {
+  const bores = body.mesh.faces.filter((f) => f.exact?.kind === 'cylinder' && f.exact.out === -1 && Boolean(f.name));
+  const externals = body.mesh.faces.filter((f) => f.exact?.kind === 'cylinder' && f.exact.out === 1 && Boolean(f.name));
+  const uniqueBores = new Map<string, string>();
+  for (const f of bores) { const b = f.name!.replace(/#\d+$/, ''); if (!uniqueBores.has(b)) uniqueBores.set(b, f.name!); }
+  const singleBore = (): string | undefined => {
+    if (uniqueBores.size === 1) return [...uniqueBores.values()][0];
+    const named = [...uniqueBores.entries()].filter(([base]) => /\.bore$/.test(base));
+    return named.length === 1 ? named[0][1] : undefined;
+  };
+  if (faceOptRaw !== undefined) {
+    const req = unquote(faceOptRaw), reqLow = req.toLowerCase();
+    const cyls = [...bores, ...externals];
+    const exact = cyls.find((f) => f.name === req) ?? cyls.find((f) => f.name!.replace(/#\d+$/, '') === req) ?? body.mesh.faces.find((f) => f.name === req || f.name?.replace(/#\d+$/, '') === req);
+    if (exact?.name) return exact.name;
+    const reqSuffix = req.replace(/^n\d+\./, ''), reqBaseSuffix = reqSuffix.replace(/#\d+$/, '');
+    for (const pool of [bores, externals]) {
+      const bySuffix = pool.filter((f) => { const s = f.name!.replace(/^n\d+\./, ''); return s === reqSuffix || s.replace(/#\d+$/, '') === reqBaseSuffix; });
+      if (new Set(bySuffix.map((f) => f.name!.replace(/#\d+$/, ''))).size === 1) return bySuffix[0].name!;
+    }
+    if (reqLow === 'curved' || reqLow === 'bore') { const sb = singleBore(); if (sb) return sb; }
+    if ((reqLow === 'curved' || reqLow === 'outer' || reqLow === 'shaft') && externals.length > 0) return pickPrimaryCylFace(externals);
+    throw new Error(`keyway could not find cylindrical bore or shaft face "${req}" on "${targetId}"`);
+  }
+  const sb = singleBore();
+  if (sb) return sb;
+  if (uniqueBores.size > 1) throw new Error(`keyway target "${targetId}" has ${uniqueBores.size} bores; specify face="<boreFaceName>" (${[...uniqueBores.keys()].join(', ')})`);
+  if (externals.length > 0) return pickPrimaryCylFace(externals);
+  throw new Error(`keyway target "${targetId}" has no cylindrical bore or shaft face`);
+}
+
+function emitKeyway(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
   if (!m) throw new Error('keyway requires a target body identifier');
   const targetId = m[1];
-  let rest = m[2].trim();
-  let trailingAlias = targetId;
+  let rest = m[2].trim(), trailingAlias = targetId;
   const asTrailing = rest.match(/\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
-  if (asTrailing && asTrailing.index !== undefined) {
-    trailingAlias = asTrailing[1];
-    rest = rest.slice(0, asTrailing.index).trim();
-  }
+  if (asTrailing && asTrailing.index !== undefined) { trailingAlias = asTrailing[1]; rest = rest.slice(0, asTrailing.index).trim(); }
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_KEYWAY_KEYS, 'keyway');
-  if (kv.as !== undefined && trailingAlias !== targetId) {
-    throw new Error('Specify keyway alias either with trailing "as <id>" or "as=<id>", not both');
-  }
+  if (kv.as !== undefined && trailingAlias !== targetId) throw new Error('Specify keyway alias either with trailing "as <id>" or "as=<id>", not both');
   const outId = kv.as !== undefined ? unquote(kv.as) : trailingAlias;
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(outId)) {
-    throw new Error(`Invalid keyway alias identifier "${outId}"`);
-  }
-  if (outId !== targetId && localBodies.has(outId)) {
-    throw new Error(`Duplicate body identifier "${outId}" in the same scope`);
-  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(outId)) throw new Error(`Invalid keyway alias identifier "${outId}"`);
+  if (outId !== targetId && localBodies.has(outId)) throw new Error(`Duplicate body identifier "${outId}" in the same scope`);
   const targetRec = localBodies.get(targetId);
   if (!targetRec) throw new Error(`Unknown body "${targetId}" in keyway`);
-  const wRaw = kv.w ?? kv.width;
-  const dRaw = kv.depth ?? kv.t2;
-  if (wRaw === undefined || dRaw === undefined) {
-    throw new Error('keyway requires w=<mm> and depth=<mm>');
-  }
-  const width = evalLengthExpr(wRaw, env, 'keyway w');
-  const depth = evalLengthExpr(dRaw, env, 'keyway depth');
-  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(depth) || depth <= 0) {
-    throw new Error('keyway requires positive w and depth');
-  }
+  const wRaw = kv.w ?? kv.width, dRaw = kv.depth ?? kv.t2;
+  if (wRaw === undefined || dRaw === undefined) throw new Error('keyway requires w=<mm> and depth=<mm>');
+  const width = evalLengthExpr(wRaw, env, 'keyway w'), depth = evalLengthExpr(dRaw, env, 'keyway depth');
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(depth) || depth <= 0) throw new Error('keyway requires positive w and depth');
   const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'keyway angle') : undefined;
-  if (angle !== undefined && !Number.isFinite(angle)) {
-    throw new Error(`Invalid keyway angle "${kv.angle}"`);
-  }
+  if (angle !== undefined && !Number.isFinite(angle)) throw new Error(`Invalid keyway angle "${kv.angle}"`);
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
   if (!slice.ok) throw new Error(`keyway cannot inspect target "${targetId}": ${slice.errorMessage}`);
-  const face = resolveBoreFaceName(slice.body, kv.face, targetId);
-  const kwIdx = ctx.pushNode({
-    kind: 'keyway',
-    parent: { node: targetRec.nodeIdx, side: 'solid' },
-    face,
-    width,
-    depth,
-    ...(angle !== undefined && Math.abs(angle) > 1e-9 ? { angle } : {}),
-  });
-  if (outId === targetId) {
-    targetRec.nodeIdx = kwIdx;
-  } else {
-    targetRec.consumed = true;
-    localBodies.set(outId, {
-      nodeIdx: kwIdx,
-      rootIdx: targetRec.rootIdx,
-      consumed: false,
-      color: targetRec.color,
-      material: targetRec.material,
-    });
-  }
+  const kwIdx = ctx.pushNode({ kind: 'keyway', parent: { node: targetRec.nodeIdx, side: 'solid' }, face: resolveBoreFaceName(slice.body, kv.face, targetId), width, depth, ...(angle !== undefined && Math.abs(angle) > 1e-9 ? { angle } : {}) });
+  if (outId === targetId) targetRec.nodeIdx = kwIdx;
+  else { targetRec.consumed = true; localBodies.set(outId, { nodeIdx: kwIdx, rootIdx: targetRec.rootIdx, consumed: false, color: targetRec.color, material: targetRec.material }); }
 }
 
 function emitSpring(

@@ -133,7 +133,7 @@ BaroCAD v10 DSL Grammar:
 [Powertrain, Bearings, Hardware & Piping]
   gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [at=...] [rot=...]
   rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>] [at=...] [rot=...]
-  internal_gear <id> teeth=<N> module=<m> face=<e> rim=<outer_diam> [profile_shift=<x> helix_angle=<deg> hand=left|right] [pressure_angle=20]
+  internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [profile_shift=<x> helix_angle=<deg> hand=left|right] [pressure_angle=20]
   bevel_gear <id> teeth=<N> mate_teeth=<M> module=<m> [face=<e>] [bore=<e>] [pressure_angle=20] [shaft_angle=90] [mate=<gId>]
   worm_wheel <id> teeth=<N> module=<m> starts=<1..4> [d1=<e>] [hand=right|left] [face=<e>] [bore=<e>]
   worm <id> module=<m> starts=<1..4> length=<e> wheel=<wId> [form=ZA] [bore=<e>] [phase=<deg>]

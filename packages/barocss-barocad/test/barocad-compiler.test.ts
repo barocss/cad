@@ -14210,8 +14210,9 @@ test('emboss mode=decal emits silkscreen text bodies 0.02 mm proud with zero fus
     ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=paint', /expected solid \| decal/i],
     ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 color="#ffffff"', /requires mode=decal/i],
     ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=solid material=steel', /requires mode=decal/i],
-    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 mode=decal', /does not support mode/i],
-    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 color="#ffffff"', /does not support mode/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 mode=paint', /expected solid \| decal/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 color="#ffffff"', /requires mode=decal/i],
+    ['box p size=[40,40,10]\nengrave p text="X" depth=0.5 mode=solid material=steel', /requires mode=decal/i],
     ['box p size=[40,40,10]\nemboss p text="X" depth=0.1 mode=decal material=missing_mat', /unknown material/i],
   ] as const) {
     const r = compileBarocad(bad);
@@ -17988,5 +17989,103 @@ test('#5921 scale_ticks inherits host rot= on curved, chamfered, and planar dial
       Math.abs(b0.min[1] - b33.min[1]), Math.abs(b0.max[1] - b33.max[1]),
     );
     assert.ok(maxAabbDelta > 1e-3, `expected AABB delta > 1e-3 mm, got ${maxAabbDelta}`);
+  }
+});
+
+test('#5924, #5922, #5930, #5964, #5948: pattern+mate round-trip, check failure warnings, engrave mode=decal, external shaft keyway, and Wave 7B/7D defaults', () => {
+  // 1) #5924: place pattern=linear + unplaced subassembly mate & check preserve metadata across round-trip
+  const patMateSrc = [
+    'param knob_angle = 0 [-90..90] type=angle unit=deg',
+    'part base:',
+    '  box b size=[40, 40, 10] at=[0, 0, 5]',
+    'part screw:',
+    '  cylinder s r=2 h=2 axis=z at=[0, 0, 11]',
+    'place screw as sc_1 at=[10, 10, 0] pattern=linear(count=2, step=[0, -20, 0])',
+    'part knob:',
+    '  cylinder k r=8 h=10 axis=z at=[0, 0, 15]',
+    'subassembly rotor at=[0, 0, 0] rot=[0, 0, knob_angle]:',
+    '  place knob',
+    'mate turn revolute base rotor axis=z at=[0, 0, 10] limits=[-90, 90]',
+    'mate fix fastened base sc_1_1',
+    'check clearance(base, rotor) >= 0',
+  ].join('\n');
+  const patMateVer = verifyBarocadScript(patMateSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(patMateVer.ok, true, `#5924 verify failed: ${patMateVer.errors.join('; ')}`);
+  assert.equal(patMateVer.bodyCount, 4);
+  assert.ok((patMateVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 2) #5922: failed check constraints promote to warnings & warningDiagnostics (kind: check_failed), while passing checks emit zero warnings
+  const chkFailRes = compileBarocad([
+    'part chk_fail:',
+    '  box a size=[20, 20, 20] at=[0, 0, 10]',
+    '  box b size=[20, 20, 20] at=[25, 0, 10]',
+    'check clearance(chk_fail.a, chk_fail.b) > 20',
+    'check clearance(chk_fail.a, chk_fail.b) >= 4',
+  ].join('\n'));
+  assert.equal(chkFailRes.ok, true);
+  if (chkFailRes.ok) {
+    assert.equal(chkFailRes.checks.length, 2);
+    assert.equal(chkFailRes.checks[0].passed, false);
+    assert.equal(chkFailRes.checks[1].passed, true);
+    assert.equal(chkFailRes.warnings.length, 1);
+    assert.match(chkFailRes.warnings[0], /Check failed:.*lhs=5.*rhs=20/);
+    assert.equal(chkFailRes.warningDiagnostics?.[0]?.kind, 'check_failed');
+    assert.equal(chkFailRes.warningDiagnostics?.[0]?.severity, 'warning');
+  }
+  const chkPassRes = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\ncheck clearance(a, b) >= 9');
+  assert.equal(chkPassRes.ok, true);
+  if (chkPassRes.ok) {
+    assert.equal(chkPassRes.warnings.length, 0);
+    assert.equal(chkPassRes.warningDiagnostics, undefined);
+  }
+
+  // 3) #5930: engrave mode=decal with material= & color= compiles, has zero clearance interference, and round-trips as engrave mode=decal
+  const engDecalSrc = [
+    'material base_mat base="#2a2d33" roughness=0.7',
+    'material ink_gold base="#d4af37" metalness=0.85 roughness=0.28',
+    'part p:',
+    '  box b size=[80, 40, 10] at=[0, 0, 5] material=base_mat',
+    '  engrave b text="TEST" face=top size=10 depth=0.5 mode=decal material=ink_gold at=[0, 0]',
+    '  engrave b text="OK" face=front size=6 depth=0.3 mode=decal color="#ffffff" at=[0, 0]',
+    'place p as p1 at=[0, 0, 0]',
+  ].join('\n');
+  const engCompiled = compileBarocad(engDecalSrc);
+  assert.equal(engCompiled.ok, true, engCompiled.ok ? '' : engCompiled.errors.join('; '));
+  if (engCompiled.ok) {
+    const clr = analyzeBarocadAssemblyClearance(engCompiled);
+    assert.equal(clr.hasInterference, false);
+    const dec = decompileStudioDocToBarocad(engCompiled.doc);
+    assert.match(dec, /engrave .*text="TEST".*mode=decal/);
+    assert.match(dec, /engrave .*text="OK".*mode=decal/);
+  }
+  const engVer = verifyBarocadScript(engDecalSrc, { checkRoundTrip: true, strictBrep: true });
+  assert.equal(engVer.ok, true, `#5930 verify failed: ${engVer.errors.join('; ')}`);
+  assert.ok((engVer.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4) #5964: external shaft keyway (stepped shaft face=curved, explicit seat, tilted cylinder, and hub face=curved)
+  for (const [label, src] of [
+    ['stepped_shaft_curved', 'part shaft_cpl:\n  shaft sh steps=[[14, 30], [18, 40], [14, 30]] axis=x\n  keyway sh w=5 depth=2.5 face=curved'],
+    ['stepped_shaft_seat1', 'shaft sh steps=[[14, 30], [18, 40], [14, 30]] axis=x\nkeyway sh w=5 depth=2.5 face="seat1" angle=90'],
+    ['tilted_cyl_keyway', 'cylinder c r=10 h=30 axis=z rot=[25, -15, 40]\nkeyway c w=5 depth=2.5'],
+    ['hub_bore_curved', 'cylinder h r=20 h=18 axis=z\nhole h d=16 through=true at=[0,0,9] axis=z\nkeyway h w=5 depth=2 face=curved'],
+  ] as const) {
+    const v = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(v.ok, true, `#5964 ${label} failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `#5964 ${label} volErr=${v.roundTripVolRelErr}`);
+  }
+
+  // 5) #5948: internal_gear rim_t=/od=, fill_feature_pattern optional count/spacing2/count2, handwheel rim_d=10 default spokeThickness
+  for (const [label, src] of [
+    ['ig_rim_t', 'part p1:\n  internal_gear ring teeth=36 module=2.0 face=10 rim_t=6 at=[0, 0, 5]'],
+    ['ig_helical_exact_min_rim_t_10', 'internal_gear ring teeth=36 module=2.0 face=10 helix_angle=10 hand=right rim_t=2.0'],
+    ['ig_helical_exact_min_rim_t_25', 'internal_gear ring teeth=36 module=2.0 face=10 helix_angle=25 hand=left rim_t=2.0'],
+    ['ig_od', 'internal_gear ring teeth=36 module=2.0 face=10 od=90'],
+    ['fill_omitted_count', 'part p2:\n  box plate size=[100, 70, 4] at=[0, 0, 2]\n  hole plate d=5 through=true at=[0, 0, 4] axis=z\n  fill_feature_pattern plate region=[[-40,-25],[40,-25],[40,25],[-40,25]] anchor=[0, 0] spacing=10 margin=4'],
+    ['fill_huge_clamped', 'box plate size=[200, 200, 4] at=[0, 0, 2]\nhole plate d=4 through=true at=[0, 0, 4] axis=z\nfill_feature_pattern plate region=[[-90,-90],[90,-90],[90,90],[-90,90]] anchor=[-80, -80] spacing=10 margin=4'],
+    ['handwheel_rim10', 'part p3:\n  handwheel hw od=80 rim_d=10 spokes=4 bore=8 handle_h=24'],
+  ] as const) {
+    const v = verifyBarocadScript(src, { checkRoundTrip: true, strictBrep: true });
+    assert.equal(v.ok, true, `#5948 ${label} failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? 1) <= 1e-6, `#5948 ${label} volErr=${v.roundTripVolRelErr}`);
   }
 });

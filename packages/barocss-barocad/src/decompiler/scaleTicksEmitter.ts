@@ -26,6 +26,7 @@ interface DecalScaleTickEntry {
 
 interface DecalTextEntry {
   readonly targetNodeIdx?: number;
+  readonly op?: 'emboss' | 'engrave';
   readonly text: string;
   readonly depth: number;
   readonly size: number;
@@ -108,7 +109,8 @@ function formatTextDecalLine(targetId: string, spec: DecalTextEntry): string {
     : '';
   const colorArg = spec.color ? ` color="${spec.color}"` : '';
   const matArg = spec.materialName ? ` material=${spec.materialName}` : '';
-  return `emboss ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg} mode=decal${colorArg}${matArg}`;
+  const op = spec.op === 'engrave' ? 'engrave' : 'emboss';
+  return `${op} ${targetId} text=${JSON.stringify(spec.text)} depth=${fmtNum(spec.depth)}${sizeArg}${faceArg}${atArg} mode=decal${colorArg}${matArg}`;
 }
 
 export function prepareDecompiledScaleTicks(
@@ -165,8 +167,10 @@ export function prepareDecompiledScaleTicks(
             ? [Number(parsed.at[0]), Number(parsed.at[1])] as const
             : undefined;
           const at = rawAt && Number.isFinite(rawAt[0]) && Number.isFinite(rawAt[1]) ? rawAt : undefined;
+          const op = parsed.op === 'engrave' ? 'engrave' : undefined;
           textDecalEntries.push({
             targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
+            ...(op ? { op } : {}),
             text,
             depth,
             size,

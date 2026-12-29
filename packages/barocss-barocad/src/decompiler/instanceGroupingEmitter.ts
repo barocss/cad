@@ -828,16 +828,22 @@ export function tryDecompileInstancesSection(
       }
     }
     for (const bid of inst.bodyIds) {
-      const remappedBid = bid.startsWith(`${inst.instanceName}.`)
-        ? `${remappedInstPrefix}${bid.slice(inst.instanceName.length)}`
-        : bid;
+      const remappedBid = bid === inst.instanceName
+        ? remappedInstPrefix
+        : bid.startsWith(`${inst.instanceName}.`)
+          ? `${remappedInstPrefix}${bid.slice(inst.instanceName.length)}`
+          : bid;
       const sanitized = remappedBid.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
       usedIds.add(remappedBid);
       if (sanitized) usedIds.add(sanitized);
-      if (!partPrefixToBodyId.has(inst.instanceName)) partPrefixToBodyId.set(inst.instanceName, remappedBid);
-      const list = partPrefixToBodyIds.get(inst.instanceName) ?? [];
-      if (!list.includes(remappedBid)) list.push(remappedBid);
-      partPrefixToBodyIds.set(inst.instanceName, list);
+      const segs = inst.instanceName.split('.');
+      for (let s = 1; s <= segs.length; s++) {
+        const prefix = segs.slice(0, s).join('.');
+        if (!partPrefixToBodyId.has(prefix)) partPrefixToBodyId.set(prefix, remappedBid);
+        const list = partPrefixToBodyIds.get(prefix) ?? [];
+        if (!list.includes(remappedBid)) list.push(remappedBid);
+        partPrefixToBodyIds.set(prefix, list);
+      }
     }
   }
   return { lines: out, claimedNodes };

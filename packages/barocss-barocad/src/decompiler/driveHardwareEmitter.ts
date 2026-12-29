@@ -95,17 +95,22 @@ function isUniqueBoreFace(doc: StudioDoc, node: Extract<ModelNode, { kind: 'keyw
   const parentKey = bodyKey(node.parent, probeDoc.nodes);
   const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
   if (!parentBody) return false;
-  const bases = new Set<string>();
+  const boreBases = new Set<string>();
+  const extBases = new Set<string>();
   for (const f of parentBody.mesh.faces) {
-    if (f.exact?.kind === 'cylinder' && f.exact.out === -1 && f.name) {
-      bases.add(f.name.replace(/#\d+$/, ''));
+    if (f.exact?.kind === 'cylinder' && f.name) {
+      const base = f.name.replace(/#\d+$/, '');
+      if (f.exact.out === -1) boreBases.add(base);
+      else if (f.exact.out === 1) extBases.add(base);
     }
   }
   const baseName = node.face.replace(/#\d+$/, '');
-  if (!bases.has(baseName)) return false;
-  if (bases.size === 1) return true;
-  const namedBores = [...bases].filter((b) => /\.bore$/.test(b));
-  return namedBores.length === 1 && namedBores[0] === baseName;
+  if (boreBases.has(baseName)) {
+    if (boreBases.size === 1) return true;
+    const namedBores = [...boreBases].filter((b) => /\.bore$/.test(b));
+    return namedBores.length === 1 && namedBores[0] === baseName;
+  }
+  return boreBases.size === 0 && extBases.size === 1 && extBases.has(baseName);
 }
 
 /**

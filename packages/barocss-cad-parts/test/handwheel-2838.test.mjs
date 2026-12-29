@@ -74,4 +74,16 @@ test('handwheel refuses oversized bore or out-of-range spokeCount cleanly (#2838
     () => evalPart([{ kind: 'handwheel', outerDiameter: 100, hubDiameter: 24, boreDiameter: 22 }]),
     /boreDiameter/,
   );
+  // #5948: omitted spokeThickness auto-scales to fit smaller rimDiameter (10 mm and 6 mm min), while explicit oversized spokeThickness still refuses
+  for (const spec of [
+    { kind: 'handwheel', outerDiameter: 80, rimDiameter: 10, spokeCount: 4, boreDiameter: 8, handleHeight: 24 },
+    { kind: 'handwheel', outerDiameter: 60, rimDiameter: 6, hubHeight: 8, spokeCount: 3, boreDiameter: 6, handleHeight: 0 },
+  ]) {
+    const out = evalPart([spec]);
+    assert.equal(checkBrep(out.outputs[0].brep, { strict: true }).valid, true);
+  }
+  assert.throws(
+    () => evalPart([{ kind: 'handwheel', outerDiameter: 80, rimDiameter: 10, spokeThickness: 9 }]),
+    /spokeThickness/,
+  );
 });

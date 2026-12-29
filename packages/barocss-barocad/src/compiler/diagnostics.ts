@@ -14,6 +14,8 @@ export type BarocadDiagnosticKind =
   | 'coplanar_overlap'
   | 'motion_no_op'
   | 'geometry_clamped'
+  | 'check_failed'
+  | 'roundtrip_mismatch'
   | 'syntax_error'
   | 'unsupported'
   | 'info';
@@ -203,7 +205,7 @@ function parseCouldNotFindRef(msg: string): {
   candidates: string[];
   suggestedReference?: string;
 } | null {
-  const m = msg.match(/^(?:Line\s+\d+:\s*)?([A-Za-z_][A-Za-z0-9_ -]*?)\s*:?\s+could not find (face|edge) "([^"]+)" on "([^"]+)"/i);
+  const m = msg.match(/^(?:Line\s+\d+:\s*)?([A-Za-z_][A-Za-z0-9_ -]*?)\s*:?\s+could not find (?:(?:cylindrical\s+)?(?:bore\s+or\s+shaft\s+|bore\s+|shaft\s+)?)?(face|edge) "([^"]+)" on "([^"]+)"/i);
   if (!m) return null;
   const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
   const inlineCands = parseInlineCandidates(msg);
@@ -398,6 +400,11 @@ export function classifyBarocadWarning(
     };
   }
 
+  // 3c. Failed design `check` constraint warnings (#5922).
+  if (/^Check failed:\s*/i.test(msg)) {
+    return { kind: 'check_failed', severity: 'warning', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Adjust part dimensions or placement so the design check constraint passes.' } };
+  }
+
   // 4. Known non-fatal geometry skip / partial-application warnings (fillet/chamfer/shell).
   if (/\b(?:skipped|partially applied)\s+(?:fillet|chamfer|shell)\b/i.test(msg)) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'warning');
@@ -438,6 +445,14 @@ export function classifyBarocadError(
           : 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
       },
     };
+  }
+
+  // 0b. Decompile/recompile round-trip metadata mismatch (#5924) & failed design check (#5922).
+  if (/^Round-trip\s+(?:mates|checks|studies|render|material|param)/i.test(msg)) {
+    return { kind: 'roundtrip_mismatch', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Decompile/recompile round-trip diverged; inspect emitted mates, checks, studies, or appearances.' } };
+  }
+  if (/^Check failed:\s*/i.test(msg)) {
+    return { kind: 'check_failed', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Adjust part dimensions or placement so the design check constraint passes.' } };
   }
 
   // 1. Unknown parameter / option key (e.g. typo `materal=steel`, `raduis=5`).
@@ -678,23 +693,14 @@ export function classifyBarocadError(
   const specific = matchSpecificGeometryRefusal(msg, loc);
   if (specific) return specific;
   if (
-    /\[(?:SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT|BEAD_OUT_OF_FACE|THICKNESS_MISMATCH|BEAD_KIND|GLAND_DIMENSIONS|INVALID_INPUT)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
+    /\[(?:SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT|BEAD_OUT_OF_FACE|THICKNESS_MISMATCH|BEAD_KIND|GLAND_DIMENSIONS|INVALID_INPUT|SELF_INTERSECTION|TRIMMING_INTERFERENCE|INVOLUTE_INTERFERENCE|BORE_INTERSECTION)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }
 
   // 5. Unsupported feature / kernel limitation.
-  if (/\b(not supported|unsupported|not implemented|engine gap|kernel limitation|cannot be combined)\b/i.test(msg)) {
-    return {
-      kind: 'unsupported',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'check_syntax',
-        hint: 'Replace this unsupported construct or option combination with a supported alternative.',
-      },
-    };
+  if (/\b(not supported|does not support|unsupported|not implemented|engine gap|kernel limitation|cannot be combined)\b/i.test(msg)) {
+    return { kind: 'unsupported', severity: 'error', message: msg, ...loc, remediation: { action: 'check_syntax', hint: 'Replace this unsupported construct or option combination with a supported alternative.' } };
   }
 
   // 6. Syntax / parse / structural error.
