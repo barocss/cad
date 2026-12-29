@@ -41,6 +41,15 @@ import {
   type SweepChainActionInput,
   type SweepChainActionReceipt,
 } from './sweepChainOps';
+import {
+  buildEffectContractRefusal,
+  captureGeometryEffectSnapshot,
+  validateGeometryEffectContract,
+  verifyGeometryEffectContract,
+  type GeometryEffectContract,
+  type GeometryEffectMetrics,
+  type GeometryEffectViolation,
+} from '../commands/geometryEffectContract';
 
 export interface VefbActionRefusal {
   readonly code: string;
@@ -124,6 +133,8 @@ export interface PromoteActionInput {
   readonly softFilletRadius?: number;
   /** When true, validates and returns full receipt + diff preview without committing mutations. */
   readonly dryRun?: boolean;
+  /** Optional declarative geometry effect contract enforced with atomic rollback (#4856). */
+  readonly effectContract?: GeometryEffectContract;
 }
 
 export interface PromoteActionReceipt {
@@ -143,6 +154,10 @@ export interface PromoteActionReceipt {
   readonly refusal: VefbActionRefusal | null;
   readonly doc: StudioDoc;
   readonly details?: Readonly<Record<string, unknown>>;
+  readonly rolledBack?: boolean;
+  readonly contractVerified?: boolean;
+  readonly contractViolations?: readonly GeometryEffectViolation[];
+  readonly effectMetrics?: GeometryEffectMetrics;
 }
 
 export interface InverseEditActionInput {
@@ -160,6 +175,8 @@ export interface InverseEditActionInput {
   readonly candidateId?: string;
   /** When true, computes receipt + diff without mutating the caller's document. */
   readonly dryRun?: boolean;
+  /** Optional declarative geometry effect contract enforced with atomic rollback (#4856). */
+  readonly effectContract?: GeometryEffectContract;
 }
 
 export interface InverseEditCandidateSummary {
@@ -200,6 +217,10 @@ export interface InverseEditActionReceipt {
   readonly warnings: readonly string[];
   readonly refusal: VefbActionRefusal | null;
   readonly doc: StudioDoc;
+  readonly rolledBack?: boolean;
+  readonly contractVerified?: boolean;
+  readonly contractViolations?: readonly GeometryEffectViolation[];
+  readonly effectMetrics?: GeometryEffectMetrics;
 }
 
 export interface DeleteFaceHealActionInput {
@@ -209,6 +230,8 @@ export interface DeleteFaceHealActionInput {
   readonly expandCoaxial?: boolean;
   /** When true, validates and returns full receipt + diff preview without committing mutations. */
   readonly dryRun?: boolean;
+  /** Optional declarative geometry effect contract enforced with atomic rollback (#4856). */
+  readonly effectContract?: GeometryEffectContract;
 }
 
 export interface DeleteFaceHealActionReceipt {
@@ -230,19 +253,28 @@ export interface DeleteFaceHealActionReceipt {
   readonly warnings: readonly string[];
   readonly refusal: VefbActionRefusal | null;
   readonly doc: StudioDoc;
+  readonly rolledBack?: boolean;
+  readonly contractVerified?: boolean;
+  readonly contractViolations?: readonly GeometryEffectViolation[];
+  readonly effectMetrics?: GeometryEffectMetrics;
 }
 
 export type VefbAgentActionRequest =
   | ({ readonly action: 'promote' } & PromoteActionInput)
   | ({ readonly action: 'inverse_edit' | 'reverse_edit' } & InverseEditActionInput)
   | ({ readonly action: 'delete_face_heal' } & DeleteFaceHealActionInput)
-  | ({ readonly action: 'sweep_chain' } & SweepChainActionInput);
+  | ({ readonly action: 'sweep_chain'; readonly effectContract?: GeometryEffectContract } & SweepChainActionInput);
 
 export type VefbAgentActionReceipt =
   | PromoteActionReceipt
   | InverseEditActionReceipt
   | DeleteFaceHealActionReceipt
-  | SweepChainActionReceipt;
+  | (SweepChainActionReceipt & {
+      readonly rolledBack?: boolean;
+      readonly contractVerified?: boolean;
+      readonly contractViolations?: readonly GeometryEffectViolation[];
+      readonly effectMetrics?: GeometryEffectMetrics;
+    });
 
 const EMPTY_WARNINGS: readonly string[] = Object.freeze([]);
 const EMPTY_INDICES: readonly number[] = Object.freeze([]);
@@ -598,6 +630,68 @@ function appendBooleanIfRequested(
   return withNode(doc, { kind: 'difference', parent: parentRef, tool: toolRef });
 }
 
+function runWithVefbEffectContract<
+  T extends { readonly ok: boolean; readonly dryRun: boolean; readonly doc: StudioDoc; readonly refusal: VefbActionRefusal | null },
+>(
+  doc: StudioDoc,
+  contract: GeometryEffectContract | undefined,
+  dryRun: boolean,
+  onInvalidContract: (refusal: VefbActionRefusal) => T,
+  executeAction: (effectiveDryRun: boolean) => T,
+): T {
+  if (contract === undefined) {
+    return executeAction(dryRun);
+  }
+  const checked = validateGeometryEffectContract(contract);
+  if (!checked.ok) {
+    return {
+      ...onInvalidContract(checked.refusal),
+      ok: false,
+      dryRun,
+      doc,
+      rolledBack: true,
+      contractVerified: false,
+      contractViolations: [],
+      refusal: checked.refusal,
+    };
+  }
+  const before = captureGeometryEffectSnapshot(doc, checked.contract);
+  // Evaluate candidate doc even under dryRun so effect contract checks the real resulting geometry.
+  const res = executeAction(false);
+  if (!res.ok) {
+    return {
+      ...res,
+      dryRun,
+      doc,
+      rolledBack: true,
+      contractVerified: false,
+    };
+  }
+  const after = captureGeometryEffectSnapshot(res.doc, checked.contract);
+  const verification = verifyGeometryEffectContract(checked.contract, before, after);
+  if (!verification.ok) {
+    return {
+      ...res,
+      ok: false,
+      dryRun,
+      doc,
+      rolledBack: true,
+      contractVerified: false,
+      contractViolations: verification.violations,
+      effectMetrics: verification.metrics,
+      refusal: buildEffectContractRefusal(verification),
+    };
+  }
+  return {
+    ...res,
+    dryRun,
+    doc: dryRun ? doc : res.doc,
+    rolledBack: false,
+    contractVerified: true,
+    effectMetrics: verification.metrics,
+  };
+}
+
 /**
  * Execute a typed V-E-F-B promotion action (`edge-to-pipe`, `face-to-extrude`,
  * `face-to-revolve`, or `silhouettes-to-carve`).
@@ -606,6 +700,16 @@ export function executePromoteAction(
   doc: StudioDoc,
   input: PromoteActionInput,
 ): PromoteActionReceipt {
+  if (input.effectContract !== undefined) {
+    const { effectContract, ...rest } = input;
+    return runWithVefbEffectContract(
+      doc,
+      effectContract,
+      input.dryRun === true,
+      refusal => failPromote(doc, input.mode, input.dryRun === true, refusal, null, 0),
+      effectiveDryRun => executePromoteAction(doc, { ...rest, dryRun: effectiveDryRun }),
+    );
+  }
   const dryRun = input.dryRun === true;
   const mode = input.mode;
   const baseEv = evaluateDoc(doc, 0, 8, false);
@@ -1056,6 +1160,16 @@ export function executeInverseEditAction(
   doc: StudioDoc,
   input: InverseEditActionInput,
 ): InverseEditActionReceipt {
+  if (input.effectContract !== undefined) {
+    const { effectContract, ...rest } = input;
+    return runWithVefbEffectContract(
+      doc,
+      effectContract,
+      input.dryRun === true,
+      refusal => failInverseEdit(doc, input.dryRun === true, refusal, null, 0),
+      effectiveDryRun => executeInverseEditAction(doc, { ...rest, dryRun: effectiveDryRun }),
+    );
+  }
   const dryRun = input.dryRun === true;
   const baseEv = evaluateDoc(doc, 0, 8, false);
   const baseBodies = baseEv.ok ? baseEv.bodies : [];
@@ -1224,6 +1338,16 @@ export function executeDeleteFaceHealAction(
   doc: StudioDoc,
   input: DeleteFaceHealActionInput,
 ): DeleteFaceHealActionReceipt {
+  if (input.effectContract !== undefined) {
+    const { effectContract, ...rest } = input;
+    return runWithVefbEffectContract(
+      doc,
+      effectContract,
+      input.dryRun === true,
+      refusal => failDeleteFaceHeal(doc, input.dryRun === true, refusal, null, null, 0),
+      effectiveDryRun => executeDeleteFaceHealAction(doc, { ...rest, dryRun: effectiveDryRun }),
+    );
+  }
   const dryRun = input.dryRun === true;
   const faces = Array.isArray(input.faces)
     ? input.faces
@@ -1340,7 +1464,41 @@ export function executeVefbAgentAction(
       return executeInverseEditAction(doc, request);
     case 'delete_face_heal':
       return executeDeleteFaceHealAction(doc, request);
-    case 'sweep_chain':
-      return executeSweepChainAction(doc, request);
+    case 'sweep_chain': {
+      const { effectContract, ...rest } = request;
+      if (effectContract === undefined) {
+        return executeSweepChainAction(doc, rest);
+      }
+      return runWithVefbEffectContract(
+        doc,
+        effectContract,
+        rest.dryRun === true,
+        (refusal): SweepChainActionReceipt => ({
+          ok: false,
+          action: 'sweep_chain',
+          op: rest.op,
+          dryRun: rest.dryRun === true,
+          nodeIndex: rest.nodeIndex,
+          featureId: null,
+          stepCountBefore: null,
+          stepCountAfter: null,
+          historyDelta: 0,
+          addedNodeIndices: EMPTY_INDICES,
+          addedFeatureIds: EMPTY_IDS,
+          childSweepNodeIndex: null,
+          branchId: null,
+          bodyCount: 0,
+          volumeBeforeMm3: null,
+          volumeAfterMm3: null,
+          volumeDeltaMm3: null,
+          chain: null,
+          diff: null,
+          warnings: EMPTY_WARNINGS,
+          refusal,
+          doc,
+        }),
+        effectiveDryRun => executeSweepChainAction(doc, { ...rest, dryRun: effectiveDryRun }),
+      );
+    }
   }
 }
