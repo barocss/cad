@@ -394,3 +394,66 @@ test('barocss-cad CLI audit and check --audit gate structural assembly mistakes 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('barocss-cad CLI procurement export -> edit -> sync -> summary round-trip and invalid manifest refusal (#4915)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-cli-procure-'));
+  try {
+    const docPath = join(dir, 'assembly.bcad');
+    const manifestPath = join(dir, 'procurement.json');
+    const syncedDocPath = join(dir, 'assembly-synced.bcad');
+    const doc: StudioDoc = {
+      ...emptyDoc(),
+      instances: [
+        { id: 'p1', name: 'MotorMount', doc: makeBoxDoc(40, 30, 8), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true, partNumber: 'MNT-01' },
+      ],
+    };
+    const fsPromises = await import('node:fs/promises');
+    await fsPromises.writeFile(docPath, encodeStudioFile(doc));
+
+    // 1. Export procurement manifest JSON
+    const expRes = runBin(['procurement', 'export', docPath, '--format', 'json', '--currency', 'USD', '--out', manifestPath]);
+    assert.equal(expRes.status, 0, expRes.stderr || expRes.stdout);
+    const expJson = JSON.parse(expRes.stdout);
+    assert.equal(expJson.schema, 'barocss-procurement-cli');
+    assert.equal(expJson.ok, true);
+    assert.match(expJson.sha256, /^[a-f0-9]{64}$/);
+    assert.ok(existsSync(manifestPath));
+
+    // 2. Human edits manifest status + unitPrice + notes and syncs back into a saved .bcad doc
+    const rawManifest = JSON.parse(await fsPromises.readFile(manifestPath, 'utf8'));
+    rawManifest.items = rawManifest.items.map((row: { partId: string }) =>
+      row.partId === 'MNT-01'
+        ? { ...row, status: 'ordered', unitPrice: 18.5, currency: 'USD', vendor: 'CNC Shop', orderRef: 'PO-77', notes: 'Anodized black', updatedAt: '2026-12-29' }
+        : row,
+    );
+    await fsPromises.writeFile(manifestPath, JSON.stringify(rawManifest, null, 2));
+
+    const syncRes = runBin(['procurement', 'sync', docPath, manifestPath, '-o', syncedDocPath]);
+    assert.equal(syncRes.status, 0, syncRes.stderr || syncRes.stdout);
+    const syncJson = JSON.parse(syncRes.stdout);
+    assert.equal(syncJson.ok, true);
+    assert.equal(syncJson.receipt.updatedItems.length, 1);
+    assert.equal(syncJson.receipt.hasConflicts, false);
+    assert.ok(existsSync(syncedDocPath));
+
+    // 3. Summary on synced document matches synced receipt summary identically
+    const sumRes = runBin(['procurement', 'summary', syncedDocPath, '--currency', 'USD']);
+    assert.equal(sumRes.status, 0, sumRes.stderr || sumRes.stdout);
+    const sumJson = JSON.parse(sumRes.stdout);
+    assert.equal(sumJson.ok, true);
+    assert.deepEqual(sumJson.summary, syncJson.summary);
+    assert.equal(sumJson.summary.totalsByCurrency[0].approvedTotalAmount, 18.5);
+    assert.equal(sumJson.summary.totalsByCurrency[0].approvedRemainingToBuyAmount, 0);
+
+    // 4. Invalid status in manifest is refused with exit code 1
+    const badPath = join(dir, 'bad-manifest.json');
+    await fsPromises.writeFile(badPath, JSON.stringify({ ...rawManifest, items: [{ ...rawManifest.items[0], status: 'invalid_state' }] }));
+    const badRes = runBin(['procurement', 'sync', docPath, badPath, '--dry-run']);
+    assert.equal(badRes.status, 1);
+    const badJson = JSON.parse(badRes.stdout);
+    assert.equal(badJson.ok, false);
+    assert.equal(badJson.refusals[0].code, 'PROCUREMENT_STATUS_INVALID');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
