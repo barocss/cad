@@ -5,7 +5,7 @@
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildSectionClipPlane } from './barocad-gpu-verify-helpers.mjs';
+import { buildSectionClipPlane, expandBodyMaterialGroups } from './barocad-gpu-verify-helpers.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
 
 /** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` for CPU section rendering. */
@@ -253,80 +253,123 @@ export function buildStudioPreviewMeshes(compiled, bodies, defaultPalette, hexTo
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docMaterials = compiled.doc?.render?.materials ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
-  return bodies.map((body, idx) => {
+  const out = [];
+  for (let idx = 0; idx < bodies.length; idx++) {
+    const body = bodies[idx];
     const app = appearances[body.key];
     const docApp = docAppearances[body.key];
     const rawHex = app?.color ?? docBodies[body.key]?.color;
-    const hexColor = typeof rawHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawHex.trim())
+    const baseHex = typeof rawHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawHex.trim())
       ? rawHex.trim()
       : defaultPalette[idx % defaultPalette.length];
-    const rgb = hexToRgb(hexColor);
-    const color = [
-      srgbToLinearChannel(rgb[0]),
-      srgbToLinearChannel(rgb[1]),
-      srgbToLinearChannel(rgb[2]),
-    ];
-    const metallic = finiteClamp(app?.metallic ?? docApp?.metallic, 0, 1) ?? 0.18;
-    const rawRoughness = app?.roughness ?? docApp?.roughness ?? compiled.render?.roughness;
-    const roughness = finiteClamp(rawRoughness, 0.02, 1) ?? 0.34;
-    const clearcoat = finiteClamp(app?.clearcoat ?? docApp?.clearcoat, 0, 1);
-    const rawEmHex = app?.emissive ?? docApp?.emissive ?? docMaterials[`barocad:emissive:${body.key}`];
-    let emissive;
-    if (typeof rawEmHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawEmHex.trim())) {
-      const emRgb = hexToRgb(rawEmHex.trim());
-      emissive = [
-        srgbToLinearChannel(emRgb[0]),
-        srgbToLinearChannel(emRgb[1]),
-        srgbToLinearChannel(emRgb[2]),
-      ];
-    }
-    const rawEmStrMeta = docMaterials[`barocad:emissiveStrength:${body.key}`];
-    const rawEmStr = app?.emissiveStrength ?? docApp?.emissiveStrength ?? (rawEmStrMeta !== undefined ? Number(rawEmStrMeta) : undefined);
-    const emissiveStrength = emissive
-      ? (finiteClamp(rawEmStr, 0, 20) ?? 1)
-      : undefined;
-    const opacity = finiteClamp(app?.opacity ?? docApp?.opacity, 0, 1);
-    const transmission = finiteClamp(app?.transmission ?? docApp?.transmission, 0, 1);
-    const ior = finiteClamp(app?.ior ?? docApp?.ior, 1, 3);
-    const film = finiteClamp(app?.film ?? docApp?.film, 0, 1);
-    const docFinish = docApp?.finish && typeof docApp.finish === 'object' ? docApp.finish : undefined;
-    const rawFinish = typeof app?.finish === 'string' && app.finish !== 'none'
+    const baseFinishObj = docApp?.finish && typeof docApp.finish === 'object' ? docApp.finish : undefined;
+    const baseFinishKind = typeof app?.finish === 'string' && app.finish !== 'none'
       ? app.finish
-      : typeof docFinish?.kind === 'string' && docFinish.kind !== 'none'
-        ? docFinish.kind
+      : typeof baseFinishObj?.kind === 'string' && baseFinishObj.kind !== 'none'
+        ? baseFinishObj.kind
         : typeof docApp?.finish === 'string' && docApp.finish !== 'none'
           ? docApp.finish
           : undefined;
-    const rawScale = app?.finishScale ?? docFinish?.scale;
-    const finishScale = typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0
-      ? rawScale
-      : undefined;
-    const finishStrength = finiteClamp(app?.finishStrength ?? docFinish?.strength, 0, 1);
-    const finishAxis = sanitizeFinishAxis(app?.finishAxis ?? docFinish?.axis);
-    const normals = body.mesh.normals && body.mesh.normals.length === body.mesh.positions.length
-      ? body.mesh.normals
-      : null;
-    return {
-      positions: body.mesh.positions,
-      indices: body.mesh.indices,
-      normals,
-      faceOfVertex: body.mesh.faceOfVertex,
-      color,
-      metallic,
-      roughness,
-      ...(clearcoat !== undefined ? { clearcoat } : {}),
-      ...(emissive !== undefined ? { emissive, emissiveStrength } : {}),
-      ...(opacity !== undefined ? { opacity } : {}),
-      ...(transmission !== undefined ? { transmission } : {}),
-      ...(ior !== undefined ? { ior } : {}),
-      ...(film !== undefined ? { film } : {}),
-      ...(rawFinish ? { finish: rawFinish } : {}),
-      ...(finishScale !== undefined ? { finishScale } : {}),
-      ...(finishStrength !== undefined ? { finishStrength } : {}),
-      ...(finishAxis ? { finishAxis } : {}),
-      bodyId: idx + 1,
+    const baseFinishScale = app?.finishScale ?? baseFinishObj?.scale;
+    const baseFinishStrength = app?.finishStrength ?? baseFinishObj?.strength;
+    const baseFinishAxis = sanitizeFinishAxis(app?.finishAxis ?? baseFinishObj?.axis);
+    const baseEmColor = app?.emissive ?? docApp?.emissive ?? docMaterials[`barocad:emissive:${body.key}`];
+    const baseEmStrMeta = docMaterials[`barocad:emissiveStrength:${body.key}`];
+    const baseEmStr = app?.emissiveStrength ?? docApp?.emissiveStrength ?? (baseEmStrMeta !== undefined ? Number(baseEmStrMeta) : undefined);
+    const baseMat = {
+      color: baseHex,
+      metallic: finiteClamp(app?.metallic ?? docApp?.metallic, 0, 1) ?? 0.18,
+      roughness: finiteClamp(app?.roughness ?? docApp?.roughness ?? compiled.render?.roughness, 0.02, 1) ?? 0.34,
+      opacity: finiteClamp(app?.opacity ?? docApp?.opacity, 0, 1),
+      clearcoat: finiteClamp(app?.clearcoat ?? docApp?.clearcoat, 0, 1),
+      transmission: finiteClamp(app?.transmission ?? docApp?.transmission, 0, 1),
+      ior: finiteClamp(app?.ior ?? docApp?.ior, 1, 3),
+      film: finiteClamp(app?.film ?? docApp?.film, 0, 1),
+      ...(typeof baseEmColor === 'string' && baseEmColor.trim() ? { emissiveColor: baseEmColor.trim() } : {}),
+      ...(baseEmStr !== undefined ? { emissive: baseEmStr } : {}),
+      ...(baseFinishKind
+        ? {
+            finish: {
+              kind: baseFinishKind,
+              ...(typeof baseFinishScale === 'number' && Number.isFinite(baseFinishScale) && baseFinishScale > 0 ? { scale: baseFinishScale } : {}),
+              ...(baseFinishStrength !== undefined ? { strength: baseFinishStrength } : {}),
+              ...(baseFinishAxis ? { axis: baseFinishAxis } : {}),
+            },
+          }
+        : {}),
     };
-  });
+    const groups = expandBodyMaterialGroups(body, baseMat, docBodies, docMaterials);
+    for (const grp of groups) {
+      const m = grp.mat;
+      const hexColor = typeof m.color === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(m.color.trim())
+        ? m.color.trim()
+        : baseHex;
+      const rgb = hexToRgb(hexColor);
+      const color = [
+        srgbToLinearChannel(rgb[0]),
+        srgbToLinearChannel(rgb[1]),
+        srgbToLinearChannel(rgb[2]),
+      ];
+      const metallic = finiteClamp(m.metallic, 0, 1) ?? 0.18;
+      const roughness = finiteClamp(m.roughness, 0.02, 1) ?? 0.34;
+      const clearcoat = finiteClamp(m.clearcoat, 0, 1);
+      const rawEmHex = m.emissiveColor;
+      let emissive;
+      if (typeof rawEmHex === 'string' && /^#?(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(rawEmHex.trim())) {
+        const emRgb = hexToRgb(rawEmHex.trim());
+        emissive = [
+          srgbToLinearChannel(emRgb[0]),
+          srgbToLinearChannel(emRgb[1]),
+          srgbToLinearChannel(emRgb[2]),
+        ];
+      }
+      const emissiveStrength = emissive ? (finiteClamp(m.emissive, 0, 20) ?? 1) : undefined;
+      const opacity = finiteClamp(m.opacity, 0, 1);
+      const transmission = finiteClamp(m.transmission, 0, 1);
+      const ior = finiteClamp(m.ior, 1, 3);
+      const film = finiteClamp(m.film, 0, 1);
+      const finObj = m.finish && typeof m.finish === 'object' ? m.finish : undefined;
+      const rawFinish = typeof finObj?.kind === 'string' && finObj.kind !== 'none'
+        ? finObj.kind
+        : typeof m.finish === 'string' && m.finish !== 'none'
+          ? m.finish
+          : undefined;
+      const rawScale = finObj?.scale;
+      const finishScale = typeof rawScale === 'number' && Number.isFinite(rawScale) && rawScale > 0 ? rawScale : undefined;
+      const finishStrength = finiteClamp(finObj?.strength, 0, 1);
+      const finishAxis = sanitizeFinishAxis(finObj?.axis);
+      const subMesh = grp.mesh;
+      const positions = subMesh ? new Float32Array(subMesh.positions) : body.mesh.positions;
+      const indices = subMesh ? new Uint32Array(subMesh.indices) : body.mesh.indices;
+      const normals = subMesh
+        ? (subMesh.normals ? new Float32Array(subMesh.normals) : null)
+        : (body.mesh.normals && body.mesh.normals.length === body.mesh.positions.length ? body.mesh.normals : null);
+      const faceOfVertex = subMesh
+        ? (subMesh.faceOfVertex ? new Float32Array(subMesh.faceOfVertex) : new Float32Array(positions.length / 3))
+        : body.mesh.faceOfVertex;
+      out.push({
+        positions,
+        indices,
+        normals,
+        faceOfVertex,
+        color,
+        metallic,
+        roughness,
+        ...(clearcoat !== undefined ? { clearcoat } : {}),
+        ...(emissive !== undefined ? { emissive, emissiveStrength } : {}),
+        ...(opacity !== undefined ? { opacity } : {}),
+        ...(transmission !== undefined ? { transmission } : {}),
+        ...(ior !== undefined ? { ior } : {}),
+        ...(film !== undefined ? { film } : {}),
+        ...(rawFinish ? { finish: rawFinish } : {}),
+        ...(finishScale !== undefined ? { finishScale } : {}),
+        ...(finishStrength !== undefined ? { finishStrength } : {}),
+        ...(finishAxis ? { finishAxis } : {}),
+        bodyId: idx + 1,
+      });
+    }
+  }
+  return out;
 }
 
 /** Maps a `VIEW_SPECS` direction vector onto `studio-preview.ts` Z-up spherical angles. */

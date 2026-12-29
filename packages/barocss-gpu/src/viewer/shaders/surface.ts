@@ -543,13 +543,22 @@ fn litColor(in: VOut, front: bool) -> vec4f {
     let rawF = 0.04 + 0.96 * pow(1.0 - novGlass, 5.0);
     let arScale = 1.0 - 0.80 * clamp(layer.film, 0.0, 1.0);
     let glassF = clamp(rawF * arScale, 0.006, 0.85);
-    let glassAlpha = clamp(mix(0.025, 0.44, glassF) + (1.0 - trans) * 0.30, 0.02, 0.62);
+    var glassRefl = vec3f(glassF);
+    if (layer.film > 0.0) {
+      let airyR = thinFilmAiry(novGlass, layer.film, 1.52);
+      let airyPeak = max(max(airyR.r, airyR.g), max(airyR.b, 1e-4));
+      let airyNorm = clamp(airyR / airyPeak, vec3f(0.30), vec3f(1.0));
+      let filmChroma = smoothstep(0.38, 0.78, clamp(layer.film, 0.0, 1.0));
+      glassRefl = mix(vec3f(glassF) * airyNorm, airyR, filmChroma);
+    }
+    let glassEffF = max(max(glassRefl.r, glassRefl.g), glassRefl.b);
+    let glassAlpha = clamp(mix(0.025, 0.44, glassF) + (1.0 - trans) * 0.30 + max(0.0, glassEffF - glassF) * 0.45, 0.02, 0.62);
     let reflDir = reflect(-vGlass, cn);
     var crGlass = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(reflDir, frame.up.xyz)));
     if (productStyle()) { crGlass = productStudioEnv(reflDir, roughness); }
     else if (frame.up.w > 0.0) { crGlass = envReflect(reflDir, roughness) * frame.up.w; }
     let tintCol = base * (1.0 - trans) * 0.35;
-    return vec4f(tintCol * glassAlpha + crGlass * glassF, glassAlpha);
+    return vec4f(tintCol * glassAlpha + crGlass * glassRefl, glassAlpha);
   }
   var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
   let effAlpha = alpha;
