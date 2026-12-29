@@ -1,18 +1,21 @@
 import type { BarocadParamUnit } from './types.js';
 
 /**
- * Exact 2-component physical dimension exponent algebra `(L, A)` for BaroCAD expressions:
- * - `'scalar'`  <-> `(L = 0, A = 0)`
- * - `'length'`  <-> `(L = 1, A = 0)` (`mm`, `cm`, `m`, `in`)
- * - `'angle'`   <-> `(L = 0, A = 1)` (`deg`, `rad`)
- * - `` `compound:${L}:${A}` `` <-> arbitrary derived dimensions (`mm^2`, `mm*deg`, `mm/deg`, `length^-1`, etc.)
+ * Exact 3-component physical dimension exponent algebra `(L, A, M)` for BaroCAD expressions:
+ * - `'scalar'`  <-> `(L = 0, A = 0, M = 0)`
+ * - `'length'`  <-> `(L = 1, A = 0, M = 0)` (`mm`, `cm`, `m`, `in`)
+ * - `'angle'`   <-> `(L = 0, A = 1, M = 0)` (`deg`, `rad`)
+ * - `'mass'`    <-> `(L = 0, A = 0, M = 1)` (`g`, `kg`; canonical unit `g`)
+ * - `` `compound:${L}:${A}` `` (when `M === 0`) or `` `compound:${L}:${A}:${M}` `` (when `M !== 0`)
+ *   <-> arbitrary derived dimensions (`mm^2`, `mm*deg`, `g/mm^3`, `length^-1`, etc.)
  */
-export type ExprCompoundDim = `compound:${number}:${number}`;
-export type ExprDim = 'scalar' | 'length' | 'angle' | ExprCompoundDim;
+export type ExprCompoundDim = `compound:${number}:${number}` | `compound:${number}:${number}:${number}`;
+export type ExprDim = 'scalar' | 'length' | 'angle' | 'mass' | ExprCompoundDim;
 
 export interface DimExponents {
   readonly L: number;
   readonly A: number;
+  readonly M: number;
 }
 
 export interface ExprScalarValue {
@@ -48,38 +51,45 @@ function snapExponent(v: number): number {
 }
 
 export function isCompoundDim(dim: ExprDim): dim is ExprCompoundDim {
-  return dim !== 'scalar' && dim !== 'length' && dim !== 'angle';
+  return dim !== 'scalar' && dim !== 'length' && dim !== 'angle' && dim !== 'mass';
 }
 
 export function dimToExponents(dim: ExprDim): DimExponents {
-  if (dim === 'scalar') return { L: 0, A: 0 };
-  if (dim === 'length') return { L: 1, A: 0 };
-  if (dim === 'angle') return { L: 0, A: 1 };
+  if (dim === 'scalar') return { L: 0, A: 0, M: 0 };
+  if (dim === 'length') return { L: 1, A: 0, M: 0 };
+  if (dim === 'angle') return { L: 0, A: 1, M: 0 };
+  if (dim === 'mass') return { L: 0, A: 0, M: 1 };
   const parts = dim.split(':');
   return {
     L: Number(parts[1]),
     A: Number(parts[2]),
+    M: parts.length >= 4 ? Number(parts[3]) : 0,
   };
 }
 
-export function exponentsToDim(L: number, A: number): ExprDim {
+export function exponentsToDim(L: number, A: number, M = 0): ExprDim {
   const nL = snapExponent(L);
   const nA = snapExponent(A);
-  if (nL === 0 && nA === 0) return 'scalar';
-  if (nL === 1 && nA === 0) return 'length';
-  if (nL === 0 && nA === 1) return 'angle';
-  return `compound:${nL}:${nA}`;
+  const nM = snapExponent(M);
+  if (nL === 0 && nA === 0 && nM === 0) return 'scalar';
+  if (nL === 1 && nA === 0 && nM === 0) return 'length';
+  if (nL === 0 && nA === 1 && nM === 0) return 'angle';
+  if (nL === 0 && nA === 0 && nM === 1) return 'mass';
+  return nM === 0 ? `compound:${nL}:${nA}` : `compound:${nL}:${nA}:${nM}`;
 }
 
 export function formatDimLabel(dim: ExprDim): string {
-  if (dim === 'scalar' || dim === 'length' || dim === 'angle') return dim;
-  const { L, A } = dimToExponents(dim);
-  if (L === 1 && A === -1) return 'length/angle';
-  if (L === -1 && A === 1) return 'angle/length';
+  if (dim === 'scalar' || dim === 'length' || dim === 'angle' || dim === 'mass') return dim;
+  const { L, A, M } = dimToExponents(dim);
+  if (L === 1 && A === -1 && M === 0) return 'length/angle';
+  if (L === -1 && A === 1 && M === 0) return 'angle/length';
+  if (M === 1 && L === -3 && A === 0) return 'mass/length^3';
+  if (M === 1 && L === -1 && A === 0) return 'mass/length';
   const fmtExp = (e: number): string => String(Number(e.toFixed(6)));
   const factors: string[] = [];
   if (L !== 0) factors.push(L === 1 ? 'length' : `length^${fmtExp(L)}`);
   if (A !== 0) factors.push(A === 1 ? 'angle' : `angle^${fmtExp(A)}`);
+  if (M !== 0) factors.push(M === 1 ? 'mass' : `mass^${fmtExp(M)}`);
   return factors.length > 0 ? factors.join('*') : 'scalar';
 }
 
@@ -189,19 +199,19 @@ export function combineUnitHint(
 export function combineMulDim(d1: ExprDim, d2: ExprDim): ExprDim {
   const e1 = dimToExponents(d1);
   const e2 = dimToExponents(d2);
-  return exponentsToDim(e1.L + e2.L, e1.A + e2.A);
+  return exponentsToDim(e1.L + e2.L, e1.A + e2.A, e1.M + e2.M);
 }
 
 export function combineDivDim(d1: ExprDim, d2: ExprDim): ExprDim {
   const e1 = dimToExponents(d1);
   const e2 = dimToExponents(d2);
-  return exponentsToDim(e1.L - e2.L, e1.A - e2.A);
+  return exponentsToDim(e1.L - e2.L, e1.A - e2.A, e1.M - e2.M);
 }
 
 export function scaleDimExponents(baseDim: ExprDim, factor: number): ExprDim {
   if (baseDim === 'scalar') return 'scalar';
   const e = dimToExponents(baseDim);
-  return exponentsToDim(e.L * factor, e.A * factor);
+  return exponentsToDim(e.L * factor, e.A * factor, e.M * factor);
 }
 
 export const mkScalar = (
@@ -242,6 +252,8 @@ export const UNIT_SPECS: ReadonlyMap<string, UnitSpec> = new Map<string, UnitSpe
   ['in', { scale: 25.4, dim: 'length', unit: 'in' }],
   ['deg', { scale: 1, dim: 'angle', unit: 'deg' }],
   ['rad', { scale: 180 / Math.PI, dim: 'angle', unit: 'rad' }],
+  ['g', { scale: 1, dim: 'mass', unit: 'g' }],
+  ['kg', { scale: 1000, dim: 'mass', unit: 'kg' }],
 ]);
 
 export const EXPR_FUNCS: ReadonlyMap<string, ExprFuncSpec> = new Map<string, ExprFuncSpec>([

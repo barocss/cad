@@ -5167,3 +5167,146 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     assert.equal(badAlongFace.diagnostic?.kind, 'unknown_reference', JSON.stringify(badAlongFace.diagnostic));
   }
 });
+
+test('#6080: version header, circular/invalid param order, Mass (L,A,M) dim refusals, hole countersink_angle bounds, min_wall refusals, cut-miss & arc-radius diagnostics', () => {
+  // 1. version header validation (malformed, duplicate, future/unsupported major/minor, inside part block)
+  const unsupportedVer = compileBarocad('version 2.0\nbox b size=[10, 10, 10]');
+  assert.equal(unsupportedVer.ok, false);
+  if (!unsupportedVer.ok) {
+    assert.match(unsupportedVer.errors[0], /Unsupported BaroCAD spec version "2\.0"/i);
+    assert.equal(unsupportedVer.diagnostic?.kind, 'unsupported');
+  }
+  const futureMinor = compileBarocad('version 1.9\nbox b size=[10, 10, 10]');
+  assert.equal(futureMinor.ok, false);
+  if (!futureMinor.ok) {
+    assert.match(futureMinor.errors[0], /Unsupported BaroCAD spec version "1\.9"/i);
+    assert.equal(futureMinor.diagnostic?.kind, 'unsupported');
+  }
+  for (const badVer of [
+    'version abc\nbox b size=[10, 10, 10]',
+    'version 1\nbox b size=[10, 10, 10]',
+    'version 1.0.1\nbox b size=[10, 10, 10]',
+    'version\nbox b size=[10, 10, 10]',
+    'version 1.0\nversion 1.1\nbox b size=[10, 10, 10]',
+    'part p:\n  version 1.1\n  box b size=[10, 10, 10]',
+  ]) {
+    const r = compileBarocad(badVer);
+    assert.equal(r.ok, false, `expected version error for: ${badVer}`);
+  }
+
+  // 2. Circular param dependencies & inference error pointing to offending line and default expr
+  for (const cycSrc of [
+    'param a = a + 1\nbox b size=[a, 10, 10]',
+    'param a = b + 2\nparam b = a + 3\nbox blk size=[a, b, 10]',
+    'param a = b + 1\nparam b = c + 1\nparam c = a + 1\nbox blk size=[a, b, c]',
+  ]) {
+    const r = compileBarocad(cycSrc);
+    assert.equal(r.ok, false, `expected circular param refusal for: ${cycSrc}`);
+    if (!r.ok) {
+      assert.match(r.errors[0], /Line \d+: Circular param dependency:/i);
+      assert.match(r.errors[0], /default "/i);
+      assert.equal(r.diagnostic?.kind, 'invalid_params');
+    }
+  }
+  const badDefault = compileBarocad('box b size=[w, 10, 10]\nparam w = missing_var * 2');
+  assert.equal(badDefault.ok, false);
+  if (!badDefault.ok) {
+    assert.match(badDefault.errors[0], /Line 2: Parameter "w" \(default "missing_var \* 2"\)/);
+  }
+
+  // 3. Mass physical dimension (g, kg) rejections (cannot mix mass with length/angle or pass mass to length slot)
+  for (const badMassSrc of [
+    'param m = 10 mm + 5 g\nbox b size=[10, 10, 10]',
+    'param m = 30 deg + 1 kg\nbox b size=[10, 10, 10]',
+    'param m = 10 mm type=mass\nbox b size=[10, 10, 10]',
+    'param m = 5 g unit=mm\nbox b size=[10, 10, 10]',
+    'param m = 120 g [10 mm..200 mm]\nbox b size=[10, 10, 10]',
+    'param m = 120 g\nbox b size=[m, 10, 10]',
+  ]) {
+    const r = compileBarocad(badMassSrc);
+    assert.equal(r.ok, false, `expected mass dimension refusal for: ${badMassSrc}`);
+    if (!r.ok) {
+      assert.match(r.errors[0], /Dimension mismatch|Incompatible unit/i);
+    }
+  }
+
+  // 4. hole countersink_angle bounds & option conflicts
+  for (const badHole of [
+    'box p size=[40, 40, 10]\nhole p d=4 countersink_d=8 countersink_angle=0',
+    'box p size=[40, 40, 10]\nhole p d=4 countersink_d=8 countersink_angle=-15',
+    'box p size=[40, 40, 10]\nhole p d=4 countersink_d=8 countersink_angle=180',
+    'box p size=[40, 40, 10]\nhole p d=4 countersink_d=8 countersink_angle=210deg',
+    'box p size=[40, 40, 10]\nhole p d=4 countersink_angle=82deg',
+    'box p size=[40, 40, 10]\nhole p d=4 countersink_d=3 countersink_angle=82deg',
+    'box p size=[40, 40, 10]\nhole p d=4 cb_d=8 cb_depth=2 countersink_d=8',
+    'box p size=[40, 40, 10]\nhole p d=4 depth=1.5 countersink_d=8 countersink_angle=82deg',
+  ]) {
+    const r = compileBarocad(badHole);
+    assert.equal(r.ok, false, `expected hole countersink error for: ${badHole}`);
+    if (!r.ok) {
+      assert.ok(
+        r.diagnostic?.kind === 'invalid_params' || r.diagnostic?.kind === 'unsupported',
+        `got ${JSON.stringify(r.diagnostic)} for: ${badHole}`,
+      );
+    }
+  }
+
+  // 5. check min_wall(...) syntax, unknown body, and dimension mismatch refusals
+  const unknownMinWall = compileBarocad('box b size=[20, 20, 10]\ncheck min_wall(ghost) >= 2 mm');
+  assert.equal(unknownMinWall.ok, false);
+  if (!unknownMinWall.ok) {
+    assert.equal(unknownMinWall.diagnostic?.kind, 'unknown_reference', JSON.stringify(unknownMinWall.diagnostic));
+  }
+  for (const badMinWall of [
+    'box b size=[20, 20, 10]\ncheck min_wall(b, b) >= 2 mm',
+    'box b size=[20, 20, 10]\ncheck min_wall(b) >= 30 deg',
+  ]) {
+    const r = compileBarocad(badMinWall);
+    assert.equal(r.ok, false, `expected min_wall error for: ${badMinWall}`);
+  }
+
+  // 6. Arc radius mismatch diagnostic (r_start, r_end, delta_mm + fix hint) on both center= and r < halfChord
+  const badCenterArc = compileBarocad(`
+sketch s on xy:
+  move [0, 0]
+  arc to=[10, 0] center=[4, 0]
+  close
+extrude b from s depth=5
+`);
+  assert.equal(badCenterArc.ok, false);
+  if (!badCenterArc.ok) {
+    assert.match(badCenterArc.errors[0], /Arc radius mismatch:/);
+    assert.match(badCenterArc.errors[0], /r_start=4\.0000 mm/);
+    assert.match(badCenterArc.errors[0], /r_end=6\.0000 mm/);
+    assert.match(badCenterArc.errors[0], /delta_mm=2\.0000 mm/);
+    assert.match(badCenterArc.errors[0], /fix:/i);
+    assert.equal(badCenterArc.diagnostic?.kind, 'geometry_refused');
+  }
+  const badSmallR = compileBarocad(`
+sketch s on xy:
+  move [0, 0]
+  arc to=[10, 0] r=3
+  close
+extrude b from s depth=5
+`);
+  assert.equal(badSmallR.ok, false);
+  if (!badSmallR.ok) {
+    assert.match(badSmallR.errors[0], /Arc radius mismatch:/);
+    assert.match(badSmallR.errors[0], /r_start=3\.0000 mm/);
+    assert.match(badSmallR.errors[0], /r_end=5\.0000 mm/);
+    assert.match(badSmallR.errors[0], /delta_mm=2\.0000 mm/);
+    assert.equal(badSmallR.diagnostic?.kind, 'geometry_refused');
+  }
+
+  // 7. Geometry budget diagnostics report requested value, limit, and split/simplify alternative
+  const badHelix = compileBarocad('helix sp r=10 pitch=3 turns=60 wire=1');
+  assert.equal(badHelix.ok, false);
+  if (!badHelix.ok) {
+    assert.match(badHelix.errors[0], /requested 60.*limit 50/i);
+  }
+  const badPattern = compileBarocad('box b size=[5, 5, 5]\npattern p from b linear count=600 step=[10, 0, 0]');
+  assert.equal(badPattern.ok, false);
+  if (!badPattern.ok) {
+    assert.match(badPattern.errors[0], /requested 600.*limit 512/i);
+  }
+});

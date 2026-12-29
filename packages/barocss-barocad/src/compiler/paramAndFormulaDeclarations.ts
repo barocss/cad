@@ -28,6 +28,7 @@ const VALID_PARAM_OPTION_KEYS: ReadonlySet<string> = new Set(['type', 'unit', 'l
 const VALID_PARAM_DIM_TYPES: ReadonlySet<BarocadParamDimensionType> = new Set([
   'length',
   'angle',
+  'mass',
   'count',
   'ratio',
 ]);
@@ -38,9 +39,21 @@ const VALID_PARAM_UNITS: ReadonlySet<BarocadParamUnit> = new Set([
   'in',
   'deg',
   'rad',
+  'g',
+  'kg',
+]);
+const RESERVED_FN_UNIT_NAMES: ReadonlySet<string> = new Set([
+  'mm',
+  'cm',
+  'm',
+  'in',
+  'deg',
+  'rad',
+  'kg',
 ]);
 const LENGTH_UNITS: ReadonlySet<BarocadParamUnit> = new Set(['mm', 'cm', 'm', 'in']);
 const ANGLE_UNITS: ReadonlySet<BarocadParamUnit> = new Set(['deg', 'rad']);
+const MASS_UNITS: ReadonlySet<BarocadParamUnit> = new Set(['g', 'kg']);
 
 interface SplitParamRhs {
   readonly exprStr: string;
@@ -95,7 +108,7 @@ function tryExtractTrailingRange(segment: string): {
   };
 }
 
-function splitParamRhsSpec(rhsRaw: string): SplitParamRhs {
+export function splitParamRhsSpec(rhsRaw: string): SplitParamRhs {
   let quote: '"' | "'" | null = null;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -203,13 +216,19 @@ export function tryEmitParamLetOrFnDeclaration(
     const kv = kvRaw ? parseKvArgs(kvRaw) : {};
     assertAllowedKvKeys(kv, VALID_PARAM_OPTION_KEYS, 'param');
 
-    const detailed = evaluateBarocadExprDetailed(exprStr, evalSnapshot);
+    let detailed: ReturnType<typeof evaluateBarocadExprDetailed>;
+    try {
+      detailed = evaluateBarocadExprDetailed(exprStr, evalSnapshot);
+    } catch (evalErr) {
+      const baseMsg = evalErr instanceof Error ? evalErr.message : String(evalErr);
+      throw new Error(`Parameter "${name}" (default "${exprStr}"): ${baseMsg}`);
+    }
 
     let explicitType: BarocadParamDimensionType | undefined;
     if (kv.type !== undefined) {
       const tRaw = kv.type.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadParamDimensionType;
       if (!VALID_PARAM_DIM_TYPES.has(tRaw)) {
-        throw new Error(`Invalid param type "${kv.type}" (expected length | angle | count | ratio)`);
+        throw new Error(`Invalid param type "${kv.type}" (expected length | angle | mass | count | ratio)`);
       }
       explicitType = tRaw;
     }
@@ -218,7 +237,7 @@ export function tryEmitParamLetOrFnDeclaration(
     if (kv.unit !== undefined) {
       const uRaw = kv.unit.replace(/^["']|["']$/g, '').trim() as BarocadParamUnit;
       if (!VALID_PARAM_UNITS.has(uRaw)) {
-        throw new Error(`Invalid param unit "${kv.unit}" (expected mm | cm | m | in | deg | rad)`);
+        throw new Error(`Invalid param unit "${kv.unit}" (expected mm | cm | m | in | deg | rad | g | kg)`);
       }
       explicitUnit = uRaw;
     }
@@ -226,9 +245,14 @@ export function tryEmitParamLetOrFnDeclaration(
     if (explicitUnit !== undefined && explicitType !== undefined) {
       const unitIsLen = LENGTH_UNITS.has(explicitUnit);
       const unitIsAng = ANGLE_UNITS.has(explicitUnit);
-      if ((unitIsLen && explicitType !== 'length') || (unitIsAng && explicitType !== 'angle')) {
+      const unitIsMass = MASS_UNITS.has(explicitUnit);
+      if (
+        (unitIsLen && explicitType !== 'length') ||
+        (unitIsAng && explicitType !== 'angle') ||
+        (unitIsMass && explicitType !== 'mass')
+      ) {
         throw new Error(
-          `Incompatible unit="${explicitUnit}" with type=${explicitType} on parameter "${name}"`,
+          `Incompatible unit="${explicitUnit}" with type=${explicitType} on parameter "${name}" (default "${exprStr}")`,
         );
       }
     }
@@ -236,11 +260,17 @@ export function tryEmitParamLetOrFnDeclaration(
     let dimensionType: BarocadParamDimensionType | undefined = explicitType;
     if (dimensionType === undefined) {
       if (explicitUnit !== undefined) {
-        dimensionType = LENGTH_UNITS.has(explicitUnit) ? 'length' : 'angle';
+        dimensionType = LENGTH_UNITS.has(explicitUnit)
+          ? 'length'
+          : ANGLE_UNITS.has(explicitUnit)
+            ? 'angle'
+            : 'mass';
       } else if (detailed.dim === 'length') {
         dimensionType = 'length';
       } else if (detailed.dim === 'angle') {
         dimensionType = 'angle';
+      } else if (detailed.dim === 'mass') {
+        dimensionType = 'mass';
       }
     }
 
@@ -252,17 +282,22 @@ export function tryEmitParamLetOrFnDeclaration(
 
     if (isCompoundDim(detailed.dim) && (dimensionType !== undefined || explicitUnit !== undefined)) {
       throw new Error(
-        `Dimension mismatch on parameter "${name}": ${formatDimLabel(detailed.dim)} expression is incompatible with ${declaredQualifier}`,
+        `Dimension mismatch on parameter "${name}" (default "${exprStr}"): ${formatDimLabel(detailed.dim)} expression is incompatible with ${declaredQualifier}`,
       );
     }
     if (detailed.dim === 'length' && dimensionType !== undefined && dimensionType !== 'length') {
       throw new Error(
-        `Dimension mismatch on parameter "${name}": length expression is incompatible with ${declaredQualifier}`,
+        `Dimension mismatch on parameter "${name}" (default "${exprStr}"): length expression is incompatible with ${declaredQualifier}`,
       );
     }
     if (detailed.dim === 'angle' && dimensionType !== undefined && dimensionType !== 'angle') {
       throw new Error(
-        `Dimension mismatch on parameter "${name}": angle expression is incompatible with ${declaredQualifier}`,
+        `Dimension mismatch on parameter "${name}" (default "${exprStr}"): angle expression is incompatible with ${declaredQualifier}`,
+      );
+    }
+    if (detailed.dim === 'mass' && dimensionType !== undefined && dimensionType !== 'mass') {
+      throw new Error(
+        `Dimension mismatch on parameter "${name}" (default "${exprStr}"): mass expression is incompatible with ${declaredQualifier}`,
       );
     }
 
@@ -284,7 +319,9 @@ export function tryEmitParamLetOrFnDeclaration(
         ? 'length'
         : dimensionType === 'angle'
           ? 'angle'
-          : detailed.dim;
+          : dimensionType === 'mass'
+            ? 'mass'
+            : detailed.dim;
 
     let minVal: number | undefined;
     let maxVal: number | undefined;
@@ -300,7 +337,7 @@ export function tryEmitParamLetOrFnDeclaration(
         boundDet: { readonly value: number; readonly dim: ExprDim },
         boundLabel: 'min' | 'max',
       ): number => {
-        if (paramDim === 'length' || paramDim === 'angle') {
+        if (paramDim === 'length' || paramDim === 'angle' || paramDim === 'mass') {
           if (boundDet.dim !== 'scalar' && boundDet.dim !== paramDim) {
             throw new Error(
               `Dimension mismatch in ${boundLabel} bound of parameter "${name}": expected ${paramDim}, got ${formatDimLabel(boundDet.dim)}`,
@@ -357,7 +394,7 @@ export function tryEmitParamLetOrFnDeclaration(
     }
 
     sym.sentinels.delete(name);
-    if (dimensionType === 'length' || dimensionType === 'angle') {
+    if (dimensionType === 'length' || dimensionType === 'angle' || dimensionType === 'mass') {
       sym.varDims.set(name, dimensionType);
     } else if (detailed.dim !== 'scalar') {
       sym.varDims.set(name, detailed.dim);
@@ -421,7 +458,7 @@ export function tryEmitParamLetOrFnDeclaration(
       throw new Error(idErr ?? `Invalid fn syntax "${text}" (expected fn <name>(<p1>, ...) = <expr>)`);
     }
     const [, name, rawParams, bodyRaw] = fnMatch;
-    if (isReservedExprIdentifier(name) || VALID_PARAM_UNITS.has(name as BarocadParamUnit)) {
+    if (isReservedExprIdentifier(name) || RESERVED_FN_UNIT_NAMES.has(name)) {
       throw new Error(`Cannot declare fn "${name}" ("${name}" is a reserved built-in function, constant, or unit)`);
     }
     const sym = getOrAttachEnvSymbols(env);

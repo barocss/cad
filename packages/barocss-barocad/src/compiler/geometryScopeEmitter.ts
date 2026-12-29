@@ -131,6 +131,7 @@ export interface GeometryEmitterState {
   readonly flexPipesList: BarocadFlexPipeSpec[];
   readonly anchorsMap?: Map<string, BarocadAnchorSpec>;
   readonly calloutsList?: BarocadCalloutSpec[];
+  hoistedParamLines?: ReadonlySet<number>;
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
 }
@@ -161,12 +162,13 @@ function resolveRevolveAxisForSketch(
   throw new Error(`Invalid revolve axis "${axisRaw}" (expected x | y | z)`);
 }
 
-function recordNodeBudgetError(errors: string[], lineNo?: number): void {
+function recordNodeBudgetError(errors: string[], lineNo?: number, currentCount?: number): void {
   if (errors.some((e) => e.includes(`maximum limit of ${MAX_TOTAL_DOC_NODES} geometry nodes`))) {
     return;
   }
   const prefix = lineNo !== undefined ? `Line ${lineNo}: ` : '';
-  errors.push(`${prefix}Model exceeded maximum limit of ${MAX_TOTAL_DOC_NODES} geometry nodes`);
+  const countNote = currentCount !== undefined ? ` (requested ${currentCount}, limit ${MAX_TOTAL_DOC_NODES}; split into smaller parts or reduce pattern counts)` : '';
+  errors.push(`${prefix}Model exceeded maximum limit of ${MAX_TOTAL_DOC_NODES} geometry nodes${countNote}`);
 }
 
 export function emitGeometryLines(
@@ -176,7 +178,7 @@ export function emitGeometryLines(
 ): void {
   const { sliceCtx } = state;
   if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
-    recordNodeBudgetError(state.errors, lines[0]?.lineNo);
+    recordNodeBudgetError(state.errors, lines[0]?.lineNo, sliceCtx.nodes.length);
     return;
   }
 
@@ -210,7 +212,7 @@ export function emitGeometryLines(
     );
     try {
       if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
-        recordNodeBudgetError(state.errors, lineNo);
+        recordNodeBudgetError(state.errors, lineNo, sliceCtx.nodes.length);
         return;
       }
 
@@ -359,6 +361,12 @@ export function emitGeometryLines(
       flushGcsSketch(activeSketch, sketches, failedSketches, state.errors);
       activeSketch = null;
 
+      if (!scope.isPartScope && state.hoistedParamLines?.has(lineNo)) {
+        continue;
+      }
+      if (/^version\b/i.test(text)) {
+        throw new Error('version header must be declared at top-level (not inside a part block)');
+      }
       if (
         tryEmitEdgeSetLetDeclaration(
           text,

@@ -32,6 +32,12 @@ import {
   tryEmitThreadOrTextModifier,
 } from './threadAndTextModifiers.js';
 import {
+  parseHoleAtAndCenter,
+  parseHoleCountersinkOptions,
+  warnIfHoleMissedStock,
+  warnIfSubtractMissedStock,
+} from './versionAndParamOrder.js';
+import {
   SHELL_OPEN_DIRS,
   VALID_CHAMFER_KEYS,
   VALID_CIRCULAR_PATTERN_KEYS,
@@ -98,6 +104,7 @@ export function tryEmitBodyModifierStatement(
   indent = 0,
   edgeSetBindings: ReadonlyMap<string, EdgeSetBinding> = new Map(),
 ): boolean {
+  const colNo = indent + 1;
   const draftMatch = text.match(/^draft\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (draftMatch) {
     const [, targetId, rest] = draftMatch;
@@ -296,6 +303,9 @@ export function tryEmitBodyModifierStatement(
             left: { node: a.nodeIdx, side: a.side ?? 'solid' },
             right: { node: b.nodeIdx, side: b.side ?? 'solid' },
           });
+    if (op === 'subtract') {
+      warnIfSubtractMissedStock(ctx, lineNo, colNo, a.nodeIdx, a.side, aId, b.nodeIdx, b.side, bId, nodeIdx);
+    }
     b.consumed = true;
     if (asId && asId !== aId) a.consumed = true;
     const outId = asId ?? aId;
@@ -462,7 +472,7 @@ export function tryEmitBodyModifierStatement(
     if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
       throw new Error(`Invalid hole axis "${kv.axis}" (expected x | y | z)`);
     }
-    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'hole at');
+    const { at, center } = parseHoleAtAndCenter(kv.at, axisRaw, env);
     const explicitThrough = parseStrictBoolOption(kv.through, 'through', 'hole');
     const depth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'hole depth') : undefined;
     if (explicitThrough === true && depth !== undefined) {
@@ -486,6 +496,7 @@ export function tryEmitBodyModifierStatement(
     if (cbD !== undefined && cbDepth !== undefined && !through && depth !== undefined && cbDepth >= depth) {
       throw new Error(`hole counterbore cb_depth (${cbDepth} mm) must be < hole depth (${depth} mm)`);
     }
+    const cs = parseHoleCountersinkOptions(kv, d, through, depth, cbD !== undefined, env);
     let side: 'min' | 'max' | undefined;
     if (kv.side !== undefined) {
       const sRaw = kv.side.replace(/^["']|["']$/g, '').trim().toLowerCase();
@@ -494,11 +505,6 @@ export function tryEmitBodyModifierStatement(
       }
       side = sRaw;
     }
-    const center: [number, number] = axisRaw === 'x'
-      ? [at[1], at[2]]
-      : axisRaw === 'y'
-        ? [at[0], at[2]]
-        : [at[0], at[1]];
     const holeNode: ModelNode = {
       kind: 'hole',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -508,11 +514,14 @@ export function tryEmitBodyModifierStatement(
       ...(side ? { side } : {}),
       ...(through ? { to: 'through' } : { depth }),
       ...(cbD !== undefined && cbDepth !== undefined ? { counterbore: { diameter: cbD, depth: cbDepth } } : {}),
+      ...(cs.countersink !== undefined ? { countersink: cs.countersink } : {}),
+      ...(cs.countersinkAngle !== undefined ? { countersinkAngle: cs.countersinkAngle } : {}),
     };
 
     const fastAabb = (!target.side || target.side === 'solid') ? tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx) : null;
-    const outerR = cbD !== undefined ? Math.max(radius, cbD / 2) : radius;
-    if (isGuaranteedSafeInteriorBoxHole(fastAabb, axisRaw, center, outerR, through, depth, cbDepth)) {
+    const outerR = Math.max(radius, cbD !== undefined ? cbD / 2 : 0, cs.countersink !== undefined ? cs.countersink / 2 : 0);
+    const seatDepth = cbDepth ?? cs.cskDepth;
+    if (cs.countersink === undefined && isGuaranteedSafeInteriorBoxHole(fastAabb, axisRaw, center, outerR, through, depth, seatDepth)) {
       localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined });
       return true;
     }
@@ -548,6 +557,7 @@ export function tryEmitBodyModifierStatement(
       });
       const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: cylHeight });
       let curIdx = ctx.pushRobustDifferenceNode(target.nodeIdx, extIdx, `${targetId}_hole`);
+      warnIfHoleMissedStock(ctx, lineNo, colNo, target.nodeIdx, target.side, targetId, extIdx, curIdx);
       if (cbD !== undefined && cbDepth !== undefined) {
         const cbStart = side === 'min' ? minBound - margin : maxBound - cbDepth;
         const cbOrigin: [number, number, number] = axisRaw === 'x'
@@ -593,7 +603,9 @@ export function tryEmitBodyModifierStatement(
     const countRaw = evalScalarExpr(kv.count ?? '', env, 'pattern count');
     const count = Math.round(countRaw);
     if (!Number.isFinite(countRaw) || Math.abs(countRaw - count) > 1e-6 || count < 2 || count > 512) {
-      throw new Error('pattern requires integer count between 2 and 512');
+      throw new Error(
+        `pattern requires integer count between 2 and 512 (requested ${countRaw}, limit 512; split into smaller patterns or reduce count)`,
+      );
     }
     const localRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'pattern rot');
     const localAt = parseVec3(kv.at, env, [0, 0, 0], 'length', 'pattern at');

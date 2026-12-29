@@ -6,6 +6,7 @@ import {
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from './expr.js';
+import { measureMeshMinWallThickness, type MinWallMeasurement } from './compiler/minWallCheck.js';
 import type { BodyRecord } from './compiler/types.js';
 import type { BarocadCheckResult } from './types.js';
 
@@ -22,6 +23,7 @@ export interface DeferredAssemblyCheckSpec {
 export interface PreparedAssemblyBodyRef {
   readonly id: string;
   readonly key: string;
+  readonly mesh?: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> };
 }
 
 export interface AssemblyQueryPairMeasurement {
@@ -49,9 +51,9 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const VOLUME_DIM = 'compound:3:0' as const;
 
 interface ParsedAssemblyQuery {
-  readonly fn: 'clearance' | 'interference';
+  readonly fn: 'clearance' | 'interference' | 'min_wall';
   readonly argA: string;
-  readonly argB: string;
+  readonly argB?: string;
   readonly placeholder: string;
   readonly start: number;
   readonly end: number;
@@ -68,9 +70,9 @@ function rewriteAssemblyQueries(
     const ch = raw[i];
     const isWordStart = (i === 0 || !/[A-Za-z0-9_.]/.test(raw[i - 1])) && /[A-Za-z]/.test(ch);
     if (isWordStart) {
-      const m = raw.slice(i).match(/^(clearance|interference)\s*\(/i);
+      const m = raw.slice(i).match(/^(clearance|interference|min_wall)\s*\(/i);
       if (m) {
-        const fn = m[1].toLowerCase() as 'clearance' | 'interference';
+        const fn = m[1].toLowerCase() as 'clearance' | 'interference' | 'min_wall';
         const openIdx = i + m[0].length - 1;
         let depth = 1;
         let closeIdx = -1;
@@ -86,14 +88,24 @@ function rewriteAssemblyQueries(
         }
         const inside = raw.slice(openIdx + 1, closeIdx);
         const args = inside.split(',').map((s) => s.trim());
-        if (args.length !== 2 || !args[0] || !args[1]) {
-          throw new Error(`${fn}(...) requires exactly 2 body/part identifiers (got "${inside.trim()}")`);
-        }
-        if (!IDENT_RE.test(args[0]) || !IDENT_RE.test(args[1])) {
-          throw new Error(`${fn}(...) arguments must be body/part identifiers (got "${args[0]}", "${args[1]}")`);
-        }
         const placeholder = `__barocad_asm_q_${nextIdx.value++}`;
-        queries.push({ fn, argA: args[0], argB: args[1], placeholder, start: i, end: closeIdx + 1 });
+        if (fn === 'min_wall') {
+          if (args.length !== 1 || !args[0]) {
+            throw new Error(`min_wall(...) requires exactly 1 body/part identifier (got "${inside.trim()}")`);
+          }
+          if (!IDENT_RE.test(args[0])) {
+            throw new Error(`min_wall(...) argument must be a body/part identifier (got "${args[0]}")`);
+          }
+          queries.push({ fn, argA: args[0], placeholder, start: i, end: closeIdx + 1 });
+        } else {
+          if (args.length !== 2 || !args[0] || !args[1]) {
+            throw new Error(`${fn}(...) requires exactly 2 body/part identifiers (got "${inside.trim()}")`);
+          }
+          if (!IDENT_RE.test(args[0]) || !IDENT_RE.test(args[1])) {
+            throw new Error(`${fn}(...) arguments must be body/part identifiers (got "${args[0]}", "${args[1]}")`);
+          }
+          queries.push({ fn, argA: args[0], argB: args[1], placeholder, start: i, end: closeIdx + 1 });
+        }
         out += placeholder;
         i = closeIdx + 1;
         continue;
@@ -108,15 +120,15 @@ function rewriteAssemblyQueries(
 function qualifyExprWithResolvedQueries(
   raw: string,
   queries: readonly ParsedAssemblyQuery[],
-  resolvedPairs: readonly (readonly [string, string])[],
+  resolvedArgs: readonly (readonly [string, string?])[],
 ): string {
   if (queries.length === 0) return raw;
   let out = '';
   let cursor = 0;
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
-    const [rA, rB] = resolvedPairs[i];
-    out += raw.slice(cursor, q.start) + `${q.fn}(${rA}, ${rB})`;
+    const [rA, rB] = resolvedArgs[i];
+    out += raw.slice(cursor, q.start) + (q.fn === 'min_wall' ? `min_wall(${rA})` : `${q.fn}(${rA}, ${rB})`);
     cursor = q.end;
   }
   out += raw.slice(cursor);
@@ -233,12 +245,23 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
   for (const p of preparedList) preparedByKey.set(p.key, p);
 
   const pairCache = new Map<string, AssemblyQueryPairMeasurement>();
+  const minWallCache = new Map<string, MinWallMeasurement>();
   const measureCached = (a: TBody, b: TBody) => {
     const key = deps.pairKey(a.key, b.key);
     const hit = pairCache.get(key);
     if (hit) return hit;
     const measured = deps.measurePair(a, b, deps.touchTolMm, deps.interferenceVolTolMm3)!;
     pairCache.set(key, measured);
+    return measured;
+  };
+  const measureMinWallCached = (body: TBody): MinWallMeasurement => {
+    const hit = minWallCache.get(body.key);
+    if (hit) return hit;
+    if (!body.mesh) {
+      throw new Error(`min_wall: body "${body.id}" has no evaluated mesh`);
+    }
+    const measured = measureMeshMinWallThickness(body.mesh.positions, body.mesh.indices);
+    minWallCache.set(body.key, measured);
     return measured;
   };
 
@@ -251,25 +274,46 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
       const evalEnv = cloneEnvWithSymbols(dc.env);
       const syms = getOrAttachEnvSymbols(evalEnv);
 
-      const lhsResolvedPairs: [string, string][] = [];
-      const rhsResolvedPairs: [string, string][] = [];
+      const lhsResolvedArgs: [string, string?][] = [];
+      const rhsResolvedArgs: [string, string?][] = [];
       let lhsDeferred = false;
       let rhsDeferred = false;
+      let minWallHit: { readonly target: string; readonly measured: MinWallMeasurement } | undefined;
       for (let qi = 0; qi < allQueries.length; qi++) {
         const q = allQueries[qi];
-        if (q.argA === q.argB) {
-          throw new Error(`Cannot evaluate ${q.fn}(${q.argA}, ${q.argB}) on the same body/part`);
+        const isLhs = qi < lhsRw.queries.length;
+        if (q.fn === 'min_wall') {
+          const resA = resolveGroupBodies(q.argA, dc.scopePrefix, emittedBodies, doc, preparedByKey, 'min_wall', q.argA);
+          if (isLhs) lhsResolvedArgs.push([resA.resolvedName]);
+          else rhsResolvedArgs.push([resA.resolvedName]);
+          let worst: MinWallMeasurement | undefined;
+          for (const body of resA.bodies) {
+            const m = measureMinWallCached(body);
+            if (!worst || m.minWallMm < worst.minWallMm) worst = m;
+          }
+          if (!worst || !Number.isFinite(worst.minWallMm)) {
+            throw new Error(`Non-finite wall thickness for min_wall(${resA.resolvedName})`);
+          }
+          if (isLhs || !minWallHit) {
+            minWallHit = { target: resA.resolvedName, measured: worst };
+          }
+          evalEnv[q.placeholder] = worst.minWallMm;
+          syms.varDims.set(q.placeholder, 'length');
+          continue;
         }
-        const pairLabel = `${q.argA}, ${q.argB}`;
+        const argB = q.argB!;
+        if (q.argA === argB) {
+          throw new Error(`Cannot evaluate ${q.fn}(${q.argA}, ${argB}) on the same body/part`);
+        }
+        const pairLabel = `${q.argA}, ${argB}`;
         const resA = resolveGroupBodies(q.argA, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
-        const resB = resolveGroupBodies(q.argB, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
+        const resB = resolveGroupBodies(argB, dc.scopePrefix, emittedBodies, doc, preparedByKey, q.fn, pairLabel);
         const keysA = new Set(resA.bodies.map((b) => b.key));
         if (resB.bodies.some((b) => keysA.has(b.key))) {
-          throw new Error(`Overlapping body references in ${q.fn}(${q.argA}, ${q.argB})`);
+          throw new Error(`Overlapping body references in ${q.fn}(${q.argA}, ${argB})`);
         }
-        const isLhs = qi < lhsRw.queries.length;
-        if (isLhs) lhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
-        else rhsResolvedPairs.push([resA.resolvedName, resB.resolvedName]);
+        if (isLhs) lhsResolvedArgs.push([resA.resolvedName, resB.resolvedName]);
+        else rhsResolvedArgs.push([resA.resolvedName, resB.resolvedName]);
         const pairMeasurements: AssemblyQueryPairMeasurement[] = [];
         for (const ba of resA.bodies) {
           for (const bb of resB.bodies) {
@@ -291,8 +335,8 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
         syms.varDims.set(q.placeholder, q.fn === 'clearance' ? 'length' : VOLUME_DIM);
       }
 
-      const qualifiedLhs = qualifyExprWithResolvedQueries(dc.lhsRaw, lhsRw.queries, lhsResolvedPairs);
-      const qualifiedRhs = qualifyExprWithResolvedQueries(dc.rhsRaw, rhsRw.queries, rhsResolvedPairs);
+      const qualifiedLhs = qualifyExprWithResolvedQueries(dc.lhsRaw, lhsRw.queries, lhsResolvedArgs);
+      const qualifiedRhs = qualifyExprWithResolvedQueries(dc.rhsRaw, rhsRw.queries, rhsResolvedArgs);
       if (lhsDeferred || rhsDeferred) {
         const lhsVal = lhsDeferred ? Number.NaN : evaluateBarocadExprDetailed(lhsRw.rewritten, evalEnv).value;
         const rhsVal = rhsDeferred ? Number.NaN : evaluateBarocadExprDetailed(rhsRw.rewritten, evalEnv).value;
@@ -329,7 +373,22 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
               : dc.op === '=='
                 ? Math.abs(lhs - rhs) < 1e-6
                 : Math.abs(lhs - rhs) >= 1e-6;
-      checksOut.push({ expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`, passed, lhs, rhs });
+      if (minWallHit) {
+        const loc = minWallHit.measured.location;
+        const mw = minWallHit.measured.minWallMm;
+        const note = `min_wall(${minWallHit.target}) = ${mw.toFixed(3)} mm ${passed ? 'satisfies' : 'violates'} ${dc.op} ${rhs.toFixed(3)} mm (at [${loc[0].toFixed(2)}, ${loc[1].toFixed(2)}, ${loc[2].toFixed(2)}])`;
+        checksOut.push({
+          expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`,
+          passed,
+          lhs,
+          rhs,
+          note,
+          minWallMm: mw,
+          thresholdMm: rhs,
+        });
+      } else {
+        checksOut.push({ expr: `${qualifiedLhs} ${dc.op} ${qualifiedRhs}`, passed, lhs, rhs });
+      }
     } catch (err) {
       errorsOut.push(`Line ${dc.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
     }

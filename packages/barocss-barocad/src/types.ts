@@ -15,8 +15,8 @@ export type {
   BarocadDiagnosticSeverity,
 };
 
-export type BarocadParamDimensionType = 'length' | 'angle' | 'count' | 'ratio';
-export type BarocadParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad';
+export type BarocadParamDimensionType = 'length' | 'angle' | 'mass' | 'count' | 'ratio';
+export type BarocadParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad' | 'g' | 'kg';
 
 export interface BarocadParam {
   readonly name: string;
@@ -35,6 +35,10 @@ export interface BarocadCheckResult {
   readonly lhs: number;
   readonly rhs: number;
   readonly note?: string;
+  /** Measured minimum wall thickness (mm) when this check evaluates `min_wall(...)`. */
+  readonly minWallMm?: number;
+  /** Required threshold (mm) when this check evaluates `min_wall(...)`. */
+  readonly thresholdMm?: number;
 }
 
 /** Compatibility alias for `BarocadCheckResult`. */
@@ -362,6 +366,8 @@ export interface BarocadInstanceSpec {
 
 export interface BarocadCompileSuccess {
   readonly ok: true;
+  /** Optional semantic version declared via `version <major>.<minor>` header (#6080). */
+  readonly specVersion?: string;
   readonly doc: StudioDoc;
   readonly params: readonly BarocadParam[];
   readonly parts: readonly string[];

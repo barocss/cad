@@ -39,6 +39,7 @@ import {
   parseStudySpecs,
 } from './compiler/renderMatesStudies.js';
 import { attachToursToDoc, parseTourSpecs } from './compiler/tourBuilder.js';
+import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
 import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
@@ -138,10 +139,12 @@ export function compileBarocad(
     sliceCtx,
   };
 
-  // Detect any cyclic subassembly references upfront and pre-resolve template anchors so
-  // top-level geometry can reference `<alias>.<anchorName>` regardless of statement order.
+  // Detect any cyclic subassembly references upfront, hoist top-level params (supporting
+  // forward references & flexible declaration order, #6080), and pre-resolve template anchors.
   detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
+  const hoistedParamLines = hoistAndEvaluateTopLevelParams(partitioned.topLevelLines, emitterState);
+  emitterState.hoistedParamLines = hoistedParamLines;
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
   // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
@@ -260,7 +263,8 @@ export function compileBarocad(
 
   for (const chk of checks) {
     if (!chk.passed) {
-      warnings.push(`Check failed: ${chk.expr} (actual lhs=${chk.lhs}, rhs=${chk.rhs})`);
+      const noteSuffix = chk.note ? ` — ${chk.note}` : '';
+      warnings.push(`Check failed: ${chk.expr} (actual lhs=${chk.lhs}, rhs=${chk.rhs})${noteSuffix}`);
     }
   }
 
@@ -299,8 +303,10 @@ export function compileBarocad(
     if (!Object.hasOwn(paramEnv, k) && Number.isFinite(v)) letVars[k] = v;
   }
   registerCompiledLetVars(doc, letVars);
+  registerCompiledSpecVersion(doc, partitioned.specVersion);
   return {
     ok: true,
+    ...(partitioned.specVersion ? { specVersion: partitioned.specVersion } : {}),
     doc,
     params,
     parts: finalParts,

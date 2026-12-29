@@ -170,6 +170,10 @@ export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
   'depth',
   'cb_d',
   'cb_depth',
+  'countersink_d',
+  'cs_d',
+  'countersink_angle',
+  'cs_angle',
   'side',
 ]);
 

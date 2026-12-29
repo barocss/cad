@@ -439,9 +439,12 @@ export function classifyBarocadWarning(
     };
   }
 
-  // 3c. Failed design `check` constraint warnings (#5922).
+  // 3c. Failed design `check` constraint warnings (#5922) & quantitative cut-miss warnings (#6080).
   if (/^Check failed:\s*/i.test(msg)) {
     return { kind: 'check_failed', severity: 'warning', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Adjust part dimensions or placement so the design check constraint passes.' } };
+  }
+  if (/\bCut miss warning:/i.test(msg)) {
+    return { kind: 'geometry_clamped', severity: 'warning', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Shift the cutting tool or hole coordinates by the reported bbox delta so it intersects the stock body.' } };
   }
 
   // 4. Known non-fatal geometry skip / partial-application warnings (fillet/chamfer/shell).
@@ -486,7 +489,8 @@ export function classifyBarocadError(
     };
   }
 
-  // 0b. Decompile/recompile round-trip topology/volume/metadata mismatch (#5924, #6024) & failed design check (#5922).
+  // 0b. Decompile/recompile round-trip topology/volume/metadata mismatch (#5924, #6024), failed design check (#5922),
+  // spec version / circular param / arc radius mismatch diagnostics (#6080).
   if (/^Round-trip\b.*\b(?:mismatch|diverged|failed)\b/i.test(msg)) {
     return {
       kind: 'roundtrip_mismatch',
@@ -501,6 +505,15 @@ export function classifyBarocadError(
   }
   if (/^Check failed:\s*/i.test(msg)) {
     return { kind: 'check_failed', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Adjust part dimensions or placement so the design check constraint passes.' } };
+  }
+  if (/\bUnsupported BaroCAD spec version\b/i.test(msg)) {
+    return { kind: 'unsupported', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', parameter: 'version', hint: 'Use a supported BaroCAD version header (1.0 or 1.1) or upgrade the compiler.' } };
+  }
+  if (/\bCircular param dependency:/i.test(msg)) {
+    return { kind: 'invalid_params', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Break the circular parameter dependency cycle by replacing one default expression with a non-cyclic value.' } };
+  }
+  if (/\bArc radius mismatch:/i.test(msg)) {
+    return { kind: 'geometry_refused', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', parameter: 'r', hint: 'Adjust arc center, endpoint, or radius so start and end radii match within tolerance.' } };
   }
 
   // 1. Unknown parameter / option key (e.g. typo `materal=steel`, `raduis=5`).
@@ -613,11 +626,11 @@ export function classifyBarocadError(
     };
   }
   const unkRefMatch = msg.match(
-    /\bUnknown\s+(?:tank\s+)?(anchor|body|sketch|material|part|subassembly|plane|identifier|isolate\s+target)\s+"([^"]+)"/i,
+    /\bUnknown\s+(?:tank\s+)?(anchor|body(?:\s+or\s+part)?|sketch|material|part|subassembly|plane|identifier|isolate\s+target)\s+"([^"]+)"/i,
   );
   if (unkRefMatch) {
     const rawKind = unkRefMatch[1].toLowerCase();
-    const refKind = (rawKind.startsWith('isolate') ? 'body' : rawKind) as BarocadBrokenRefKind;
+    const refKind = (rawKind.startsWith('isolate') || rawKind.startsWith('body') ? 'body' : rawKind) as BarocadBrokenRefKind;
     const badRef = unkRefMatch[2];
     const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
     const inlineCands = parseInlineCandidates(msg);
