@@ -221,6 +221,40 @@ fn wireMeshPlane(uv: vec2f, fp: f32) -> vec2f {
   let bf = band(1.0, fp);
   return vec2f(mix(0.42, rawH, bf), mix(0.62, rawMask, bf));
 }
+fn wireMeshHalfWidth(openArea: f32) -> f32 {
+  return clamp((1.0 - sqrt(clamp(openArea, 0.10, 0.85))) * 0.5, 0.08, 0.25);
+}
+fn wireMeshPlaneCut(uv: vec2f, fp: f32, hw: f32) -> vec2f {
+  let cell = vec2i(floor(uv));
+  let f = fract(uv);
+  let parity = ((cell.x + cell.y) & 1) == 0;
+  let dH = abs(f.y - 0.5);
+  let dV = abs(f.x - 0.5);
+  let uH = clamp(dH / hw, 0.0, 1.0);
+  let uV = clamp(dV / hw, 0.0, 1.0);
+  let profH = sqrt(max(1.0 - uH * uH, 0.0));
+  let profV = sqrt(max(1.0 - uV * uV, 0.0));
+  let aa = clamp(fp * 0.18, 0.015, 0.075);
+  let maskH = 1.0 - smoothstep(max(hw - aa, 0.005), hw + aa, dH);
+  let maskV = 1.0 - smoothstep(max(hw - aa, 0.005), hw + aa, dV);
+  let archH = 0.40 + 0.60 * (0.5 + 0.5 * cos(6.2831853 * (f.x - 0.5))) * select(0.55, 1.0, parity);
+  let archV = 0.40 + 0.60 * (0.5 + 0.5 * cos(6.2831853 * (f.y - 0.5))) * select(1.0, 0.55, parity);
+  let hH = profH * archH * maskH;
+  let hV = profV * archV * maskV;
+  return vec2f(clamp(max(hH, hV), 0.0, 1.0), clamp(max(maskH, maskV), 0.0, 1.0));
+}
+fn triplanarWireMeshOpen(p: vec3f, nl: vec3f, s: f32, fp: f32, openArea: f32) -> vec2f {
+  let hw = wireMeshHalfWidth(openArea);
+  let q = (p * 1.8) / s;
+  let w = triplanarWeights(nl);
+  let mfp = fp * 1.35;
+  var acc = vec2f(0.0);
+  var ws = 0.0;
+  if (w.x > 1e-3) { acc += wireMeshPlaneCut(q.yz, mfp, hw) * w.x; ws += w.x; }
+  if (w.y > 1e-3) { acc += wireMeshPlaneCut(q.xz, mfp, hw) * w.y; ws += w.y; }
+  if (w.z > 1e-3) { acc += wireMeshPlaneCut(q.xy, mfp, hw) * w.z; ws += w.z; }
+  return acc / max(ws, 1e-6);
+}
 fn triplanarWireMesh(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   let q = (p * 1.8) / s;
   let w = triplanarWeights(nl);
@@ -320,15 +354,19 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let nl = normalize(transpose(r) * n);
   if (kind == 11u) {
     let leath = leather3d(local, s, fp);
-    let gt = leath.grad - dot(leath.grad, nl) * nl;
-    let nLoc = nl - look.x * k * gt;
+    let gtRaw = leath.grad - dot(leath.grad, nl) * nl;
+    let gtLen = length(gtRaw);
+    let gt = gtRaw * (1.45 / max(gtLen + 0.55, 1.45));
+    let nFade = 1.0 - smoothstep(0.16, 0.58, fp);
+    let nLoc = nl - look.x * k * nFade * gt;
     let nLocLen2 = dot(nLoc, nLoc);
     let nPert = select(nl, nLoc * inverseSqrt(max(nLocLen2, 1e-8)), nLocLen2 > 1e-8);
     let nWRaw = r * nPert;
     let nWLen2 = dot(nWRaw, nWRaw);
     layer.n = select(n, nWRaw * inverseSqrt(max(nWLen2, 1e-8)), nWLen2 > 1e-8);
     if (dot(layer.n, n) < 0.08) { layer.n = n; }
-    let cnRaw = mix(n, layer.n, 0.72);
+    let coatBlend = 0.32 * nFade;
+    let cnRaw = mix(n, layer.n, coatBlend);
     let cnLen2 = dot(cnRaw, cnRaw);
     layer.coatN = select(n, cnRaw * inverseSqrt(max(cnLen2, 1e-8)), cnLen2 > 1e-8);
     let tone = clamp(leath.h * 0.55 + leath.crevice * 0.45, 0.0, 1.0);
@@ -337,7 +375,11 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.albedoScale = mix(1.0, mix(0.74, 1.10, tone), k);
     layer.specOcc = mix(1.0, mix(0.08, 0.56, cav), cavEff);
     layer.coat *= mix(1.0, mix(0.05, 0.48, cav), cavEff);
-    layer.rough = clamp(rough0 + mix(0.24, -0.09, clamp(leath.h * 0.65 + leath.crevice * 0.35, 0.0, 1.0)) * k + (1.0 - fade) * 0.08 * k, 0.04, 1.0);
+    let slope2 = dot(gt, gt) * (look.x * k) * (look.x * k);
+    let toksvigVar = (0.16 * smoothstep(0.08, 0.56, fp) + 0.14 * min(slope2, 1.2) * smoothstep(0.04, 0.42, fp)) * k;
+    let rBase = clamp(rough0 + mix(0.24, -0.09, clamp(leath.h * 0.65 + leath.crevice * 0.35, 0.0, 1.0)) * k + (1.0 - fade) * 0.08 * k, 0.04, 1.0);
+    layer.rough = clamp(sqrt(rBase * rBase + toksvigVar), 0.04, 1.0);
+    layer.coatRough = clamp(sqrt(layer.coatRough * layer.coatRough + toksvigVar * 0.75), 0.04, 1.0);
     return layer;
   }
   if (kind == 13u) {

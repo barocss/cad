@@ -3022,3 +3022,45 @@ test('#6147: geometric curved sans-serif glyphs (0235689°Ø BCDGJOPQRSU) are si
   assert.equal(vCurved.ok, true, `curved/arc decal failed: ${vCurved.errors.join('; ')}`);
   assert.ok((vCurved.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('#6214 material finish=wire_mesh open_area & alpha_cutout compile, persist in render metadata, round-trip, and refuse invalid inputs', () => {
+  const srcOpen = [
+    'material grille base="#8c9096" metalness=0.86 roughness=0.26 finish=wire_mesh finish_scale=2.2 finish_strength=0.95 open_area=0.48',
+    'cylinder disc r=30 h=1.2 axis=x at=[6, 0, 0] material=grille',
+  ].join('\n');
+  const c1 = compileBarocad(srcOpen);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  const bKey = Object.keys(c1.doc.render?.appearances ?? {})[0];
+  assert.ok(bKey, 'expected appearance entry for grille body');
+  assert.equal(c1.doc.render?.materials?.[`barocad:alphaCutoff:${bKey}`], '0.48');
+  assert.equal(c1.render?.bodyAppearances?.[bKey]?.alphaCutoff, 0.48);
+
+  const dsl = decompileStudioDocToBarocad(c1.doc);
+  assert.match(dsl, /\bfinish=wire_mesh\b[^\n]*\bopen_area=0\.48\b/);
+  const c2 = compileBarocad(dsl);
+  assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+  const bKey2 = Object.keys(c2.doc.render?.appearances ?? {})[0];
+  assert.equal(c2.doc.render?.materials?.[`barocad:alphaCutoff:${bKey2}`], '0.48');
+
+  // Boolean shorthand alpha_cutout=true defaults to 0.48; alpha_cutout=false keeps opaque (omitted)
+  const cBool = compileBarocad('material g preset=wire_mesh_steel alpha_cutout=true\ncylinder c r=20 h=1 material=g');
+  assert.equal(cBool.ok, true, cBool.ok ? '' : cBool.errors.join('; '));
+  const bkBool = Object.keys(cBool.doc.render?.appearances ?? {})[0];
+  assert.equal(cBool.doc.render?.materials?.[`barocad:alphaCutoff:${bkBool}`], '0.48');
+
+  const cFalse = compileBarocad('material g preset=wire_mesh_steel alpha_cutout=false\ncylinder c r=20 h=1 material=g');
+  assert.equal(cFalse.ok, true, cFalse.ok ? '' : cFalse.errors.join('; '));
+  const bkFalse = Object.keys(cFalse.doc.render?.appearances ?? {})[0];
+  assert.equal(cFalse.doc.render?.materials?.[`barocad:alphaCutoff:${bkFalse}`], undefined);
+
+  // Refusals: open_area > 0 on non-wire_mesh finish or out-of-range
+  for (const [bad, pattern] of [
+    ['material m base="#191B1F" finish=leather_grain open_area=0.4\nbox b size=[10,10,10] material=m', /requires finish=wire_mesh/i],
+    ['material m preset=wire_mesh_steel open_area=0.95\nbox b size=[10,10,10] material=m', /0\.\.0\.85/i],
+    ['material m preset=wire_mesh_steel alpha_cutout=-0.1\nbox b size=[10,10,10] material=m', /0\.\.0\.85/i],
+  ] as const) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+    assert.match(r.errors.join(' '), pattern);
+  }
+});

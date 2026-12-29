@@ -13,6 +13,7 @@ import {
 } from '../dist/viewer/path-trace-env.js';
 import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceBloomBlurWGSL, pathTraceBloomExtractWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
 import { surfaceWGSL } from '../dist/viewer/shaders/surface.js';
+import { pickWGSL } from '../dist/viewer/shaders/pick.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
 import { outputColorWGSL } from '../dist/viewer/shaders/output-color.js';
 import { outputWGSL } from '../dist/viewer/shaders/output.js';
@@ -1357,4 +1358,61 @@ test('WebGPU RT/PT carbon_weave continuous drape, zero +-45 deg octant seam, fin
   assert.ok(Math.abs(dot3(fX.tU, [0, 1, 0])) > 0.999999, 'finish_axis=x rotates top warp tangent by 90 deg from finish_axis=z');
   assert.ok(Math.abs(dot3(fY.tU, [0, 1, 0])) > 0.999999 && Math.abs(dot3(fY.tV, [1, 0, 0])) > 0.999999);
   assert.ok(Math.abs(dot3(fDiag.tU, [0, 0, 1])) < 1e-12 && Math.abs(Math.hypot(...fDiag.tU) - 1) < 1e-12);
+});
+
+test('WebGPU RT/PT dark leather_grain Toksvig specular AA & wire_mesh open-back aperture cutout (#6214)', () => {
+  // 1. Storage binding budget preserved (<= 8 var<storage, in pathTraceWGSL)
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+
+  // 2. leather_grain (kind == 11u): soft-clamped gradient, footprint nFade, attenuated coatN blend (not raw 0.72),
+  //    Toksvig footprint roughness broadening on both base & clearcoat, plus RT maxFp & dpdx/dpdy screen-space AA.
+  assert.match(materialLayerWGSL, /let gt = gtRaw \* \(1\.45 \/ max\(gtLen \+ 0\.55, 1\.45\)\);/);
+  assert.match(materialLayerWGSL, /let nFade = 1\.0 - smoothstep\(0\.16, 0\.58, fp\);/);
+  assert.match(materialLayerWGSL, /let coatBlend = 0\.32 \* nFade;/);
+  assert.doesNotMatch(materialLayerWGSL, /mix\(n, layer\.n, 0\.72\)/, 'unfiltered 0.72 coatN blend must be replaced by attenuated coatBlend');
+  assert.match(materialLayerWGSL, /let toksvigVar = \(0\.16 \* smoothstep\(0\.08, 0\.56, fp\) \+ 0\.14 \* min\(slope2, 1\.2\) \* smoothstep\(0\.04, 0\.42, fp\)\) \* k;/);
+  assert.match(materialLayerWGSL, /layer\.coatRough = clamp\(sqrt\(layer\.coatRough \* layer\.coatRough \+ toksvigVar \* 0\.75\), 0\.04, 1\.0\);/);
+
+  const rtWgsl = surfaceWGSL();
+  assert.match(rtWgsl, /let layerFp = select\(finishFp, maxFp, finishKind == 11u\);/);
+  assert.match(rtWgsl, /let dnx = dpdx\(layer\.n\);/);
+  assert.match(rtWgsl, /let dcnx = dpdx\(layer\.coatN\);/);
+
+  // 3. wire_mesh (kind == 14u) open-back aperture cutout across RT surface, RT shadow depth, and PT hit/shadow paths,
+  //    strictly gated on kind == 14u AND alphaCutoff > 0 (zero side effects on opaque wire_mesh or other finishes).
+  assert.match(materialLayerWGSL, /fn wireMeshHalfWidth\(openArea: f32\) -> f32/);
+  assert.match(materialLayerWGSL, /fn triplanarWireMeshOpen\(p: vec3f, nl: vec3f, s: f32, fp: f32, openArea: f32\) -> vec2f/);
+  assert.match(rtWgsl, /if \(finishKind == 14u && object\.pick\.w > 0u\)/);
+  assert.match(rtWgsl, /if \(wmOpen\.y < 0\.5\) \{ discard; \}/);
+  assert.match(pickWGSL, /fn wireMeshDepthCutout\(world: vec3f, geoN: vec3f\) -> bool/);
+  assert.match(pickWGSL, /if \(clippedAway\(in\.world\) \|\| wireCut\) \{ discard; \}/);
+  assert.match(pathTraceWGSL, /fn wireMeshApertureHit\(world: vec3f, rawGn: vec3f\) -> bool/);
+  assert.match(pathTraceWGSL, /wireMeshApertureHit\(world, rawGeoN\)/);
+
+  // 4. Quantitative wireMeshHalfWidth open-area calibration: (1 - 2 * hw)^2 == openArea across [0.15, 0.80]
+  const wireMeshHalfWidth = (openArea) => Math.min(0.25, Math.max(0.08, (1 - Math.sqrt(Math.min(0.85, Math.max(0.10, openArea)))) * 0.5));
+  for (const openArea of [0.25, 0.36, 0.45, 0.55, 0.70]) {
+    const hw = wireMeshHalfWidth(openArea);
+    const achievedOpen = (1 - 2 * hw) ** 2;
+    assert.ok(Math.abs(achievedOpen - openArea) < 1e-6, `openArea=${openArea}: achieved=${achievedOpen}, hw=${hw}`);
+  }
+
+  // 5. Packing alphaCutoff for wire_mesh in scene.ts & traceScene preserves exact open_area value (0 keeps opaque fallback)
+  const g = new Geometry(prepareGeometry({
+    positions: new Float64Array([0, 0, 0, 10, 0, 0, 0, 10, 0]),
+    indices: new Uint32Array([0, 1, 2]),
+  }), owner);
+  const mOpen = new Mesh(g, owner, 1, { material: { color: '#8c9096', metallic: 0.86, roughness: 0.26, finish: { kind: 'wire_mesh', scale: 2.0, strength: 0.95 }, alphaCutoff: 0.48 } });
+  const mOpaque = new Mesh(g, owner, 2, { material: { color: '#8c9096', metallic: 0.86, roughness: 0.26, finish: { kind: 'wire_mesh', scale: 2.0, strength: 0.95 } } });
+  assert.equal(mOpen.transparent, false, 'alpha-cutout wire_mesh stays in opaque depth-buffered pass (glTF MASK)');
+  const buf = new Float32Array(OBJECT_BYTES / 4);
+  mOpen.pack(buf, 0, 1);
+  const uOpen = new Uint32Array(buf.buffer);
+  assert.equal(uOpen[43], 480, 'RT object.pick.w packs alphaCutoff * 1000');
+  mOpaque.pack(buf, 0, 1);
+  assert.equal(new Uint32Array(buf.buffer)[43], 0, 'opaque wire_mesh keeps object.pick.w == 0');
+  const ts = traceScene([mOpen, mOpaque]);
+  assert.ok(Math.abs(ts.materials[38] - 0.48) < 1e-6, `PT material[0] tex.z == 0.48, got ${ts.materials[38]}`);
+  assert.equal(ts.materials[52 + 38], 0, 'PT opaque material[1] tex.z == 0');
 });

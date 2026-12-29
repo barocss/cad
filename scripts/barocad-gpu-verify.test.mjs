@@ -3493,4 +3493,34 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
       rmSync(work, { recursive: true, force: true });
     }
   });
+
+  it('#6214 buildScenePayload forwards barocad:alphaCutoff metadata for open-back wire_mesh and omits when absent', () => {
+    const payload = buildScenePayload(
+      {
+        doc: {
+          bodies: { b1: { name: 'grille' }, b2: { name: 'solid' } },
+          render: {
+            appearances: {
+              b1: { color: '#8c9096', metallic: 0.86, roughness: 0.26, opacity: 1, finish: { kind: 'wire_mesh', scale: 2.2, strength: 0.95 } },
+              b2: { color: '#d4a030', metallic: 0.92, roughness: 0.22, opacity: 1 },
+            },
+            materials: { 'barocad:alphaCutoff:b1': '0.48' },
+          },
+        },
+        render: {
+          bodyAppearances: {
+            b1: { color: '#8c9096', metallic: 0.86, roughness: 0.26, finish: 'wire_mesh', finishScale: 2.2, finishStrength: 0.95, alphaCutoff: 0.48 },
+            b2: { color: '#d4a030', metallic: 0.92, roughness: 0.22 },
+          },
+        },
+      },
+      [
+        { key: 'b1', mesh: { positions: [0, 0, 0, 10, 0, 0, 0, 10, 0], indices: [0, 1, 2] } },
+        { key: 'b2', mesh: { positions: [0, 0, 0, 10, 0, 0, 0, 10, 0], indices: [0, 1, 2] } },
+      ],
+      'studio-warm',
+    );
+    assert.equal(payload.bodies[0].alphaCutoff, 0.48);
+    assert.equal(payload.bodies[1].alphaCutoff, undefined);
+  });
 });

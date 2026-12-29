@@ -1063,6 +1063,11 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     const clearcoatRoughness = typeof rawCcr === 'number' && Number.isFinite(rawCcr) && rawCcr >= 0.02 && rawCcr <= 1
       ? rawCcr
       : undefined;
+    const rawCutMeta = docMatMeta[`barocad:alphaCutoff:${body.key}`];
+    const rawCut = rawCutMeta !== undefined ? Number(rawCutMeta) : app?.alphaCutoff;
+    const alphaCutoff = typeof rawCut === 'number' && Number.isFinite(rawCut) && rawCut > 0 && rawCut <= 0.85
+      ? rawCut
+      : undefined;
     const transmission = docApp?.transmission ?? app?.transmission;
     const ior = docApp?.ior ?? app?.ior;
     const film = docApp?.film ?? app?.film;
@@ -1104,6 +1109,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       opacity,
       clearcoat,
       ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
+      ...(alphaCutoff !== undefined ? { alphaCutoff } : {}),
       ...(emissiveColor ? { emissiveColor, emissive } : {}),
       ...(typeof transmission === 'number' && Number.isFinite(transmission) ? { transmission } : {}),
       ...(typeof ior === 'number' && Number.isFinite(ior) ? { ior } : {}),

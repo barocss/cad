@@ -477,8 +477,34 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   let areaFp = sqrt(length(cross(dpx, dpy)));
   let footprint = select(max(length(dpx), length(dpy)), areaFp, areaFp > 1e-9);
   let maxFp = max(length(dpx), length(dpy));
+  let finishKind = u32(object.finish.x + 0.5);
+  let finishFp = select(footprint, maxFp, finishKind == 4u || finishKind == 8u);
+  let layerFp = select(finishFp, maxFp, finishKind == 11u);
+  var layer = plainLayer(n, roughness);
+  if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, layerFp); }
+  if (finishKind == 11u) {
+    let dnx = dpdx(layer.n);
+    let dny = dpdy(layer.n);
+    let nVar = min(dot(dnx, dnx) + dot(dny, dny), 1.0);
+    layer.rough = clamp(sqrt(layer.rough * layer.rough + min(0.42 * nVar, 0.24)), 0.04, 1.0);
+    let dcnx = dpdx(layer.coatN);
+    let dcny = dpdy(layer.coatN);
+    let cnVar = min(dot(dcnx, dcnx) + dot(dcny, dcny), 1.0);
+    layer.coatRough = clamp(sqrt(layer.coatRough * layer.coatRough + min(0.42 * cnVar, 0.22)), 0.04, 1.0);
+  }
   if (clippedAway(in.world)) { discard; }
   if (object.pick.w > 0u && alpha < f32(object.pick.w) / 1000.0) { discard; }
+  if (finishKind == 14u && object.pick.w > 0u) {
+    let wireOpen = f32(object.pick.w) / 1000.0;
+    let rM = meshAxes();
+    let nlM = normalize(transpose(rM) * n);
+    let sW = max(object.finish.y, 1e-6);
+    let wmOpen = triplanarWireMeshOpen(local, nlM, sW, (footprint * 0.42) / sW, wireOpen);
+    if (wmOpen.y < 0.5) { discard; }
+    let kW = object.finish.z;
+    layer.albedoScale = mix(1.0, mix(1.06, 1.55, wmOpen.x), kW);
+    layer.rough = clamp(roughness + mix(0.04, -0.08, wmOpen.x) * kW, 0.04, 1.0);
+  }
   if ((object.pick.z & 4u) != 0u) {
     let vGhost = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
     let rimGhost = pow(1.0 - clamp(dot(n, vGhost), 0.0, 1.0), 2.2);
@@ -487,10 +513,6 @@ fn litColor(in: VOut, front: bool) -> vec4f {
     return vec4f(gCol * gAlpha, gAlpha);
   }
   let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
-  var layer = plainLayer(n, roughness);
-  let finishKind = u32(object.finish.x + 0.5);
-  let finishFp = select(footprint, maxFp, finishKind == 4u || finishKind == 8u);
-  if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, finishFp); }
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
   let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
   if (trans > 0.3 && metallic < 0.5) {
