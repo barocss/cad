@@ -18,6 +18,7 @@ const LUT_MAX_LINEAR = 2.5;
 
 export function toneMapAcesLinear(linear: number): number {
   if (!(linear > 0)) return 0;
+  if (!Number.isFinite(linear)) return 1;
   const v = (linear * (2.51 * linear + 0.03)) / (linear * (2.43 * linear + 0.59) + 0.14);
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
@@ -51,16 +52,16 @@ export interface HdrSrgbOut {
  * than clipping to desaturated lemon yellow/peach).
  */
 export function toneMapHdrRgb(r: number, g: number, b: number, out: HdrSrgbOut): void {
-  const peak = r > g ? (r > b ? r : b) : (g > b ? g : b);
+  const cr0 = r === Infinity ? 1e6 : Number.isFinite(r) && r > 0 ? r : 0;
+  const cg0 = g === Infinity ? 1e6 : Number.isFinite(g) && g > 0 ? g : 0;
+  const cb0 = b === Infinity ? 1e6 : Number.isFinite(b) && b > 0 ? b : 0;
+  const peak = cr0 > cg0 ? (cr0 > cb0 ? cr0 : cb0) : (cg0 > cb0 ? cg0 : cb0);
   if (!(peak > 0.85)) {
-    out.r = toneMapAcesSrgb(r);
-    out.g = toneMapAcesSrgb(g);
-    out.b = toneMapAcesSrgb(b);
+    out.r = toneMapAcesSrgb(cr0);
+    out.g = toneMapAcesSrgb(cg0);
+    out.b = toneMapAcesSrgb(cb0);
     return;
   }
-  const cr0 = r > 0 ? r : 0;
-  const cg0 = g > 0 ? g : 0;
-  const cb0 = b > 0 ? b : 0;
   const ar = toneMapAcesLinear(cr0);
   const ag = toneMapAcesLinear(cg0);
   const ab = toneMapAcesLinear(cb0);

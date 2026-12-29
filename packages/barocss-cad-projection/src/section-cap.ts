@@ -259,7 +259,7 @@ function bridgeHoleIntoOuter(outer: Pt2[], hole: readonly Pt2[]): Pt2[] {
     // Check if any reflex outer vertex lies inside triangle (M, I, P); pick smallest angle to +U.
     const triArea = cross2(m, bestPt, p);
     if (Math.abs(triArea) > 1e-12) {
-      const tA = triArea > 0 ? m : m;
+      const tA = m;
       const tB = triArea > 0 ? bestPt : p;
       const tC = triArea > 0 ? p : bestPt;
       let bestCos = -Infinity;
@@ -611,7 +611,6 @@ export function clipMeshWithSectionCap(
   const weldTol = Math.max(1e-5, diag * 1e-5);
   const welder = new SpatialWelder2D(weldTol);
   const rawCutEdges: [number, number][] = [];
-  const capBoundaryLines: number[] = [];
 
   for (let t = 0; t + 2 < idx.length; t += 3) {
     const i0 = idx[t];
@@ -631,20 +630,49 @@ export function clipMeshWithSectionCap(
     ];
 
     // 1. Half-space clipping of original mesh triangles (preserving faceOfVertex!).
+    // Drop coplanar triangles lying directly on the cut plane whose outward normal points into the
+    // kept half-space (i.e. bottom faces of removed upper overhangs/parts), while keeping coplanar
+    // faces of kept solids facing `capN` (e.g. a box top or lower stepped shelf flush with the cut plane).
+    const isCoplanar = Math.abs(d0) <= 1e-6 && Math.abs(d1) <= 1e-6 && Math.abs(d2) <= 1e-6;
+    let dropCoplanar = false;
+    if (isCoplanar) {
+      const e1x = v1.p[0] - v0.p[0], e1y = v1.p[1] - v0.p[1], e1z = v1.p[2] - v0.p[2];
+      const e2x = v2.p[0] - v0.p[0], e2y = v2.p[1] - v0.p[1], e2z = v2.p[2] - v0.p[2];
+      const fnx = e1y * e2z - e1z * e2y;
+      const fny = e1z * e2x - e1x * e2z;
+      const fnz = e1x * e2y - e1y * e2x;
+      if (fnx * nx + fny * ny + fnz * nz > 0) {
+        dropCoplanar = true;
+        // Feed CW boundary edges of the dropped coplanar face into `rawCutEdges`: by boundary
+        // cancellation (`∂² = 0`), interior diagonals cancel and outer edges exactly cancel
+        // the CCW crossing segments emitted by removed upper side walls touching the cut plane!
+        const [u0, v0p] = projectTo2D(v0.p);
+        const [u1, v1p] = projectTo2D(v1.p);
+        const [u2, v2p] = projectTo2D(v2.p);
+        const id0 = welder.add(u0, v0p);
+        const id1 = welder.add(u1, v1p);
+        const id2 = welder.add(u2, v2p);
+        if (id0 !== id1) rawCutEdges.push([id0, id1]);
+        if (id1 !== id2) rawCutEdges.push([id1, id2]);
+        if (id2 !== id0) rawCutEdges.push([id2, id0]);
+      }
+    }
     const poly: ClipVert[] = [];
     const pushPoly = (v: ClipVert): void => {
       if (poly.length === 0 || !samePos(poly[poly.length - 1], v)) poly.push(v);
     };
-    for (let e = 0; e < 3; e++) {
-      const a = verts[e];
-      const b = verts[(e + 1) % 3];
-      const aIn = a.d >= -1e-6;
-      const bIn = b.d >= -1e-6;
-      if (aIn) pushPoly(a.v);
-      if (aIn !== bIn) {
-        const denom = a.d - b.d;
-        const frac = Math.abs(denom) > 1e-12 ? a.d / denom : 0.5;
-        pushPoly(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac)), triFaceId));
+    if (!dropCoplanar) {
+      for (let e = 0; e < 3; e++) {
+        const a = verts[e];
+        const b = verts[(e + 1) % 3];
+        const aIn = a.d >= -1e-6;
+        const bIn = b.d >= -1e-6;
+        if (aIn) pushPoly(a.v);
+        if (aIn !== bIn) {
+          const denom = a.d - b.d;
+          const frac = Math.abs(denom) > 1e-12 ? a.d / denom : 0.5;
+          pushPoly(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac)), triFaceId));
+        }
       }
     }
     while (poly.length > 1 && samePos(poly[0], poly[poly.length - 1])) {
@@ -704,7 +732,6 @@ export function clipMeshWithSectionCap(
           const idB = welder.add(u1, v1p);
           if (idA !== idB) {
             rawCutEdges.push([idA, idB]);
-            capBoundaryLines.push(pEnter[0], pEnter[1], pEnter[2], pExit[0], pExit[1], pExit[2]);
           }
         }
       }
@@ -724,40 +751,50 @@ export function clipMeshWithSectionCap(
     cleanedLoops.push({ pts: cleaned, area });
   }
 
-  // Fallback if an input mesh had globally inverted winding (all loops CW): orient by even-odd nesting parity.
-  const hasPositive = cleanedLoops.some((l) => l.area > 0);
-  if (!hasPositive && cleanedLoops.length > 0) {
-    for (let i = 0; i < cleanedLoops.length; i++) {
-      let depthNest = 0;
-      const sample = cleanedLoops[i].pts[0];
-      for (let j = 0; j < cleanedLoops.length; j++) {
-        if (i === j) continue;
-        if (Math.abs(cleanedLoops[j].area) > Math.abs(cleanedLoops[i].area) && pointInPolygon2D(sample, cleanedLoops[j].pts)) {
-          depthNest++;
-        }
+  // Classify outer shells vs holes unconditionally by even-odd nesting parity so upright,
+  // globally inverted, and mixed-winding hollow meshes all orient outer shells CCW and holes CW.
+  const loopDepths: number[] = new Array<number>(cleanedLoops.length).fill(0);
+  for (let i = 0; i < cleanedLoops.length; i++) {
+    let depthNest = 0;
+    const sample = cleanedLoops[i].pts[0];
+    const absAreaI = Math.abs(cleanedLoops[i].area);
+    for (let j = 0; j < cleanedLoops.length; j++) {
+      if (i === j) continue;
+      if (Math.abs(cleanedLoops[j].area) > absAreaI && pointInPolygon2D(sample, cleanedLoops[j].pts)) {
+        depthNest++;
       }
-      const wantCCW = (depthNest & 1) === 0;
-      if (wantCCW && cleanedLoops[i].area < 0) {
-        cleanedLoops[i].pts.reverse();
-        cleanedLoops[i].area = -cleanedLoops[i].area;
-      } else if (!wantCCW && cleanedLoops[i].area > 0) {
-        cleanedLoops[i].pts.reverse();
-        cleanedLoops[i].area = -cleanedLoops[i].area;
-      }
+    }
+    loopDepths[i] = depthNest;
+    const wantCCW = (depthNest & 1) === 0;
+    if (wantCCW && cleanedLoops[i].area < 0) {
+      cleanedLoops[i].pts.reverse();
+      cleanedLoops[i].area = -cleanedLoops[i].area;
+    } else if (!wantCCW && cleanedLoops[i].area > 0) {
+      cleanedLoops[i].pts.reverse();
+      cleanedLoops[i].area = -cleanedLoops[i].area;
     }
   }
 
-  const outers = cleanedLoops.filter((l) => l.area > 0);
-  const holes = cleanedLoops.filter((l) => l.area < 0);
+  const outers: { pts: Pt2[]; area: number; depth: number }[] = [];
+  const holes: { pts: Pt2[]; area: number; depth: number }[] = [];
+  for (let i = 0; i < cleanedLoops.length; i++) {
+    if ((loopDepths[i] & 1) === 0) {
+      outers.push({ pts: cleanedLoops[i].pts, area: cleanedLoops[i].area, depth: loopDepths[i] });
+    } else {
+      holes.push({ pts: cleanedLoops[i].pts, area: cleanedLoops[i].area, depth: loopDepths[i] });
+    }
+  }
 
-  // Assign each CW hole to the smallest-area CCW outer loop that encloses it.
+  // Assign each CW hole (depth 2k+1) to its immediate enclosing CCW outer loop (depth 2k).
   const outerHoles: Pt2[][][] = outers.map(() => []);
   for (let hi = 0; hi < holes.length; hi++) {
     const hole = holes[hi];
     const probe = hole.pts[0];
+    const targetDepth = hole.depth - 1;
     let bestOuter = -1;
     let bestArea = Infinity;
     for (let oi = 0; oi < outers.length; oi++) {
+      if (outers[oi].depth !== targetDepth) continue;
       if (outers[oi].area <= Math.abs(hole.area)) continue;
       if (outers[oi].area < bestArea && pointInPolygon2D(probe, outers[oi].pts)) {
         bestArea = outers[oi].area;
@@ -772,6 +809,24 @@ export function clipMeshWithSectionCap(
   const capPos: number[] = [];
   const capNrm: number[] = [];
   const capIdx: number[] = [];
+  const capBoundaryLines: number[] = [];
+
+  for (let i = 0; i < cleanedLoops.length; i++) {
+    const pts = cleanedLoops[i].pts;
+    const nPts = pts.length;
+    for (let k = 0; k < nPts; k++) {
+      const a = pts[k];
+      const b = pts[(k + 1) % nPts];
+      capBoundaryLines.push(
+        planeOrigX + a.u * basisU[0] + a.v * basisV[0],
+        planeOrigY + a.u * basisU[1] + a.v * basisV[1],
+        planeOrigZ + a.u * basisU[2] + a.v * basisV[2],
+        planeOrigX + b.u * basisU[0] + b.v * basisV[0],
+        planeOrigY + b.u * basisU[1] + b.v * basisV[1],
+        planeOrigZ + b.u * basisU[2] + b.v * basisV[2],
+      );
+    }
+  }
 
   for (let oi = 0; oi < outers.length; oi++) {
     let ring = outers[oi].pts.slice();
