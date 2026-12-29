@@ -268,7 +268,9 @@ function resolveCurvedHolePlane(
     return { plane: { origin, normal, xAxis }, uAxis: xAxis, vAxis, normal, faceKind: 'freeform' };
   }
 }
-import { holeAxis, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, chainEnds, sectionOf, edgeSteps, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome } from './commandsFaceAndBlendBuilders';
+import { holeAxis, edgeHandle, clampBodyWideEdgeSize, edgesOfOneBody, ellipseSideRefusal, sectionOf, edgeSteps, inferredTiltedPull, draftOf, selectedDraftEnd, selectedDraftMid, buildDraft, faceFilletOf, buildFaceFillet, fullRoundOf, buildFullRound, threadFaceOf, threadSizeOf, THREAD_CLEARANCE, buildFaceThread, domeFaceOf, buildFaceDome } from './commandsFaceAndBlendBuilders';
+import { validateConicRho } from './editFieldHelpers';
+import { diagnoseVariableFilletSelection } from './filletRadiusMode';
 import { BOX_FIELDS, CYLINDER_FIELDS, FACE_FILLET_FIELDS, FULL_ROUND_FIELDS, DECIMATE_FIELDS, CONVERT_MESH_TO_CAD_FIELDS, FIT_MESH_SECTION_FIELDS, FACE_FILLET_DEFAULTS, FULL_ROUND_DEFAULTS, CHAMFER_DEFAULTS, FILLET_DEFAULTS, CONVERT_MESH_TO_CAD_DEFAULTS, FACE_THREAD_FALLBACK_DEFAULTS, FACE_KNURL_FIELDS, FACE_KNURL_DEFAULTS, knurlFaceOf, buildFaceKnurl, FACE_DOME_FIELDS, FACE_DOME_DEFAULTS, CRUSH_RIB_FIELDS, CRUSH_RIB_DEFAULTS, crushRibFaceOf, buildCrushRib, HOLE_TYPE_BASE_OPTIONS, HOLE_TYPE_WITH_DRILL_OPTIONS, HOLE_TEND_OPTIONS, HOLE_PAT_OPTIONS, FACE_THREAD_EXTERNAL_FIELDS, FACE_THREAD_INTERNAL_FIELDS, CHAMFER_EQUAL_FIELDS, CHAMFER_TWO_DIST_FIELDS, FILLET_STATION_MODE_OPTIONS, FILLET_TAIL_FIELDS, FILLET_SIMPLE_FIELDS, NO_MESH_BODY, NO_SLICE_BODY, NO_HOLE_NO_FACE, NO_HOLE_MULTI_FACE, NO_HOLE_SHEET, NO_HOLE_NOT_FLAT, NO_CHAMFER_EDGES, NO_CHAMFER_SHEET, NO_FILLET_EDGES } from './commandsFieldSchemas';
 
 function sliceTargetBody(ctx: Ctx): BodyResult | null {
@@ -1088,6 +1090,16 @@ export const coreModelingAndBlendCommands: Command[] = [
       if (!Number.isFinite(endRadius) || endRadius < 0)
         throw refusal('VALUE', 'Set an end radius of 0 or greater. Use 0 for the same radius.');
       const section = sectionOf(v), shaped = section ? { section } : {};
+      if (section?.kind === 'conic') {
+        const rhoCheck = validateConicRho(section.rho);
+        if (!rhoCheck.ok) throw refusal('VALUE', `[${rhoCheck.code}] ${rhoCheck.reason}`);
+      }
+      if (section?.kind === 'g2') {
+        const tv = section.tension ?? NaN;
+        if (!Number.isFinite(tv) || !(tv > 0 && tv < 1)) {
+          throw refusal('VALUE', 'G2 section tension must be a finite number strictly between 0 and 1.');
+        }
+      }
       const keepTopEdge = (v as Record<string, unknown>).keepTopEdge === true || v.keepTopEdge === 'yes';
       const rollOver = (v as Record<string, unknown>).rollOver === true || v.rollOver === 'yes';
       const overflow = v.overflow === 'auto' ? 'auto' as const : undefined;
@@ -1114,9 +1126,9 @@ export const coreModelingAndBlendCommands: Command[] = [
       }
       // (An end radius: the radius varies along the picked chain from its start to its end, R10.5, D100.)
       if (r1 > 0) {
-        const ends = chainEnds(edges);
-        if (!ends) throw refusal('FILLET_CHAIN', 'A varying radius needs the picked edges to form one open chain: its two ends take the two radii.');
-        return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, radii: [{ at: ends[0], radius: r, atEnd: true }, { at: ends[1], radius: r1, atEnd: true }], ...shaped, ...cliff });
+        const check = diagnoseVariableFilletSelection(edges);
+        if (!check.eligible) throw refusal('FILLET_CHAIN', check.reason);
+        return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, radii: [{ at: check.ends[0], radius: r, atEnd: true }, { at: check.ends[1], radius: r1, atEnd: true }], ...shaped, ...cliff });
       }
       return withNode(ctx.doc, { kind: 'fillet', parent: refOf(body), edges: names, radius: r, ...shaped, ...cliff });
     },

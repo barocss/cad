@@ -1,4 +1,6 @@
+import { CadPartLimits } from '@barocss/cad';
 import { splitPlaneProblem, splitPlaneText } from './splitPlaneInput';
+import { validateConicRho } from './editFieldHelpers';
 import { currentLinkedRevolveAxis, currentPocketSketch, resolveFitMeshSectionSketch } from '../engine/part';
 import { resolveDrivenSketch } from '../sketch/driven';
 // Editing a feature already in the part by dragging: the feature's own dimensions (the feature editor's
@@ -466,6 +468,31 @@ export function editCommand(index: number, nodes: readonly ModelNode[], rows: Pi
     build: (ctx, v) => {
       if (isSketchAnchoredCut(ctx.doc.nodes, index) && 'h' in v && (!Number.isFinite(Number(v.h)) || Number(v.h) <= 0))
         throw refusal('VALUE', 'Cut Distance must be greater than 0 mm.');
+      if (ctx.doc.nodes[index]?.kind === 'fillet') {
+        for (const rk of ['r', 'r1', 'stationRadius', 'station2Radius'] as const) {
+          if (rk in v) {
+            const rv = Number(v[rk]);
+            if (!Number.isFinite(rv) || rv <= 0 || rv > CadPartLimits.length)
+              throw refusal('VALUE', 'Fillet radius must be a finite number greater than 0 mm and within model limits.');
+          }
+        }
+        for (const pk of ['stationAt', 'station2At'] as const) {
+          if (pk in v) {
+            const pv = Number(v[pk]);
+            if (!Number.isFinite(pv) || pv <= 0 || pv >= 100)
+              throw refusal('VALUE', 'Interior station position must be strictly between 0% and 100%.');
+          }
+        }
+        if ('rho' in v) {
+          const rhoCheck = validateConicRho(Number(v.rho));
+          if (!rhoCheck.ok) throw refusal('VALUE', `[${rhoCheck.code}] ${rhoCheck.reason}`);
+        }
+        if ('tension' in v) {
+          const tv = Number(v.tension);
+          if (!Number.isFinite(tv) || !(tv > 0 && tv < 1))
+            throw refusal('VALUE', 'G2 section tension must be a finite number strictly between 0 and 1.');
+        }
+      }
       const next = edited(ctx.doc.nodes, index, v, ctx.doc.parameters);
       const splitProblem = splitPlaneProblem(next[index]);
       if (splitProblem) throw refusal('SPLIT_PLANE', splitProblem);

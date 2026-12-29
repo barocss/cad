@@ -103,29 +103,158 @@ export function shellCornerField(index: number): EditField {
   };
 }
 
-/** Only a plain box's terminal constant Fillet; native edge proof is required at History Apply. */
-export function filletSection(nodes: Nodes, index: number): 'circular' | 'conic' | undefined {
-  if (index !== 2 || nodes.length !== 3) return;
-  const [sk, ex, f] = nodes, only = (node: object, keys: string[]) => Object.keys(node).every(key => keys.includes(key));
-  const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
-  if (sk.kind !== 'sketch' || sk.profile !== 'rectangle' || !only(sk, ['id', 'kind', 'profile', 'min', 'max'])
-    || ![...sk.min, ...sk.max].every(finite) || !(Number(sk.max[0]) > Number(sk.min[0]) && Number(sk.max[1]) > Number(sk.min[1]))) return;
-  if (ex.kind !== 'extrude' || ex.sketch !== 0 || !only(ex, ['id', 'kind', 'sketch', 'height', 'from', 'draft'])
-    || !finite(ex.height) || ex.height <= 0 || ex.height > CadPartLimits.length || (ex.from !== undefined && !finite(ex.from)) || (ex.draft !== undefined && ex.draft !== 0)) return;
-  if (f.kind !== 'fillet' || !only(f, ['id', 'kind', 'parent', 'edges', 'radius', 'section', 'sigs']) || !only(f.parent, ['node', 'side'])
-    || f.parent.node !== 1 || f.parent.side !== 'solid' || !finite(f.radius) || f.radius <= 0 || f.radius > CadPartLimits.length
-    || f.edges.length !== 1 || !f.edges[0] || f.edges[0].includes('+')) return;
-  const sig = f.sigs?.[f.edges[0]];
-  if (!sig || (sig.n !== undefined && sig.n !== 1) || Object.keys(f.sigs ?? {}).length !== 1) return;
-  return f.section === undefined ? 'circular' : f.section.kind === 'conic' && finite(f.section.rho) && f.section.rho > 0 && f.section.rho < 1 ? 'conic' : undefined;
+export type FilletSectionRefusalCode =
+  | 'NOT_A_FILLET'
+  | 'UNSUPPORTED_SCOPE'
+  | 'FEATURE_HELD'
+  | 'GENERATED_FEATURE'
+  | 'PER_EDGE_RADII'
+  | 'INVALID_PARENT'
+  | 'NO_EDGES'
+  | 'PARAMETER_BOUND'
+  | 'INVALID_RADIUS'
+  | 'G2_SECTION_ACTIVE'
+  | 'INVALID_CONIC_RHO'
+  | 'MISSING_OR_INVALID_SIGNATURE'
+  | 'SHARED_EDGE_UNSUPPORTED';
+
+export interface FilletSectionRefusal {
+  readonly eligible: false;
+  readonly code: FilletSectionRefusalCode;
+  readonly reason: string;
 }
 
-export function filletSectionField(index: number): EditField {
+export interface FilletSectionEligible {
+  readonly eligible: true;
+  readonly mode: 'circular' | 'conic';
+  readonly rho?: number;
+}
+
+export type FilletSectionEligibility = FilletSectionEligible | FilletSectionRefusal;
+
+export interface FilletSectionOptions {
+  readonly scope?: Pick<EditScope, 'doc'>;
+}
+
+const NON_SOLID_FILLET_PARENTS = new Set<string>(['sketch', 'driven-sketch', 'plane', 'plane-along-path', 'offset-plane', 'angled-plane', 'point-cloud']);
+
+/** Validates conic cross-section parameter `rho` strictly in `(0, 1)` (rejecting NaN, Infinity, <= 0, >= 1). */
+export function validateConicRho(rho: unknown): { readonly ok: true; readonly rho: number } | { readonly ok: false; readonly code: 'INVALID_CONIC_RHO'; readonly reason: string } {
+  if (typeof rho !== 'number' || !Number.isFinite(rho) || !(rho > 0 && rho < 1)) {
+    return {
+      ok: false,
+      code: 'INVALID_CONIC_RHO',
+      reason: 'Conic rho must be a finite number strictly between 0 and 1 (e.g., 0.25 elliptical, 0.5 parabolic, 0.75 hyperbolic).',
+    };
+  }
+  return { ok: true, rho };
+}
+
+/**
+ * Evaluates conic/circular section eligibility for any valid fillet feature across general solids
+ * (constant or variable radius, single or multi-edge, any solid parent), returning a structured
+ * refusal code and user-facing reason message whenever ineligible.
+ */
+export function diagnoseFilletSection(nodes: Nodes, index: number, options?: FilletSectionOptions): FilletSectionEligibility {
+  const refuse = (code: FilletSectionRefusalCode, reason: string): FilletSectionRefusal => ({ eligible: false, code, reason });
+  if (options?.scope?.doc?.direct !== undefined || options?.scope?.doc?.instances?.length) {
+    return refuse('UNSUPPORTED_SCOPE', 'Fillet section switching is only available on editable base-part fillet features.');
+  }
+  if (!Number.isInteger(index) || index < 0 || index >= nodes.length) {
+    return refuse('NOT_A_FILLET', 'Feature index is out of range.');
+  }
+  const f = nodes[index];
+  if (!f || f.kind !== 'fillet') {
+    return refuse('NOT_A_FILLET', 'Select a fillet feature to change its cross-section profile.');
+  }
+  if (f.held || f.suppressed) {
+    return refuse('FEATURE_HELD', 'Resolve or unsuppress this fillet before changing its cross-section.');
+  }
+  if ('made' in f && (f as { made?: unknown }).made !== undefined) {
+    return refuse('GENERATED_FEATURE', 'Generated composite fillets cannot switch cross-section directly.');
+  }
+  if (f.edgeRadii !== undefined) {
+    return refuse('PER_EDGE_RADII', 'Conic cross-section cannot be combined with per-edge radii.');
+  }
+  if (!f.parent || typeof f.parent !== 'object' || !Number.isInteger(f.parent.node) || f.parent.node < 0 || f.parent.node >= index
+    || typeof f.parent.side !== 'string' || !f.parent.side || !nodes[f.parent.node] || NON_SOLID_FILLET_PARENTS.has(nodes[f.parent.node].kind)) {
+    return refuse('INVALID_PARENT', 'Fillet parent solid reference is missing, invalid, or points to a non-solid feature.');
+  }
+  const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const validRadius = (v: unknown) => finite(v) && v > 0 && v <= CadPartLimits.length;
+  if (typeof f.radius === 'object' && f.radius !== null) {
+    return refuse('PARAMETER_BOUND', 'Unbind the fillet radius parameter before switching cross-section mode.');
+  }
+  if (f.radius !== undefined && !validRadius(f.radius)) {
+    return refuse('INVALID_RADIUS', 'Fillet radius must be a finite number greater than 0 mm and within model limits.');
+  }
+  if (f.radii !== undefined) {
+    if (!Array.isArray(f.radii) || f.radii.length < 2) {
+      return refuse('INVALID_RADIUS', 'Variable-radius fillet must list at least two valid stations.');
+    }
+    for (const st of f.radii) {
+      if (!st || typeof st !== 'object') return refuse('INVALID_RADIUS', 'Variable-radius station is malformed.');
+      if (typeof st.radius === 'object' && st.radius !== null) {
+        return refuse('PARAMETER_BOUND', 'Unbind variable-radius station parameters before switching cross-section mode.');
+      }
+      if (!validRadius(st.radius)) {
+        return refuse('INVALID_RADIUS', 'Every variable-radius station must have a finite radius greater than 0 mm.');
+      }
+    }
+  } else if (f.radius === undefined) {
+    return refuse('INVALID_RADIUS', 'Fillet radius is missing.');
+  }
+  if (!Array.isArray(f.edges) || f.edges.length === 0 || !f.edges.every(e => typeof e === 'string' && e.length > 0 && !e.includes('+'))) {
+    return refuse('NO_EDGES', 'Pick one or more individual solid edges to change fillet cross-section.');
+  }
+  if (f.sigs !== undefined) {
+    if (typeof f.sigs !== 'object' || f.sigs === null || Array.isArray(f.sigs)) {
+      return refuse('MISSING_OR_INVALID_SIGNATURE', 'Stored edge signatures are malformed; re-select the edge.');
+    }
+    const keys = Object.keys(f.sigs);
+    if (keys.length !== f.edges.length || !f.edges.every(name => Object.hasOwn(f.sigs!, name))) {
+      return refuse('MISSING_OR_INVALID_SIGNATURE', 'Stored edge signatures do not match the selected fillet edges.');
+    }
+    for (const name of f.edges) {
+      const sig = f.sigs[name];
+      if (!sig || typeof sig !== 'object') {
+        return refuse('MISSING_OR_INVALID_SIGNATURE', `Stored geometry signature for edge "${name}" is malformed.`);
+      }
+      if (sig.n !== undefined && sig.n !== 1) {
+        return refuse('SHARED_EDGE_UNSUPPORTED', `Edge "${name}" is a merged display edge; pick an individual edge to switch cross-section.`);
+      }
+    }
+  }
+  if (f.section === undefined) {
+    return { eligible: true, mode: 'circular' };
+  }
+  const secKind = (f.section as { kind?: unknown }).kind;
+  if (secKind === 'circular') {
+    return { eligible: true, mode: 'circular' };
+  }
+  if (secKind === 'g2') {
+    return refuse('G2_SECTION_ACTIVE', 'Switch curvature (G2) section back to circular before selecting a conic section.');
+  }
+  if (secKind === 'conic') {
+    const rhoCheck = validateConicRho((f.section as { rho?: unknown }).rho);
+    if (!rhoCheck.ok) return refuse(rhoCheck.code, rhoCheck.reason);
+    return { eligible: true, mode: 'conic', rho: rhoCheck.rho };
+  }
+  return refuse('INVALID_CONIC_RHO', 'Unsupported fillet cross-section kind.');
+}
+
+/** Returns `'circular' | 'conic'` when the fillet feature supports cross-section switching, or `undefined` when ineligible. */
+export function filletSection(nodes: Nodes, index: number, options?: FilletSectionOptions): 'circular' | 'conic' | undefined {
+  const res = diagnoseFilletSection(nodes, index, options);
+  return res.eligible ? res.mode : undefined;
+}
+
+export function filletSectionField(index: number, options?: FilletSectionOptions): EditField {
   return {
     kind: 'choice', key: 'filletSection', label: 'Section', options: FILLET_SECTION_OPTIONS,
-    get: nodes => filletSection(nodes, index) ?? '',
+    get: nodes => filletSection(nodes, index, options) ?? '',
     set: (nodes, value) => {
-      const mode = filletSection(nodes, index), node = nodes[index];
+      const mode = filletSection(nodes, index, options), node = nodes[index];
       if (!mode || node?.kind !== 'fillet' || !['circular', 'conic'].includes(value) || mode === value) return [...nodes];
       const next = { ...node };
       if (value === 'conic') next.section = { kind: 'conic', rho: 0.5 }; else delete next.section;

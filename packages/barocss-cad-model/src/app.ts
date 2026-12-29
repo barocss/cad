@@ -7,6 +7,31 @@ export * from './app/bodies';
 export * from './app/bodyRef';
 export * from './app/profileCommands';
 export * from './app/editFields';
+export {
+  diagnoseFilletRadiusMode,
+  diagnoseVariableFilletSelection,
+  extractOpenChainEnds,
+  filletRadiusMode,
+  setFilletRadiusMode,
+  setFilletRadiusModeChecked,
+  type FilletRadiusModeEligibility,
+  type FilletRadiusModeEligible,
+  type FilletRadiusModeOptions,
+  type FilletRadiusModeRefusal,
+  type FilletRadiusModeRefusalCode,
+  type FilletRadiusModeSetResult,
+} from './app/filletRadiusMode';
+export {
+  diagnoseFilletSection,
+  filletSection,
+  filletSectionField,
+  validateConicRho,
+  type FilletSectionEligibility,
+  type FilletSectionEligible,
+  type FilletSectionOptions,
+  type FilletSectionRefusal,
+  type FilletSectionRefusalCode,
+} from './app/editFieldHelpers';
 export * from './app/inlineParamApply';
 export * from './app/editCommand';
 export * from './app/explodeTextCommand';
