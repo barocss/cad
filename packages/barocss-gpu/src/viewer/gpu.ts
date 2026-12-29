@@ -24,6 +24,7 @@ export interface CommandEncoder {
   beginComputePass(descriptor?: object): ComputePass;
   beginRenderPass(descriptor: object): RenderPass;
   copyBufferToBuffer?(source: Buffer, sourceOffset: number, destination: Buffer, destinationOffset: number, size: number): void;
+  copyTextureToTexture?(source: object, destination: object, size: object): void;
   copyTextureToBuffer(source: object, destination: object, size: object): void;
   finish(): object;
 }

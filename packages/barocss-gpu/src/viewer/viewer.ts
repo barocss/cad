@@ -47,7 +47,30 @@ import {
   type PickingContext, type ViewerPickTargets,
 } from './viewer-picking.js';
 import { computeViewerResourceStats, type ViewerPipelineStats, type ViewerResourceStats } from './viewer-resources.js';
+import {
+  REFRACT_PARAMS_BYTES,
+  REFRACT_PARAMS_STRIDE,
+  computeSceneAttenuationDistance,
+  isTransmissiveSurface,
+  packRefractParams,
+  planTransmissiveLayers,
+} from './transmissive-layers.js';
 export type { ViewerPipelineStats, ViewerResourceStats };
+
+interface ViewerRefractionTargets {
+  width: number;
+  height: number;
+  texture: Texture;
+  view: View;
+  depth: Texture;
+  depthView: View;
+  depthCopyGroup: BindGroup;
+  depthSource: Texture;
+  buffer: Buffer;
+  capacity: number;
+  data: Float32Array;
+  group: BindGroup;
+}
 
 interface ViewerOitTargets {
   width: number;
@@ -87,6 +110,12 @@ function destroyOit(oit: ViewerOitTargets): void {
   for (const tex of [oit.accumMs, oit.revealMs, oit.accum, oit.reveal]) {
     safeDestroy(tex);
   }
+}
+
+function destroyRefraction(refraction: ViewerRefractionTargets): void {
+  safeDestroy(refraction.texture);
+  safeDestroy(refraction.depth);
+  safeDestroy(refraction.buffer);
 }
 
 export class Viewer {
@@ -216,6 +245,7 @@ export class Viewer {
   private shadowMask = 0;
   private materialLayout!: object;
   private surfaceLayout!: object;
+  private refractLayout!: object;
   /** The surface pipeline description for a shader module and variant (lit or not, two-sided, transparent). */
   private surfaceDescriptor!: SurfaceDescriptorFn;
   /** Shader materials by their WGSL: an id and their module (made on first use). */
@@ -411,7 +441,7 @@ export class Viewer {
       this.shadowFrameGroups = []; this.shadowCapGroups = [];
       for (const cache of this.shadowCache) cache.length = -1;
       // (The targets were the lost device's: made again, and bound, when next drawn.)
-      this.targets = null; this.pickTargets = null; this.oit = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
+      this.targets = null; this.pickTargets = null; this.oit = null; this.refraction = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
       this.bindFrames();
       this.objectCapacity = 0; this.growObjects(Math.max(64, this.nextSlot));
       for (const m of this.meshes) m.dirty = true;
@@ -461,6 +491,7 @@ export class Viewer {
     this.pipelines = bundle.pipelines;
     this.materialLayout = bundle.materialLayout;
     this.surfaceLayout = bundle.surfaceLayout;
+    this.refractLayout = bundle.refractLayout;
     this.atlasLayout = bundle.atlasLayout;
     this.surfaceDescriptor = bundle.surfaceDescriptor;
   }
@@ -928,6 +959,11 @@ export class Viewer {
       this.oit = null;
       destroyOit(o);
     }
+    if (this.refraction && (this.refraction.width !== w || this.refraction.height !== h)) {
+      const r = this.refraction;
+      this.refraction = null;
+      destroyRefraction(r);
+    }
     const samples = this.options.antialias === false ? 1 : SAMPLES;
     const created: Texture[] = [];
     const track = (tex: Texture): Texture => {
@@ -936,7 +972,7 @@ export class Viewer {
     };
     try {
       const msaa = samples > 1 ? track(this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer msaa' })) : null;
-      const scene = track(this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer scene' }));
+      const scene = track(this.device.createTexture({ size: [w, h], format: SCENE_FORMAT, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_SRC, label: 'viewer scene' }));
       const depth = track(this.device.createTexture({ size: [w, h], format: 'depth32float', sampleCount: samples, usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer depth' }));
       const mask = track(this.device.createTexture({ size: [w, h], format: 'r32uint', usage: TextureUsage.RENDER_ATTACHMENT | TextureUsage.TEXTURE_BINDING, label: 'viewer outline mask' }));
       const maskDepth = track(this.device.createTexture({ size: [w, h], format: 'depth32float', usage: TextureUsage.RENDER_ATTACHMENT, label: 'viewer outline depth' }));
@@ -1056,6 +1092,64 @@ export class Viewer {
     } catch (error) {
       this.oit = null;
       for (const texture of created) safeDestroy(texture);
+      throw error;
+    }
+  }
+
+  /** Lazy backdrop snapshot, scratch depth, and dynamic uniform buffer for multi-layer RT transmissive refraction (#6095). */
+  private refraction: ViewerRefractionTargets | null = null;
+  private ensureRefraction(w: number, h: number, minSlots: number, targets: ViewerTargets): ViewerRefractionTargets {
+    const r = this.refraction;
+    const needed = Math.max(8, minSlots);
+    if (r && r.width === w && r.height === h && r.capacity >= needed && r.depthSource === targets.depth) return r;
+    this.refraction = null;
+    if (r) destroyRefraction(r);
+    let capacity = Math.max(8, r?.capacity ?? 8);
+    while (capacity < needed) capacity *= 2;
+    const samples = this.options.antialias === false ? 1 : SAMPLES;
+    let texture: Texture | null = null;
+    let depth: Texture | null = null;
+    let buffer: Buffer | null = null;
+    try {
+      texture = this.device.createTexture({
+        size: [w, h],
+        format: SCENE_FORMAT,
+        usage: TextureUsage.COPY_DST | TextureUsage.TEXTURE_BINDING,
+        label: 'viewer refraction backdrop',
+      });
+      const view = texture.createView();
+      depth = this.device.createTexture({
+        size: [w, h],
+        format: 'depth32float',
+        sampleCount: samples,
+        usage: TextureUsage.RENDER_ATTACHMENT,
+        label: 'viewer refraction depth',
+      });
+      const depthView = depth.createView();
+      const depthCopyGroup = this.device.createBindGroup({
+        layout: this.pipelines.get('depthCopy')!.getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: targets.views.depth }],
+      });
+      buffer = this.device.createBuffer({
+        size: capacity * REFRACT_PARAMS_STRIDE,
+        usage: BufferUsage.UNIFORM | BufferUsage.COPY_DST,
+        label: 'viewer refraction params',
+      });
+      const group = this.device.createBindGroup({
+        layout: this.refractLayout,
+        entries: [
+          { binding: 0, resource: view },
+          { binding: 1, resource: this.rampSampler },
+          { binding: 2, resource: { buffer, size: REFRACT_PARAMS_BYTES } },
+        ],
+      });
+      this.refraction = { width: w, height: h, texture, view, depth, depthView, depthCopyGroup, depthSource: targets.depth, buffer, capacity, data: new Float32Array((capacity * REFRACT_PARAMS_STRIDE) / 4), group };
+      return this.refraction;
+    } catch (error) {
+      this.refraction = null;
+      safeDestroy(texture);
+      safeDestroy(depth);
+      safeDestroy(buffer);
       throw error;
     }
   }
@@ -1659,10 +1753,25 @@ export class Viewer {
     // (G11: with a see-through surface in view, three passes — the opaque scene kept multisampled; the see-through
     // surfaces into the accumulation and revealage, in any order; their composite, then the see-through lines and points
     // over it. Without one, one pass as before.)
+    // Multi-layer RT transmissive refraction (#6095): partition dielectric transmissive surfaces into
+    // inner-to-outer / back-to-front layers, updating the refraction backdrop between layers so outer
+    // clear glass refracts inner colored liquids without losing Beer-Lambert saturation.
+    const transmissive: Mesh[] = [];
+    const canCopyBackdrop = typeof enc.copyTextureToTexture === 'function' && this.pipelines.has('litRefract') && this.pipelines.has('depthCopy');
+    if (canCopyBackdrop) {
+      for (const m of transparent) if (isTransmissiveSurface(m)) transmissive.push(m);
+    }
+    const hasTrans = transmissive.length > 0;
     let oit = false;
-    if (this.orderIndependent) for (const m of transparent) if (oitSurface(m)) { oit = true; break; }
+    if (this.orderIndependent) {
+      for (const m of transparent) {
+        if (oitSurface(m) && !(hasTrans && isTransmissiveSurface(m))) { oit = true; break; }
+      }
+    }
+    const keepMsaaAfterOpaque = !!(targets.msaa && (oit || hasTrans));
+    const resolveAfterOpaque = !!(targets.msaa && (hasTrans || !oit));
     const pass = enc.beginRenderPass({ label: 'viewer surface',
-      colorAttachments: [{ view: targets.views.msaa ?? sceneView, resolveTarget: targets.msaa && !oit ? sceneView : undefined, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: targets.msaa && !oit ? 'discard' : 'store' }],
+      colorAttachments: [{ view: targets.views.msaa ?? sceneView, resolveTarget: resolveAfterOpaque ? sceneView : undefined, clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: 'clear', storeOp: keepMsaaAfterOpaque ? 'store' : (targets.msaa ? 'discard' : 'store') }],
       // (The depth is kept for ambient occlusion in the output pass; the background is put in there too.)
       depthStencilAttachment: { view: targets.views.depth, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
     });
@@ -1672,8 +1781,8 @@ export class Viewer {
     // Opaque surfaces and their caps, the grid (tested against them), then lines and transparent meshes over it.
     let opaqueDone = false, caps = 0;
     for (let l = 0; l < 2; l++) for (const m of l ? transparent : opaque) {
-      // (In the order-independent frame the transparent list waits for its passes, but for shadow catchers: they darken the ground.)
-      if (oit && l === 1 && !m.material.shadowOnly) continue;
+      // (In the order-independent or transmissive frame the transparent list waits for its passes, except shadow catchers.)
+      if (l === 1 && !m.material.shadowOnly && (oit || hasTrans)) continue;
       if (!opaqueDone && (m.geometry.topology !== 'triangles' || m.transparent)) { caps = this.drawCaps(pass, opaque, current, 'litCap'); if (this.grid.visible) this.drawGrid(pass, current); opaqueDone = true; }
       this.costPass = l ? 'transparent' : 'surface';
       this.drawMesh(pass, m, current, false);
@@ -1682,6 +1791,67 @@ export class Viewer {
     }
     if (!opaqueDone) { caps = this.drawCaps(pass, opaque, current, 'litCap'); if (this.grid.visible) this.drawGrid(pass, current); }
     pass.end();
+    if (hasTrans) {
+      const eye = this.camera.position, forward = this.camera.basis().forward;
+      const transLayers = planTransmissiveLayers(transmissive, eye, forward, vp);
+      const refr = this.ensureRefraction(width, height, transmissive.length, targets);
+      // Seed scratch depth from pure opaque depth so transmissive layers occlude inner back walls
+      // cleanly while keeping targets.depth untouched for SSAO / contact shadows in the output pass.
+      const dcp = enc.beginRenderPass({
+        label: 'viewer refraction depth copy',
+        colorAttachments: [],
+        depthStencilAttachment: { view: refr.depthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      });
+      dcp.setPipeline(this.pipelines.get('depthCopy')!);
+      dcp.setBindGroup(0, refr.depthCopyGroup);
+      dcp.draw(3);
+      dcp.end();
+      const sceneBox = this.sceneBounds();
+      const attenDist = computeSceneAttenuationDistance(sceneBox);
+      const sceneDiag = sceneBox ? Math.max(1e-3, Math.hypot(sceneBox.max[0] - sceneBox.min[0], sceneBox.max[1] - sceneBox.min[1], sceneBox.max[2] - sceneBox.min[2])) : 100;
+      const rOrigin = this.raster?.origin ?? ZERO_RASTER_ORIGIN;
+      let totalSlots = 0;
+      for (let li = 0; li < transLayers.length; li++) {
+        for (const m of transLayers[li]) {
+          packRefractParams(refr.data, totalSlots++, m, this.background, this.environment, attenDist, sceneDiag, li, rOrigin);
+        }
+      }
+      this.device.queue.writeBuffer(refr.buffer, 0, refr.data, 0, (totalSlots * REFRACT_PARAMS_STRIDE) / 4);
+      let slotCursor = 0;
+      for (let li = 0; li < transLayers.length; li++) {
+        enc.copyTextureToTexture!({ texture: targets.scene }, { texture: refr.texture }, [width, height, 1]);
+        const isLastLayer = li === transLayers.length - 1;
+        const keepMsaa = !!(targets.msaa && (!isLastLayer || oit));
+        const tp = enc.beginRenderPass({
+          label: `viewer transmissive ${li}`,
+          colorAttachments: [{ view: targets.views.msaa ?? sceneView, resolveTarget: targets.msaa ? sceneView : undefined, loadOp: 'load', storeOp: keepMsaa ? 'store' : (targets.msaa ? 'discard' : 'store') }],
+          depthStencilAttachment: { view: refr.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        });
+        tp.setBindGroup(0, this.frameGroup);
+        const tcur: { pipeline?: Pipeline } = {};
+        this.costPass = 'transparent';
+        for (const m of transLayers[li]) {
+          const p = this.pipelines.get(m.material.doubleSided ? 'litRefract2' : 'litRefract')!;
+          if (tcur.pipeline !== p) { tp.setPipeline(p); tcur.pipeline = p; }
+          dynamicOffset[0] = m.slot * OBJECT_STRIDE;
+          tp.setBindGroup(1, this.objectGroup, dynamicOffset, 0, 1);
+          refractDynamicOffset[0] = (slotCursor++) * REFRACT_PARAMS_STRIDE;
+          tp.setBindGroup(3, refr.group, refractDynamicOffset, 0, 1);
+          this.drawTriangles(tp, m, true);
+          tris += (m.geometry.data.elementCount / 3) * m.instanceCount;
+        }
+        // When OIT is not running, finish any non-transmissive transparent items (e.g. lines/points or non-OIT transparent meshes) on the final pass.
+        if (isLastLayer && !oit) {
+          for (const m of transparent) {
+            if (m.material.shadowOnly || isTransmissiveSurface(m)) continue;
+            this.drawMesh(tp, m, tcur, false);
+            if (m.geometry.topology !== 'triangles' && (m.material.lineHidden ?? 0) > 0 && !m.material.lineOver) this.drawHiddenLines(tp, m, tcur);
+            if (m.geometry.topology === 'lines') lines += lineCount(m.geometry.data); else if (m.geometry.topology === 'points') points += m.geometry.data.elementCount; else if (m.geometry.topology === 'triangles') tris += (m.geometry.data.elementCount / 3) * m.instanceCount;
+          }
+        }
+        tp.end();
+      }
+    }
     if (oit) {
       const o = this.ensureOit(width, height);
       const op = enc.beginRenderPass({ label: 'viewer oit',
@@ -1694,7 +1864,7 @@ export class Viewer {
       op.setBindGroup(0, this.frameGroup);
       const cur: { pipeline?: Pipeline } = {};
       this.oitDrawing = true; this.costPass = 'oit';
-      try { for (const m of transparent) if (oitSurface(m)) { this.drawMesh(op, m, cur, false); tris += (m.geometry.data.elementCount / 3) * m.instanceCount; } } finally { this.oitDrawing = false; }
+      try { for (const m of transparent) if (oitSurface(m) && !(hasTrans && isTransmissiveSurface(m))) { this.drawMesh(op, m, cur, false); tris += (m.geometry.data.elementCount / 3) * m.instanceCount; } } finally { this.oitDrawing = false; }
       // (G19.4: the see-through meshes' caps, weighted in with their surfaces.)
       if (this.clip) for (const m of transparent) {
         if (!this.ghostCapped(m) || !m.geometry.gpu) continue;
@@ -2082,7 +2252,7 @@ export class Viewer {
     this.boundEnv = null;
     this.scene = null;
     for (const cache of this.shadowCache) cache.length = -1;
-    this.targets = null; this.pickTargets = null; this.oit = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
+    this.targets = null; this.pickTargets = null; this.oit = null; this.refraction = null; this.atlasGpu = null; this.zeroUV = null; this.zeroUVBuffers = [];
     this.bloomChain = null; this.focusPass = null; this.focusPipeline = null;
     this.shadowMap = null; this.shadowLayers = 0; this.lightProbe = null;
   }
@@ -2213,6 +2383,9 @@ export class Viewer {
     const oit = this.oit;
     this.oit = null;
     if (oit) destroyOit(oit);
+    const refraction = this.refraction;
+    this.refraction = null;
+    if (refraction) destroyRefraction(refraction);
     const atlasGpu = this.atlasGpu;
     this.atlasGpu = null;
     safeDestroy(atlasGpu?.texture);
@@ -2251,7 +2424,7 @@ export class Viewer {
 }
 
 // (G13: scratch kept across frames — the object block's normal matrix, its 32-bit words, a draw's dynamic offset.)
-const dynamicOffset = new Uint32Array(1), frameBlock = new Float32Array(FRAME_BYTES / 4), frameViewport = [1, 1, 1, 0];
+const dynamicOffset = new Uint32Array(1), refractDynamicOffset = new Uint32Array(1), frameBlock = new Float32Array(FRAME_BYTES / 4), frameViewport = [1, 1, 1, 0];
 // (R2: the shadow pass's frame block and the output block, kept from frame to frame like frameBlock; the shadow frame's
 // arguments as constants.)
 const shadowFrameBlock = new Float32Array(FRAME_BYTES / 4), outputBlock = new ArrayBuffer(OUTPUT_BYTES), outputBytes = new Uint8Array(outputBlock);

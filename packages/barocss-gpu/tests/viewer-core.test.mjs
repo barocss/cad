@@ -8,8 +8,17 @@ import { orbit, pan, zoom } from '../dist/viewer/controls.js';
 import { boxInFrustum, frustumPlanes, screenRect, transformBox } from '../dist/viewer/bounds.js';
 import { clippedRay, clippedRayFull, fillVertexColors, keptBy, localPlane, nearestSegment, prepareGeometry, prepareScalars, rayTriangles, regionEntry, segmentInstances, vertexColors } from '../dist/viewer/geometry.js';
 import { packFrame, packOutput, parseColor, whiteBalance } from '../dist/viewer/lights.js';
-import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_POINT, MAX_SPOT, MAX_SHADOWS, surfaceWGSL } from '../dist/viewer/shaders.js';
+import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_POINT, MAX_SPOT, MAX_SHADOWS, OBJECT_BYTES, depthCopyWGSL, surfaceWGSL } from '../dist/viewer/shaders.js';
 import { clipBox, Geometry, Mesh, Viewer } from '../dist/viewer/viewer.js';
+import {
+  MAX_TRANSMISSIVE_LAYERS,
+  REFRACT_PARAMS_BYTES,
+  REFRACT_PARAMS_STRIDE,
+  computeSceneAttenuationDistance,
+  isTransmissiveSurface,
+  packRefractParams,
+  planTransmissiveLayers,
+} from '../dist/viewer/transmissive-layers.js';
 import { studioEnvironment, STUDIO_ENVIRONMENTS } from '../dist/viewer/studio-env.js';
 
 const near = (a, b, eps = 1e-9) => Math.abs(a - b) <= eps * Math.max(1, Math.abs(b));
@@ -784,4 +793,141 @@ test('#1419: Mesh.visible setter ignores no-op writes and requests render only o
   assert.equal(renders, 3);
   hiddenMesh.visible = true;
   assert.equal(renders, 3);
+});
+
+test('multi-layer RT transmissive refraction layer planner, packing, WGSL, and OOM rollback (#6095)', () => {
+  const owner = Object.assign(Object.create(Viewer.prototype), {
+    requestRender() {},
+    sceneMoved() {},
+  });
+  const boxMesh = (id, min, max, material) => {
+    const [x0, y0, z0] = min, [x1, y1, z1] = max;
+    const g = new Geometry(prepareGeometry({
+      positions: [x0, y0, z0, x1, y0, z0, x1, y1, z1, x0, y1, z1],
+      indices: [0, 1, 2, 0, 2, 3],
+    }), owner);
+    return new Mesh(g, owner, id, { material });
+  };
+
+  // 1) Admission / exclusion checks
+  const clearGlass = boxMesh(1, [-20, -20, 6], [20, 20, 48], { color: '#F8FBFF', roughness: 0.03, transmission: 0.96, ior: 1.52 });
+  const amberTea = boxMesh(2, [-16.6, -16.6, 9.2], [16.6, 16.6, 33.2], { color: '#C86B1A', roughness: 0.05, transmission: 0.85, ior: 1.34 });
+  const frosted = boxMesh(3, [-18, -18, 6], [18, 18, 44], { color: '#E8F0F8', roughness: 0.35, transmission: 0.90, ior: 1.50 });
+  const alphaOnly = boxMesh(4, [20, -10, 6], [40, 10, 30], { color: '#2563EB', opacity: 0.45 });
+  const ghostMesh = boxMesh(5, [-5, -5, 0], [5, 5, 10], { color: '#cbd5e1', opacity: 0.2, transmission: 0.8, ghost: true });
+  const metallicTrans = boxMesh(6, [-5, -5, 0], [5, 5, 10], { color: '#ffffff', metallic: 0.9, transmission: 0.9 });
+  const shadowOnly = boxMesh(7, [-50, -50, 0], [50, 50, 0.1], { shadowOnly: true, transmission: 0.9 });
+  const lineMesh = new Mesh(new Geometry(prepareGeometry({ positions: [0, 0, 0, 10, 0, 0], topology: 'lines' }), owner), owner, 8, { material: { transmission: 0.9 } });
+
+  assert.equal(isTransmissiveSurface(clearGlass), true);
+  assert.equal(isTransmissiveSurface(amberTea), true);
+  assert.equal(isTransmissiveSurface(frosted), true);
+  assert.equal(isTransmissiveSurface(alphaOnly), false);
+  assert.equal(isTransmissiveSurface(ghostMesh), false);
+  assert.equal(isTransmissiveSurface(metallicTrans), false);
+  assert.equal(isTransmissiveSurface(shadowOnly), false);
+  assert.equal(isTransmissiveSurface(lineMesh), false);
+
+  // 2) Fast paths: 0 and 1 mesh
+  const camFront = new Camera({ position: [120, 0, 27], target: [0, 0, 27], up: [0, 0, 1], projection: 'orthographic', halfHeight: 50 });
+  const vpFront = camFront.viewProjection(4 / 3);
+  assert.deepEqual(planTransmissiveLayers([], camFront.position, camFront.basis().forward, vpFront), []);
+  assert.deepEqual(planTransmissiveLayers([clearGlass], camFront.position, camFront.basis().forward, vpFront), [[clearGlass]]);
+
+  // 3) Nested glass cup + amber tea: inner liquid MUST precede outer cup even when cup is added first,
+  //    even when center depths tie (front view), and even when viewed from below (+Z forward)!
+  const layersFront = planTransmissiveLayers([clearGlass, amberTea], camFront.position, camFront.basis().forward, vpFront);
+  assert.equal(layersFront.length, 2);
+  assert.deepEqual(layersFront[0], [amberTea], 'inner liquid must draw in layer 0');
+  assert.deepEqual(layersFront[1], [clearGlass], 'outer clear glass must draw in layer 1');
+
+  const camBelow = new Camera({ position: [60, -60, -40], target: [0, 0, 27], up: [0, 0, 1] });
+  const layersBelow = planTransmissiveLayers([clearGlass, amberTea], camBelow.position, camBelow.basis().forward, camBelow.viewProjection(4 / 3));
+  assert.equal(layersBelow.length, 2);
+  assert.deepEqual(layersBelow[0], [amberTea], 'inner liquid must still precede outer glass when viewed from below');
+  assert.deepEqual(layersBelow[1], [clearGlass]);
+
+  // 4) Triple-nested concentric vessels -> 3 strict inner-to-outer layers
+  const outerJacket = boxMesh(9, [-26, -26, 2], [26, 26, 54], { color: '#FFFFFF', transmission: 0.96, ior: 1.52 });
+  const layersTriple = planTransmissiveLayers([outerJacket, clearGlass, amberTea], camFront.position, camFront.basis().forward, vpFront);
+  assert.equal(layersTriple.length, 3);
+  assert.deepEqual(layersTriple.map(l => l[0].id), [amberTea.id, clearGlass.id, outerJacket.id]);
+
+  // 5) Side-by-side non-overlapping dual cups batch inner liquids together (layer 0) and outer cups together (layer 1)
+  const camY = new Camera({ position: [0, -180, 27], target: [0, 0, 27], up: [0, 0, 1], projection: 'orthographic', halfHeight: 80 });
+  const vpY = camY.viewProjection(4 / 3);
+  const cupL = boxMesh(10, [-66, -18, 6], [-30, 18, 46], { color: '#F8FBFF', transmission: 0.96, ior: 1.52 });
+  const teaL = boxMesh(11, [-63, -15, 9], [-33, 15, 33], { color: '#C86B1A', transmission: 0.85, ior: 1.34 });
+  const cupR = boxMesh(12, [30, -18, 6], [66, 18, 46], { color: '#F8FBFF', transmission: 0.96, ior: 1.52 });
+  const waterR = boxMesh(13, [33, -15, 9], [63, 15, 33], { color: '#1D6FD8', transmission: 0.85, ior: 1.34 });
+  const dualLayers = planTransmissiveLayers([cupL, cupR, teaL, waterR], camY.position, camY.basis().forward, vpY);
+  assert.equal(dualLayers.length, 2, 'non-overlapping dual cups should use only 2 backdrop copies');
+  assert.deepEqual(new Set(dualLayers[0].map(m => m.id)), new Set([teaL.id, waterR.id]));
+  assert.deepEqual(new Set(dualLayers[1].map(m => m.id)), new Set([cupL.id, cupR.id]));
+
+  // 6) Max layer cap bounds pathological overlapping stacks
+  const stack = Array.from({ length: 10 }, (_, k) => boxMesh(20 + k, [-10 - k, -10 - k, 0], [10 + k, 10 + k, 20 + k], { transmission: 0.9 }));
+  const cappedLayers = planTransmissiveLayers(stack, camFront.position, camFront.basis().forward, vpFront);
+  assert.equal(cappedLayers.length, MAX_TRANSMISSIVE_LAYERS);
+  assert.equal(cappedLayers.reduce((s, l) => s + l.length, 0), stack.length);
+
+  // 7) RefractParams packing, floating-origin bounds shift, and attenuation distance parity with path-trace.ts
+  assert.equal(REFRACT_PARAMS_BYTES, 80);
+  assert.equal(REFRACT_PARAMS_STRIDE, 256);
+  assert.equal(computeSceneAttenuationDistance({ min: [-40, -33, 0], max: [40, 33, 48] }), 16.0);
+  assert.ok(near(computeSceneAttenuationDistance({ min: [0, 0, 0], max: [200, 200, 200] }), Math.hypot(200, 200, 200) * 0.12));
+  const buf = new Float32Array((2 * REFRACT_PARAMS_STRIDE) / 4);
+  packRefractParams(buf, 1, amberTea, { top: [0.95, 0.94, 0.92], bottom: [0.9, 0.89, 0.87] }, { exposure: 1.0, toneMapping: 'agx' }, 16.0, 114.0, 0, [100, -50, 10]);
+  const off = REFRACT_PARAMS_STRIDE / 4;
+  assert.equal(buf[off + 3], 1);
+  assert.ok(near(buf[off + 8], 1.34, 1e-6));
+  assert.equal(buf[off + 9], 16.0);
+  assert.equal(buf[off + 10], 2);
+  assert.ok(near(buf[off + 12], -116.6, 1e-4));
+  assert.ok(near(buf[off + 13], 33.4, 1e-4));
+  assert.ok(near(buf[off + 14], -0.8, 1e-4));
+
+  // 8) WGSL shader & uniform size invariants (FRAME_BYTES=2384, OBJECT_BYTES=288, var<storage <= 8)
+  assert.equal(FRAME_BYTES, 2384);
+  assert.equal(OBJECT_BYTES, 288);
+  const baseWgsl = surfaceWGSL();
+  assert.doesNotMatch(baseWgsl, /@group\(3\)/);
+  const refractWgsl = surfaceWGSL(undefined, false, true);
+  assert.match(refractWgsl, /@group\(3\)\s+@binding\(0\)\s+var refractionTex/);
+  assert.match(refractWgsl, /@fragment\s+fn\s+fsLitRefract/);
+  assert.match(refractWgsl, /exp\(-sigmaA/);
+  assert.match(refractWgsl, /maxDelta \/ max\(dLen, 1e-6\)/);
+  assert.ok((refractWgsl.match(/var<storage\b/g) ?? []).length <= 8);
+  for (const ms of [false, true]) {
+    const dc = depthCopyWGSL(ms);
+    assert.match(dc, /@builtin\(frag_depth\)/);
+    assert.equal((dc.match(/var<storage\b/g) ?? []).length, 0);
+  }
+
+  // 9) ensureRefraction OOM rollback cleans up partial GPU resources without leaking
+  const destroyed = [];
+  let createCalls = 0;
+  const mockViewer = Object.assign(Object.create(Viewer.prototype), {
+    options: { antialias: true },
+    refraction: null,
+    refractLayout: {},
+    rampSampler: {},
+    pipelines: new Map([['depthCopy', { getBindGroupLayout: () => ({}) }]]),
+    device: {
+      createTexture(d) {
+        createCalls++;
+        const rec = { label: d.label, createView: () => ({}), destroy() { destroyed.push(d.label); } };
+        return rec;
+      },
+      createBuffer(d) {
+        createCalls++;
+        throw new Error(`simulated OOM on ${d.label}`);
+      },
+      createBindGroup() { return {}; },
+    },
+  });
+  assert.throws(() => mockViewer.ensureRefraction(64, 64, 4, { depth: {}, views: { depth: {} } }), /simulated OOM/);
+  assert.equal(createCalls, 3);
+  assert.equal(mockViewer.refraction, null);
+  assert.deepEqual(destroyed, ['viewer refraction backdrop', 'viewer refraction depth']);
 });

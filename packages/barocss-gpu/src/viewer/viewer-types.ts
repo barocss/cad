@@ -338,6 +338,7 @@ export interface ViewerPipelineBundle {
   pipelines: Map<PipelineKey, Pipeline>;
   materialLayout: object;
   surfaceLayout: object;
+  refractLayout: object;
   atlasLayout: object;
   surfaceDescriptor: SurfaceDescriptorFn;
 }
