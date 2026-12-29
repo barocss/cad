@@ -21,7 +21,6 @@ import { placedBase } from '../engine/placedDoc';
 import { rotationMatrix } from '../engine/placement';
 import { referencesOf, verifyReferences } from '../engine/references';
 import { isStabilityCheck, type Predicate, type Requirement } from '../engine/schema/spec';
-import { meshesMeet } from '../robot/sweep';
 import { bodyMaterialOf } from '../util/bodyLook';
 import { isObj } from '../util/guards';
 import { revisionOf } from '../util/revision';
@@ -465,109 +464,394 @@ function summarizeVolume(bodies: readonly ScopedBody[]): {
   return { bodyCount: bodies.length, volumeMm3: found ? round6(sum) : null };
 }
 
-/** Ray-parity point-in-mesh test along an irrational direction to detect exact coincident/contained solids. */
+const PROBE_RAY_DIRS: readonly (readonly [number, number, number])[] = [
+  [0.577350269189626, 0.578212491234568, 0.576489123456789],
+  [0.731058578630005, -0.421637021355784, 0.536446182070369],
+  [-0.312347523777212, 0.829515062006262, -0.463195412004501],
+];
+
+/** Exact squared distance from point P to triangle (A, B, C) using Ericson's Voronoi-region algorithm. */
+function pointToTriangleDistSq(
+  px: number,
+  py: number,
+  pz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const dx = px - (ax + v * abx);
+    const dy = py - (ay + v * aby);
+    const dz = pz - (az + v * abz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const dx = px - (ax + w * acx);
+    const dy = py - (ay + w * acy);
+    const dz = pz - (az + w * acz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    const dx = px - (bx + w * (cx - bx));
+    const dy = py - (by + w * (cy - by));
+    const dz = pz - (bz + w * (cz - bz));
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const dx = px - (ax + abx * v + acx * w);
+  const dy = py - (ay + aby * v + acy * w);
+  const dz = pz - (az + abz * v + acz * w);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/**
+ * Strict interior point-in-mesh predicate:
+ * 1. Rejects any point within `boundaryEps` of any mesh triangle (so shared flush faces/edges/vertices never false-positive).
+ * 2. Casts 3 mutually non-coplanar irrational rays and takes majority odd parity (immune to grazing-edge ray singularities).
+ */
 function pointStrictlyInsideMesh(
   px: number,
   py: number,
   pz: number,
   positions: ArrayLike<number>,
   indices: ArrayLike<number>,
+  boundaryEps = 1e-6,
 ): boolean {
-  const dx = 0.577350269189626;
-  const dy = 0.578212491234568;
-  const dz = 0.576489123456789;
-  let hits = 0;
   const triCount = indices.length / 3;
-  for (let t = 0; t < triCount; t++) {
-    const i0 = indices[t * 3] * 3;
-    const i1 = indices[t * 3 + 1] * 3;
-    const i2 = indices[t * 3 + 2] * 3;
-    const ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
-    const e1x = positions[i1] - ax, e1y = positions[i1 + 1] - ay, e1z = positions[i1 + 2] - az;
-    const e2x = positions[i2] - ax, e2y = positions[i2 + 1] - ay, e2z = positions[i2 + 2] - az;
-    const hx = dy * e2z - dz * e2y;
-    const hy = dz * e2x - dx * e2z;
-    const hz = dx * e2y - dy * e2x;
-    const a = e1x * hx + e1y * hy + e1z * hz;
-    if (Math.abs(a) < 1e-12) continue;
-    const f = 1 / a;
-    const sx = px - ax, sy = py - ay, sz = pz - az;
-    const u = f * (sx * hx + sy * hy + sz * hz);
-    if (u < 0 || u > 1) continue;
-    const qx = sy * e1z - sz * e1y;
-    const qy = sz * e1x - sx * e1z;
-    const qz = sx * e1y - sy * e1x;
-    const v = f * (dx * qx + dy * qy + dz * qz);
-    if (v < 0 || u + v > 1) continue;
-    const dist = f * (e2x * qx + e2y * qy + e2z * qz);
-    if (dist > 1e-9) hits++;
-  }
-  return (hits & 1) === 1;
-}
-
-function interiorSamplePoint(body: BodyResult): readonly [number, number, number] | null {
-  const { positions, indices, bounds } = body.mesh;
-  if (indices.length < 3) return null;
-  const cx = (bounds.min[0] + bounds.max[0]) * 0.5;
-  const cy = (bounds.min[1] + bounds.max[1]) * 0.5;
-  const cz = (bounds.min[2] + bounds.max[2]) * 0.5;
-  if (pointStrictlyInsideMesh(cx, cy, cz, positions, indices)) {
-    return [cx, cy, cz];
-  }
-  const extent = Math.max(
-    1,
-    bounds.max[0] - bounds.min[0],
-    bounds.max[1] - bounds.min[1],
-    bounds.max[2] - bounds.min[2],
-  );
-  const eps = Math.min(1e-3, 1e-4 * extent);
-  const triCount = Math.min(indices.length / 3, 24);
+  if (triCount === 0) return false;
+  const epsSq = boundaryEps * boundaryEps;
   for (let t = 0; t < triCount; t++) {
     const i0 = indices[t * 3] * 3;
     const i1 = indices[t * 3 + 1] * 3;
     const i2 = indices[t * 3 + 2] * 3;
     const ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
     const bx = positions[i1], by = positions[i1 + 1], bz = positions[i1 + 2];
-    const dx = positions[i2], dy = positions[i2 + 1], dz = positions[i2 + 2];
+    const cx = positions[i2], cy = positions[i2 + 1], cz = positions[i2 + 2];
+    if (
+      px < Math.min(ax, bx, cx) - boundaryEps || px > Math.max(ax, bx, cx) + boundaryEps ||
+      py < Math.min(ay, by, cy) - boundaryEps || py > Math.max(ay, by, cy) + boundaryEps ||
+      pz < Math.min(az, bz, cz) - boundaryEps || pz > Math.max(az, bz, cz) + boundaryEps
+    ) {
+      continue;
+    }
+    if (pointToTriangleDistSq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) <= epsSq) {
+      return false;
+    }
+  }
+
+  let oddVotes = 0;
+  for (let r = 0; r < PROBE_RAY_DIRS.length; r++) {
+    const [dx, dy, dz] = PROBE_RAY_DIRS[r];
+    let hits = 0;
+    for (let t = 0; t < triCount; t++) {
+      const i0 = indices[t * 3] * 3;
+      const i1 = indices[t * 3 + 1] * 3;
+      const i2 = indices[t * 3 + 2] * 3;
+      const ax = positions[i0], ay = positions[i0 + 1], az = positions[i0 + 2];
+      const e1x = positions[i1] - ax, e1y = positions[i1 + 1] - ay, e1z = positions[i1 + 2] - az;
+      const e2x = positions[i2] - ax, e2y = positions[i2 + 1] - ay, e2z = positions[i2 + 2] - az;
+      const hx = dy * e2z - dz * e2y;
+      const hy = dz * e2x - dx * e2z;
+      const hz = dx * e2y - dy * e2x;
+      const a = e1x * hx + e1y * hy + e1z * hz;
+      if (Math.abs(a) < 1e-12) continue;
+      const f = 1 / a;
+      const sx = px - ax, sy = py - ay, sz = pz - az;
+      const u = f * (sx * hx + sy * hy + sz * hz);
+      if (u < 0 || u > 1) continue;
+      const qx = sy * e1z - sz * e1y;
+      const qy = sz * e1x - sx * e1z;
+      const qz = sx * e1y - sy * e1x;
+      const v = f * (dx * qx + dy * qy + dz * qz);
+      if (v < 0 || u + v > 1) continue;
+      const dist = f * (e2x * qx + e2y * qy + e2z * qz);
+      if (dist > 1e-9) hits++;
+    }
+    if ((hits & 1) === 1) oddVotes++;
+  }
+  return oddVotes >= 2;
+}
+
+/**
+ * True iff segment (P -> Q) crosses the plane of triangle (A, B, C) with both endpoints strictly
+ * on opposite sides (> planeEps) AND passes strictly inside the triangle interior.
+ * Flush-touching coplanar faces, shared edges, and vertex contacts never trigger.
+ */
+function segmentStrictlyPiercesTriangle(
+  px: number,
+  py: number,
+  pz: number,
+  qx: number,
+  qy: number,
+  qz: number,
+  ax: number,
+  ay: number,
+  az: number,
+  bx: number,
+  by: number,
+  bz: number,
+  cx: number,
+  cy: number,
+  cz: number,
+): boolean {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+  const nx = e1y * e2z - e1z * e2y;
+  const ny = e1z * e2x - e1x * e2z;
+  const nz = e1x * e2y - e1y * e2x;
+  const nLen = Math.hypot(nx, ny, nz);
+  if (!(nLen > 1e-12)) return false;
+  const invN = 1 / nLen;
+  const unx = nx * invN, uny = ny * invN, unz = nz * invN;
+
+  const dP = (px - ax) * unx + (py - ay) * uny + (pz - az) * unz;
+  const dQ = (qx - ax) * unx + (qy - ay) * uny + (qz - az) * unz;
+  const PLANE_EPS = 1e-6;
+  if (!((dP > PLANE_EPS && dQ < -PLANE_EPS) || (dP < -PLANE_EPS && dQ > PLANE_EPS))) {
+    return false;
+  }
+
+  const dx = qx - px, dy = qy - py, dz = qz - pz;
+  const hx = dy * e2z - dz * e2y;
+  const hy = dz * e2x - dx * e2z;
+  const hz = dx * e2y - dy * e2x;
+  const det = e1x * hx + e1y * hy + e1z * hz;
+  if (Math.abs(det) < 1e-12) return false;
+  const invDet = 1 / det;
+  const sx = px - ax, sy = py - ay, sz = pz - az;
+  const u = invDet * (sx * hx + sy * hy + sz * hz);
+  const BARY_EPS = 1e-7;
+  if (u <= BARY_EPS || u >= 1 - BARY_EPS) return false;
+  const rx = sy * e1z - sz * e1y;
+  const ry = sz * e1x - sx * e1z;
+  const rz = sx * e1y - sy * e1x;
+  const v = invDet * (dx * rx + dy * ry + dz * rz);
+  if (v <= BARY_EPS || u + v >= 1 - BARY_EPS) return false;
+  const t = invDet * (e2x * rx + e2y * ry + e2z * rz);
+  return t > BARY_EPS && t < 1 - BARY_EPS;
+}
+
+function meshesStrictlyPierce(
+  PA: ArrayLike<number>,
+  IA: ArrayLike<number>,
+  PB: ArrayLike<number>,
+  IB: ArrayLike<number>,
+  ox0: number,
+  oy0: number,
+  oz0: number,
+  ox1: number,
+  oy1: number,
+  oz1: number,
+): boolean {
+  const na = IA.length / 3;
+  const nb = IB.length / 3;
+  const PAD = 1e-6;
+  const trisA: number[] = [];
+  for (let i = 0; i < na; i++) {
+    const a0 = IA[i * 3] * 3, a1 = IA[i * 3 + 1] * 3, a2 = IA[i * 3 + 2] * 3;
+    if (
+      Math.max(PA[a0], PA[a1], PA[a2]) < ox0 - PAD || Math.min(PA[a0], PA[a1], PA[a2]) > ox1 + PAD ||
+      Math.max(PA[a0 + 1], PA[a1 + 1], PA[a2 + 1]) < oy0 - PAD || Math.min(PA[a0 + 1], PA[a1 + 1], PA[a2 + 1]) > oy1 + PAD ||
+      Math.max(PA[a0 + 2], PA[a1 + 2], PA[a2 + 2]) < oz0 - PAD || Math.min(PA[a0 + 2], PA[a1 + 2], PA[a2 + 2]) > oz1 + PAD
+    ) continue;
+    trisA.push(i);
+  }
+  const trisB: number[] = [];
+  for (let j = 0; j < nb; j++) {
+    const b0 = IB[j * 3] * 3, b1 = IB[j * 3 + 1] * 3, b2 = IB[j * 3 + 2] * 3;
+    if (
+      Math.max(PB[b0], PB[b1], PB[b2]) < ox0 - PAD || Math.min(PB[b0], PB[b1], PB[b2]) > ox1 + PAD ||
+      Math.max(PB[b0 + 1], PB[b1 + 1], PB[b2 + 1]) < oy0 - PAD || Math.min(PB[b0 + 1], PB[b1 + 1], PB[b2 + 1]) > oy1 + PAD ||
+      Math.max(PB[b0 + 2], PB[b1 + 2], PB[b2 + 2]) < oz0 - PAD || Math.min(PB[b0 + 2], PB[b1 + 2], PB[b2 + 2]) > oz1 + PAD
+    ) continue;
+    trisB.push(j);
+  }
+
+  for (const i of trisA) {
+    const a0 = IA[i * 3] * 3, a1 = IA[i * 3 + 1] * 3, a2 = IA[i * 3 + 2] * 3;
+    const ax0 = PA[a0], ay0 = PA[a0 + 1], az0 = PA[a0 + 2];
+    const ax1 = PA[a1], ay1 = PA[a1 + 1], az1 = PA[a1 + 2];
+    const ax2 = PA[a2], ay2 = PA[a2 + 1], az2 = PA[a2 + 2];
+    const aminX = Math.min(ax0, ax1, ax2), amaxX = Math.max(ax0, ax1, ax2);
+    const aminY = Math.min(ay0, ay1, ay2), amaxY = Math.max(ay0, ay1, ay2);
+    const aminZ = Math.min(az0, az1, az2), amaxZ = Math.max(az0, az1, az2);
+
+    for (const j of trisB) {
+      const b0 = IB[j * 3] * 3, b1 = IB[j * 3 + 1] * 3, b2 = IB[j * 3 + 2] * 3;
+      const bx0 = PB[b0], by0 = PB[b0 + 1], bz0 = PB[b0 + 2];
+      const bx1 = PB[b1], by1 = PB[b1 + 1], bz1 = PB[b1 + 2];
+      const bx2 = PB[b2], by2 = PB[b2 + 1], bz2 = PB[b2 + 2];
+      if (
+        amaxX < Math.min(bx0, bx1, bx2) - PAD || Math.max(bx0, bx1, bx2) < aminX - PAD ||
+        amaxY < Math.min(by0, by1, by2) - PAD || Math.max(by0, by1, by2) < aminY - PAD ||
+        amaxZ < Math.min(bz0, bz1, bz2) - PAD || Math.max(bz0, bz1, bz2) < aminZ - PAD
+      ) continue;
+
+      if (
+        segmentStrictlyPiercesTriangle(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2) ||
+        segmentStrictlyPiercesTriangle(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2) ||
+        segmentStrictlyPiercesTriangle(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2) ||
+        segmentStrictlyPiercesTriangle(bx0, by0, bz0, bx1, by1, bz1, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2) ||
+        segmentStrictlyPiercesTriangle(bx1, by1, bz1, bx2, by2, bz2, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2) ||
+        segmentStrictlyPiercesTriangle(bx2, by2, bz2, bx0, by0, bz0, ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Probe strictly inward-offset centroids of `self` triangles overlapping the AABB `O` against `other`.
+ * Every probe is verified strictly interior to `self` before testing `other`, preventing flush-contact false positives.
+ */
+function hasInwardCentroidInOther(
+  selfPos: ArrayLike<number>,
+  selfIdx: ArrayLike<number>,
+  otherPos: ArrayLike<number>,
+  otherIdx: ArrayLike<number>,
+  ox0: number,
+  oy0: number,
+  oz0: number,
+  ox1: number,
+  oy1: number,
+  oz1: number,
+  probeEps: number,
+  boundaryEps: number,
+): boolean {
+  const triCount = selfIdx.length / 3;
+  const PAD = 1e-6;
+  for (let t = 0; t < triCount; t++) {
+    const i0 = selfIdx[t * 3] * 3;
+    const i1 = selfIdx[t * 3 + 1] * 3;
+    const i2 = selfIdx[t * 3 + 2] * 3;
+    const ax = selfPos[i0], ay = selfPos[i0 + 1], az = selfPos[i0 + 2];
+    const bx = selfPos[i1], by = selfPos[i1 + 1], bz = selfPos[i1 + 2];
+    const cx = selfPos[i2], cy = selfPos[i2 + 1], cz = selfPos[i2 + 2];
+    if (
+      Math.max(ax, bx, cx) < ox0 - PAD || Math.min(ax, bx, cx) > ox1 + PAD ||
+      Math.max(ay, by, cy) < oy0 - PAD || Math.min(ay, by, cy) > oy1 + PAD ||
+      Math.max(az, bz, cz) < oz0 - PAD || Math.min(az, bz, cz) > oz1 + PAD
+    ) {
+      continue;
+    }
     const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-    const e2x = dx - ax, e2y = dy - ay, e2z = dz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
     const nx = e1y * e2z - e1z * e2y;
     const ny = e1z * e2x - e1x * e2z;
     const nz = e1x * e2y - e1y * e2x;
-    const l = Math.hypot(nx, ny, nz);
-    if (!(l > 1e-12)) continue;
-    const px = (ax + bx + dx) / 3 - (nx / l) * eps;
-    const py = (ay + by + dy) / 3 - (ny / l) * eps;
-    const pz = (az + bz + dz) / 3 - (nz / l) * eps;
-    if (pointStrictlyInsideMesh(px, py, pz, positions, indices)) {
-      return [px, py, pz];
+    const nLen = Math.hypot(nx, ny, nz);
+    if (!(nLen > 1e-12)) continue;
+    const ux = nx / nLen, uy = ny / nLen, uz = nz / nLen;
+    const px = (ax + bx + cx) / 3 - ux * probeEps;
+    const py = (ay + by + cy) / 3 - uy * probeEps;
+    const pz = (az + bz + cz) / 3 - uz * probeEps;
+    if (
+      pointStrictlyInsideMesh(px, py, pz, selfPos, selfIdx, boundaryEps) &&
+      pointStrictlyInsideMesh(px, py, pz, otherPos, otherIdx, boundaryEps)
+    ) {
+      return true;
     }
   }
-  return null;
+  return false;
 }
 
 function bodiesInterpenetrate(a: BodyResult, b: BodyResult): boolean {
   if (!a.mesh.indices.length || !b.mesh.indices.length) return false;
   const A = a.mesh.bounds;
   const B = b.mesh.bounds;
-  // Flush touching (overlap <= 1e-6 on any axis) is contact, not interpenetration.
-  if (
-    A.max[0] <= B.min[0] + 1e-6 || B.max[0] <= A.min[0] + 1e-6 ||
-    A.max[1] <= B.min[1] + 1e-6 || B.max[1] <= A.min[1] + 1e-6 ||
-    A.max[2] <= B.min[2] + 1e-6 || B.max[2] <= A.min[2] + 1e-6
-  ) {
+  const ox0 = Math.max(A.min[0], B.min[0]);
+  const oy0 = Math.max(A.min[1], B.min[1]);
+  const oz0 = Math.max(A.min[2], B.min[2]);
+  const ox1 = Math.min(A.max[0], B.max[0]);
+  const oy1 = Math.min(A.max[1], B.max[1]);
+  const oz1 = Math.min(A.max[2], B.max[2]);
+  const sx = ox1 - ox0;
+  const sy = oy1 - oy0;
+  const sz = oz1 - oz0;
+  // Flush touching along any principal axis (overlap <= 1e-6) is contact, not interpenetration.
+  if (sx <= 1e-6 || sy <= 1e-6 || sz <= 1e-6) {
     return false;
   }
-  if (meshesMeet(a.mesh.positions, a.mesh.indices, b.mesh.positions, b.mesh.indices)) {
+
+  const PA = a.mesh.positions, IA = a.mesh.indices;
+  const PB = b.mesh.positions, IB = b.mesh.indices;
+
+  // 1. Strict interior edge-vs-triangle piercing (immune to flush coplanar faces & boundary vertices).
+  if (meshesStrictlyPierce(PA, IA, PB, IB, ox0, oy0, oz0, ox1, oy1, oz1)) {
     return true;
   }
-  // Catch exact coincident/identical overlapping solids whose vertices lie strictly on shared boundaries.
-  const ptA = interiorSamplePoint(a);
-  if (ptA && pointStrictlyInsideMesh(ptA[0], ptA[1], ptA[2], b.mesh.positions, b.mesh.indices)) {
+
+  const minOverlap = Math.min(sx, sy, sz);
+  const boundaryEps = Math.min(1e-6, minOverlap * 0.05);
+  const probeEps = Math.max(boundaryEps * 4, Math.min(1e-3, minOverlap * 0.1));
+
+  // 2. Overlap-AABB center and 2x2x2 sub-octant interior probes (catches coplanar-aligned & coincident collisions in O(1)).
+  const cx = (ox0 + ox1) * 0.5;
+  const cy = (oy0 + oy1) * 0.5;
+  const cz = (oz0 + oz1) * 0.5;
+  if (
+    pointStrictlyInsideMesh(cx, cy, cz, PA, IA, boundaryEps) &&
+    pointStrictlyInsideMesh(cx, cy, cz, PB, IB, boundaryEps)
+  ) {
     return true;
   }
-  const ptB = interiorSamplePoint(b);
-  if (ptB && pointStrictlyInsideMesh(ptB[0], ptB[1], ptB[2], a.mesh.positions, a.mesh.indices)) {
+  for (const fx of [0.25, 0.75]) {
+    for (const fy of [0.25, 0.75]) {
+      for (const fz of [0.25, 0.75]) {
+        const px = ox0 + fx * sx;
+        const py = oy0 + fy * sy;
+        const pz = oz0 + fz * sz;
+        if (
+          pointStrictlyInsideMesh(px, py, pz, PA, IA, boundaryEps) &&
+          pointStrictlyInsideMesh(px, py, pz, PB, IB, boundaryEps)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  // 3. Strictly inward-offset triangle centroid probes over overlap region (catches narrow/non-convex overlaps).
+  if (hasInwardCentroidInOther(PA, IA, PB, IB, ox0, oy0, oz0, ox1, oy1, oz1, probeEps, boundaryEps)) {
+    return true;
+  }
+  if (hasInwardCentroidInOther(PB, IB, PA, IA, ox0, oy0, oz0, ox1, oy1, oz1, probeEps, boundaryEps)) {
     return true;
   }
   return false;
@@ -1284,7 +1568,7 @@ export function executeWithEffectContract<T extends { readonly ok: boolean; read
 ): EffectContractWrappedResult<T> {
   if (contract === undefined) {
     const res = action(doc);
-    return { ...res, rolledBack: !res.ok };
+    return { ...res, doc: options.dryRun ? doc : res.doc, rolledBack: !res.ok };
   }
   const validated = validateGeometryEffectContract(contract);
   if (!validated.ok) {
@@ -1342,7 +1626,7 @@ export async function executeWithEffectContractAsync<T extends { readonly ok: bo
 ): Promise<EffectContractWrappedResult<T>> {
   if (contract === undefined) {
     const res = await action(doc);
-    return { ...res, rolledBack: !res.ok };
+    return { ...res, doc: options.dryRun ? doc : res.doc, rolledBack: !res.ok };
   }
   const validated = validateGeometryEffectContract(contract);
   if (!validated.ok) {

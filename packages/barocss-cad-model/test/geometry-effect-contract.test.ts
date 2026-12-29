@@ -525,4 +525,96 @@ test('corpus (g): omitted effectContract preserves exact legacy behavior with ze
   const verified = verifyGeometryEffectContract(contract, snap, snap);
   assert.equal(verified.ok, true);
   assert.equal(verified.violations.length, 0);
+
+  // dryRun: true preserves original doc even when contract is omitted
+  const dryNoContract = executeWithEffectContract(
+    base,
+    undefined,
+    d => ({ ok: true, doc: addPart(d, { name: 'Preview', doc: boxDoc(5, 5, 5), position: [50, 0, 0] }).doc }),
+    { dryRun: true },
+  );
+  assert.equal(dryNoContract.ok, true);
+  assert.equal(dryNoContract.doc, base);
+  const dryNoContractAsync = await executeWithEffectContractAsync(
+    base,
+    undefined,
+    async d => ({ ok: true, doc: addPart(d, { name: 'Preview', doc: boxDoc(5, 5, 5), position: [50, 0, 0] }).doc }),
+    { dryRun: true },
+  );
+  assert.equal(dryNoContractAsync.ok, true);
+  assert.equal(dryNoContractAsync.doc, base);
+});
+
+test('corpus (c-SE3): rotated flush-touching cubes & T-junction have 0 interferences while coplanar 2000mm^3 overlap rolls back', () => {
+  const cube = boxDoc(20, 20, 20);
+  const deg = Math.PI / 180;
+  const applyR = (rotDeg: [number, number, number], v: [number, number, number]): [number, number, number] => {
+    const [rx, ry, rz] = rotDeg.map(a => a * deg);
+    const cx = Math.cos(rx), sx = Math.sin(rx);
+    const cy = Math.cos(ry), sy = Math.sin(ry);
+    const cz = Math.cos(rz), sz = Math.sin(rz);
+    // Intrinsic Z-Y-X matching studio rotationMatrix(euler)
+    const x1 = v[0], y1 = cx * v[1] - sx * v[2], z1 = sx * v[1] + cx * v[2];
+    const x2 = cy * x1 + sy * z1, y2 = y1, z2 = -sy * x1 + cy * z1;
+    return [cz * x2 - sz * y2, sz * x2 + cz * y2, z2];
+  };
+
+  // Repro A: 30 cardinal rotated flush-touching cube placements (0.000 mm gap) must NEVER false-positive
+  const rotations: [number, number, number][] = [
+    [0, 0, 45],
+    [0, 0, 135],
+    [0, 0, 225],
+    [0, 0, 315],
+    [30, 45, 20],
+  ];
+  const cardinalOffsets: [number, number, number][] = [
+    [20, 0, 0], [-20, 0, 0],
+    [0, 20, 0], [0, -20, 0],
+    [0, 0, 20], [0, 0, -20],
+  ];
+  for (const rot of rotations) {
+    const baseAsm = addPart(emptyDoc(), { name: 'A', doc: cube, position: [0, 0, 0], rotation: rot }).doc;
+    for (const localOff of cardinalOffsets) {
+      const worldOff = applyR(rot, localOff);
+      const res = executeWithEffectContract(
+        baseAsm,
+        { maxInterferences: 0 },
+        d => ({ ok: true, doc: addPart(d, { name: 'B', doc: cube, position: worldOff, rotation: rot }).doc }),
+      );
+      assert.equal(
+        res.ok,
+        true,
+        `expected 0 interferences for flush-touching cubes rot=${JSON.stringify(rot)} off=${JSON.stringify(localOff)}`,
+      );
+      assert.equal(res.effectMetrics?.after.interferenceCount, 0);
+    }
+  }
+
+  // Repro B: rotated T-junction block sitting flush on local z=20 at [45, 0, 0] (0.000 mm gap) -> 0 interferences
+  const tBase = boxDoc(40, 40, 20);
+  const tTop = boxDoc(10, 10, 10);
+  const tRot: [number, number, number] = [45, 0, 0];
+  const tStart = addPart(emptyDoc(), { name: 'TBase', doc: tBase, position: [0, 0, 0], rotation: tRot }).doc;
+  const tPos = applyR(tRot, [15, 15, 20]);
+  const tRes = executeWithEffectContract(
+    tStart,
+    { maxInterferences: 0 },
+    d => ({ ok: true, doc: addPart(d, { name: 'TTop', doc: tTop, position: tPos, rotation: tRot }).doc }),
+  );
+  assert.equal(tRes.ok, true, 'rotated T-junction flush contact must pass maxInterferences: 0');
+  assert.equal(tRes.effectMetrics?.after.interferenceCount, 0);
+
+  // Repro C: coplanar-aligned 2,000 mm^3 overlap ([0..20]^3 vs [15..35, 0..20, 0..20] rotated [0,0,180]) -> ROLLED BACK
+  const overlapRes = executeWithEffectContract(
+    cube,
+    { maxInterferences: 0 },
+    d => ({ ok: true, doc: addPart(d, { name: 'ColBox', doc: cube, position: [35, 20, 0], rotation: [0, 0, 180] }).doc }),
+  );
+  assert.equal(overlapRes.ok, false, 'coplanar-aligned 2,000 mm^3 collision must fail maxInterferences: 0');
+  assert.equal(overlapRes.rolledBack, true);
+  assert.equal(overlapRes.doc, cube);
+  assert.equal(overlapRes.refusal?.code, 'EFFECT_CONTRACT_VIOLATED');
+  const v = overlapRes.contractViolations?.find(c => c.clause === 'maxInterferences');
+  assert.ok(v, 'expected maxInterferences violation');
+  assert.equal((v.actual as { count: number }).count, 1);
 });
