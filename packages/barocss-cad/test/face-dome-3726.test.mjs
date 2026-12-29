@@ -647,3 +647,195 @@ test('face-dome (#6031): rounded-rect & stadium planar loops produce smooth G1 C
     );
   }
 });
+
+test('face-dome (#6129): closed-spline loft & freeform NURBS caps build fast 2-patch Class-A domes with G1 seams, smooth pole, and SE(3) parity', () => {
+  const mkBez = (p0, p1, p2, p3) => ({
+    kind: 'nurbs', start: p0, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [p0, p1, p2, p3],
+  });
+  const mkQuad = (p0, p1, p2, w1 = 1) => ({
+    kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, p1, p2], weights: [1, w1, 1],
+  });
+  const ellCubic = (rx, ry, cw = false) => {
+    const k = (4 * (Math.SQRT2 - 1)) / 3;
+    const segs = [
+      mkBez([rx, 0], [rx, ry * k], [rx * k, ry], [0, ry]),
+      mkBez([0, ry], [-rx * k, ry], [-rx, ry * k], [-rx, 0]),
+      mkBez([-rx, 0], [-rx, -ry * k], [-rx * k, -ry], [0, -ry]),
+      mkBez([0, -ry], [rx * k, -ry], [rx, -ry * k], [rx, 0]),
+    ];
+    return cw ? segs.reverse().map(s => mkBez(s.controlPoints[3], s.controlPoints[2], s.controlPoints[1], s.controlPoints[0])) : segs;
+  };
+  const ellQuad8 = (rx, ry) => {
+    const c = Math.SQRT1_2, t = Math.tan(Math.PI / 8), w1 = Math.cos(Math.PI / 8);
+    const pts = Array.from({ length: 8 }, (_, i) => {
+      const a = (i * Math.PI) / 4;
+      return [rx * Math.cos(a), ry * Math.sin(a)];
+    });
+    return Array.from({ length: 8 }, (_, i) => {
+      const a0 = (i * Math.PI) / 4, a1 = ((i + 1) * Math.PI) / 4;
+      const p0 = pts[i], p2 = pts[(i + 1) % 8];
+      const p1 = [p0[0] - rx * Math.sin(a0) * t, p0[1] + ry * Math.cos(a0) * t];
+      void c; void a1;
+      return mkQuad(p0, p1, p2, w1);
+    });
+  };
+  const evalSignedNormal = (face, u, v) => {
+    const { du, dv } = evaluateSurfaceD1(face.surface, u, v);
+    const nx = du[1] * dv[2] - du[2] * dv[1], ny = du[2] * dv[0] - du[0] * dv[2], nz = du[0] * dv[1] - du[1] * dv[0];
+    const l = Math.hypot(nx, ny, nz), s = face.sense === 'reversed' ? -1 : 1;
+    return [s * nx / l, s * ny / l, s * nz / l];
+  };
+
+  // 1. 8-span rational quadratic spline loft (exact #6129 topology): merges into 2 Class-A dome faces, < 1s, G1 <= 0.05 deg, smooth pole
+  const pl0 = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  const loftBase = [
+    { id: 's0', kind: 'sketch', plane: pl0, profile: 'loop', segments: ellQuad8(20, 14) },
+    { id: 's1', kind: 'sketch', plane: pl0, profile: 'loop', segments: ellQuad8(16, 11) },
+    { id: 'lf', kind: 'loft', sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 30 }], smooth: true },
+  ];
+  const baseVol = brepMassProperties(
+    evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: loftBase }).outputs.at(-1).brep,
+    1,
+  ).volume;
+  const t0 = performance.now();
+  const domeBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...loftBase, { id: 'dm', kind: 'face-dome', target: 'lf', face: 'lf.top', height: 6, shape: 'elliptical', direction: 'convex', continuous: true }],
+  }).outputs.at(-1).brep;
+  const evalMs = performance.now() - t0;
+  assert.ok(evalMs < 1500, `spline loft dome took ${evalMs.toFixed(1)} ms (expected < 1500 ms)`);
+  assert.equal(checkBrep(domeBrep, { strict: true }).valid, true);
+  const domeFaces = domeBrep.faces.filter(f => f.name?.includes('dm.dome_'));
+  assert.equal(domeFaces.length, 2, `expected 2 merged Class-A dome patches, got ${domeFaces.length}`);
+  assert.equal(domeBrep.faces.length, 12, `expected 12 total faces (not 394), got ${domeBrep.faces.length}`);
+  const domeVol = brepMassProperties(domeBrep, 1).volume;
+  // Exact elliptical dome cap volume: (2/3) * pi * (a_in * b_in) * h (a_in = 16*s, b_in = 11*s, s = (11-0.275)/11 = 0.975)
+  const expectedAdd = (2 / 3) * Math.PI * (16 * 0.975) * (11 * 0.975) * 6;
+  assert.ok(Math.abs((domeVol - baseVol) - expectedAdd) / expectedAdd < 5e-3, `addedVol=${domeVol - baseVol} vs expected ${expectedAdd}`);
+  const rtVol = brepMassProperties(importStep(exportStep(domeBrep)), 1).volume;
+  assert.ok(Math.abs(rtVol - domeVol) / domeVol < 1e-6);
+  // Signed G1 continuity across the 2 dome seams & smooth pole normal (+Z)
+  for (let k = 0; k < 2; k++) {
+    const fA = domeFaces[k], fB = domeFaces[(k + 1) % 2];
+    for (const v of [0.2, 0.5, 0.8]) {
+      const nA = evalSignedNormal(fA, 1, v), nB = evalSignedNormal(fB, 0, v);
+      assert.ok(nA[0] * nB[0] + nA[1] * nB[1] + nA[2] * nB[2] >= Math.cos((0.05 * Math.PI) / 180));
+    }
+    for (const uk of [0.25, 0.5, 0.75]) {
+      const nL = evalSignedNormal(fA, uk - 1e-4, 0.5), nR = evalSignedNormal(fA, uk + 1e-4, 0.5);
+      assert.ok(nL[0] * nR[0] + nL[1] * nR[1] + nL[2] * nR[2] >= Math.cos((0.1 * Math.PI) / 180));
+    }
+    for (const uPole of [0.125, 0.375, 0.625, 0.875]) {
+      const nPole = evalSignedNormal(fA, uPole, 0.9999);
+      assert.ok(nPole[2] >= Math.cos((0.05 * Math.PI) / 180), `pole normal tilt too large at u=${uPole}: nz=${nPole[2]}`);
+    }
+  }
+
+  // 2. Concave dish, spherical + inset=2, and continuous=false on spline loft cap
+  const dishBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...loftBase, { id: 'dm', kind: 'face-dome', target: 'lf', face: 'lf.top', height: 5, shape: 'elliptical', direction: 'concave', continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(dishBrep, { strict: true }).valid, true);
+  assert.equal(dishBrep.faces.length, 12);
+  assert.ok(brepMassProperties(dishBrep, 1).volume < baseVol - 1000);
+
+  const sphIns = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...loftBase, { id: 'dm', kind: 'face-dome', target: 'lf', face: 'lf.top', height: 5, shape: 'spherical', direction: 'convex', inset: 2, continuous: true }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(sphIns, { strict: true }).valid, true);
+  assert.equal(sphIns.faces.length, 12);
+
+  const facBrep = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...loftBase, { id: 'dm', kind: 'face-dome', target: 'lf', face: 'lf.top', height: 6, shape: 'elliptical', direction: 'convex', continuous: false }],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(facBrep, { strict: true }).valid, true);
+
+  // 3. SE(3) tilted frame + CW-winding invariance on cubic-Bezier extrusion cap
+  const tilted = { origin: [25, -18, 12], normal: [0.6, 0, 0.8], xAxis: [0.8, 0, -0.6] };
+  const mkBezPart = (plane, cw) => ({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', plane, profile: 'loop', segments: ellCubic(16, 11, cw) },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 24 },
+      { id: 'dm', kind: 'face-dome', target: 'ex', face: 'ex.top', height: 6, shape: 'elliptical', direction: 'convex', continuous: true },
+    ],
+  });
+  const ccwOut = evaluateCadPart(mkBezPart(pl0, false)).outputs.at(-1).brep;
+  const cwOut = evaluateCadPart(mkBezPart(pl0, true)).outputs.at(-1).brep;
+  const tiltOut = evaluateCadPart(mkBezPart(tilted, false)).outputs.at(-1).brep;
+  const vCcw = brepMassProperties(ccwOut, 1).volume;
+  assert.equal(checkBrep(ccwOut, { strict: true }).valid, true);
+  assert.equal(checkBrep(cwOut, { strict: true }).valid, true);
+  assert.equal(checkBrep(tiltOut, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(cwOut, 1).volume - vCcw) / vCcw < 1e-6);
+  assert.ok(Math.abs(brepMassProperties(tiltOut, 1).volume - vCcw) / vCcw < 1e-6);
+  assert.ok(Math.abs(brepMassProperties(importStep(exportStep(tiltOut)), 1).volume - vCcw) / vCcw < 1e-6);
+
+  // 4. Pillar 4: Mixed line+Bezier (non-allSmooth multi-run) & 1-cusp teardrop (single-run split guard)
+  const mixedSegs = [
+    { kind: 'line', start: [-15, -10] },
+    mkBez([15, -10], [22, -4], [22, 4], [15, 10]),
+    mkBez([15, 10], [5, 15], [-5, 15], [-15, 10]),
+    { kind: 'line', start: [-15, 10] },
+  ];
+  const mixedOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', plane: pl0, profile: 'loop', segments: mixedSegs },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 20 },
+      { id: 'dm', kind: 'face-dome', target: 'ex', face: 'ex.top', height: 5, shape: 'elliptical', direction: 'convex', continuous: true },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(mixedOut, { strict: true }).valid, true);
+  assert.equal(mixedOut.faces.length, 10);
+
+  const teardropSegs = [
+    mkBez([0, 18], [-14, 10], [-16, -6], [-8, -14]),
+    mkBez([-8, -14], [-2, -18], [2, -18], [8, -14]),
+    mkBez([8, -14], [16, -6], [14, 10], [0, 18]),
+  ];
+  const tearOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'sk', kind: 'sketch', plane: pl0, profile: 'loop', segments: teardropSegs },
+      { id: 'ex', kind: 'extrude', sketch: 'sk', height: 15 },
+      { id: 'dm', kind: 'face-dome', target: 'ex', face: 'ex.top', height: 4, shape: 'elliptical', direction: 'convex', continuous: true },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(tearOut, { strict: true }).valid, true);
+  assert.equal(tearOut.faces.length, 8);
+
+  // 5. Pillar 3: Invalid / non-finite boundaryCurves2D refused with FaceDomeError(PARAMETER)
+  const rect4 = [[-15, -10], [15, -10], [15, 10], [-15, 10]];
+  assert.throws(
+    () => buildFaceDomeSolid({
+      id: 'bad_curves',
+      boundary2D: rect4,
+      boundaryCurves2D: [
+        { kind: 'nurbs', degree: 2, knots: [0, 0, 0, 1, 1, 1], pts2: [[NaN, 0], [0, 10], [-15, 0]], weights: [1, 1, 1] },
+        { kind: 'nurbs', degree: 2, knots: [0, 0, 0, 1, 1, 1], pts2: [[-15, 0], [0, -10], [15, 0]], weights: [1, 1, 1] },
+      ],
+      height: 5,
+      shape: 'elliptical',
+      direction: 'convex',
+    }),
+    err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
+  );
+  assert.throws(
+    () => buildFaceDomeSolid({
+      id: 'bad_w',
+      boundary2D: rect4,
+      boundaryCurves2D: [
+        { kind: 'nurbs', degree: 2, knots: [0, 0, 0, 1, 1, 1], pts2: [[15, 0], [0, 10], [-15, 0]], weights: [1, 0, 1] },
+        { kind: 'nurbs', degree: 2, knots: [0, 0, 0, 1, 1, 1], pts2: [[-15, 0], [0, -10], [15, 0]], weights: [1, 1, 1] },
+      ],
+      height: 5,
+      shape: 'elliptical',
+      direction: 'convex',
+    }),
+    err => err instanceof FaceDomeError && err.refusal === 'PARAMETER',
+  );
+});

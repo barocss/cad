@@ -4,6 +4,7 @@
 // polygonal face loop, ready for clean non-tangent Boolean union or difference.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
+import { splitCurveAtParameterGeometry } from '../nurbs/curves/curve-parameter-split.js';
 import { dot, sub, dist, dist2, clamp, dot2, lerp2, lineSeg2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
@@ -12,6 +13,7 @@ import {
   type Brep, type BrepBuildInput, type BrepFaceInput,
 } from '../brep/brep-core.js';
 import { analyticCylinder, analyticPlane } from '../brep/analytic-descriptor.js';
+import { circleOf } from '../brep/brep-tessellate.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
@@ -23,12 +25,24 @@ import type { Point } from '../types.js';
 export type FaceDomeShape = 'elliptical' | 'spherical';
 export type FaceDomeDirection = 'convex' | 'concave';
 
+export interface FaceDomeNurbsSeg2 {
+  readonly kind: 'nurbs';
+  readonly degree: number;
+  readonly knots: readonly number[];
+  readonly pts2: readonly (readonly [number, number])[];
+  readonly weights: readonly number[];
+}
+
+export type FaceDomeRimSeg2 = LineOrArcSeg2 | FaceDomeNurbsSeg2;
+
 export interface FaceDomeOptions {
   readonly id?: string;
   /** Ordered 2D CCW boundary polygon points [u, v] in the face plane frame (mm). */
   readonly boundary2D: readonly (readonly [number, number])[];
   /** Optional exact 2D CCW Line+Arc outer boundary segments in the face plane frame (mm). */
   readonly boundarySegments2D?: readonly LineOrArcSeg2[];
+  /** Optional exact 2D CCW rational NURBS/Line/Arc outer boundary curves in the face plane frame (mm). */
+  readonly boundaryCurves2D?: readonly FaceDomeRimSeg2[];
   /** Dome rise (convex) or dish depth (concave) in mm. */
   readonly height: number;
   /** Dome meridian curvature law. */
@@ -224,6 +238,169 @@ export function extractPlanarFaceLoop2D(
   e2: Point,
 ): [number, number][] {
   return extractPlanarFacesLoop2D(brep, [faceId], origin, e1, e2);
+}
+
+/**
+ * Extract exact 2D CCW rational NURBS boundary segments for a single planar B-rep face with no inner holes
+ * whenever its outer loop contains freeform/spline curves (preserving native degree, knots, and G1/C2 joints, #6129).
+ * Returns `null` if the face has holes, degenerate/empty outer loop, or no curved NURBS edges.
+ */
+export function extractPlanarFaceNurbsRim2D(
+  brep: Brep,
+  faceId: string,
+  origin: Point,
+  e1: Point,
+  e2: Point,
+): FaceDomeNurbsSeg2[] | null {
+  const { loops: loopsById, coedges: coedgesById, edges: edgesById } = brepEdgeMaps(brep);
+  const face = brep.faces.find(f => f.id === faceId);
+  if (!face) return null;
+  const faceLoops = face.loops.map(lid => loopsById.get(lid)).filter((l): l is NonNullable<typeof l> => Boolean(l));
+  if (faceLoops.some(l => l.kind === 'inner' && l.coedges.length > 0)) return null;
+  const outerLoop = faceLoops.find(l => l.kind === 'outer');
+  if (!outerLoop || !outerLoop.coedges.length) return null;
+
+  const project2 = (p: Point): [number, number] => {
+    const d = sub(p, origin);
+    return [dot(d, e1), dot(d, e2)];
+  };
+  const revSeg = (s: FaceDomeNurbsSeg2): FaceDomeNurbsSeg2 => {
+    const k0 = s.knots[0], k1 = s.knots[s.knots.length - 1];
+    return {
+      kind: 'nurbs',
+      degree: s.degree,
+      knots: [...s.knots].reverse().map(k => k0 + k1 - k),
+      pts2: [...s.pts2].reverse(),
+      weights: [...s.weights].reverse(),
+    };
+  };
+  const toSeg = (c: Brep['edges'][number]['curve'], forward: boolean): FaceDomeNurbsSeg2 => {
+    const [t0, t1] = curveDomain(c);
+    const span = t1 - t0 || 1;
+    const knots = c.knots.map(k => (k - t0) / span);
+    const pts2 = c.controlPoints.map(project2);
+    const weights = c.weights ? [...c.weights] : pts2.map(() => 1);
+    const seg: FaceDomeNurbsSeg2 = { kind: 'nurbs', degree: c.degree, knots, pts2, weights };
+    return forward ? seg : revSeg(seg);
+  };
+
+  let hasFreeform = false;
+  const segs: FaceDomeNurbsSeg2[] = [];
+  const sampled: Vec2[] = [];
+  for (const cid of outerLoop.coedges) {
+    const ce = coedgesById.get(cid);
+    const ed = ce ? edgesById.get(ce.edge) : undefined;
+    if (!ce || !ed) return null;
+    const c = ed.curve;
+    const [t0, t1] = curveDomain(c);
+    const fwd = isForward(ce);
+    const isLine = isLineCurve(c);
+    if (!isLine && !circleOf(c)) hasFreeform = true;
+    // Split closed single-edge loops (or very wide curves) in half so buildSmoothNurbsDomeSolid always has N >= 2 non-periodic edges.
+    if (outerLoop.coedges.length === 1 || dist(evaluateCurve(c, t0), evaluateCurve(c, t1)) <= 1e-6) {
+      const { lower: cA, upper: cB } = splitCurveAtParameterGeometry(c, {
+        parameter: 0.5 * (t0 + t1),
+        lowerCurveId: `${ed.id}_a`,
+        upperCurveId: `${ed.id}_b`,
+      });
+      segs.push(...(fwd ? [toSeg(cA, true), toSeg(cB, true)] : [toSeg(cB, false), toSeg(cA, false)]));
+    } else {
+      segs.push(toSeg(c, fwd));
+    }
+    const nS = isLine ? 2 : 8;
+    for (let k = 0; k < nS; k++) {
+      const f = k / nS;
+      sampled.push(project2(evaluateCurve(c, fwd ? t0 + f * (t1 - t0) : t1 - f * (t1 - t0))));
+    }
+  }
+  if (!hasFreeform || segs.length < 2) return null;
+  const { area2 } = signedPolygonAreaAndCentroid2D(sampled);
+  if (Math.abs(area2) <= 1e-6) return null;
+  const ccwSegs = area2 < 0 ? segs.reverse().map(revSeg) : segs;
+  return mergeSmoothNurbsRimRuns(ccwSegs);
+}
+
+/**
+ * Merge consecutive same-degree G1-continuous 2D NURBS rim segments into at most 2 half-loop
+ * multi-span NURBS curves (respecting the 64-pole kernel cap) so closed smooth spline domes
+ * emit 2 clean Class-A dome faces instead of N narrow radial wedges (#6129).
+ */
+function mergeSmoothNurbsRimRuns(segs: readonly FaceDomeNurbsSeg2[]): FaceDomeNurbsSeg2[] {
+  const n = segs.length;
+  if (n <= 2) return [...segs];
+  const tangentAt = (s: FaceDomeNurbsSeg2, atEnd: boolean): Vec2 | null => {
+    const pts = s.pts2;
+    const i0 = atEnd ? pts.length - 2 : 0;
+    const i1 = atEnd ? pts.length - 1 : 1;
+    const dx = pts[i1][0] - pts[i0][0], dy = pts[i1][1] - pts[i0][1];
+    const l = Math.hypot(dx, dy);
+    return l > 1e-9 ? [dx / l, dy / l] : null;
+  };
+  const canJoin = (a: FaceDomeNurbsSeg2, b: FaceDomeNurbsSeg2): boolean => {
+    if (a.degree !== b.degree || a.degree < 2) return false;
+    const pA = a.pts2[a.pts2.length - 1], pB = b.pts2[0];
+    if (dist2(pA, pB) > 1e-5) return false;
+    const tA = tangentAt(a, true), tB = tangentAt(b, false);
+    return !!tA && !!tB && dot2(tA, tB) >= 1 - 1e-3;
+  };
+  const joinRun = (run: readonly FaceDomeNurbsSeg2[]): FaceDomeNurbsSeg2 => {
+    if (run.length === 1) return run[0];
+    const deg = run[0].degree;
+    const m = run.length;
+    const pts2: Vec2[] = [[run[0].pts2[0][0], run[0].pts2[0][1]]];
+    const weights: number[] = [run[0].weights[0]];
+    const knots: number[] = new Array<number>(deg + 1).fill(0);
+    for (let i = 0; i < m; i++) {
+      const s = run[i];
+      // Normalize boundary weight ratio so adjacent spans keep exact rational shape across the shared C0/G1 knot
+      const wScale = weights[weights.length - 1] / (s.weights[0] || 1);
+      for (let j = 1; j < s.pts2.length; j++) {
+        pts2.push([s.pts2[j][0], s.pts2[j][1]]);
+        weights.push(s.weights[j] * wScale);
+      }
+      const k0 = s.knots[0], k1 = s.knots[s.knots.length - 1], kSpan = k1 - k0 || 1;
+      for (let j = deg + 1; j < s.knots.length - deg - 1; j++) {
+        knots.push((i + (s.knots[j] - k0) / kSpan) / m);
+      }
+      if (i < m - 1) {
+        const kv = (i + 1) / m;
+        for (let r = 0; r < deg; r++) knots.push(kv);
+      }
+    }
+    for (let r = 0; r <= deg; r++) knots.push(1);
+    return { kind: 'nurbs', degree: deg, knots, pts2, weights };
+  };
+
+  // If the entire loop is G1-continuous and same degree, split cleanly into 2 balanced halves (or >= 2 if > 48 poles)
+  const allSmooth = segs.every((s, i) => canJoin(s, segs[(i + 1) % n]));
+  if (allSmooth) {
+    const totalPoles = segs.reduce((acc, s) => acc + s.pts2.length - 1, 0);
+    const pieces = Math.max(2, Math.ceil(totalPoles / 40));
+    const out: FaceDomeNurbsSeg2[] = [];
+    for (let p = 0; p < pieces; p++) {
+      const i0 = Math.round((p * n) / pieces);
+      const i1 = Math.round(((p + 1) * n) / pieces);
+      if (i1 > i0) out.push(joinRun(segs.slice(i0, i1)));
+    }
+    return out;
+  }
+
+  // Otherwise merge maximal G1-smooth runs while respecting the pole cap and keeping >= 2 segments
+  const runs: FaceDomeNurbsSeg2[][] = [[segs[0]]];
+  for (let i = 1; i < n; i++) {
+    const cur = runs[runs.length - 1];
+    const curPoles = cur.reduce((acc, s) => acc + s.pts2.length - 1, 1);
+    if (canJoin(cur[cur.length - 1], segs[i]) && curPoles + segs[i].pts2.length - 1 <= 48) {
+      cur.push(segs[i]);
+    } else {
+      runs.push([segs[i]]);
+    }
+  }
+  if (runs.length === 1 && runs[0].length >= 2) {
+    const mid = Math.floor(runs[0].length / 2);
+    return [joinRun(runs[0].slice(0, mid)), joinRun(runs[0].slice(mid))];
+  }
+  return runs.map(joinRun);
 }
 
 type Vec2 = [number, number];
@@ -649,10 +826,10 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
   }
 
   // Smooth non-circular dome (continuous=true): emit an exact rational NURBS tensor-product dome
-  // from exact analytic Line+Arc rim segments (or collapsed polygon edges) with G1/C∞ smooth patches
-  // instead of a faceted polyhedral strip fan (#6031).
+  // from exact analytic Line+Arc rim segments, native rational NURBS spline rims (#6129), or
+  // collapsed polygon edges with G1/C∞ smooth patches instead of a faceted polyhedral strip fan (#6031).
   if (continuous) {
-    let smoothRim: LineOrArcSeg2[] | null = null;
+    let smoothRim: FaceDomeRimSeg2[] | null = null;
     let smoothCenter: Vec2 = c2;
     if (opts.boundarySegments2D && opts.boundarySegments2D.length >= 2) {
       const offsetSegs = offsetMixedLoopInward1to1(opts.boundarySegments2D, effInset, 0.05);
@@ -667,6 +844,36 @@ export function buildFaceDomeSolid(opts: FaceDomeOptions): { brep: Brep; faceAre
           }
         }
         if (centerOk) smoothRim = splitWideArcsForNurbs(offsetSegs);
+      }
+    } else if (opts.boundaryCurves2D && opts.boundaryCurves2D.length >= 2) {
+      // Exact homothetic inward scaling about verified star-kernel center c2 preserves every spline's
+      // native degree, knot vector, weights, and G1/C2 seam continuity while guaranteeing strict interior clearance.
+      for (const seg of opts.boundaryCurves2D) {
+        if (seg.kind === 'nurbs') {
+          if (
+            !Number.isInteger(seg.degree) || seg.degree < 1 || seg.pts2.length < seg.degree + 1
+            || seg.weights.length !== seg.pts2.length
+            || seg.knots.length !== seg.pts2.length + seg.degree + 1
+            || seg.pts2.some(p => !Number.isFinite(p[0]) || !Number.isFinite(p[1]))
+            || seg.weights.some(w => !Number.isFinite(w) || !(w > 0))
+            || seg.knots.some(k => !Number.isFinite(k))
+          ) {
+            throw new FaceDomeError('PARAMETER', 'dome boundaryCurves2D contains invalid or non-finite NURBS data');
+          }
+        }
+      }
+      const sScale = (rMin - effInset) / rMin;
+      if (sScale > 0.1 && sScale < 1) {
+        const scalePt2 = (p: readonly [number, number]): Vec2 => [
+          c2[0] + sScale * (p[0] - c2[0]),
+          c2[1] + sScale * (p[1] - c2[1]),
+        ];
+        smoothRim = opts.boundaryCurves2D.map((seg): FaceDomeRimSeg2 => {
+          if (seg.kind === 'line') return lineSeg2(scalePt2(seg.a), scalePt2(seg.b));
+          if (seg.kind === 'arc') return { kind: 'arc', c: scalePt2(seg.c), r: seg.r * sScale, t0: seg.t0, sweep: seg.sweep };
+          return { kind: 'nurbs', degree: seg.degree, knots: [...seg.knots], pts2: seg.pts2.map(scalePt2), weights: [...seg.weights] };
+        });
+        smoothCenter = c2;
       }
     }
     if (!smoothRim) {
@@ -804,7 +1011,21 @@ function splitMeridianQuadratic(m: MeridianQuadratic, t: number): readonly [Meri
   return [unproj(h0, q0, r0), unproj(r0, q1, h2)];
 }
 
-function rimSegRational2D(seg: LineOrArcSeg2): { degU: number; knotsU: number[]; pts2: Vec2[]; wU: number[] } {
+function rimSegStart2D(seg: FaceDomeRimSeg2): Vec2 {
+  if (seg.kind === 'nurbs') return [seg.pts2[0][0], seg.pts2[0][1]];
+  const p = segStart(seg);
+  return [p[0], p[1]];
+}
+
+function rimSegRational2D(seg: FaceDomeRimSeg2): { degU: number; knotsU: number[]; pts2: Vec2[]; wU: number[] } {
+  if (seg.kind === 'nurbs') {
+    return {
+      degU: seg.degree,
+      knotsU: [...seg.knots],
+      pts2: seg.pts2.map(p => [p[0], p[1]] as Vec2),
+      wU: [...seg.weights],
+    };
+  }
   if (seg.kind === 'line') {
     return { degU: 1, knotsU: [0, 0, 1, 1], pts2: [[seg.a[0], seg.a[1]], [seg.b[0], seg.b[1]]], wU: [1, 1] };
   }
@@ -819,7 +1040,7 @@ function rimSegRational2D(seg: LineOrArcSeg2): { degU: number; knotsU: number[];
 
 function buildSmoothNurbsDomeSolid(
   id: string,
-  rimSegs: readonly LineOrArcSeg2[],
+  rimSegs: readonly FaceDomeRimSeg2[],
   c2: Vec2,
   h: number,
   shape: FaceDomeShape,
@@ -850,7 +1071,7 @@ function buildSmoothNurbsDomeSolid(
     c2[1] + a * (p[1] - c2[1]),
     z,
   ];
-  const rimStart = rimSegs.map(s => segStart(s));
+  const rimStart = rimSegs.map(rimSegStart2D);
   const rimData = rimSegs.map(rimSegRational2D);
 
   for (let k = 0; k < N; k++) {
@@ -944,7 +1165,9 @@ function buildSmoothNurbsDomeSolid(
           const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1], l = Math.hypot(dx, dy);
           return l > 1e-12 ? analyticPlane([seg.a[0], seg.a[1], 0], [dy / l, -dx / l, 0]) : undefined;
         })()
-      : analyticCylinder([seg.c[0], seg.c[1], 0], [0, 0, 1], seg.r, seg.sweep >= 0 ? 1 : -1);
+      : seg.kind === 'arc'
+        ? analyticCylinder([seg.c[0], seg.c[1], 0], [0, 0, 1], seg.r, seg.sweep >= 0 ? 1 : -1)
+        : undefined;
     faces.push({
       id: `${id}.skirt_${k}`,
       name: `${id}.skirt_${k}`,
