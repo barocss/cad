@@ -18,7 +18,7 @@ import { projectViews } from '../drawing/project';
 import { layoutSheet, scaleLabel } from '../drawing/views';
 import { emptyDoc } from '../engine/doc';
 import { checkAssemblyInterference, evaluateDoc, partBreps, type BodyResult } from '../engine/evaluate';
-import { rotationMatrix } from '../engine/placement';
+import { matMul, rotationMatrix, type Mat3 } from '../engine/placement';
 import { cavitiesOf } from '../print/rules';
 import { revisionOf } from '../util/revision';
 import {
@@ -223,6 +223,11 @@ export interface WorkflowActionExecutionOutput {
   readonly refusal: WorkflowActionRefusal | null;
 }
 
+export interface WorkflowRegisterOptions {
+  readonly overwrite?: boolean;
+  readonly replace?: boolean;
+}
+
 export interface WorkflowActionDefinition extends WorkflowActionSchema {
   readonly execute: (ctx: WorkflowActionExecutionContext) => WorkflowActionExecutionOutput;
 }
@@ -374,10 +379,29 @@ function normalizeSemanticQuery(
   if (raw.minRadiusMm !== undefined && raw.maxRadiusMm !== undefined && raw.minRadiusMm > raw.maxRadiusMm) {
     return { ok: false, message: `Semantic query minRadiusMm (${raw.minRadiusMm}) must be <= maxRadiusMm (${raw.maxRadiusMm}).` };
   }
+  if (raw.normal !== undefined) {
+    if (
+      !Array.isArray(raw.normal) ||
+      raw.normal.length !== 3 ||
+      raw.normal.some((c) => typeof c !== 'number' || !Number.isFinite(c))
+    ) {
+      return {
+        ok: false,
+        message: `Semantic query normal must be a 3-element array of finite numbers (got ${JSON.stringify(raw.normal)}).`,
+      };
+    }
+    if (!normalize3(raw.normal)) {
+      return { ok: false, message: 'Semantic query normal must be a non-zero 3D vector.' };
+    }
+  }
+  if (raw.disambiguateId !== undefined && (typeof raw.disambiguateId !== 'string' || !raw.disambiguateId.trim())) {
+    return { ok: false, message: 'Semantic query disambiguateId must be a non-empty string when provided.' };
+  }
   return {
     ok: true,
     spec: {
       ...raw,
+      ...(raw.disambiguateId !== undefined ? { disambiguateId: raw.disambiguateId.trim() } : {}),
       part: raw.part && raw.part.trim() ? raw.part.trim() : defaultPart,
     },
   };
@@ -409,6 +433,43 @@ function toCylinderCandidate(f: ExtractedFaceInfo, reason: string): WorkflowSema
     position: f.position,
     axis: vec3(mf.axis),
     reason,
+  };
+}
+
+function finalizeUniqueCandidate(
+  inputName: string,
+  query: WorkflowSemanticQueryKind,
+  cand: WorkflowSemanticCandidate,
+  disambiguateId: string | undefined,
+): WorkflowSemanticResolutionResult {
+  if (disambiguateId !== undefined && disambiguateId !== cand.id) {
+    return {
+      ok: false,
+      code: 'UNRESOLVED_SEMANTIC_REF',
+      message: `Disambiguation id "${disambiguateId}" for "${inputName}" does not match resolved candidate "${cand.id}".`,
+      candidates: [cand],
+      suggestions: [cand.id],
+    };
+  }
+  return {
+    ok: true,
+    resolved: {
+      inputName,
+      query,
+      part: cand.part,
+      faceId: cand.id,
+      label: cand.label,
+      kind: cand.kind,
+      ...(cand.areaMm2 !== undefined ? { areaMm2: cand.areaMm2 } : {}),
+      ...(cand.radiusMm !== undefined ? { radiusMm: cand.radiusMm } : {}),
+      ...(cand.count !== undefined ? { count: cand.count } : {}),
+      ...(cand.memberFaceIds ? { memberFaceIds: cand.memberFaceIds } : {}),
+      position: cand.position,
+      ...(cand.normal ? { normal: cand.normal } : {}),
+      ...(cand.axis ? { axis: cand.axis } : {}),
+      disambiguated: disambiguateId !== undefined,
+    },
+    candidates: [cand],
   };
 }
 
@@ -522,24 +583,7 @@ export function resolveWorkflowSemanticReference(
       const cand = exact.mateFace.kind === 'plane'
         ? toPlaneCandidate(exact, 'Exact persistent face name match')
         : toCylinderCandidate(exact, 'Exact persistent face name match');
-      return {
-        ok: true,
-        resolved: {
-          inputName,
-          query: spec.query,
-          part: cand.part,
-          faceId: cand.id,
-          label: cand.label,
-          kind: cand.kind,
-          ...(cand.areaMm2 !== undefined ? { areaMm2: cand.areaMm2 } : {}),
-          ...(cand.radiusMm !== undefined ? { radiusMm: cand.radiusMm } : {}),
-          position: cand.position,
-          ...(cand.normal ? { normal: cand.normal } : {}),
-          ...(cand.axis ? { axis: cand.axis } : {}),
-          disambiguated: false,
-        },
-        candidates: [cand],
-      };
+      return finalizeUniqueCandidate(inputName, spec.query, cand, spec.disambiguateId);
     }
     // Suffix match (e.g. "top" matching "n1.top") if unique; refuse if >1 suffix matches
     const suffixMatches = allFaces.filter((f) => f.id.endsWith(`.${needle}`));
@@ -548,24 +592,7 @@ export function resolveWorkflowSemanticReference(
       const cand = m.mateFace.kind === 'plane'
         ? toPlaneCandidate(m, `Unique persistent face suffix ".${needle}"`)
         : toCylinderCandidate(m, `Unique persistent face suffix ".${needle}"`);
-      return {
-        ok: true,
-        resolved: {
-          inputName,
-          query: spec.query,
-          part: cand.part,
-          faceId: cand.id,
-          label: cand.label,
-          kind: cand.kind,
-          ...(cand.areaMm2 !== undefined ? { areaMm2: cand.areaMm2 } : {}),
-          ...(cand.radiusMm !== undefined ? { radiusMm: cand.radiusMm } : {}),
-          position: cand.position,
-          ...(cand.normal ? { normal: cand.normal } : {}),
-          ...(cand.axis ? { axis: cand.axis } : {}),
-          disambiguated: false,
-        },
-        candidates: [cand],
-      };
+      return finalizeUniqueCandidate(inputName, spec.query, cand, spec.disambiguateId);
     }
     if (suffixMatches.length > 1) {
       const cands = suffixMatches.map((m) =>
@@ -624,22 +651,7 @@ export function resolveWorkflowSemanticReference(
       );
     }
     const best = toPlaneCandidate(sorted[0], `Unique largest planar face (${r3(sorted[0].areaMm2)} mm²)`);
-    return {
-      ok: true,
-      resolved: {
-        inputName,
-        query: spec.query,
-        part: best.part,
-        faceId: best.id,
-        label: best.label,
-        kind: 'plane',
-        areaMm2: best.areaMm2,
-        position: best.position,
-        normal: best.normal,
-        disambiguated: false,
-      },
-      candidates: [best],
-    };
+    return finalizeUniqueCandidate(inputName, spec.query, best, spec.disambiguateId);
   }
 
   if (spec.query === 'topPlanarFace' || spec.query === 'bottomPlanarFace' || spec.query === 'mountingFace') {
@@ -691,22 +703,7 @@ export function resolveWorkflowSemanticReference(
       scored[0].f,
       `Unique extreme planar face along [${targetDir.map(r3).join(', ')}] (${r3(scored[0].f.areaMm2)} mm²)`,
     );
-    return {
-      ok: true,
-      resolved: {
-        inputName,
-        query: spec.query,
-        part: best.part,
-        faceId: best.id,
-        label: best.label,
-        kind: 'plane',
-        areaMm2: best.areaMm2,
-        position: best.position,
-        normal: best.normal,
-        disambiguated: false,
-      },
-      candidates: [best],
-    };
+    return finalizeUniqueCandidate(inputName, spec.query, best, spec.disambiguateId);
   }
 
   if (spec.query === 'cylindricalBore') {
@@ -739,23 +736,7 @@ export function resolveWorkflowSemanticReference(
       );
     }
     const best = toCylinderCandidate(bores[0], 'Unique cylindrical bore');
-    return {
-      ok: true,
-      resolved: {
-        inputName,
-        query: spec.query,
-        part: best.part,
-        faceId: best.id,
-        label: best.label,
-        kind: 'cylinder',
-        areaMm2: best.areaMm2,
-        radiusMm: best.radiusMm,
-        position: best.position,
-        axis: best.axis,
-        disambiguated: false,
-      },
-      candidates: [best],
-    };
+    return finalizeUniqueCandidate(inputName, spec.query, best, spec.disambiguateId);
   }
 
   // boltHolePattern: cluster parallel equal-radius inner cylindrical bores (count >= 2)
@@ -820,24 +801,7 @@ export function resolveWorkflowSemanticReference(
     );
   }
   const pat = patternCandidates[0];
-  return {
-    ok: true,
-    resolved: {
-      inputName,
-      query: 'boltHolePattern',
-      part: pat.part,
-      faceId: pat.id,
-      label: pat.label,
-      kind: 'pattern',
-      radiusMm: pat.radiusMm,
-      count: pat.count,
-      memberFaceIds: pat.memberFaceIds,
-      position: pat.position,
-      axis: pat.axis,
-      disambiguated: false,
-    },
-    candidates: [pat],
-  };
+  return finalizeUniqueCandidate(inputName, 'boltHolePattern', pat, spec.disambiguateId);
 }
 
 // ---------------------------------------------------------------------------
@@ -997,25 +961,55 @@ function buildBoxDoc(
   return { ok: true, doc: ext.doc };
 }
 
+const IDENTITY_MAT3: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+function applyMat3Vec3(m: Mat3, v: readonly [number, number, number]): [number, number, number] {
+  return [
+    m[0] * v[0] + m[1] * v[1] + m[2] * v[2],
+    m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
+    m[6] * v[0] + m[7] * v[1] + m[8] * v[2],
+  ];
+}
+
+function isNonEmptyDocument(doc: StudioDoc): boolean {
+  return (
+    doc.nodes.length > 0 ||
+    (doc.instances?.length ?? 0) > 0 ||
+    (doc.direct?.objects?.length ?? 0) > 0
+  );
+}
+
 function collectWorldAssemblyBreps(doc: StudioDoc): { readonly id: string; readonly brep: Brep }[] {
   const out: { id: string; brep: Brep }[] = [];
   for (const entry of partBreps(doc)) {
     out.push({ id: `base:${entry.key}`, brep: entry.brep });
   }
-  const visitInstances = (instances: readonly PartInstance[] | undefined, prefix: string): void => {
+  const visitInstances = (
+    instances: readonly PartInstance[] | undefined,
+    prefix: string,
+    parentMat: Mat3,
+    parentOffset: readonly [number, number, number],
+  ): void => {
     for (const inst of instances ?? []) {
       if (inst.hidden) continue;
-      const mat = rotationMatrix(inst.rotation);
-      const offset: [number, number, number] = [inst.position[0], inst.position[1], inst.position[2]];
+      const localMat = rotationMatrix(inst.rotation);
+      const localOffset: [number, number, number] = [inst.position[0], inst.position[1], inst.position[2]];
+      const worldMat = matMul(parentMat, localMat);
+      const rotatedLocalOffset = applyMat3Vec3(parentMat, localOffset);
+      const worldOffset: [number, number, number] = [
+        parentOffset[0] + rotatedLocalOffset[0],
+        parentOffset[1] + rotatedLocalOffset[1],
+        parentOffset[2] + rotatedLocalOffset[2],
+      ];
       const pathId = prefix ? `${prefix}/${inst.id}` : inst.id;
       for (const entry of partBreps(inst.doc)) {
-        const worldBrep = transformBrep(entry.brep, { matrix: mat, offset });
+        const worldBrep = transformBrep(entry.brep, { matrix: worldMat, offset: worldOffset });
         out.push({ id: `${pathId}:${entry.key}`, brep: worldBrep });
       }
-      visitInstances(inst.doc.instances, pathId);
+      visitInstances(inst.doc.instances, pathId, worldMat, worldOffset);
     }
   };
-  visitInstances(doc.instances, '');
+  visitInstances(doc.instances, '', IDENTITY_MAT3, [0, 0, 0]);
   return out;
 }
 
@@ -1413,6 +1407,7 @@ const BRACKET_CREATE_AND_DRAWING_WORKFLOW: WorkflowActionDefinition = {
     { name: 'holeDiameter', kind: 'length_mm', description: 'Mounting bolt hole diameter in mm.', default: 6, minimum: 2, maximum: 30, unit: 'mm' },
     { name: 'holeInset', kind: 'length_mm', description: 'Center inset from bracket outer edges in mm.', default: 12, minimum: 4, maximum: 100, unit: 'mm' },
     { name: 'sheetSize', kind: 'enum', description: 'Drawing sheet size.', default: 'A4', enum: ['A4', 'A3'] },
+    { name: 'replaceDocument', kind: 'boolean', description: 'Explicit opt-in to replace an existing non-empty document (default false).', default: false },
   ],
   semanticInputs: [
     {
@@ -1457,6 +1452,16 @@ const BRACKET_CREATE_AND_DRAWING_WORKFLOW: WorkflowActionDefinition = {
     const holeD = Number(parameters.holeDiameter);
     const holeInset = Number(parameters.holeInset);
     const sheetSize = String(parameters.sheetSize) as 'A4' | 'A3';
+    const replaceDocument = Boolean(parameters.replaceDocument);
+
+    if (isNonEmptyDocument(initialDoc) && !replaceDocument) {
+      const refusal: WorkflowActionRefusal = {
+        code: 'NON_EMPTY_DOCUMENT',
+        message: `Workflow "bracket_create_and_drawing" creates a new root solid and refuses to overwrite a non-empty document (${initialDoc.nodes.length} nodes, ${initialDoc.instances?.length ?? 0} instances). Pass parameters.replaceDocument=true to replace explicitly.`,
+        details: { nodeCount: initialDoc.nodes.length, instanceCount: initialDoc.instances?.length ?? 0 },
+      };
+      return { ok: false, doc: initialDoc, resolvedReferences, stepReceipts, gateResults, refusal };
+    }
 
     // Cross-parameter geometric domain checks
     if (holeInset < holeD / 2 + 1) {
@@ -1792,6 +1797,7 @@ const ENCLOSURE_PRINT_READY_WORKFLOW: WorkflowActionDefinition = {
     { name: 'bossHeight', kind: 'length_mm', description: 'Internal boss height above inner floor in mm.', default: 12, minimum: 3, maximum: 150, unit: 'mm' },
     { name: 'minPrintableWallMm', kind: 'length_mm', description: 'Minimum printable wall thickness threshold in mm.', default: 1.2, minimum: 0.4, maximum: 10, unit: 'mm' },
     { name: 'bedSizeMm', kind: 'length_mm', description: '3D printer build-plate XY/Z envelope limit in mm.', default: 220, minimum: 50, maximum: 600, unit: 'mm' },
+    { name: 'replaceDocument', kind: 'boolean', description: 'Explicit opt-in to replace an existing non-empty document (default false).', default: false },
   ],
   semanticInputs: [
     {
@@ -1838,6 +1844,16 @@ const ENCLOSURE_PRINT_READY_WORKFLOW: WorkflowActionDefinition = {
     const bossH = Number(parameters.bossHeight);
     const minWall = Number(parameters.minPrintableWallMm);
     const bedSize = Number(parameters.bedSizeMm);
+    const replaceDocument = Boolean(parameters.replaceDocument);
+
+    if (isNonEmptyDocument(initialDoc) && !replaceDocument) {
+      const refusal: WorkflowActionRefusal = {
+        code: 'NON_EMPTY_DOCUMENT',
+        message: `Workflow "enclosure_print_ready" creates a new root solid and refuses to overwrite a non-empty document (${initialDoc.nodes.length} nodes, ${initialDoc.instances?.length ?? 0} instances). Pass parameters.replaceDocument=true to replace explicitly.`,
+        details: { nodeCount: initialDoc.nodes.length, instanceCount: initialDoc.instances?.length ?? 0 },
+      };
+      return { ok: false, doc: initialDoc, resolvedReferences, stepReceipts, gateResults, refusal };
+    }
 
     // Cross-parameter geometric domain checks
     const bossClear = 2.0;
@@ -2166,9 +2182,15 @@ function toSchema(def: WorkflowActionDefinition): WorkflowActionSchema {
 export class WorkflowActionRegistry {
   private readonly workflows = new Map<string, WorkflowActionDefinition>();
 
-  register(def: WorkflowActionDefinition): void {
+  register(def: WorkflowActionDefinition, options: WorkflowRegisterOptions = {}): void {
     const id = def.id.trim();
     if (!id) throw new Error('WorkflowActionDefinition requires a non-empty id.');
+    const allowOverwrite = options.overwrite === true || options.replace === true;
+    if (this.workflows.has(id) && !allowOverwrite) {
+      throw new Error(
+        `Workflow action "${id}" is already registered. Pass { overwrite: true } to replace it explicitly.`,
+      );
+    }
     this.workflows.set(id, def);
   }
 

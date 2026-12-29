@@ -507,4 +507,75 @@ test('#4850: unresolved semantic refs, invalid parameters, dryRun non-mutation, 
   const customRun = runWorkflowAction(emptyDoc(), 'custom_smoke_box', { parameters: { size: 15 }, registry: cadCommandRegistry }, customReg);
   assert.equal(customRun.ok, true);
   assert.equal(customRun.doc.nodes.length, 2);
+
+  // 5. R2 Critic regressions:
+  // (a) Duplicate WorkflowActionRegistry.register() refuses by default and allows explicit { overwrite: true }
+  assert.throws(
+    () => customReg.register({ ...customReg.get('bracket_create_and_drawing')! }),
+    /already registered/i,
+  );
+  assert.doesNotThrow(() => customReg.register({ ...customReg.get('custom_smoke_box')! }, { overwrite: true }));
+
+  // (b) Non-empty initialDoc refusal on bracket_create_and_drawing & enclosure_print_ready unless replaceDocument=true
+  const populatedDoc = firstInsert.doc;
+  for (const wfId of ['bracket_create_and_drawing', 'enclosure_print_ready'] as const) {
+    const refused = runWorkflowAction(populatedDoc, wfId);
+    assert.equal(refused.ok, false, `${wfId} must refuse non-empty doc by default`);
+    assert.equal(refused.rolledBack, true);
+    assert.equal(refused.refusal?.code, 'NON_EMPTY_DOCUMENT');
+    assert.equal(refused.doc, populatedDoc);
+    assert.equal(refused.doc.instances?.length, 1);
+
+    const replaced = runWorkflowAction(populatedDoc, wfId, { parameters: { replaceDocument: true } });
+    assert.equal(replaced.ok, true, `${wfId} with replaceDocument=true failed: ${JSON.stringify(replaced.refusal)}`);
+    assert.equal(replaced.rolledBack, false);
+  }
+
+  // (c) Nested subassembly world-transform composition (translated + rotated parent -> child stays in world coords, zero false interference; colliding child IS caught!)
+  const baseBlock = makeBox(80, 50, 12);
+  const innerCube = makeBox(20, 20, 20);
+  const farSubDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [{ id: 'inner_cube', name: 'inner_cube', doc: innerCube, position: [10, 0, 0], rotation: [0, 0, 0] }],
+  };
+  const docWithFarSub: StudioDoc = {
+    ...baseBlock,
+    instances: [{ id: 'far_sub', name: 'far_sub', doc: farSubDoc, position: [200, 0, 0], rotation: [0, 0, 90] }],
+  };
+  const farSubRun = runWorkflowAction(docWithFarSub, 'assembly_insert_mate_check', {
+    parameters: { componentName: 'top_cap', componentWidth: 30, componentDepth: 20, componentHeight: 8 },
+  });
+  assert.equal(farSubRun.ok, true, `nested far subassembly should have 0 interference: ${JSON.stringify(farSubRun.refusal)}`);
+  assert.equal(farSubRun.summary?.interferingPairCount, 0);
+
+  // Rotated parent moves child at local [0, -100, 0] via rotZ(90) -> [+100, 0, 0]; with parent at [-100, 0, 0], child lands at [0, 0, 0] colliding with base!
+  const collidingSubDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [{ id: 'inner_cube', name: 'inner_cube', doc: innerCube, position: [0, -100, 0], rotation: [0, 0, 0] }],
+  };
+  const docWithRotatedCollision: StudioDoc = {
+    ...baseBlock,
+    instances: [{ id: 'rot_sub', name: 'rot_sub', doc: collidingSubDoc, position: [-100, 0, 0], rotation: [0, 0, 90] }],
+  };
+  const rotCollisionRun = runWorkflowAction(docWithRotatedCollision, 'assembly_insert_mate_check', {
+    parameters: { componentName: 'top_cap', componentWidth: 30, componentDepth: 20, componentHeight: 8 },
+  });
+  assert.equal(rotCollisionRun.ok, false, 'rotated nested subassembly colliding at world origin must fail zero_interference gate');
+  assert.equal(rotCollisionRun.refusal?.code, 'COMPLETION_GATE_FAILED');
+  assert.equal(rotCollisionRun.gateResults.find((g) => g.gateId === 'zero_interference')?.passed, false);
+
+  // (d) Stale disambiguateId on a unique match & malformed normal array length must refuse cleanly
+  const staleDisambig = resolveWorkflowSemanticReference(cube, 'face', {
+    query: 'topPlanarFace',
+    disambiguateId: 'n999.stale',
+  });
+  assert.equal(staleDisambig.ok, false);
+  if (!staleDisambig.ok) assert.equal(staleDisambig.code, 'UNRESOLVED_SEMANTIC_REF');
+
+  const badNormalLen = resolveWorkflowSemanticReference(cube, 'face', {
+    query: 'topPlanarFace',
+    normal: [0, 0] as unknown as readonly [number, number, number],
+  });
+  assert.equal(badNormalLen.ok, false);
+  if (!badNormalLen.ok) assert.equal(badNormalLen.code, 'INVALID_SEMANTIC_QUERY');
 });

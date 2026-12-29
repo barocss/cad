@@ -158,5 +158,6 @@ export {
   type WorkflowExecutionReceipt,
   type WorkflowActionExecutionContext,
   type WorkflowActionExecutionOutput,
+  type WorkflowRegisterOptions,
   type WorkflowActionDefinition,
 } from './commands/workflowActions';
