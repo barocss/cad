@@ -24,6 +24,7 @@ export interface PlanarHostSpec {
   readonly uAxis: readonly [number, number, number];
   readonly vAxis: readonly [number, number, number];
   readonly maxRadius: number;
+  readonly minRadius: number;
   readonly bodyThickness: number;
 }
 
@@ -296,13 +297,34 @@ function tryFitArcCircleAndSamples(
   return { circle: fit, samples };
 }
 
+function findConcentricInnerRadius(
+  circles: readonly { center: [number, number, number]; radius: number }[],
+  uAxis: readonly [number, number, number],
+  vAxis: readonly [number, number, number],
+  centerU: number,
+  centerV: number,
+  maxRadius: number,
+): number {
+  let innerR = 0;
+  const centerTol = Math.max(0.5, maxRadius * 0.15);
+  for (const c of circles) {
+    if (!(c.radius > 0.05 && c.radius < maxRadius - 0.05)) continue;
+    const cu = dot3Arr(c.center, uAxis);
+    const cv = dot3Arr(c.center, vAxis);
+    if (Math.hypot(cu - centerU, cv - centerV) <= centerTol && c.radius > innerR) {
+      innerR = c.radius;
+    }
+  }
+  return innerR;
+}
+
 function collectCoplanarFacesExtentInfo(
   brep: Brep,
   faces: readonly Brep['faces'][number][],
   normal: readonly [number, number, number],
   uAxis: readonly [number, number, number],
   vAxis: readonly [number, number, number],
-): { avgProj: number; centerU: number; centerV: number; maxRadius: number } | null {
+): { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number } | null {
   const loopById = new Map(brep.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
@@ -342,11 +364,15 @@ function collectCoplanarFacesExtentInfo(
   const fullCircles = circles.filter((c) => c.isFullCircle).sort((a, b) => b.radius - a.radius);
   if (fullCircles.length > 0 && pts.length <= 16) {
     const c = fullCircles[0].center;
+    const cu = dot3Arr(c, uAxis);
+    const cv = dot3Arr(c, vAxis);
+    const maxR = fullCircles[0].radius;
     return {
       avgProj: dot3Arr(c, normal),
-      centerU: dot3Arr(c, uAxis),
-      centerV: dot3Arr(c, vAxis),
-      maxRadius: fullCircles[0].radius,
+      centerU: cu,
+      centerV: cv,
+      maxRadius: maxR,
+      minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
     };
   }
 
@@ -389,19 +415,25 @@ function collectCoplanarFacesExtentInfo(
     }
   }
   if (bestCenteredCircle && bestCenteredCircle.radius >= polyMaxR - 1e-2) {
+    const cu = dot3Arr(bestCenteredCircle.center, uAxis);
+    const cv = dot3Arr(bestCenteredCircle.center, vAxis);
     return {
       avgProj: dot3Arr(bestCenteredCircle.center, normal),
-      centerU: dot3Arr(bestCenteredCircle.center, uAxis),
-      centerV: dot3Arr(bestCenteredCircle.center, vAxis),
+      centerU: cu,
+      centerV: cv,
       maxRadius: bestCenteredCircle.radius,
+      minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, bestCenteredCircle.radius),
     };
   }
   if (fullCircles.length > 0 && fullCircles[0].radius > polyMaxR + 1e-3) {
+    const cu = dot3Arr(fullCircles[0].center, uAxis);
+    const cv = dot3Arr(fullCircles[0].center, vAxis);
     return {
       avgProj: dot3Arr(fullCircles[0].center, normal),
-      centerU: dot3Arr(fullCircles[0].center, uAxis),
-      centerV: dot3Arr(fullCircles[0].center, vAxis),
+      centerU: cu,
+      centerV: cv,
       maxRadius: fullCircles[0].radius,
+      minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, fullCircles[0].radius),
     };
   }
   return {
@@ -409,6 +441,7 @@ function collectCoplanarFacesExtentInfo(
     centerU,
     centerV,
     maxRadius: polyMaxR,
+    minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, centerU, centerV, polyMaxR),
   };
 }
 
@@ -459,7 +492,7 @@ export function extractTargetPlanarHost(
   let bestNormal: [number, number, number] = [worldSideVec[0], worldSideVec[1], worldSideVec[2]];
   let bestUAxis: [number, number, number] = [1, 0, 0];
   let bestVAxis: [number, number, number] = [0, 1, 0];
-  let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number } | null = null;
+  let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number } | null = null;
 
   for (const sideVec of candidateSideVecs) {
     // Group coplanar faces sharing normal (align >= 0.98, mutual dot >= 0.9999) and plane offset (<= 1e-4 mm) (#6032).
@@ -526,7 +559,7 @@ export function extractTargetPlanarHost(
     bestNormal[2] * bestInfo.avgProj + bestUAxis[2] * bestInfo.centerU + bestVAxis[2] * bestInfo.centerV,
   ];
   const bodyThickness = Number.isFinite(maxAlong - minAlong) && maxAlong > minAlong ? maxAlong - minAlong : 1e6;
-  return { center, normal: bestNormal, uAxis: bestUAxis, vAxis: bestVAxis, maxRadius, bodyThickness };
+  return { center, normal: bestNormal, uAxis: bestUAxis, vAxis: bestVAxis, maxRadius, minRadius: bestInfo.minRadius, bodyThickness };
 }
 
 function factorCopiesWithinLimit(total: number, limit: number): number[] | null {
@@ -786,18 +819,47 @@ export function emitPlanarScaleTicks(params: {
   }
   const hostRot = extractHostRotationMatrix(ctx.nodes, targetRec.nodeIdx);
   const pHost = extractTargetPlanarHost(brep, targetId, sideRaw, hostRot);
+  const minR = pHost.minRadius;
+  const radialBand = pHost.maxRadius - minR;
+  if (minR > 0 && radialBand < 0.25) {
+    throw new Error(
+      `scale_ticks face=planar annular ring width (${radialBand.toFixed(3)} mm, inner ${minR.toFixed(3)} to outer ${pHost.maxRadius.toFixed(3)} mm) is too narrow for ticks (need >= 0.25 mm)`,
+    );
+  }
+  const margin = minR > 0 ? Math.min(0.15, radialBand * 0.12) : 0;
+  const minSafeInner = minR > 0 ? minR + margin : 0.1;
+  const maxSafeOuter = minR > 0 ? pHost.maxRadius - margin : pHost.maxRadius;
   const rRaw = kv.r ?? kv.radius;
+  const defaultOuterR = Number((pHost.maxRadius * 0.92).toFixed(4));
+  const defaultH0 = Math.min(defaultOuterR * 0.25, Math.max(1.0, defaultOuterR * 0.12));
+  const needsAnnularAutoClamp =
+    minR > 0 && rRaw === undefined && (defaultOuterR - defaultH0 < minSafeInner || defaultOuterR <= minSafeInner + 0.05);
   const outerR = rRaw !== undefined
     ? evalLengthExpr(rRaw, env, 'scale_ticks r')
-    : Number((pHost.maxRadius * 0.92).toFixed(4));
+    : needsAnnularAutoClamp
+      ? Number(maxSafeOuter.toFixed(4))
+      : defaultOuterR;
   if (!Number.isFinite(outerR) || outerR <= 0.2 || outerR > pHost.maxRadius + 1e-4) {
     throw new Error(`scale_ticks r must be in (0.2, ${pHost.maxRadius.toFixed(3)}] mm (got ${rRaw ?? outerR})`);
   }
-  const h = kv.h !== undefined
-    ? evalLengthExpr(kv.h, env, 'scale_ticks h')
-    : Math.min(outerR * 0.25, Math.max(1.0, outerR * 0.12));
+  if (minR > 0 && outerR <= minR + 0.05) {
+    throw new Error(
+      `scale_ticks r (${outerR.toFixed(3)} mm) lies inside annular bore (minRadius = ${minR.toFixed(3)} mm; use r in (${(minR + 0.05).toFixed(3)}, ${pHost.maxRadius.toFixed(3)}])`,
+    );
+  }
+  const rawAutoH = Math.min(outerR * 0.25, Math.max(1.0, outerR * 0.12));
+  const availSpan = outerR - minSafeInner;
+  const autoH = minR > 0 && outerR - rawAutoH < minSafeInner
+    ? Math.min(rawAutoH, Math.max(0.1, Number(((availSpan > 0.05 ? availSpan : outerR - minR) * 0.85).toFixed(4))))
+    : rawAutoH;
+  const h = kv.h !== undefined ? evalLengthExpr(kv.h, env, 'scale_ticks h') : autoH;
   if (!Number.isFinite(h) || h <= 0 || h >= outerR - 0.1) {
     throw new Error(`scale_ticks h must be in (0, ${(outerR - 0.1).toFixed(3)}) mm (got ${kv.h})`);
+  }
+  if (minR > 0 && outerR - h < minR - 1e-4) {
+    throw new Error(
+      `scale_ticks inner radius (r - h = ${(outerR - h).toFixed(3)} mm) extends into annular bore (minRadius = ${minR.toFixed(3)} mm; reduce h <= ${(outerR - minR).toFixed(3)} mm)`,
+    );
   }
   const circumference = 2 * Math.PI * (outerR - h);
   const width = kv.width !== undefined
@@ -865,12 +927,18 @@ export function emitPlanarScaleTicks(params: {
         ...(rRaw !== undefined ? { r: outerR } : {}),
         count,
         majorEvery,
-        h,
-        width,
-        depth,
+        ...(kv.h !== undefined ? { h } : {}),
+        ...(kv.width !== undefined ? { width } : {}),
+        ...(kv.depth !== undefined ? { depth } : {}),
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
-        ...(labelsMode === 'deg' ? { labels: 'deg' as const, labelEvery, labelSize } : {}),
+        ...(labelsMode === 'deg'
+          ? {
+              labels: 'deg' as const,
+              ...(kv.label_every !== undefined ? { labelEvery } : {}),
+              ...(kv.label_size !== undefined ? { labelSize } : {}),
+            }
+          : {}),
         ...(labelsMode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
       },
     });
@@ -891,9 +959,9 @@ export function emitPlanarScaleTicks(params: {
         ...(rRaw !== undefined ? { r: outerR } : {}),
         count,
         majorEvery,
-        h,
-        width,
-        depth,
+        ...(kv.h !== undefined ? { h } : {}),
+        ...(kv.width !== undefined ? { width } : {}),
+        ...(kv.depth !== undefined ? { depth } : {}),
         mode: 'engrave',
       },
     },

@@ -135,6 +135,12 @@ export function tryEmitBodyModifierStatement(
       }
     }
     if (allSideFaces.length === 0) {
+      const hasCurvedFaces = targetBody.mesh.faces.some((f) => f.kind === 'curved');
+      if (hasCurvedFaces) {
+        throw new Error(
+          `draft along ${axisRaw} is not supported on curved revolved side walls of "${targetId}" (bezier/arc revolve profiles); encode the taper angle directly in the revolve sketch profile instead`,
+        );
+      }
       throw new Error(`Could not find side faces on "${targetId}" for draft along ${axisRaw}`);
     }
     let chosenSideFaces = allSideFaces;
@@ -722,9 +728,9 @@ export function tryEmitBodyModifierStatement(
                     ...(depRec.decalScaleTicks.r !== undefined ? { r: depRec.decalScaleTicks.r } : {}),
                     count: depRec.decalScaleTicks.count,
                     majorEvery: depRec.decalScaleTicks.majorEvery,
-                    h: depRec.decalScaleTicks.h,
-                    width: depRec.decalScaleTicks.width,
-                    depth: depRec.decalScaleTicks.depth,
+                    ...(depRec.decalScaleTicks.h !== undefined ? { h: depRec.decalScaleTicks.h } : {}),
+                    ...(depRec.decalScaleTicks.width !== undefined ? { width: depRec.decalScaleTicks.width } : {}),
+                    ...(depRec.decalScaleTicks.depth !== undefined ? { depth: depRec.decalScaleTicks.depth } : {}),
                     ...(depRec.decalScaleTicks.color ? { color: depRec.decalScaleTicks.color } : {}),
                     ...(depRec.decalScaleTicks.materialName ? { materialName: depRec.decalScaleTicks.materialName } : {}),
                     ...(depRec.decalScaleTicks.labels ? { labels: depRec.decalScaleTicks.labels } : {}),

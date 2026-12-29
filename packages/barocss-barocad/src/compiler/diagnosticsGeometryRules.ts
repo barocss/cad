@@ -113,10 +113,10 @@ export function matchSpecificGeometryRefusal(
     );
   }
 
-  // #5943: loft sections not strictly ascending along sketch plane normal.
+  // #5943 / #6088: loft sections not strictly monotonic along sketch plane normal.
   if (/\bsections\[\d+\]\s+must lie above\s+sections\[\d+\]/i.test(msg)) {
     return invalidParam(
-      'Reorder loft sections in strictly ascending order along the sketch plane normal (x for yz, y for xz, z for xy).',
+      'Reorder loft sections in strictly monotonic order along the loft axis (ascending x for yz, ascending or descending y for xz, ascending z for xy).',
     );
   }
 
@@ -238,6 +238,18 @@ export function matchSpecificGeometryRefusal(
   }
   if (/\bscale_ticks\s+requires\s+an?\s+external\b/i.test(msg)) {
     return geomRefused('Target a body with an external curved or conical face (outer surface), or adjust face=curved|conical and axis=.', 'face');
+  }
+  if (/\bscale_ticks\b.*(?:annular ring width|annular bore)/i.test(msg)) {
+    return geomRefused(
+      'Widen the annular ring or adjust scale_ticks r= and h= so all ticks stay strictly within [minRadius, maxRadius].',
+      /\bh\b/i.test(msg) ? 'h' : 'r',
+    );
+  }
+  if (/\bdraft along [xyz] is not supported on curved revolved side walls\b|\bis not square to the pull direction\b/i.test(msg)) {
+    return geomRefused(
+      'Draft requires planar or cylindrical faces parallel to the pull axis; encode the taper angle directly into the revolve sketch profile for curved bezier/arc walls.',
+      'angle',
+    );
   }
   if (/\[PATH_NOT_TANGENT\]|\bnot G1 tangent\b/i.test(msg)) {
     return geomRefused('Round sharp path corners with corner_r=<mm> or use tangent arcs so consecutive segments are G1 continuous.', 'corner_r');

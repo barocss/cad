@@ -290,7 +290,12 @@ function commitBodyNode(
   partCount?: number,
 ): void {
   const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) throw new Error(`${construct} failed on "${targetId}": ${probe.errorMessage}`);
+  if (!probe.ok) {
+    const cleanErr = construct === 'face_knurl'
+      ? probe.errorMessage.replace(/^(?:\[n\d+\]\s*|n\d+:\s*)/, '')
+      : probe.errorMessage;
+    throw new Error(`${construct} failed on "${targetId}": ${cleanErr}`);
+  }
   const nodeIdx = ctx.pushNode(node);
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;

@@ -143,14 +143,19 @@ export function tryDecompileDirectShapingNode(
     if (!parentId) return false;
     const at = numDim(node.at, params, 0);
     const keep = node.outputSide ?? 'both';
+    const fmtSplitPrecise = (n: number): string => {
+      if (!Number.isFinite(n) || Math.abs(n) < 1e-12) return '0';
+      const rounded = Number(n.toPrecision(15));
+      return Object.is(rounded, -0) ? '0' : String(rounded);
+    };
     const planeArg = node.normal
-      ? `normal=${fmtVec3(node.normal)}`
+      ? `normal=[${fmtSplitPrecise(node.normal[0])}, ${fmtSplitPrecise(node.normal[1])}, ${fmtSplitPrecise(node.normal[2])}]`
       : node.axis === 'z'
         ? 'plane=xy'
         : node.axis === 'y'
           ? 'plane=xz'
           : 'plane=yz';
-    const atArg = Math.abs(at) > 1e-6 ? ` at=${fmtNum(at)}` : '';
+    const atArg = Math.abs(at) > 1e-6 ? ` at=${node.normal ? fmtSplitPrecise(at) : fmtNum(at)}` : '';
     if (keep === 'both') {
       const negChain = foldSplitSideChain(doc, i, 'negative', params, folded);
       const posChain = foldSplitSideChain(doc, i, 'positive', params, folded);

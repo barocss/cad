@@ -2136,3 +2136,58 @@ test('#6083 & #6084: decalOf transfers across union/place with 0 BBox drift & 0 
     assert.match(w, /toward face center/i);
   }
 });
+
+test('#6089 & #6091: hollow annular bezel scale_ticks face=planar respects inner bore (decal & engrave volume > 0, rtErr <= 1e-6) and face_knurl strips [n<digits>]', () => {
+  // 1. Hollow annular bezel (r_in=14.05, r_out=15.95) mode=decal: ticks stay on solid annulus, round-trip error === 0
+  const decalBezel = [
+    'sketch bz on xz:',
+    '  polygon [[14.05, 0], [15.95, 0], [15.95, 2.5], [14.05, 2.5]]',
+    'revolve bezel from bz axis=z angle=360',
+    'scale_ticks bezel face=planar side=top count=60 major_every=5',
+  ].join('\n');
+  const vDecal = verifyBarocadScript(decalBezel, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vDecal.ok, true, `#6089 bezel decal failed: ${vDecal.errors.join('; ')}`);
+  assert.equal(vDecal.bodyCount, 2);
+  assert.ok((vDecal.roundTripVolRelErr ?? Infinity) <= 1e-6, `decal rtErr=${vDecal.roundTripVolRelErr}`);
+  const cDecal = compileBarocad(decalBezel);
+  assert.equal(cDecal.ok, true);
+  if (cDecal.ok) {
+    const clr = analyzeBarocadAssemblyClearance(cDecal);
+    assert.equal(clr.hasInterference, false);
+    const dsl = decompileStudioDocToBarocad(cDecal.doc);
+    assert.doesNotMatch(dsl, /\bscale_ticks\b[^\n]*\bh=/, `auto h must be omitted on decompile:\n${dsl}`);
+    assert.doesNotMatch(dsl, /\bscale_ticks\b[^\n]*\bwidth=/, `auto width must be omitted on decompile:\n${dsl}`);
+  }
+
+  // 2. Hollow annular bezel (r_in=14.8, r_out=16.0) mode=engrave: MUST carve real volume > 0 (no silent no-op!) and rtErr <= 1e-6
+  const baseBezel = [
+    'sketch bz on xz:',
+    '  polygon [[14.8, 0], [16.0, 0], [16.0, 2.5], [14.8, 2.5]]',
+    'revolve bezel from bz axis=z angle=360',
+  ].join('\n');
+  const engraveBezel = `${baseBezel}\nscale_ticks bezel face=planar side=top count=60 major_every=5 mode=engrave`;
+  const vBase = verifyBarocadScript(baseBezel, { strictBrep: true });
+  const vEng = verifyBarocadScript(engraveBezel, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vBase.ok, true);
+  assert.equal(vEng.ok, true, `#6089 bezel engrave failed: ${vEng.errors.join('; ')}`);
+  const carvedVol = (vBase.totalVolumeMm3 ?? 0) - (vEng.totalVolumeMm3 ?? 0);
+  assert.ok(carvedVol > 1.0, `expected engraved bezel to carve > 1.0 mm^3, got ${carvedVol.toFixed(4)} mm^3`);
+  assert.ok((vEng.roundTripVolRelErr ?? Infinity) <= 1e-6, `engrave rtErr=${vEng.roundTripVolRelErr}`);
+
+  // 3. Hollow cylinder (cylinder - cylinder) mode=engrave also respects inner bore radius
+  const baseCyl = 'cylinder outer r=16 h=4\ncylinder inner r=14.8 h=6 at=[0, 0, -1]\nsubtract outer inner';
+  const engCyl = `${baseCyl}\nscale_ticks outer face=planar side=top count=36 major_every=6 mode=engrave`;
+  const vCylBase = verifyBarocadScript(baseCyl, { strictBrep: true });
+  const vCylEng = verifyBarocadScript(engCyl, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vCylEng.ok, true, vCylEng.errors.join('; '));
+  assert.ok((vCylBase.totalVolumeMm3 ?? 0) - (vCylEng.totalVolumeMm3 ?? 0) > 0.5);
+  assert.ok((vCylEng.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 4. #6091: face_knurl error strips internal [n<digits>] node prefix
+  const knurlBad = compileBarocad('cylinder c r=10 h=20\nface_knurl c face=curved pattern=diamond count=30 depth=25');
+  assert.equal(knurlBad.ok, false);
+  if (!knurlBad.ok) {
+    assert.match(knurlBad.errors[0]!, /face_knurl failed on "c": knurl:/);
+    assert.doesNotMatch(knurlBad.errors[0]!, /\[n\d+\]/);
+  }
+});
