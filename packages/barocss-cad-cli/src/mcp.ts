@@ -83,12 +83,27 @@ import {
 } from '@barocss/cad-model/chat';
 import {
   COOPERATIVE_SEQUENCE_REFUSAL_CODES,
+  applyTo,
+  composeInto,
   declareCooperativeSequence,
+  frameTarget,
+  invert,
+  jointValuesIn,
+  jointValuesOut,
+  readMjcf,
   readRobot,
+  readUrdf,
+  solveIk,
   verifyCooperativeSequence,
   type CooperativeTaskSequence,
   type CooperativeWorkcellSpec,
+  type IkTarget,
+  type RigidMotion,
 } from '@barocss/cad-model/robot';
+import { mjcfOf, robotViewOf, treeOf, urdfOf } from '@barocss/cad-model/robot/verbs';
+import { solveDoc } from '@barocss/cad-model/assembly/edit';
+import { rotationMatrix } from '@barocss/cad-model/engine/placement';
+import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import {
   exportTimelineScript,
   replayTimelineScript,
@@ -260,7 +275,10 @@ import {
   type OperatorTicketTransitionKind,
 } from './operatorTicketLifecycle.ts';
 import {
+  ROBOT_MCP_REFUSAL_CODES,
   handleRobotMcpTool,
+  validateRobotInputSafety,
+  type RobotExportBinaryFile,
   type RobotMcpToolName,
 } from './robotMcpTools.ts';
 import {
@@ -1824,6 +1842,7 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         const reportRecord = report as unknown as Record<string, unknown>;
         if (typeof report.diffImage === 'string' && report.diffImage.length > 0) {
           const { diffImage: _omittedBase64, ...textSummary } = reportRecord;
+          void _omittedBase64;
           return toolOk(reportRecord, {
             textSummary,
             images: [{ data: report.diffImage, mimeType: 'image/png' }],
@@ -5229,14 +5248,37 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
       case 'robot_list_joints':
       case 'robot_export_urdf':
       case 'get_joints':
+      case 'set_joints':
+      case 'set_frames':
       case 'forward_kinematics':
       case 'link_inertia':
-      case 'gravity_torques':
-      case 'motion_torques':
-      case 'check_path':
       case 'export_urdf':
       case 'export_mjcf':
-      case 'set_pose': {
+      case 'sweep_path':
+      case 'gravity_torques':
+      case 'motion_torques':
+      case 'size_actuators':
+      case 'set_pose':
+      case 'set_waypoint':
+      case 'check_path':
+      case 'play_motion': {
+        if (session.toolExposure !== 'full') {
+          return toolRefusal({
+            code: 'PROFILE_RESTRICTED',
+            message: `${name} is not exposed in profile "${session.toolExposure}". Start MCP with --tools full.`,
+            details: { tool: name, profile: session.toolExposure, atomic: true, applied: false },
+          });
+        }
+        if (rawArgs !== undefined && !isRecord(rawArgs)) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: `${name}: arguments must be a JSON object.`,
+          });
+        }
+        const safetyErr = validateRobotInputSafety(rawArgs ?? {}, name);
+        if (safetyErr) {
+          return toolRefusal({ code: safetyErr.code, message: safetyErr.message });
+        }
         const canonicalTool: RobotMcpToolName =
           name === 'robot_list_joints'
             ? 'get_joints'
@@ -5244,19 +5286,73 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
               ? 'export_urdf'
               : name;
         const canWriteOut = name === 'robot_export_urdf' || name === 'export_urdf' || name === 'export_mjcf';
+        if (canWriteOut && args.out !== undefined && (typeof args.out !== 'string' || !args.out.trim())) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: `${name}: "out" must be a non-empty string file path.`,
+          });
+        }
+        if (canWriteOut && args.writeMeshes !== undefined && typeof args.writeMeshes !== 'boolean') {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: `${name}: "writeMeshes" must be a boolean.`,
+          });
+        }
         const outPathRaw = canWriteOut && typeof args.out === 'string' && args.out.trim() ? args.out.trim() : undefined;
+        const writeMeshes = canWriteOut ? args.writeMeshes !== false : false;
         // Validate file-scope sandbox fail-fast before running URDF/MJCF generation.
         const scopedOutPath = outPathRaw ? scopePath(session, outPathRaw) : null;
         const robotArgs: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(args)) {
-          if (canWriteOut && k === 'out') continue;
+          if (canWriteOut && (k === 'out' || k === 'writeMeshes')) continue;
           robotArgs[k] = v;
         }
         const baseState = makeSessionBaseState(session);
+        let nextDoc: StudioDoc | null = null;
+        let capturedExportFiles: readonly RobotExportBinaryFile[] = [];
         const res = await handleRobotMcpTool(canonicalTool, robotArgs, {
           runRobotTool: async (rName, rArgs) => {
+            if (rName === 'export_urdf' || rName === 'export_mjcf') {
+              const view = await robotViewOf(session.doc, baseState.bodies, evaluate);
+              const exportName = typeof rArgs.name === 'string' ? rArgs.name : 'robot';
+              const leaveOut: 'cam'[] =
+                Array.isArray(rArgs.leave_out) && rArgs.leave_out.includes('cam') ? ['cam'] : [];
+              if (rName === 'export_mjcf') {
+                const r = mjcfOf(view, exportName, treeOf(view), { leaveOut });
+                if (!r.ok) return { error: `MJCF refused: ${r.refusals.map(x => `[${x.code}] ${x.message}`).join(' ')}` };
+                const check = readMjcf(r.xml, new Set(r.files.map(f => f.path)));
+                capturedExportFiles = r.files;
+                return {
+                  content: {
+                    mjcf: r.xml,
+                    files: r.files.map(f => ({ path: f.path, bytes: f.data.length })),
+                    notes: r.notes,
+                    check: check.issues,
+                  },
+                  exportFiles: r.files,
+                  changed: false,
+                  summary: `MJCF: ${check.model.bodies.length} bodies${check.issues.length ? `, ${check.issues.length} issues` : ''}`,
+                };
+              }
+              const r = urdfOf(view, exportName, treeOf(view), { leaveOut });
+              if (!r.ok) return { error: `URDF refused: ${r.refusals.map(x => `[${x.code}] ${x.message}`).join(' ')}` };
+              const check = readUrdf(r.urdf, new Set(r.files.map(f => f.path)));
+              capturedExportFiles = r.files;
+              return {
+                content: {
+                  urdf: r.urdf,
+                  files: r.files.map(f => ({ path: f.path, bytes: f.data.length })),
+                  notes: r.notes,
+                  check: check.issues,
+                },
+                exportFiles: r.files,
+                changed: false,
+                summary: `URDF: ${check.model.links.length} links, ${check.model.joints.length} joints${check.issues.length ? `, ${check.issues.length} issues` : ''}`,
+              };
+            }
             const out = await runRobotTool(session.doc, baseState.bodies, rName, rArgs, evaluate);
             if ('error' in out) return { error: out.error };
+            if (out.changed) nextDoc = out.doc;
             return { content: out.content, changed: out.changed, summary: out.summary };
           },
         });
@@ -5268,14 +5364,48 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           });
         }
         let savedOut: string | null = null;
+        const writtenFiles: Array<{ path: string; outPath: string; bytes: number; sha256: string }> = [];
         if (scopedOutPath && res.content && typeof res.content === 'object') {
           const rec = res.content as Record<string, unknown>;
           const xml = canonicalTool === 'export_urdf' ? rec.urdf : rec.mjcf;
           if (typeof xml === 'string') {
-            savedOut = scopedOutPath;
-            writeAtomicBytes(savedOut, Buffer.from(xml, 'utf8'));
+            const outDir = dirname(scopedOutPath);
+            // Pre-validate every mesh target path inside the workspace sandbox before writing any file.
+            const validatedMeshTargets: Array<{ file: RobotExportBinaryFile; targetPath: string }> = [];
+            if (writeMeshes) {
+              for (const f of capturedExportFiles) {
+                const rel = f.path.trim();
+                const segs = rel.split(/[\\/]+/);
+                if (
+                  !rel ||
+                  rel.includes('\0') ||
+                  isAbsolute(rel) ||
+                  segs.some(seg => !seg || seg === '.' || seg === '..' || isHiddenEntryName(seg))
+                ) {
+                  return toolRefusal({
+                    code: 'FILE_SCOPE_DENIED',
+                    message: `Refusing unsafe mesh bundle path "${f.path}" during ${name} export.`,
+                    details: { path: f.path },
+                  });
+                }
+                const scopedMeshPath = scopePath(session, join(outDir, rel));
+                validatedMeshTargets.push({ file: f, targetPath: scopedMeshPath });
+              }
+            }
+            const writtenXml = writeAtomicBytes(scopedOutPath, Buffer.from(xml, 'utf8'));
+            savedOut = writtenXml.path;
+            for (const { file, targetPath } of validatedMeshTargets) {
+              const writtenMesh = writeAtomicBytes(targetPath, file.data);
+              writtenFiles.push({
+                path: file.path,
+                outPath: writtenMesh.path,
+                bytes: writtenMesh.bytes,
+                sha256: writtenMesh.sha256,
+              });
+            }
           }
         }
+        const committed = res.changed && nextDoc ? commitSessionDoc(session, nextDoc) : null;
         return toolOk({
           ok: true,
           tool: name,
@@ -5285,9 +5415,181 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           changed: res.changed,
           summary: res.summary,
           ...(res.exportHashes ? { exportHashes: res.exportHashes } : {}),
-          ...(canWriteOut ? { out: savedOut } : {}),
-          revision: revisionOf(session.doc),
+          ...(canWriteOut ? { out: savedOut, writtenFiles } : {}),
+          revision: committed ? committed.revision : revisionOf(session.doc),
+          ...(res.category === 'write'
+            ? {
+                digest: committed ? committed.digest : digestOf(session.doc),
+                savedPath: committed ? committed.path : session.docPath,
+              }
+            : {}),
         });
+      }
+      case 'robot_ik': {
+        if (session.toolExposure !== 'full') {
+          return toolRefusal({
+            code: 'PROFILE_RESTRICTED',
+            message: `robot_ik is not exposed in profile "${session.toolExposure}". Start MCP with --tools full.`,
+            details: { tool: 'robot_ik', profile: session.toolExposure, atomic: true, applied: false },
+          });
+        }
+        if (rawArgs !== undefined && !isRecord(rawArgs)) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: arguments must be a JSON object.',
+          });
+        }
+        const safetyErr = validateRobotInputSafety(rawArgs ?? {}, 'robot_ik');
+        if (safetyErr) {
+          return toolRefusal({ code: safetyErr.code, message: safetyErr.message });
+        }
+        const allowedKeys = new Set(['link', 'frame', 'position', 'rotation', 'tool', 'mode', 'start']);
+        const extraKeys = Object.keys(args).filter(k => !allowedKeys.has(k));
+        if (extraKeys.length > 0) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: `robot_ik: unexpected parameter(s) ${extraKeys.join(', ')}.`,
+          });
+        }
+        const hasLink = typeof args.link === 'string' && args.link.trim().length > 0;
+        const hasFrame = typeof args.frame === 'string' && args.frame.trim().length > 0;
+        if (args.link !== undefined && !hasLink) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "link" must be a non-empty string.',
+          });
+        }
+        if (args.frame !== undefined && !hasFrame) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "frame" must be a non-empty string.',
+          });
+        }
+        if (hasLink === hasFrame) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: specify exactly one of "link" or "frame".',
+          });
+        }
+        if (hasFrame && args.tool !== undefined) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "tool" cannot be combined with "frame".',
+          });
+        }
+        const isVec3 = (v: unknown): v is [number, number, number] =>
+          Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
+        if (!isVec3(args.position)) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "position" must be [x, y, z] finite numbers in mm.',
+          });
+        }
+        if (args.rotation !== undefined && !isVec3(args.rotation)) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "rotation" must be [rx, ry, rz] finite Euler degrees.',
+          });
+        }
+        if (args.tool !== undefined && !isVec3(args.tool)) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "tool" must be [tx, ty, tz] finite numbers in mm.',
+          });
+        }
+        if (args.mode !== undefined && args.mode !== 'pose' && args.mode !== 'position') {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "mode" must be "pose" or "position".',
+          });
+        }
+        if (
+          args.start !== undefined &&
+          (!isRecord(args.start) || !Object.values(args.start).every(v => typeof v === 'number' && Number.isFinite(v)))
+        ) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+            message: 'robot_ik: "start" must be an object mapping joint keys to finite numbers.',
+          });
+        }
+        const effectiveMode: 'pose' | 'position' =
+          args.mode === 'pose' || args.mode === 'position'
+            ? args.mode
+            : args.rotation !== undefined
+              ? 'pose'
+              : 'position';
+        const rotDeg: [number, number, number] = args.rotation ?? [0, 0, 0];
+        const poseWant: RigidMotion = {
+          R: Float64Array.from(rotationMatrix(rotDeg)),
+          t: Float64Array.from(args.position),
+        };
+        const baseState = makeSessionBaseState(session);
+        const view = await robotViewOf(session.doc, baseState.bodies, evaluate);
+        const tree = treeOf(view);
+        const startPublic = (args.start ?? {}) as Record<string, number>;
+        const knownJointKeys = new Set(tree.joints.map(j => j.key));
+        const unknownStartKeys = Object.keys(startPublic).filter(k => !knownJointKeys.has(k));
+        if (unknownStartKeys.length > 0) {
+          return toolRefusal({
+            code: ROBOT_MCP_REFUSAL_CODES.JOINT_UNKNOWN,
+            message: `robot_ik: unknown start joint key(s) ${unknownStartKeys.join(', ')}; joints: ${[...knownJointKeys].join(', ') || 'none'}.`,
+          });
+        }
+        const startCore = jointValuesIn(tree, startPublic);
+        try {
+          let target: IkTarget;
+          if (hasFrame) {
+            target = frameTarget(tree, (args.frame as string).trim(), poseWant, effectiveMode);
+          } else {
+            const linkId = (args.link as string).trim();
+            const solved = solveDoc(session.doc).doc;
+            const inst = solved.instances?.find(i => i.id === linkId);
+            const M: RigidMotion = {
+              R: Float64Array.from(inst ? rotationMatrix(inst.rotation) : [1, 0, 0, 0, 1, 0, 0, 0, 1]),
+              t: Float64Array.from(inst ? inst.position : [0, 0, 0]),
+            };
+            const toolWorld = args.tool ? applyTo(M, args.tool) : [M.t[0], M.t[1], M.t[2]];
+            const mTool: RigidMotion = { R: M.R, t: Float64Array.from(toolWorld) };
+            const motion = composeInto({ R: new Float64Array(9), t: new Float64Array(3) }, poseWant, invert(mTool));
+            target = { link: linkId, motion, tool: toolWorld, mode: effectiveMode };
+          }
+          const ikRes = solveIk(tree, target, startCore);
+          const r6 = (v: number) => Math.round(v * 1e6) / 1e6 + 0;
+          const valuesOut = jointValuesOut(tree, ikRes.q);
+          const errorMm = r6(ikRes.errorM * 1000);
+          const errorDeg = r6(ikRes.errorRad * (180 / Math.PI));
+          return toolOk({
+            ok: true,
+            tool: 'robot_ik',
+            category: 'read',
+            content: {
+              target: {
+                ...(hasFrame ? { frame: (args.frame as string).trim() } : { link: (args.link as string).trim() }),
+                mode: effectiveMode,
+                position: args.position,
+                ...(args.rotation ? { rotation: args.rotation } : {}),
+                ...(args.tool ? { tool: args.tool } : {}),
+              },
+              reached: ikRes.reached,
+              values: valuesOut,
+              errorMm,
+              errorDeg,
+              singular: ikRes.singular,
+              sigmaMin: r6(ikRes.sigmaMin),
+              sigmaMax: r6(ikRes.sigmaMax),
+              iterations: ikRes.iterations,
+              restarts: ikRes.restarts,
+            },
+            changed: false,
+            summary: `robot_ik: ${ikRes.reached ? 'reached' : 'unreached'} (err ${errorMm} mm, ${errorDeg} deg)`,
+            revision: revisionOf(session.doc),
+          });
+        } catch (err) {
+          if (isRefusal(err)) {
+            return toolRefusal({ code: err.code, message: err.message });
+          }
+          throw err;
+        }
       }
       case 'optimize_goal_seek':
       case 'optimize_multivariate':
