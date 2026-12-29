@@ -88,6 +88,8 @@ export interface Material {
   transmission?: number;
   /** Index of refraction for transmissive dielectrics: 1.0 – 2.5 (default 1.5). */
   ior?: number;
+  /** Optional shader-level rounded-edge micro-bevel radius in mm (`0..1.5`, default `0` = off; #6098). */
+  edgeBevelMm?: number;
 }
 /**
  * A surface finish (G15a), from the mesh's own coordinates (its transform's frame, so the pattern stays on the part as it
@@ -630,6 +632,7 @@ export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 
     pointSize: Math.max(0, m.pointSize ?? 4), pointShape: m.pointShape ?? 'circle', pointBorder: m.pointBorder && m.pointBorder.width > 0 ? { width: m.pointBorder.width, color: parseColor(m.pointBorder.color, [1, 1, 1]) } : null, shadowOnly: m.shadowOnly ?? false, map: m.map ?? null, shader: m.shader ?? null, alphaCutoff: Math.min(1, Math.max(0, m.alphaCutoff ?? 0)),
     finish: resolvedFinish, surfaceFinish: resolvedSurfaceFinish, clearcoat: unit(m.clearcoat), clearcoatRoughness: Math.min(1, Math.max(0.02, m.clearcoatRoughness ?? 0.04)), film: unit(m.film),
     transmission: unit(m.transmission), ior: Number.isFinite(m.ior) ? Math.min(2.5, Math.max(1.0, m.ior!)) : 1.5,
+    edgeBevelMm: typeof m.edgeBevelMm === 'number' && Number.isFinite(m.edgeBevelMm) ? Math.min(1.5, Math.max(0, m.edgeBevelMm)) : 0,
   };
 }
 function proceduralFinishOf(raw: ProceduralSurfaceFinish | null | undefined): ProceduralSurfaceFinish | null {

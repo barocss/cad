@@ -86,9 +86,10 @@ export function computeContactFrame(environment: Environment, lights: readonly L
 
 export function computeOcclusionFrame(environment: Environment, camera: Camera, scene: Box3 | null, aspect: number, height: number) {
   const ao = environment.ambientOcclusion;
-  if (!ao || !scene) return null;
+  const hasBevel = typeof environment.edgeBevelMm === 'number' && Number.isFinite(environment.edgeBevelMm) && environment.edgeBevelMm > 0;
+  if ((!ao && !hasBevel) || !scene) return null;
   const proj = camera.projectionMatrix(aspect);
-  return { inverseProjection: invert(proj), radius: ao.radius ?? boxRadius(scene) / 12, pixelsPerUnit: proj[5] * height / 2, perspective: camera.projection === 'perspective' };
+  return { inverseProjection: invert(proj), radius: (ao ? ao.radius : undefined) ?? boxRadius(scene) / 12, pixelsPerUnit: proj[5] * height / 2, perspective: camera.projection === 'perspective' };
 }
 
 export const NO_LIGHTS: readonly Light[] = [];

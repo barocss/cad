@@ -70,6 +70,8 @@ export interface PathTraceOptions {
   envCdfCache?: EnvImportanceCdfCache;
   /** Optional explicit cache key for the environment map CDF. */
   envCacheKey?: string;
+  /** Optional shader-level rounded-edge micro-bevel radius in mm (`0..1.5`, defaults to `environment.edgeBevelMm ?? 0`; #6098). */
+  edgeBevelMm?: number;
 }
 
 export interface PathTraceInteractiveStats {
@@ -312,7 +314,9 @@ export class PathTraceSession {
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, dofFocusDist], 12);
       f.set([...linear(parseColor(env.sky, [0.85, 0.9, 1])), env.ambient ?? 0.3], 16); f.set([...linear(parseColor(env.ground, [0.45, 0.42, 0.4])), dofLensRadius], 20);
-      u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, attenuationDistance], 28); f.set([...normalize(camera.up), 0], 32);
+      const rawBevel = options.edgeBevelMm !== undefined ? options.edgeBevelMm : (env.edgeBevelMm ?? 0);
+      const edgeBevelMm = typeof rawBevel === 'number' && Number.isFinite(rawBevel) ? Math.min(1.5, Math.max(0, rawBevel)) : 0;
+      u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, attenuationDistance], 28); f.set([...normalize(camera.up), edgeBevelMm], 32);
       const envCdfCache = options.envCdfCache ?? SHARED_ENV_CDF_CACHE;
       let envCdfWidth = 0;
       let envCdfHeight = 0;
@@ -543,7 +547,7 @@ export class PathTraceSession {
       this.block.set([...basis.up, half], 8);
       this.block.set([...basis.forward, dofFocusDist], 12);
       this.block[23] = dofLensRadius;
-      this.block.set([...normalize(cam.up), 0], 32);
+      this.block.set([...normalize(cam.up), this.block[35]], 32);
       this.count = 0;
       this.cameraUpdates++;
       new Uint32Array(this.block.buffer)[26] = 0;

@@ -94,6 +94,16 @@ export function parseAoStrength(raw) {
   return n;
 }
 
+export function parseEdgeBevel(raw) {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) throw new Error(`Invalid --edge-bevel "${raw}". Expected finite number between 0 and 1.5.`);
+  const n = Number(trimmed);
+  if (!Number.isFinite(n) || n < 0 || n > 1.5) {
+    throw new Error(`Invalid --edge-bevel "${raw}". Expected finite number between 0 and 1.5.`);
+  }
+  return n;
+}
+
 export const DEFAULT_PALETTE = Object.freeze([
   '#94a3b8',
   '#3b82f6',
@@ -131,6 +141,7 @@ export const USAGE = [
   '  --pt-samples <N>               Path-trace sample count, 1..512 (default: 32)',
   '  --ao-strength <n>              GTAO crevice shadow strength, 0..2 (default: 0.55 in product)',
   '  --no-ao                        Disable GTAO ambient occlusion',
+  '  --edge-bevel <mm>              Shader-level rounded-edge micro-bevel radius, 0..1.5 mm (default: 0)',
   '  --isolate <id[,id2]>           Render non-target bodies as translucent Fresnel ghost shells',
   '  --ghost-opacity <0.02..0.6>    Opacity for ghosted bodies (default: 0.14)',
   '  --floor <solid|dots|none>      Studio floor style override',
@@ -179,6 +190,7 @@ export function parseCliArgs(argv) {
     pathTrace: false,
     ptSamples: DEFAULT_PT_SAMPLES,
     aoStrength: undefined,
+    edgeBevelMm: undefined,
     isolateTargets: null,
     ghostOpacity: undefined,
     floor: undefined,
@@ -242,6 +254,12 @@ export function parseCliArgs(argv) {
       const val = argv[++i];
       if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --ao-strength.');
       args.aoStrength = parseAoStrength(val);
+      continue;
+    }
+    if (token === '--edge-bevel') {
+      const val = argv[++i];
+      if (val === undefined || val === '' || /^-[a-z-]/i.test(val)) throw new Error('Missing value for --edge-bevel.');
+      args.edgeBevelMm = parseEdgeBevel(val);
       continue;
     }
     if (token === '--isolate') {
@@ -1029,6 +1047,10 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
         : null
     );
     const finish = bindFinishToBodyTransform(rawFinish, bodyTransform, bodyCenter);
+    const rawEdgeBevel = docApp?.edgeBevelMm ?? app?.edgeBevelMm;
+    const edgeBevelMm = typeof rawEdgeBevel === 'number' && Number.isFinite(rawEdgeBevel) && rawEdgeBevel > 0
+      ? Math.min(1.5, rawEdgeBevel)
+      : undefined;
     const baseMat = {
       color,
       metallic,
@@ -1040,6 +1062,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       ...(typeof transmission === 'number' && Number.isFinite(transmission) ? { transmission } : {}),
       ...(typeof ior === 'number' && Number.isFinite(ior) ? { ior } : {}),
       ...(typeof film === 'number' && Number.isFinite(film) ? { film } : {}),
+      ...(edgeBevelMm !== undefined ? { edgeBevelMm } : {}),
       ...(finish ? { finish } : {}),
     };
     const edgeLines = body.mesh.edgeLines && body.mesh.edgeLines.length >= 6
@@ -1078,9 +1101,16 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
     callouts: extras.callouts,
     sceneBodies,
   });
+  const rawSceneBevel = extras.edgeBevelMm
+    ?? compiled.render?.edgeBevelMm
+    ?? (docMatMeta['barocad:edgeBevelMm'] !== undefined ? Number(docMatMeta['barocad:edgeBevelMm']) : undefined);
+  const sceneEdgeBevelMm = typeof rawSceneBevel === 'number' && Number.isFinite(rawSceneBevel) && rawSceneBevel > 0
+    ? Math.min(1.5, rawSceneBevel)
+    : 0;
   return {
     bodies: sceneBodies,
     studio: resolveStudioStyle(compiled.render, renderStyle, bg),
+    ...(sceneEdgeBevelMm > 0 ? { edgeBevelMm: sceneEdgeBevelMm } : {}),
     ...(section ? { section } : {}),
     ...resolvedExtras,
   };

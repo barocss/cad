@@ -1,7 +1,6 @@
 import { BVH_WGSL } from '../../compute/bvhWgsl.js';
 import { materialLayerWGSL } from './material-layer.js';
 import { outputStructWGSL, outputColorWGSL } from './output-color.js';
-
 // The BVH uses the existing bounded traversal and packed source ids. Hit attributes are retained for shading.
 const hitWGSL = /* wgsl */ `
 struct Hit { t: f32, index: u32, uv: vec2f }
@@ -106,7 +105,6 @@ fn mappedNormal(h: Hit, n: vec3f, uv: vec2f) -> vec3f {
   let b = normalize(crossNT) * sign(handed);
   var mapped = dataTexel(uv, i32(object.pbrMaps.x), u32(object.pbrMaps.w) & 3u).rgb * 2.0 - 1.0;
   mapped = vec3f(mapped.xy * object.normalScale.xy, mapped.z);
-  // Rescale the exponent before squaring; dividing by a near-max f32 can flush its reciprocal to zero.
   let largest = max(max(abs(mapped.x), abs(mapped.y)), abs(mapped.z));
   if (!(largest > 0.0)) { return n; }
   let exponent = frexp(largest).exp;
@@ -153,8 +151,7 @@ fn sectionCap(o: vec3f, d: vec3f) -> CapHit {
     }
   }
   if (enterIdx < 0 || tEnter <= 1e-6 || tEnter >= tExit) { return out; }
-  // Parity probe: if the first unclipped surface beyond the kept-region entry is a back face,
-  // the ray entered the kept region inside a solid -> shade the section cap!
+  
   let probe = closest(o, d, tEnter + 1e-5);
   if (probe.index != 0xffffffffu) {
     let tr = tris[probe.index];
@@ -178,7 +175,6 @@ fn isoHatchColor(world: vec3f, n: vec3f, base: vec3f) -> vec3f {
   let stripe = select(1.0, 0.42, phase < 0.16);
   return mix(base * 0.85, vec3f(0.14, 0.17, 0.22), 1.0 - stripe);
 }
-// Alpha is coverage (stochastic straight-through); transmissive dielectrics also intersect back faces for exit refraction.
 fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
   var minT = 0.0;
   for (var layer = 0; layer < 128; layer++) {
@@ -200,7 +196,6 @@ fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
       minT = h.t + max(1e-7, abs(h.t) * 2e-7);
       continue;
     }
-    // Transmissive dielectrics resolve transparency via Fresnel/refraction; skipping by opacity drops glass streaks.
     let hitProb = select(base.a, 1.0, transmissive);
     if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < hitProb) { return h; }
     minT = h.t + max(1e-5, abs(h.t) * 4e-6);
@@ -208,8 +203,7 @@ fn surfaceSkipGhost(o: vec3f, d: vec3f, allowGhost: bool) -> Hit {
   return Hit(INF, 0xffffffffu, vec2f(0.0));
 }
 fn surface(o: vec3f, d: vec3f) -> Hit { return surfaceSkipGhost(o, d, false); }
-// Transmits direct-light and HDRI shadow rays through up to 10 clear smooth dielectric glass interfaces (#6016).
-// Callers must save and restore the private \`object\` uniform across this traversal.
+
 fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
   if (maxT <= 0.0) { return vec3f(1.0); }
   var minT = 0.0;
@@ -292,6 +286,41 @@ fn microCreviceOcc(origin: vec3f, gn: vec3f, maxT: f32) -> f32 {
   let single = max(max(a0, b0), max(a1, b1));
   return clamp(max(enc0, enc1) * 0.92 + 0.28 * min(enc0, enc1) + 0.24 * single * single, 0.0, 1.0);
 }
+fn roundedEdgeNormal(world: vec3f, gn: vec3f, n: vec3f, v: vec3f, matIdx: u32, r: f32, determ: bool) -> vec3f {
+  let rng0 = rng;
+  let fr = basis(gn);
+  let aim = world - gn * r;
+  var nSum = n * 0.25;
+  var diffHit = false;
+  let basePhi = select(random() * 1.5707963, 0.3926991, determ);
+  for (var k = 0; k < 4; k++) {
+    let ang = basePhi + f32(k) * 1.5707963;
+    let rad = select(r * 2.0 * sqrt(0.15 + 0.85 * random()), r * 1.45, determ);
+    let orig = world + (fr[0] * cos(ang) + fr[1] * sin(ang)) * rad + gn * r;
+    let toT = aim - orig;
+    let maxT = length(toT);
+    let pd = toT / max(maxT, 1e-6);
+    let h = closestT(orig, pd, 0.0, maxT);
+    if (h.index == 0xffffffffu) { continue; }
+    let hp = orig + pd * h.t;
+    let dHit = length(hp - world);
+    if (clippedAway(hp) || dHit > r * 1.75) { continue; }
+    let tr = tris[h.index];
+    let attr = attrs[tr.id];
+    if (u32(attr.n0.w) != matIdx) { continue; }
+    let hb = vec3f(1.0 - h.uv.x - h.uv.y, h.uv);
+    let hn = normalize(attr.n0.xyz * hb.x + attr.n1.xyz * hb.y + attr.n2.xyz * hb.z);
+    if (dot(hn, gn) < -0.25) { continue; }
+    if (dot(hn, n) < 0.94) { diffHit = true; }
+    nSum += hn * (1.0 - smoothstep(0.0, r * 1.65, dHit));
+  }
+  rng = rng0;
+  if (!diffHit) { return n; }
+  var bn = normalize(nSum);
+  if (dot(bn, gn) < 0.25) { bn = normalize(mix(gn, bn, 0.5)); }
+  if (dot(bn, v) < 0.06) { bn = normalize(bn + v * (0.06 - dot(bn, v))); }
+  return bn;
+}
 fn misBalance(pdfA: f32, pdfB: f32) -> f32 {
   let denom = pdfA + pdfB;
   return select(0.0, pdfA / denom, denom > 1e-12);
@@ -371,7 +400,6 @@ fn environment(d: vec3f) -> vec3f {
   return mix(params.ground.rgb, params.sky.rgb, clamp(dot(d, params.upAxis.xyz) * 0.5 + 0.5, 0.0, 1.0)) * params.sky.w;
 }
 fn basis(n: vec3f) -> mat3x3f { let t = normalize(select(cross(n, vec3f(1, 0, 0)), cross(n, vec3f(0, 1, 0)), abs(n.x) > 0.7)); return mat3x3f(t, cross(n, t), n); }
-// The sampled disk changes visibility only; the light's central BRDF and attenuation stay unchanged.
 fn diskShadowRay(normal: vec3f, to: vec3f, radius: f32) -> vec4f {
   let normalSize = max(max(abs(normal.x), abs(normal.y)), abs(normal.z));
   if (!(normalSize > 0.0)) { return vec4f(0.0); }
@@ -442,7 +470,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
   let hasCatcher = params.catcher.w >= 0.5;
   let hasDots = params.floorDots.w > 0.0;
   if (!hasCatcher && !hasDots) { return vec4f(0.0); }
-  // Use explicit world floor normal (default +Z), never tilted camera.up, so elevated views never slice a tilted horizon (#6015).
   let upN = normalize(params.catcherNormal.xyz);
   let denom = dot(d, upN);
   if (denom >= -1e-6) { return vec4f(0.0); }
@@ -466,12 +493,10 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     var aoVis = 1.0;
     var coreAlpha = 0.0;
     if (aoHit.index != 0xffffffffu) {
-      // Respect dielectric glass transmittance so clear glass casts subtle translucent shadow instead of opaque black (#6015).
       let aoTrans = shadowTransmittance(fo, aoDir, INF);
       let aoOcc = clamp(1.0 - dot(aoTrans, vec3f(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
       let closeK = 1.0 - smoothstep(0.015 * nearCut, nearCut, aoHit.t);
       aoVis = 1.0 - aoOcc * (0.28 + 0.72 * closeK);
-      // 2-tier tight contact core (0..max(4mm, diag*0.03)) grounds feet & base skirts crisply onto the tabletop (#6015).
       let coreK = (1.0 - smoothstep(0.0, contactDist, aoHit.t)) * aoOcc;
       let contactOpacity = clamp(params.catcher.y * 1.62, 0.0, 0.92);
       coreAlpha = coreK * contactOpacity;
@@ -498,7 +523,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let dotFade = smoothstep(radius * 1.4, radius * 0.25, length(fw - params.catcherCenter.xyz)) * smoothstep(0.04, 0.22, abs(denom));
     let dAlpha = clamp(floorDotsOverlay(fw, tFloor) * dotFade, 0.0, 0.9);
     let dCol = vec3f(0.18, 0.22, 0.28);
-    // Porter-Duff over: shadow over dots (or dots softly visible outside shadow).
     let outA = sAlpha + dAlpha * (1.0 - sAlpha);
     let outRgb = sRgb + dCol * dAlpha * (1.0 - sAlpha);
     return vec4f(outRgb, outA);
@@ -513,7 +537,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
   var o = params.eye.xyz; var d = normalize(params.forward.xyz + offset);
   if (params.eye.w == 0.0) { o += offset; d = params.forward.xyz; }
   else if (params.ground.w > 0.0 && params.forward.w > 0.0) {
-    // Thin-lens aperture sampling: rays intersect the focal plane at axial depth focusDist = params.forward.w.
     let focusPt = o + (params.forward.xyz + offset) * params.forward.w;
     let uLens = r2Jitter(id.xy + vec2u(73u, 151u), params.size.z);
     let rLens = sqrt(uLens.x) * params.ground.w;
@@ -522,7 +545,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     o += lensOff;
     d = normalize(focusPt - o);
   }
-  // Stable central geometry guides: no temporal mixing across moving silhouettes.
   if (params.size.z == 0u) {
     let center = primary(vec2f(id.xy) + 0.5);
     let co = select(params.eye.xyz + center, params.eye.xyz, params.eye.w > 0.0);
@@ -543,8 +565,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let gback = dot(cross(gtr.b - gtr.a, gtr.c - gtr.a), cd) >= 0.0;
       let gtrans = object.normalScale.z > 0.0;
       if ((!gback || object.tex.y > 0.5 || gtrans) && gbase.a >= max(object.tex.z, 1e-3)) {
-        // Step through up to 4 clear smooth dielectric glass interfaces so À-Trous keeps
-        // dials, hands, markers, and filaments sharp behind curved glass.
+        
         let gb = vec3f(1.0 - cand.uv.x - cand.uv.y, cand.uv);
         let gUv0 = gAttr.uv01.xy * gb.x + gAttr.uv01.zw * gb.y + gAttr.uv2.xy * gb.z;
         let gFlags0 = u32(object.pbrMaps.w);
@@ -582,6 +603,11 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       if (dot(gN, gGn) < 0.0) { gN = -gN; }
       let gUv = attr.uv01.xy * gbary.x + attr.uv01.zw * gbary.y + attr.uv2.xy * gbary.z;
       gN = mappedNormal(h, gN, gUv);
+      let gMatBevel = f32(u32(object.tex.w) >> 4u) * 0.001;
+      let gBevel = select(params.upAxis.w, gMatBevel, gMatBevel > 0.0);
+      if (gBevel > 0.0 && object.normalScale.z <= 0.0) {
+        gN = roundedEdgeNormal(gw, gGn, gN, -cd, u32(attr.n0.w), gBevel, true);
+      }
       let gMapFlags = u32(object.pbrMaps.w);
       var gRough = object.params.y;
       if (object.pbrMaps.y > 0.0) { gRough *= dataTexel(gUv, i32(object.pbrMaps.y), (gMapFlags >> 2u) & 3u).g; }
@@ -678,7 +704,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     var n = normalize(attr.n0.xyz * bary.x + attr.n1.xyz * bary.y + attr.n2.xyz * bary.z); if (dot(n, gn) < 0.0) { n = -n; }
     let rawBase = baseAt(h).rgb;
     if (object.params.w > 1.5) {
-      // Ghost silhouette override: blend translucent Fresnel rim (up to 2 crossings) while keeping primaryPass true.
       if (ghostSteps < 2u) {
         let rimG = pow(1.0 - clamp(dot(n, -d), 0.0, 1.0), 2.2);
         let gCol = mix(vec3f(0.84, 0.87, 0.91), vec3f(0.98, 0.99, 1.0), rimG);
@@ -696,7 +721,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     if (primaryPass) { alpha = 1.0; }
     primaryPass = false;
     if (object.params.w > 0.5) { radiance += throughput * rawBase; break; }
-    // Physical HDR emissive radiance accumulates on primary, reflected, and refracted hits (e.g. filaments inside glass).
     let emRgb = clamp(max(object.emissive.rgb, vec3f(0.0)), vec3f(0.0), vec3f(64.0));
     if (object.emissive.w > 0.0 && any(emRgb > vec3f(0.0))) {
       radiance += throughput * emRgb;
@@ -705,6 +729,11 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     }
     let uv = attr.uv01.xy * bary.x + attr.uv01.zw * bary.y + attr.uv2.xy * bary.z;
     n = mappedNormal(h, n, uv);
+    let matBevel = f32(u32(object.tex.w) >> 4u) * 0.001;
+    let edgeBevel = select(params.upAxis.w, matBevel, matBevel > 0.0);
+    if (bounce == 0u && edgeBevel > 0.0 && object.normalScale.z <= 0.0) {
+      n = roundedEdgeNormal(world, gn, n, -d, u32(attr.n0.w), edgeBevel, false);
+    }
     let mapFlags = u32(object.pbrMaps.w);
     var rough = object.params.y; var metal = object.params.x;
     if (object.pbrMaps.y > 0.0) { rough *= dataTexel(uv, i32(object.pbrMaps.y), (mapFlags >> 2u) & 3u).g; }
@@ -713,16 +742,13 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let layer = finishLayer(meshPoint(world), n, clamp(rough, 0.04, 1.0), footprint);
     let base = rawBase * layer.albedoScale;
     metal = clamp(metal, 0.0, 1.0); let v = -d;
-    // Distance- and world-scaled offset avoids f32 o + d*h.t self-intersection on planar glass caps and seams.
     let epsilon = max(1e-4, max(max(max(abs(world.x), abs(world.y)), abs(world.z)), abs(h.t)) * 4e-6);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
-    // Beer-Lambert volumetric absorption scaled by physical attenuationDistance (params.env.w, mm for CAD scenes).
     if (transmission > 0.0 && !entering) {
       let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
       let attenDist = max(params.env.w, 1e-3);
       throughput *= exp(-sigmaA * (h.t / attenDist));
     }
-    // Optical glass (transmission >= 0.5) stays purely Fresnel/refractive instead of flashing random chalk diffuse dots.
     if (transmission > 0.0 && (transmission >= 0.5 || random() < transmission)) {
       let ior = clamp(object.normalScale.w, 1.0, 2.5);
       let eta = select(ior, 1.0 / ior, entering);
@@ -738,7 +764,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         let rp = (cosI - eta * cosT) / max(cosI + eta * cosT, 1e-6);
         fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
         reflRgb = vec3f(fresnel);
-        // Multi-layer anti-reflective / dichroic thin-film coating (film) attenuates low-film glare and applies Airy RGB reflectance with R + T = 1.
         if (layer.film > 0.0) {
           let fClamped = clamp(layer.film, 0.0, 1.0);
           fresnel *= 1.0 - 0.82 * smoothstep(0.0, 0.55, fClamped);
@@ -749,7 +774,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
           reflRgb = mix(vec3f(fresnel) * airyNorm, airyR, filmChroma);
         }
       }
-      // Deterministic Fresnel splitting for smooth optical glass eliminates Bernoulli sky-reflection noise while conserving energy.
       if (sin2T < 1.0 && transmission >= 0.5 && layer.rough < 0.08) {
         var reflSplit = reflect(d, hVec);
         if (dot(gn, reflSplit) <= 0.0) { reflSplit = reflect(d, gn); }
@@ -764,7 +788,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
           else { throughput *= (1.0 - fresnel); }
           o = world - gn * epsilon; d = normalize(refrSplit);
           prevWasDelta = true;
-          // Clear smooth glass transmission uses dedicated transSteps budget (up to 12) so nested glass/water/lens tubes never starve (#6016).
           if (transSteps < 12u) { transSteps++; } else { bounce++; }
           if (bounce >= 4u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
           continue;
@@ -799,7 +822,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       if (cavity > 0.0) { throughput *= mix(1.0, 0.18, cavity); }
     }
     let w = weights(metal, layer.coat);
-    // Central-light next-event estimation, with optional disk-filtered visibility. Preserve the material across traversal.
     let own = object;
     for (var li = 0u; li < u32(params.env.z); li++) {
       let light = lights[li]; var l = -light.direction.xyz; var distance = INF; var fall = 1.0;
@@ -825,7 +847,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       }
       object = own;
     }
-    // HDRI 2D CDF Next-Event Estimation with balance-heuristic MIS against BRDF sampling.
     if (params.clipMeta.z > 0u && abs(params.env.x) > 0.5) {
       let es = sampleEnvImportance();
       if (es.pdf > 1e-8 && dot(gn, es.dir) > 0.0) {
@@ -855,8 +876,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     o = origin; d = normalize(next);
     bounce++;
   }
-  // f32 running mean avoids unbounded HDR sums. No radiance clamp or image-changing outlier rejection.
-  // Soft luminance guard on unclamped HDR environments removes single-sample caustic fireflies without dulling white highlights.
+  
   if (params.env.x < -0.5) {
     let peak = max(radiance.r, max(radiance.g, radiance.b));
     if (peak > 12.0) { radiance *= 12.0 / peak; }
@@ -866,7 +886,6 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
 }
 `;
 export const pathTraceWGSL = BVH_WGSL + hitWGSL + dataWGSL + materialLayerWGSL;
-
 // Multi-pass À-Trous wavelet denoiser (5x5 B3-spline kernel, step sizes 1, 2, 4 -> 17x17 receptive field).
 export const pathTraceAtrousWGSL = /* wgsl */ `
 @group(0) @binding(0) var<storage, read> src: array<vec4f>;
@@ -888,13 +907,11 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
   let guideA = textureLoad(guideAlbedo, vec2i(id.xy), 0);
   let isFinish = guideA.a > 0.5;
   let step = i32(atrous.z);
-  // Preserve high-frequency procedural micro-surface contrast by skipping wide multi-step blur on finish pixels.
   if (isFinish && step >= 2) {
     dst[index] = center;
     return;
   }
   let samples = max(f32(atrous.w), 1.0);
-  // SVGF albedo demodulation on finish pixels filters irradiance only so wires, twill, knurls, and brush lines stay crisp.
   let centerAlb = max(guideA.rgb * guideA.rgb, vec3f(0.03));
   let centerFilt = select(center.rgb, center.rgb / centerAlb, isFinish);
   let colorSigma = select(
@@ -935,7 +952,6 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
   dst[index] = vec4f(outRgb, center.a);
 }
 `;
-
 // Thresholded half-resolution HDR bloom extraction (soft knee, strictly zero below threshold - knee).
 export const pathTraceBloomExtractWGSL = /* wgsl */ `
 struct BloomParams { srcSize: vec2u, dstSize: vec2u, threshold: f32, knee: f32, exposure: f32, pad: f32 }
@@ -968,7 +984,6 @@ fn bloomBright(c: vec3f) -> vec3f {
   dst[id.y * bp.dstSize.x + id.x] = vec4f(bloomBright(sum * 0.25), 1.0);
 }
 `;
-
 // 9-tap separable normalized Gaussian blur for multi-scale optical emissive halo.
 export const pathTraceBloomBlurWGSL = /* wgsl */ `
 struct BlurParams { size: vec2u, dir: vec2i }
@@ -992,7 +1007,6 @@ fn loadTap(p: vec2i, size: vec2i) -> vec3f {
   dst[id.y * bp.size.x + id.x] = vec4f(sum, 1.0);
 }
 `;
-
 export const pathTraceDisplayWGSL = outputStructWGSL + outputColorWGSL + /* wgsl */ `
 @group(0) @binding(0) var<storage, read> accumulation: array<vec4f>;
 @group(0) @binding(1) var<uniform> output: Output;
@@ -1055,7 +1069,6 @@ fn sampleBloomWide(uv: vec2f, size: vec2u) -> vec3f {
   textureStore(imageOut, vec2i(id.xy), vec4f(color, alpha));
 }
 `;
-
 // Direct fullscreen-triangle canvas blit shader (zero CPU readback pipelining, #1547).
 export const pathTraceBlitWGSL = /* wgsl */ `
 @group(0) @binding(0) var srcTex: texture_2d<f32>;

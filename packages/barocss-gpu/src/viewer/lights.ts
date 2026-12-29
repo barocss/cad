@@ -91,6 +91,8 @@ export interface Environment {
   mapIntensity?: number;
   /** Rendering style: `'cad'` (default, legacy lighting) or `'product'` (procedural WGSL studio softbox IBL & crevice AO). */
   renderStyle?: RenderStyle;
+  /** Optional shader-level rounded-edge micro-bevel radius in mm (`0..1.5`, default `0` = off; #6098). */
+  edgeBevelMm?: number;
 }
 
 /**
@@ -307,9 +309,10 @@ export function packOutput(env: Environment, outlines: readonly Vec3[] = [], out
   for (let i = 0; i < outlines.length && i < MAX_OUTLINES; i++) { const c = outlines[i], k = 4 + i * 4; f[k] = c[0]; f[k + 1] = c[1]; f[k + 2] = c[2]; f[k + 3] = 1; }
   const o = 4 + MAX_OUTLINES * 4;
   if (background) { f.set([...background.top, 1], o); f.set([...background.bottom, 1], o + 4); }
-  if (ao && env.ambientOcclusion) {
+  const edgeBevelMm = typeof env.edgeBevelMm === 'number' && Number.isFinite(env.edgeBevelMm) ? Math.min(1.5, Math.max(0, env.edgeBevelMm)) : 0;
+  if (ao && (env.ambientOcclusion || edgeBevelMm > 0)) {
     f.set(ao.inverseProjection, o + 8);
-    f.set([ao.radius, env.ambientOcclusion.strength ?? 1, ao.pixelsPerUnit, ao.perspective ? 1 : -1], o + 24);
+    f.set([ao.radius, env.ambientOcclusion ? (env.ambientOcclusion.strength ?? 1) : 0, ao.pixelsPerUnit, ao.perspective ? 1 : -1], o + 24);
   }
   // (G15d.2: the bloom's strength; 0 off.)
   if (env.bloom) f[o + 28] = Math.max(0, env.bloom.strength ?? 0.05);
@@ -317,12 +320,13 @@ export function packOutput(env: Environment, outlines: readonly Vec3[] = [], out
   const isProduct = env.renderStyle === 'product' || env.renderStyle === 'studio-warm';
   if (contact && contact.strength > 0 && contact.length > 0) {
     // (It reads view positions as the occlusion does: the inverse projection, set here when the occlusion is off.)
-    if (!(ao && env.ambientOcclusion)) f.set(contact.inverseProjection, o + 8);
+    if (!(ao && (env.ambientOcclusion || edgeBevelMm > 0))) f.set(contact.inverseProjection, o + 8);
     f.set(contact.projection, o + 32);
     f.set([contact.direction[0], contact.direction[1], contact.direction[2], contact.length], o + 48);
-    f.set([Math.min(1, contact.strength), contact.thickness, isProduct ? 1 : 0, 0], o + 52);
-  } else if (isProduct) {
-    f[o + 54] = 1;
+    f.set([Math.min(1, contact.strength), contact.thickness, isProduct ? 1 : 0, edgeBevelMm], o + 52);
+  } else {
+    if (isProduct) f[o + 54] = 1;
+    if (edgeBevelMm > 0) f[o + 55] = edgeBevelMm;
   }
   // (G15d.1: balance and contrast, lift and saturation, gamma and on, gain; then the vignette. Off: zeros, and the
   // pass skips them.)
