@@ -6,7 +6,8 @@
 import { refuse } from '@barocss/cad/api';
 import type { StudioDoc } from '../doc/types';
 import type { JointSettings } from '../robot/joints';
-import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjcfOf, motionOf, poseAtOf, poseOf, problemsOf, sdfOf, sweepOf, treeOf, urdfOf, usdOf, withJoints, withMotion } from './robotCore';
+import { coreValues, durationOf, refuseLoop, gravityOf, inertiaOf, jointsOf, mjcfOf, motionOf, poseAtOf, poseOf, problemsOf, sdfOf, sweepOf, treeOf, urdfOf, usdOf, viewOf, withJoints, withMotion } from './robotCore';
+import { verifyForwardDynamics, type ForwardDynamicsReport, type ForwardDynamicsVerificationOptions } from '../analysis/forwardDynamics';
 import type { MotionLimits, MotionPath } from '../robot/motion';
 import { GravityExperiment } from './experiment';
 import type { GravityExperimentOptions } from './experimentInput';
@@ -66,6 +67,12 @@ export class Robot {
 
   /** Bind one prescribed static holding-torque calculation to this document and explicit degree/mm/s² inputs. */
   gravityExperiment(options: GravityExperimentOptions): GravityExperiment { return new GravityExperiment(this.#doc, options); }
+
+  /** Run deterministic rigid-body forward dynamics time integration and contact/torque verification (#4789). */
+  forwardDynamics(options: ForwardDynamicsVerificationOptions = {}): ForwardDynamicsReport {
+    const view = viewOf(this.#doc);
+    return verifyForwardDynamics(this.#doc, view.bodies, { ...options, instanceBodies: options.instanceBodies ?? view.parts });
+  }
 
   /** `assembly.urdf` and `assembly.mjcf`: the robot as URDF or MJCF, checked — the tools' replies, each file's data beside it. */
   urdf(name = 'robot', options?: UrdfExportOptions) { return urdfOf(this.#doc, name, options); }
