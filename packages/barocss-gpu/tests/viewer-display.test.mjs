@@ -205,7 +205,7 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
     ['brushed_metal', 9, 0.32, 0.72],
     ['cast_grain', 10, 0.9, 0.68],
     ['knurled', 6, 1.7, 0.85],
-    ['leather_grain', 11, 0.54, 0.52],
+    ['leather_grain', 11, 0.88, 0.52],
     ['bead_blasted', 12, 0.22, 0.42],
     ['straight_knurl', 13, 0.95, 0.78],
     ['wire_mesh', 14, 1.0, 0.78],
@@ -266,7 +266,7 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
   assert.match(materialLayerWGSL, /case 14u:/);
   assert.match(materialLayerWGSL, /fn triplanarLeather/);
   assert.match(materialLayerWGSL, /case 11u:/);
-  assert.match(materialLayerWGSL, /mix\(0\.93, 1\.03,/);
+  assert.match(materialLayerWGSL, /mix\(0\.74, 1\.10,/);
   assert.match(materialLayerWGSL, /fn triplanarBeadBlasted/);
   assert.match(materialLayerWGSL, /case 12u:/);
   assert.match(materialLayerWGSL, /fn straightKnurlEval/);

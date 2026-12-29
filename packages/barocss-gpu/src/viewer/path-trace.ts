@@ -29,8 +29,10 @@ function fingerprintEnvPixels(rgba: Uint8Array, width: number, height: number): 
 }
 
 export interface PathTraceShadowCatcher {
-  /** World coordinate along the camera up axis of the horizontal shadow-catcher plane. */
+  /** World coordinate along `normal` (default world `+Z`) of the horizontal shadow-catcher plane. */
   readonly height: number;
+  /** World-space unit normal of the shadow-catcher floor plane (default `[0, 0, 1]`). */
+  readonly normal?: readonly [number, number, number];
   /** Maximum shadow darkness opacity at full occlusion, in `[0, 1]` (default `0.46`). */
   readonly opacity?: number;
   /** Soft radial fade-out radius around `center` in world units (`0` disables fade). */
@@ -150,6 +152,7 @@ export class PathTraceSession {
     traceSize(width, height, device.limits.maxTextureDimension2D);
     if (!Number.isInteger(bounces) || bounces < 1 || bounces > 16) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing bounces must be an integer from 1 to 16');
     let packedCatcher: Float32Array | null = null;
+    let catcherFloorNormal: [number, number, number] = [0, 0, 1];
     if (options.shadowCatcher) {
       const sc = options.shadowCatcher;
       const opacity = sc.opacity ?? 0.46;
@@ -159,6 +162,7 @@ export class PathTraceSession {
       const ctr = sc.center ?? [0, 0, sc.height];
       const rawCol = sc.color ?? [0.10, 0.095, 0.088];
       const rawKey = sc.keyDir ?? [-0.36, -0.42, 0.83];
+      const rawFloorNormal = sc.normal ?? [0, 0, 1];
       if (
         !Number.isFinite(sc.height)
         || !Number.isFinite(opacity) || opacity < 0 || opacity > 1
@@ -168,9 +172,13 @@ export class PathTraceSession {
         || ctr.length !== 3 || !ctr.every(Number.isFinite)
         || rawCol.length !== 3 || !rawCol.every(v => Number.isFinite(v) && v >= 0)
         || rawKey.length !== 3 || !rawKey.every(Number.isFinite)
+        || rawFloorNormal.length !== 3 || !rawFloorNormal.every(Number.isFinite)
+        || Math.hypot(rawFloorNormal[0], rawFloorNormal[1], rawFloorNormal[2]) <= 1e-6
       ) {
         throw new ViewerError('MATERIAL_INVALID', 'Invalid path trace shadowCatcher parameters');
       }
+      const fnLen = Math.hypot(rawFloorNormal[0], rawFloorNormal[1], rawFloorNormal[2]);
+      catcherFloorNormal = [rawFloorNormal[0] / fnLen, rawFloorNormal[1] / fnLen, rawFloorNormal[2] / fnLen];
       const col = linear([rawCol[0], rawCol[1], rawCol[2]]);
       const kLen = Math.hypot(rawKey[0], rawKey[1], rawKey[2]);
       const keyDir = kLen > 1e-6 ? [rawKey[0] / kLen, rawKey[1] / kLen, rawKey[2] / kLen] : [0, 0, 1];
@@ -293,7 +301,7 @@ export class PathTraceSession {
       const dofLensRadius = camera.projection === 'perspective' && dofConfig
         ? Math.min(dofConfig.focusDistance * 0.35, (dofConfig.aperture * 2 * dofConfig.focusDistance * half) / Math.max(1, height))
         : 0;
-      const f = new Float32Array(88), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(92), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, dofFocusDist], 12);
@@ -338,6 +346,9 @@ export class PathTraceSession {
           f.set([Number.isFinite(tgt[0]) ? tgt[0] : 0, Number.isFinite(tgt[1]) ? tgt[1] : 0, snapshot.floorDots[2], 0], 68);
         }
       }
+      // World-space shadow-catcher floor normal (default +Z, independent of tilted camera.up) + tight contact-AO core distance (#6015).
+      const contactCoreDist = Math.max(4.0, sceneDiag * 0.03);
+      f.set([catcherFloorNormal[0], catcherFloorNormal[1], catcherFloorNormal[2], contactCoreDist], 88);
       session.block = f; session.params = storage(f, 'trace camera', true);
       const lights = storage(lightData, 'trace lights');
       session.atlas = device.createTexture({ label: 'trace image atlas', size: [atlasWidth, atlasHeight, maps.length + 1], format: 'rgba8unorm-srgb', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });

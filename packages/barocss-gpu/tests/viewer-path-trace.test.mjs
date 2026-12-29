@@ -129,14 +129,14 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   assert.ok(materialLayerWGSL.includes('q.z * 3.6'));
   assert.ok(materialLayerWGSL.includes('case 9u: { return vec3f(0.24, 0.04, 0.62); }'));
   assert.ok(materialLayerWGSL.includes('case 12u: { return vec3f(0.022, 0.035, 0.0); }'));
-  assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.72, 0.03, 0.48); }'));
+  assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.78, 0.03, 0.48); }'));
   assert.ok(materialLayerWGSL.includes('case 14u: { return vec3f(1.10, 0.06, 0.0); }'));
-  assert.ok(materialLayerWGSL.includes('clamp(136.0 / max(s, 0.15), 24.0, 320.0)'));
+  assert.ok(materialLayerWGSL.includes('let ribCount = floor(clamp(rawRibs, 16.0, 240.0) + 0.5);'));
   assert.ok(materialLayerWGSL.includes('let q = (p * 1.8) / s;'));
   assert.ok(materialLayerWGSL.includes('mix(1.08, 1.72, wm.x)'));
   assert.ok(materialLayerWGSL.includes('let cavityAlbedo = 0.03;'));
   assert.ok(materialLayerWGSL.includes('let cavityRough = 0.76;'));
-  assert.ok(materialLayerWGSL.includes('mix(0.92, 1.12, kn.x)'));
+  assert.ok(materialLayerWGSL.includes('mix(0.84, 1.14, kn.x)'));
   assert.ok(pathTraceWGSL.includes('let hitProb = select(base.a, 1.0, transmissive);'));
   assert.ok(pathTraceWGSL.includes('fn traceShadowCatcher('));
 
@@ -362,7 +362,7 @@ test('path trace packs physical HDR emissive vec4f, guards negative/NaN, and sup
   assert.ok(pathTraceWGSL.includes('radiance += throughput * emRgb;'));
   assert.ok(pathTraceWGSL.includes('let gIsEm = object.emissive.w > 0.0 && any(gEm > vec3f(0.0));'));
   assert.ok(materialLayerWGSL.includes('fn woodGrainEval(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f'));
-  assert.ok(materialLayerWGSL.includes('case 15u: { return vec3f(0.032, 0.04, 0.0); }'));
+  assert.ok(materialLayerWGSL.includes('case 15u: { return vec3f(0.14, 0.04, 0.0); }'));
   assert.ok(materialLayerWGSL.includes('mix(0.54, 1.18, wd.x)'));
   assert.ok(materialLayerWGSL.includes('mix(0.14, -0.05, wd.x)'));
   assert.ok((pathTraceWGSL.match(/var<storage,/g) ?? []).length <= 8);
@@ -385,16 +385,16 @@ test('path trace uses transparent glass shadow rays, glass pass-through denoiser
   const storageMatches = pathTraceWGSL.match(/var<storage,/g) ?? [];
   assert.ok(storageMatches.length <= 8, `expected <= 8 storage buffers, got ${storageMatches.length}`);
 
-  // Fix 1: shadowTransmittance steps through up to 4 clear transmissive dielectric glass interfaces in both NEE paths.
+  // Fix 1: shadowTransmittance steps through up to 10 clear transmissive dielectric glass interfaces (#6016) in both NEE paths.
   assert.ok(pathTraceWGSL.includes('fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f'));
   assert.ok(pathTraceWGSL.includes('if (clearTrans >= 0.5 && rough < 0.25)'));
-  assert.ok(pathTraceWGSL.includes('if (glassHits >= 4) { return vec3f(0.0); }'));
+  assert.ok(pathTraceWGSL.includes('if (glassHits >= 10 || max(max(trans.r, trans.g), trans.b) < 0.05) { return vec3f(0.0); }'));
   assert.ok(pathTraceWGSL.includes('shadowTrans = shadowTransmittance(origin, shadow.xyz, max(shadow.w - epsilon, 0.0));'));
   assert.ok(pathTraceWGSL.includes('shadowTrans = shadowTransmittance(origin, l, max(distance - epsilon, 0.0));'));
   assert.ok(pathTraceWGSL.includes('let envTrans = shadowTransmittance(origin, es.dir, INF);'));
 
-  // Fix 2: central denoiser guide ray passes through up to 4 clear smooth glass interfaces so underlying surface drives guides/isFinish.
-  assert.ok(pathTraceWGSL.includes('if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 6)'));
+  // Fix 2: central denoiser guide ray passes through up to 10 clear smooth glass interfaces (#6016) so underlying surface drives guides/isFinish.
+  assert.ok(pathTraceWGSL.includes('if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 10)'));
   assert.ok(pathTraceWGSL.includes('object.finish.x > 0.5 || gIsEm'));
 
   // Fix 3: multiscattering GGX compensation wired into shared brdfLayered with bounded, energy-safe white furnace (<= 1.02).
@@ -660,7 +660,7 @@ test('curved sapphire dome AR film reflection attenuation, deterministic smooth-
 
   const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
   assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
-  assert.match(pathTraceWGSL, /guideGlassSteps < 6/);
+  assert.match(pathTraceWGSL, /guideGlassSteps < 10/);
   assert.match(pathTraceWGSL, /if \(layer\.film > 0\.0\)/);
   assert.match(pathTraceWGSL, /if \(sin2T < 1\.0 && transmission >= 0\.5 && layer\.rough < 0\.08\)/);
   assert.match(pathTraceWGSL, /throughput \*= \(1\.0 - fresnel\);/);
@@ -670,7 +670,7 @@ test('surfaceWGSL preserves oblique wood_grain via area-equivalent footprint (#5
   const rtWgsl = surfaceWGSL();
   assert.match(rtWgsl, /let areaFp = sqrt\(length\(cross\(dpx, dpy\)\)\);/);
   assert.match(rtWgsl, /let footprint = select\(max\(length\(dpx\), length\(dpy\)\), areaFp, areaFp > 1e-9\);/);
-  assert.match(materialLayerWGSL, /case 15u: \{ return vec3f\(0\.032, 0\.04, 0\.0\); \}/);
+  assert.match(materialLayerWGSL, /case 15u: \{ return vec3f\(0\.14, 0\.04, 0\.0\); \}/);
 
   const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
   assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
@@ -868,4 +868,114 @@ test('PathTraceSession.create sanitizes non-finite NaN/Infinity env.bloom parame
   const outFloats = new Float32Array(outBuf.data);
   assert.ok(Number.isFinite(outFloats[64]), 'non-finite bloom strength must sanitize cleanly');
   assert.equal(outFloats[64], Math.fround(0.55));
+});
+
+test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6030)', async (t) => {
+  // #6015: PathTraceShadowCatcher packs explicit world floor normal (default +Z, independent of tilted camera.up) + 2-tier contact core + glass transmittance.
+  const createdBuffers = [];
+  const res = (kind, desc) => {
+    const data = kind === 'buffer' ? new ArrayBuffer(desc.size) : null;
+    const item = { kind, label: desc.label, data, destroy() {}, createView() { return { texture: this }; } };
+    if (kind === 'buffer') createdBuffers.push(item);
+    return item;
+  };
+  const fakeDevice = {
+    limits: { maxTextureDimension2D: 2048, maxTextureArrayLayers: 64, maxBufferSize: 16_000_000, maxStorageBufferBindingSize: 16_000_000 },
+    pushErrorScope() {},
+    async popErrorScope() { return null; },
+    createShaderModule: () => ({ async getCompilationInfo() { return { messages: [] }; } }),
+    createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createBuffer: (d) => res('buffer', d),
+    createTexture: (d) => res('texture', d),
+    createBindGroup: () => ({}),
+    queue: {
+      writeBuffer(buf, off, data) {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        new Uint8Array(buf.data).set(bytes, off);
+      },
+      writeTexture() {},
+    },
+  };
+  const owner = { requestRender() {}, sceneMoved() {} };
+  const geom = new Geometry(prepareGeometry({ positions: [0, 0, 0, 100, 0, 0, 0, 100, 0] }), owner);
+  const tiltedCam = new Camera({ position: [0, -100, 103.5], target: [0, 0, 0], up: [0, 0.719, 0.695] });
+  const snapshot = {
+    meshes: [new Mesh(geom, owner, 1, {})],
+    camera: tiltedCam,
+    environment: {},
+    lights: [],
+    background: null,
+    width: 4,
+    height: 4,
+    clipped: false,
+  };
+  const session = await PathTraceSession.create(fakeDevice, snapshot, { shadowCatcher: { height: -0.02, opacity: 0.54, radius: 200 } }, () => {});
+  t.after(() => session.dispose());
+  const paramsBuf = createdBuffers.find((b) => b.label === 'trace camera');
+  assert.ok(paramsBuf, 'expected trace camera uniform buffer');
+  const pf = new Float32Array(paramsBuf.data);
+  assert.equal(pf.length, 92, 'trace camera uniform block must pack 92 floats including catcherNormal');
+  // catcherNormal at floats [88..90] must be world [0, 0, 1] despite tilted camera.up = [0, 0.719, 0.695]!
+  assert.ok(Math.abs(pf[88]) < 1e-6 && Math.abs(pf[89]) < 1e-6 && Math.abs(pf[90] - 1) < 1e-6, `expected world +Z catcherNormal, got [${pf[88]}, ${pf[89]}, ${pf[90]}]`);
+  assert.ok(pf[91] >= 4.0, `expected contactCoreDist >= 4.0 mm, got ${pf[91]}`);
+  // Reject invalid shadowCatcher.normal (zero vector or non-finite).
+  await assert.rejects(
+    PathTraceSession.create(fakeDevice, snapshot, { shadowCatcher: { height: 0, normal: [0, 0, 0] } }, () => {}),
+    /Invalid path trace shadowCatcher parameters/,
+  );
+  await assert.rejects(
+    PathTraceSession.create(fakeDevice, snapshot, { shadowCatcher: { height: 0, normal: [0, Number.NaN, 1] } }, () => {}),
+    /Invalid path trace shadowCatcher parameters/,
+  );
+
+  assert.match(pathTraceWGSL, /catcherNormal: vec4f/);
+  assert.match(pathTraceWGSL, /let upN = normalize\(params\.catcherNormal\.xyz\);/);
+  assert.match(pathTraceWGSL, /let contactDist = max\(params\.catcherNormal\.w, 1e-3\);/);
+  assert.match(pathTraceWGSL, /let aoTrans = shadowTransmittance\(fo, aoDir, INF\);/);
+  assert.match(pathTraceWGSL, /let keyTrans = shadowTransmittance\(fo, kDir, INF\);/);
+
+  // #6016: nested dielectric glass raises glassHits cap to 10 + throughput floor + dedicated transSteps budget within <= 8 storage bindings.
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /if \(glassHits >= 10 \|\| max\(max\(trans\.r, trans\.g\), trans\.b\) < 0\.05\)/);
+  assert.match(pathTraceWGSL, /guideGlassSteps < 10/);
+  assert.match(pathTraceWGSL, /if \(transSteps < 12u\) \{ transSteps\+\+; \} else \{ bounce\+\+; \}/);
+
+  // #6017: leather_grain crevice albedo/roughness/normal depth & wood_grain open-pore normal relief.
+  assert.match(materialLayerWGSL, /case 11u: \{ return vec3f\(0\.72, 0\.10, 0\.0\); \}/);
+  assert.match(materialLayerWGSL, /mix\(0\.74, 1\.10, tone\)/);
+  assert.match(materialLayerWGSL, /mix\(0\.24, -0\.09,/);
+  assert.match(materialLayerWGSL, /case 15u: \{ return vec3f\(0\.14, 0\.04, 0\.0\); \}/);
+
+  // #6021 & #6016: studio-warm HDR preserves negative-fill valley at tabletop +Z mirror ray (az=126, el=36),
+  // bright flanking rim strips (~az=88, ~az=162), warm-white floor bounce (>= 0.28), and clear -Y vertical wall cone.
+  const hdrWarm = studioEnvironmentHdr('studio-warm', 256);
+  const sampleHdr = (azDeg, elDeg) => {
+    const u = ((azDeg + 180) % 360) / 360;
+    const v = (90 - elDeg) / 180;
+    const x = Math.min(hdrWarm.width - 1, Math.max(0, Math.floor(u * hdrWarm.width)));
+    const y = Math.min(hdrWarm.height - 1, Math.max(0, Math.floor(v * hdrWarm.height)));
+    return hdrWarm.data[(y * hdrWarm.width + x) * 4];
+  };
+  const valleyVal = sampleHdr(126, 36);
+  const flankL = sampleHdr(88, 34);
+  const flankR = sampleHdr(162, 36);
+  const floorBounce = sampleHdr(0, -75);
+  const wallMirrorNY = sampleHdr(-90, -46);
+  assert.ok(valleyVal < 0.15, `expected dark negative-fill valley at (az=126, el=36) < 0.15, got ${valleyVal}`);
+  assert.ok(flankL > 4.0 && flankR > 4.0, `expected bright flanking strips (>4.0) at az=88 (${flankL}) and az=162 (${flankR})`);
+  assert.ok(floorBounce >= 0.28, `expected studio-warm floor warm-white bounce >= 0.28, got ${floorBounce}`);
+  assert.ok(wallMirrorNY < 1.0, `expected -Y vertical wall mirror cone (-90, -46) clear of bright glare (<1.0), got ${wallMirrorNY}`);
+
+  // #6022: WebGPU RT surface.ts includes frosted acrylic roughness scattering in glassAlpha and tintCol.
+  const rtWgsl = surfaceWGSL();
+  assert.match(rtWgsl, /let frost = smoothstep\(0\.08, 0\.55, roughness\) \* trans;/);
+  assert.match(rtWgsl, /\+ frost \* 0\.54, 0\.02, 0\.82\)/);
+  assert.match(rtWgsl, /let tintCol = base \* \(\(1\.0 - trans\) \* 0\.35 \+ frostScatter\);/);
+
+  // #6030: straight_knurl computes physical radius-aware ribCount from circumference 2*PI*R and pitch s with band-limited actualPitch.
+  assert.match(materialLayerWGSL, /fn straightKnurlEval\(local: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, footprint: f32\) -> vec4f/);
+  assert.match(materialLayerWGSL, /let rawRibs = select\(64\.0 \/ max\(s, 0\.2\), circ \/ max\(s \* 2\.5, 0\.2\), R > 1e-3\);/);
+  assert.match(materialLayerWGSL, /let ribCount = floor\(clamp\(rawRibs, 16\.0, 240\.0\) \+ 0\.5\);/);
+  assert.match(materialLayerWGSL, /let actualPitch = select\(max\(s \* 2\.5, 0\.2\), circ \/ ribCount, R > 1e-3\);/);
 });

@@ -124,7 +124,7 @@ export const DEFAULT_PROCEDURAL_FINISH_SCALE: Readonly<Record<Exclude<Procedural
   brushed_metal: 0.32,
   cast_grain: 0.9,
   knurled: 1.7,
-  leather_grain: 0.54,
+  leather_grain: 0.88,
   bead_blasted: 0.22,
   straight_knurl: 0.95,
   wire_mesh: 1.0,

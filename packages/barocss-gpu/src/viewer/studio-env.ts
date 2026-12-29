@@ -78,30 +78,28 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
     tint: [1, 0.985, 0.96],
   },
   'studio-warm': {
-    // Satin-friendly true HDR commercial studio dome (~30% softbox coverage over ~0.020–0.022 negative
-    // fill, ~300:1 DR): keeps upper strips compact & off the default iso flat-top mirror ray so dark
-    // dielectrics (carbon, walnut) stay deep without washout, while preserving calibrated lower-hemisphere
-    // warm bounce cards for vertical satin barrels and diamond-turned +Y/-Y metal knobs.
+    // True HDR commercial tabletop studio dome:
+    // - Carves a deep negative-fill valley across az=112..148 deg, el=22..48 deg flanked by sharp rim strips
+    //   at az=88 deg & az=162 deg so high-elevation tabletop views (el=30..42 deg) keep dark keys & OLED glass
+    //   deep while +Z diamond-turned brass caps carve a crisp 4-quadrant radial butterfly sheen (#6021).
+    // - Pairs warm-white studio floor bounce (0.30..0.44 matching #F4F3EF cyclorama) with off-axis lower
+    //   directional accents clear of the -Y vertical dielectric reflection cone (az=-90, el=-15..-22) so clear glass
+    //   & chrome undersides stay luminous without milky washout on vertical walnut/leather faces (#6016, #6017).
     panels: [
-      { azimuth: -120, elevation: 50, halfWidth: 20, halfHeight: 13, brightness: 6.4 },
-      { azimuth: 20, elevation: 62, halfWidth: 30, halfHeight: 8.5, brightness: 6.8 },
-      { azimuth: 14, elevation: 38, halfWidth: 12, halfHeight: 15, brightness: 5.2 },
-      { azimuth: 112, elevation: 30, halfWidth: 10, halfHeight: 15, brightness: 4.2 },
-      { azimuth: 62, elevation: 24, halfWidth: 13, halfHeight: 12, brightness: 2.5, tint: [1.04, 0.99, 0.92] },
-      // Keep satin barrels warm via az=112 and leave a negative-fill trough beside the +Y mirror ray
-      // (az~142, el~-21) paired with an az=162 bright bounce accent so +Y diamond-turned caps carve a crisp
-      // 4-quadrant radial butterfly while holding brass L50~68 and satin barrels L50~48.
-      { azimuth: 112, elevation: -16, halfWidth: 18, halfHeight: 18, brightness: 2.05, tint: [1.04, 0.99, 0.92] },
-      { azimuth: 162, elevation: -36, halfWidth: 16, halfHeight: 13, brightness: 7.8, tint: [1.04, 0.99, 0.92] },
-      // Mirror the directional bounce on -Y around the hero mirror ray (az~-54, el~-20) so -Y diamond-turned
-      // caps carve a crisp 4-quadrant butterfly while preserving +Y saturation and warm copper midtones.
-      { azimuth: -20, elevation: -16, halfWidth: 14, halfHeight: 14, brightness: 1.1, tint: [1.02, 0.99, 0.94] },
-      { azimuth: -74, elevation: -36, halfWidth: 14, halfHeight: 11, brightness: 7.0, tint: [1.04, 0.99, 0.92] },
-      // Subtle front-left -Y reflector lifts bright brushed/turned metal hero faces while keeping carbon/walnut deep.
-      { azimuth: -116, elevation: -10, halfWidth: 24, halfHeight: 18, brightness: 0.72, tint: [1.03, 0.99, 0.93] },
+      { azimuth: -120, elevation: 50, halfWidth: 20, halfHeight: 13, brightness: 7.0 },
+      { azimuth: 20, elevation: 62, halfWidth: 26, halfHeight: 8.5, brightness: 5.8 },
+      { azimuth: 14, elevation: 38, halfWidth: 11, halfHeight: 14, brightness: 4.5 },
+      { azimuth: 62, elevation: 24, halfWidth: 11, halfHeight: 13, brightness: 2.35, tint: [1.04, 0.99, 0.92] },
+      { azimuth: 88, elevation: 34, halfWidth: 8.0, halfHeight: 15, brightness: 7.2, tint: [1.03, 0.99, 0.93] },
+      { azimuth: 162, elevation: 36, halfWidth: 9.0, halfHeight: 15, brightness: 7.8, tint: [1.03, 0.99, 0.93] },
+      { azimuth: 112, elevation: -16, halfWidth: 16, halfHeight: 14, brightness: 2.0, tint: [1.04, 0.99, 0.92] },
+      { azimuth: 164, elevation: -36, halfWidth: 14, halfHeight: 11, brightness: 7.2, tint: [1.04, 0.99, 0.92] },
+      { azimuth: -20, elevation: -16, halfWidth: 12, halfHeight: 12, brightness: 1.12, tint: [1.02, 0.99, 0.94] },
+      { azimuth: -74, elevation: -36, halfWidth: 5.5, halfHeight: 5.5, brightness: 6.4, tint: [1.04, 0.99, 0.92] },
+      { azimuth: -122, elevation: -12, halfWidth: 20, halfHeight: 14, brightness: 2.15, tint: [1.03, 0.99, 0.93] },
     ],
     sky: e => 0.036 + 0.040 * Math.max(0, e) / 90,
-    floor: e => 0.032 + 0.025 * Math.exp(e / 22),
+    floor: e => 0.30 + 0.14 * Math.exp(e / 22),
     tint: [1, 0.988, 0.965],
   },
 };

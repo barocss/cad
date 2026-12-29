@@ -543,9 +543,10 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   if (trans > 0.3 && metallic < 0.5) {
     let vGlass = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
     let cn = layer.coatN;
+    let frost = smoothstep(0.08, 0.55, roughness) * trans;
     if (!front) {
-      let backAlpha = clamp((1.0 - trans) * 0.25 + 0.015, 0.015, 0.25);
-      return vec4f(base * 0.15 * backAlpha, backAlpha);
+      let backAlpha = clamp((1.0 - trans) * 0.25 + frost * 0.30 + 0.015, 0.015, 0.48);
+      return vec4f(base * (0.15 + frost * 0.24) * backAlpha, backAlpha);
     }
     let novGlass = clamp(dot(cn, vGlass), 0.0, 1.0);
     let rawF = 0.04 + 0.96 * pow(1.0 - novGlass, 5.0);
@@ -560,12 +561,29 @@ fn litColor(in: VOut, front: bool) -> vec4f {
       glassRefl = mix(vec3f(glassF) * airyNorm, airyR, filmChroma);
     }
     let glassEffF = max(max(glassRefl.r, glassRefl.g), glassRefl.b);
-    let glassAlpha = clamp(mix(0.025, 0.44, glassF) + (1.0 - trans) * 0.30 + max(0.0, glassEffF - glassF) * 0.45, 0.02, 0.62);
+    let glassAlpha = clamp(mix(0.025, 0.44, glassF) + (1.0 - trans) * 0.30 + max(0.0, glassEffF - glassF) * 0.45 + frost * 0.54, 0.02, 0.82);
     let reflDir = reflect(-vGlass, cn);
     var crGlass = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, smoothstep(-0.3, 0.3, dot(reflDir, frame.up.xyz)));
     if (productStyle()) { crGlass = productStudioEnv(reflDir, roughness); }
     else if (frame.up.w > 0.0) { crGlass = envReflect(reflDir, roughness) * frame.up.w; }
-    let tintCol = base * (1.0 - trans) * 0.35;
+    var frostScatter = vec3f(0.0);
+    if (frost > 1e-4) {
+      // Milky frosted acrylic / etched glass subsurface scattering in RT matching PT volume shading (#6022).
+      var envDiff = mix(frame.ground.rgb * frame.ground.w, frame.sky.rgb * frame.sky.w, clamp(dot(cn, frame.up.xyz) * 0.5 + 0.5, 0.0, 1.0));
+      if (productStyle()) { envDiff = productStudioEnv(cn, 0.88) * 0.40; }
+      else if (frame.up.w > 0.0) { envDiff = envReflect(cn, 0.88) * frame.up.w * 0.38; }
+      var directDiff = vec3f(0.0);
+      for (var li = 0u; li < frame.counts.x; li++) {
+        let lg = frame.dirs[li];
+        let ld = normalize(-lg.direction.xyz);
+        let wrapNol = clamp((dot(cn, ld) + 0.25) / 1.25, 0.0, 1.0);
+        directDiff += lg.color.rgb * lg.color.w * wrapNol * 0.28;
+      }
+      // Directional frosted-glass tonal attenuation so top/side frosted walls read with crisp 3D volume on light backdrops.
+      let sideTint = mix(vec3f(0.28, 0.30, 0.34), vec3f(0.54, 0.56, 0.59), clamp(dot(cn, frame.up.xyz) * 0.5 + 0.5, 0.0, 1.0));
+      frostScatter = (envDiff + directDiff + sideTint * 0.36) * frost * 0.82;
+    }
+    let tintCol = base * ((1.0 - trans) * 0.35 + frostScatter);
     return vec4f(tintCol * glassAlpha + crGlass * glassRefl, glassAlpha);
   }
   var c = shadeLayered(in.world, base * layer.albedoScale, metallic, object.params.z, (object.pick.z & 1u) == 1u, layer);
