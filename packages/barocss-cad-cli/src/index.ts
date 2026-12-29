@@ -555,3 +555,7 @@ export {
   type RobotToolExecutionResult,
   type RobotToolExecutionSuccess,
 } from './robotMcpTools.ts';
+export {
+  createMcpAutonomyToolRegistry,
+  getMcpToolRiskTier,
+} from './mcpProfilePolicy.ts';
