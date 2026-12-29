@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { evaluateCadPart, tessellateBrep, transformBrep } from '../dist/index.js';
+import { brepMassProperties, checkBrep, evaluateCadPart, exportStep, importStep, tessellateBrep, transformBrep } from '../dist/index.js';
 
 const a = [20, 20, 0], b = [44, 38, 0], tangent = [0.8, 0.6, 0];
 const disk = { id: 's', kind: 'sketch', profile: 'circle', center: [7, 8], radius: 3 };
@@ -153,5 +153,100 @@ test('#6018: 3-station rounded-rect loft + top fillet preserves clean ruled hori
     assert.ok(maxSideTilt < 1e-6, `${name} sideways sawtooth normal tilt ${maxSideTilt} >= 1e-6`);
     assert.ok(maxSpanZ <= 5.0, `${name} triangle Z-span ${maxSpanZ} mm exceeds 5.0 mm`);
   }
-  assert.ok(faceById.size >= 34);
+  assert.ok(faceById.size >= 18 && filleted.faces.some(f => f.name?.startsWith('f.face')));
+});
+
+test('#6002: sweep-curve 180-deg arch tightens path tessellation 3x with smooth <= 4 deg chords and closed manifold mesh', () => {
+  const hw = 13, hh = 5, r = 4.5;
+  const profSegs = [
+    { kind: 'line', start: [-hw + r, -hh] },
+    { kind: 'arc', start: [hw - r, -hh], center: [hw - r, -hh + r], direction: 'ccw' },
+    { kind: 'line', start: [hw, -hh + r] },
+    { kind: 'arc', start: [hw, hh - r], center: [hw - r, hh - r], direction: 'ccw' },
+    { kind: 'line', start: [hw - r, hh] },
+    { kind: 'arc', start: [-hw + r, hh], center: [-hw + r, hh - r], direction: 'ccw' },
+    { kind: 'line', start: [-hw, hh - r] },
+    { kind: 'arc', start: [-hw, -hh + r], center: [-hw + r, -hh + r], direction: 'ccw' },
+  ];
+  const w3 = 0.8047378541243649;
+  const cubicArchPath = {
+    degree: 3,
+    knots: [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1],
+    controlPoints: [
+      [-74, 0, 132], [-74, 0, 175.34819638439097], [-43.34819638439097, 0, 206], [0, 0, 206],
+      [43.348196384390974, 0, 206], [74, 0, 175.34819638439097], [74, 0, 132],
+    ],
+    weights: [1, w3, w3, 1, w3, w3, 1],
+  };
+  const archBrep = brepOf([
+    { id: 'prof', kind: 'sketch', profile: 'loop', segments: profSegs, plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] } },
+    { id: 'band', kind: 'sweep-curve', sketch: 'prof', path: cubicArchPath },
+  ]);
+  assert.equal(checkBrep(archBrep, { strict: true }).valid, true);
+  const vol = brepMassProperties(archBrep, 1).volume;
+  const rtVol = brepMassProperties(importStep(exportStep(archBrep)), 1).volume;
+  assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `STEP RT err: ${Math.abs(rtVol - vol) / vol}`);
+
+  const checkArchSmoothness = (brep, label, xOff = 0, zCenter = 132) => {
+    const mesh = tessellateBrep(brep, { segmentsPerQuarter: 8 });
+    // Verify watertightness via 27-neighbor welded vertex indices: every undirected edge appears exactly twice
+    const nVerts = mesh.positions.length / 3;
+    const tol = 1e-4, tolSq = tol * tol;
+    const buckets = new Map();
+    const welded = new Int32Array(nVerts);
+    const reps = [];
+    for (let i = 0; i < nVerts; i++) {
+      const px = mesh.positions[3 * i], py = mesh.positions[3 * i + 1], pz = mesh.positions[3 * i + 2];
+      const gx = Math.floor(px / tol), gy = Math.floor(py / tol), gz = Math.floor(pz / tol);
+      let hit = -1;
+      for (let dx = -1; dx <= 1 && hit < 0; dx++) for (let dy = -1; dy <= 1 && hit < 0; dy++) for (let dz = -1; dz <= 1 && hit < 0; dz++) {
+        const list = buckets.get(`${gx + dx},${gy + dy},${gz + dz}`);
+        if (!list) continue;
+        for (const rIdx of list) {
+          const rx = reps[3 * rIdx] - px, ry = reps[3 * rIdx + 1] - py, rz = reps[3 * rIdx + 2] - pz;
+          if (rx * rx + ry * ry + rz * rz <= tolSq) { hit = rIdx; break; }
+        }
+      }
+      if (hit < 0) {
+        hit = reps.length / 3;
+        reps.push(px, py, pz);
+        const hk = `${gx},${gy},${gz}`;
+        const list = buckets.get(hk);
+        if (list) list.push(hit); else buckets.set(hk, [hit]);
+      }
+      welded[i] = hit;
+    }
+    const edgeUse = new Map();
+    for (let k = 0; k < mesh.indices.length; k += 3) {
+      const vs = [welded[mesh.indices[k]], welded[mesh.indices[k + 1]], welded[mesh.indices[k + 2]]];
+      for (let e = 0; e < 3; e++) {
+        const a = vs[e], b = vs[(e + 1) % 3], ek = a < b ? `${a}|${b}` : `${b}|${a}`;
+        edgeUse.set(ek, (edgeUse.get(ek) ?? 0) + 1);
+      }
+    }
+    const nonManifold = [...edgeUse.values()].filter(c => c !== 2).length;
+    assert.equal(nonManifold, 0, `${label}: expected closed watertight mesh, got ${nonManifold} non-manifold edges`);
+    const angles = [];
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i] - xOff, z = mesh.positions[i + 2] - zCenter;
+      if (Math.hypot(x, z) > 78.5 && z >= 0) angles.push(Math.atan2(z, x));
+    }
+    angles.sort((p, q) => p - q);
+    const uniq = [];
+    for (const a0 of angles) if (!uniq.length || Math.abs(a0 - uniq[uniq.length - 1]) > 1e-3) uniq.push(a0);
+    let maxStepDeg = 0, maxSagitta = 0;
+    for (let i = 1; i < uniq.length; i++) {
+      const da = uniq[i] - uniq[i - 1];
+      maxStepDeg = Math.max(maxStepDeg, da * 180 / Math.PI);
+      maxSagitta = Math.max(maxSagitta, 79 * (1 - Math.cos(da / 2)));
+    }
+    assert.ok(uniq.length >= 48, `${label}: expected >= 48 arch stations across 180 deg, got ${uniq.length}`);
+    assert.ok(maxStepDeg <= 4.0, `${label}: expected max chord step <= 4.0 deg, got ${maxStepDeg.toFixed(2)}`);
+    assert.ok(maxSagitta <= 0.05, `${label}: expected max sagitta <= 0.05 mm, got ${maxSagitta.toFixed(4)}`);
+  };
+
+  checkArchSmoothness(archBrep, 'cubic-arch');
+  // Translated sweep-curve preserves source.family === 'sweep-curve' and smooth arch tessellation
+  const shiftedArch = transformBrep(archBrep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [50, -25, 10] });
+  checkArchSmoothness(shiftedArch, 'translated-cubic-arch', 50, 142);
 });

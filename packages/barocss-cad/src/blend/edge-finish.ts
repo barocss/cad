@@ -405,7 +405,32 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
     return Math.abs(dot(nO, nS)) < 1e-3;
   };
   // R10.2a (D89): a closed loop of the chain with an edge no closed form finishes gets one rolling-ball tool.
-  for (const comp of components([...chain.values()].filter(e => !skip.has(e.id)), (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)) || cornerOf.has(`${e.id}|${o.id}`))) {
+  const rawComps = components([...chain.values()].filter(e => !skip.has(e.id)), (e, o) => ends(e).some(end => continues(e, end).some(x => x.id === o.id)) || cornerOf.has(`${e.id}|${o.id}`));
+  const workComps: Brep['edges'][number][][] = [];
+  for (const c0 of rawComps) {
+    const rolls0 = c0.some(e => c0.some(o => cornerOf.has(`${e.id}|${o.id}`)));
+    const lp0 = rolls0 ? closedLoop(c0) : null;
+    if (lp0 && kind === 'fillet' && !options.general && !c0.some(e => options.generalEdges?.includes(e.id))) {
+      const hasSharpBreak = lp0.some((a, k) => {
+        const b = lp0[(k + 1) % lp0.length], v = a.reversed ? a.e.vertices[0] : a.e.vertices[1], end = ends(a.e).find(x => x.v === v)!;
+        return !cornerOf.has(`${a.e.id}|${b.e.id}`) && !continues(a.e, end).some(x => x.id === b.e.id);
+      });
+      const allAnalytic = hasSharpBreak && c0.every(e => {
+        const st = isStraightCurve(e.curve);
+        return (st && usesOf.get(e.id)!.every(u => u.geometry.kind === 'plane')) || pairOf(e, usesOf.get(e.id)!, st, kind, tol, true) !== 'general';
+      });
+      if (allAnalytic) {
+        // Closed planar-cap loop mixing reflex rolling corners (cornerOf) with sharp convex miter corners and
+        // analytic arcs/cylinders (#6019): isolate only the reflex cornerOf pairs into rolling-ball open chains
+        // so analytic straight/arc/spherical tools + analytic miter handle the rest cleanly.
+        const reflexEdges = c0.filter(e => c0.some(o => cornerOf.has(`${e.id}|${o.id}`)));
+        for (const sub of components(reflexEdges, (e, o) => cornerOf.has(`${e.id}|${o.id}`))) workComps.push(sub);
+        continue;
+      }
+    }
+    workComps.push(c0);
+  }
+  for (const comp of workComps) {
     for (const e of comp) if ((usesOf.get(e.id) ?? []).length !== 2) refuse('SELECTION', `edge ${e.name} does not join exactly two faces`);
     const straightOf = (e: Brep['edges'][number]) => isStraightCurve(e.curve);
     // (A chain rolling round an edge at a corner is the rolling ball's whole, whatever its edges' own classes.)
@@ -478,6 +503,13 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
           // finished edges is a vertex blend (R10.3b).
           const meet = (atVertex.get(end.v) ?? []).filter(x => !comp.includes(x) && chain.has(x.id));
           if (meet.length) {
+            // If this open rolling-ball subchain meets a tangent finished neighbor (e.g. an isolated reflex
+            // corner pair meeting an analytic corner cylinder tangentially, #6019), stop cleanly at the
+            // shared tangent cross-section plane where the adjacent analytic tool starts.
+            if (meet.length === 1 && continues(o.e, end).some(q => q.id === meet[0].id)) {
+              computedPast[i] = null;
+              continue;
+            }
             const x = meet[0], shared = facesOf(x).filter(f => facesOf(o.e).includes(f)), ownDir = end === E[0] ? E[0].out : neg(E[1].out);
             const into = usesOf.get(o.e.id)!.map(u => { const nn = sheetNormal(u.face, end.x); return { f: u.face.id, n: nn, w: unitCross(nn, orientSense(ownDir, u.sense)) }; });
             // At an equatorial tangent singularity (e.g. equal-radius Steinmetz cylinder intersection where n1 || n2),
@@ -817,9 +849,10 @@ function finishEdges(body: Brep, names: readonly string[], size: number, kind: E
         otherConeLeg = chamferLegs(oUses[0].face.name, oUses[1].face.name, Math.acos(clamp(dot(oSd[0].w, oSd[1].w), -1, 1)), size, options.chamfer, otherRim.name ?? otherRim.id)[oCone];
       }
     }
+    const tangentBothEndsInChain = continues(e, E0).some(o => chain.has(o.id)) && continues(e, E1).some(o => chain.has(o.id));
     const buildTool = (rVec: number[]) => pair === 'planes' ? straightTool(e, uses, E0.x, E1.x, rVec, size, kind, id, trim, options.chamfer, cliffPlan)
       : pair === 'translational' ? translationalTool(body, e, uses, E0.x, E1.x, rVec, size, kind, id, scaleMM, options.chamfer)
-      : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer, allowCliff, geom)
+      : pair === 'plane-cylinder' ? arcTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, options.chamfer, allowCliff, geom, tangentBothEndsInChain)
       : coaxialTool(body, e, uses, E0.x, closedCircle.has(e.id) ? E0.x : E1.x, run, size, kind, id, tol, scaleMM, closedCircle.has(e.id), options.chamfer, otherConeLeg);
     let tool = buildTool(runs);
     if (!convex && (pair === 'planes' || pair === 'translational')) {

@@ -1120,6 +1120,7 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
           const u0 = s.U[0], u1 = s.U[1], v0 = s.V[0], v1 = s.V[1];
           d1 = (q, out) => {
             const u = q[0] * invKu, v = q[1] * invKv;
+            if (!Number.isFinite(u) || !Number.isFinite(v)) return false;
             const cu = u < u0 ? u0 : u > u1 ? u1 : u;
             const cv = v < v0 ? v0 : v > v1 ? v1 : v;
             if (!d1Into(cu, cv, out)) return false;

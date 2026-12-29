@@ -253,6 +253,7 @@ function project(P: Patch, x: Point, start: XY, s: MarchScratch): XY {
 function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, s: MarchScratch, plane?: { o: Point; n: Point }): { pa: XY; pb: XY; x: Point } | null {
   const m = plane ? 4 : 3;
   let pa0 = pa[0], pa1 = pa[1], pb0 = pb[0], pb1 = pb[1];
+  if (!Number.isFinite(pa0) || !Number.isFinite(pa1) || !Number.isFinite(pb0) || !Number.isFinite(pb1)) return null;
   const da = s.da, db = s.db, rows = s.rows, JJ = s.JJ, rhs = s.rhs, sol = s.sol;
   const r0 = rows[0], r1 = rows[1], r2 = rows[2], r3 = rows[3];
   for (let it = 0; it < 40; it++) {
@@ -280,6 +281,7 @@ function onBoth(A: Patch, B: Patch, pa: XY, pb: XY, s: MarchScratch, plane?: { o
     let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
     for (let i = 0; i < m; i++) { const ri = rows[i], yi = sol[i]; s0 += ri[0] * yi; s1 += ri[1] * yi; s2 += ri[2] * yi; s3 += ri[3] * yi; }
     pa0 += s0; pa1 += s1; pb0 += s2; pb1 += s3;
+    if (!Number.isFinite(pa0) || !Number.isFinite(pa1) || !Number.isFinite(pb0) || !Number.isFinite(pb1)) return null;
     if (Math.abs(s0) + Math.abs(s1) + Math.abs(s2) + Math.abs(s3) < 1e-14 * (1 + Math.abs(pa0) + Math.abs(pa1) + Math.abs(pb0) + Math.abs(pb1))) break;
   }
   const paRes: XY = [pa0, pa1], pbRes: XY = [pb0, pb1];

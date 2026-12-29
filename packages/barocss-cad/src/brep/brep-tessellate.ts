@@ -283,9 +283,15 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
   const facetEdges = new Set<string>();
   for (const f of brep.faces) if (f.surface.kind === 'facets') for (const eid of edgesOf.get(f.id)!) facetEdges.add(eid);
   const vertPairEdgeCounts = new Map<string, number>(), multiPtPairs = new Set<string>();
+  const sweepCurve = brep.source.family === 'sweep-curve';
+  const sweepPathPerQuarter = Math.min(64, perQuarter * 3);
   for (const e of brep.edges) {
     if (neededEdges && !neededEdges.has(e.id)) continue;
-    const ts = edgeParameters(e.curve, perQuarter, capacity, e.id, brepScale);
+    // Tighten angular sampling 3x along curved sweep-path edges (cubic/higher-degree NURBS or large-radius
+    // swept path arcs) so 180-deg arches (e.g. headbands/yokes) tessellate smoothly without polygonal faceting (#6002).
+    const isSweepPathEdge = sweepCurve && !isLine(e.curve)
+      && (e.curve.degree >= 3 || (brepScale > 0 && (circleOf(e.curve)?.r ?? 0) >= 0.25 * brepScale));
+    const ts = edgeParameters(e.curve, isSweepPathEdge ? sweepPathPerQuarter : perQuarter, capacity, e.id, brepScale);
     params.set(e.id, ts);
     if (e.vertices.length >= 2 && e.vertices[0] !== e.vertices[1]) {
       const va = e.vertices[0], vb = e.vertices[1], pk = va < vb ? `${va}|${vb}` : `${vb}|${va}`;
@@ -564,7 +570,10 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         // (Its edges' own tolerance: a fitted offset's edges lie within theirs of its cells, D112.)
         const near = Math.max(0, ...[outerId, ...innerIds].flatMap(l => loops.get(l)!.coedges.map(c => edges.get(coedges.get(c)!.edge)!.tolerance)));
         const rings = [ring(outerId), ...innerIds.map(ring)];
-        const surfRes = surfaceTriangles(face, rings, Math.PI / 2 / perQuarter, near, capacity);
+        const surfPerQuarter = sweepCurve && (face.surface.degreeU >= 3 || face.surface.degreeV >= 3)
+          ? Math.min(64, perQuarter * 2)
+          : perQuarter;
+        const surfRes = surfaceTriangles(face, rings, Math.PI / 2 / surfPerQuarter, near, capacity);
         if ('crossingRings' in surfRes) {
           const boundaries = [outerId, ...innerIds].map(lid => loops.get(lid)!.coedges.map(cid => coedges.get(cid)!));
           const retry = innerIds.length > 0

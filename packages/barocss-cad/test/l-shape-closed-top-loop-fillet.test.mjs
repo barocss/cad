@@ -446,3 +446,83 @@ test('#5996: G2 squircle multi-arc bezel (near-tangent 0.086-deg + shallow 8.6-d
   const rotVol = brepMassProperties(rotFilleted, 1).volume;
   assert.ok(Math.abs(rotVol - vol1) / vol1 < 1e-6, `SE(3) vol mismatch: ${rotVol} vs ${vol1}`);
 });
+
+test('#6019: arc-via curved lever extrude fillet edges=all succeeds across full, partial-vertical, D-bracket, and SE(3) frames', () => {
+  const arc3pt = (a, v, b) => {
+    const [ax, ay] = a, [vx, vy] = v, [bx, by] = b;
+    const d = 2 * (ax * (vy - by) + vx * (by - ay) + bx * (ay - vy));
+    const ux = ((ax * ax + ay * ay) * (vy - by) + (vx * vx + vy * vy) * (by - ay) + (bx * bx + by * by) * (ay - vy)) / d;
+    const uy = ((ax * ax + ay * ay) * (bx - vx) + (vx * vx + vy * vy) * (ax - bx) + (bx * bx + by * by) * (vx - ax)) / d;
+    const c = (vx - ax) * (by - vy) - (vy - ay) * (bx - vx);
+    return { center: [ux, uy], direction: c > 0 ? 'ccw' : 'cw' };
+  };
+  const a1 = arc3pt([54, 230], [82, 246], [104, 268]);
+  const a2 = arc3pt([98, 276], [74, 255], [46, 242]);
+  const xzPlane = { origin: [0, -5, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  const leverFeatures = [
+    {
+      id: 'arm_sk', kind: 'sketch', profile: 'loop', plane: xzPlane, segments: [
+        { kind: 'line', start: [24, 224] },
+        { kind: 'arc', start: [54, 230], center: a1.center, direction: a1.direction },
+        { kind: 'line', start: [104, 268] },
+        { kind: 'arc', start: [98, 276], center: a2.center, direction: a2.direction },
+        { kind: 'line', start: [46, 242] },
+        { kind: 'line', start: [22, 237] },
+      ],
+    },
+    { id: 'lever_arm', kind: 'extrude', sketch: 'arm_sk', height: 10 },
+  ];
+  const base = outputOf(evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: leverFeatures }), 'lever_arm').brep;
+  const baseVol = brepMassProperties(base, 1).volume;
+  const all18 = base.edges.map(e => e.name);
+  assert.equal(all18.length, 18);
+
+  // 1. Direct single-feature all-18-edge fillet at r=1.6
+  const full18 = finishBrepEdges(base, all18, 1.6, 'fillet', 'f_all18');
+  const chk18 = checkBrep(full18, { strict: true });
+  assert.equal(chk18.valid, true, `18-edge strict failed: ${chk18.issues.join('; ')}`);
+  const vol18 = brepMassProperties(full18, 1).volume;
+  assert.ok(vol18 < baseVol && Math.abs(vol18 - 10946.8315) < 0.05, `unexpected 18-edge vol=${vol18}`);
+  const rt18 = importStep(exportStep(full18));
+  assert.ok(Math.abs(brepMassProperties(rt18, 1).volume - vol18) / vol18 < 1e-6);
+
+  // 2. Partial-vertical (4 sharp verticals + all 12 top/bottom caps = 16 edges, leaving 10.7 deg convex + 5.1 deg concave unrounded)
+  const edges16 = all18.filter(n => n !== 'lever_arm.side0|lever_arm.side1' && n !== 'lever_arm.side3|lever_arm.side4');
+  assert.equal(edges16.length, 16);
+  const full16 = finishBrepEdges(base, edges16, 1.6, 'fillet', 'f_all16');
+  const chk16 = checkBrep(full16, { strict: true });
+  assert.equal(chk16.valid, true, `16-edge strict failed: ${chk16.issues.join('; ')}`);
+  const vol16 = brepMassProperties(full16, 1).volume;
+  assert.ok(vol16 < baseVol && Math.abs(vol16 - vol18) / vol18 < 1e-4, `16-edge vol=${vol16} vs 18-edge=${vol18}`);
+  const rt16 = importStep(exportStep(full16));
+  assert.ok(Math.abs(brepMassProperties(rt16, 1).volume - vol16) / vol16 < 1e-6);
+
+  // 3. SE(3) rotated + translated frame invariance
+  const R = rotMat(22, -14, 31, 35);
+  const rotLever = transformBrep(base, { matrix: R, offset: [-30, 18, -40] }, '_rot');
+  const rotOut = finishBrepEdges(rotLever, rotLever.edges.map(e => e.name), 1.6, 'fillet', 'f_rot');
+  assert.equal(checkBrep(rotOut, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(rotOut, 1).volume - vol18) / vol18 < 1e-6);
+
+  // 4. All-convex non-tangent arc+line bracket edges=all with equal spherical corners
+  const dSolid = outputOf(evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      {
+        id: 'd_sk', kind: 'sketch', profile: 'loop', segments: [
+          { kind: 'line', start: [0, -12] },
+          { kind: 'arc', start: [20, -12], center: [14, 0], direction: 'ccw' },
+          { kind: 'line', start: [20, 12] },
+          { kind: 'line', start: [0, 12] },
+        ],
+      },
+      { id: 'd_body', kind: 'extrude', sketch: 'd_sk', height: 10 },
+    ],
+  }), 'd_body').brep;
+  const dFilleted = finishBrepEdges(dSolid, dSolid.edges.map(e => e.name), 1.5, 'fillet', 'f_d');
+  assert.equal(checkBrep(dFilleted, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(dFilleted, 1).volume < brepMassProperties(dSolid, 1).volume);
+
+  // 5. Oversize refusal: r=6.0 > h/2=5.0 must refuse cleanly
+  assert.throws(() => finishBrepEdges(base, all18, 6.0, 'fillet', 'f_over'), /RADIUS_EXCEEDS_FACE|CONTACT_LEAVES_FACE|too large/);
+});
