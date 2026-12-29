@@ -2892,6 +2892,10 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
     assert.equal(resolveViewFill({ projection: 'orthographic' }), DEFAULT_ORTHO_FILL);
     assert.equal(resolveViewFill({ projection: 'perspective' }), DEFAULT_PERSP_FILL);
     assert.equal(resolveViewFill({ projection: 'orthographic', fill: 0.85 }), 0.85);
+    for (const badFill of [0, -0.5, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      assert.equal(resolveViewFill({ projection: 'orthographic', fill: badFill }), DEFAULT_ORTHO_FILL, `ortho bad fill=${badFill}`);
+      assert.equal(resolveViewFill({ projection: 'perspective', fill: badFill }), DEFAULT_PERSP_FILL, `persp bad fill=${badFill}`);
+    }
 
     const tmp = mkdtempSync(join(tmpdir(), 'barocad-ortho-fill-6059-'));
     try {

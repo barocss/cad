@@ -13,7 +13,7 @@ export const DEFAULT_PERSP_FILL = 0.84;
 
 /** Resolves effective viewport fill fraction consistently across CPU (`flat`/`shaded`/`studio`/`--mask`) and WebGPU (`RT`/`PT`/`--mask`). */
 export function resolveViewFill(viewSpec) {
-  if (typeof viewSpec?.fill === 'number' && Number.isFinite(viewSpec.fill)) {
+  if (typeof viewSpec?.fill === 'number' && Number.isFinite(viewSpec.fill) && viewSpec.fill > 0 && viewSpec.fill <= 1) {
     return viewSpec.fill;
   }
   return viewSpec?.projection === 'perspective' ? DEFAULT_PERSP_FILL : DEFAULT_ORTHO_FILL;
