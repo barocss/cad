@@ -2,15 +2,18 @@ import { type DocPlane } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import {
   assertAllowedKvKeys,
+  evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
   mulMat3Vec3,
   parseKvArgs,
+  parseStrictBool,
 } from './parseHelpers.js';
 import {
   emitPlanarScaleTicks,
   extractHostRotationMatrix,
   mulMat3TransposeVec3,
+  type ScaleTicksArcSpec,
 } from './scaleTicksPlanarHelper.js';
 import {
   VALID_SCALE_TICKS_KEYS,
@@ -152,6 +155,7 @@ function buildLabelDecalIndices(
   labelSize: number,
   labelMin: number,
   labelMax: number,
+  arc: ScaleTicksArcSpec = { startDeg: 0, spanDeg: 360, clockwise: false },
 ): number[] {
   const { e1, e2 } = host;
   const u = host.axis;
@@ -175,10 +179,19 @@ function buildLabelDecalIndices(
       start: [xLeft + (isNarrow ? gx * strokeW : xs[gx] + halfW), ys[gy]] as [number, number],
     }));
 
+  const isFullCircle = Math.abs(arc.spanDeg - 360) <= 1e-6;
+  const dir = arc.clockwise ? -1 : 1;
+  const denom = isFullCircle ? count : count - 1;
+  const labelIndices: number[] = [];
+  for (let i = 0; i < count; i += labelEvery) labelIndices.push(i);
+  if (!isFullCircle && labelIndices.length > 0) {
+    const last = labelIndices[labelIndices.length - 1];
+    if (last < count - 1 && count - 1 - last >= Math.max(1, Math.ceil(labelEvery * 0.5))) labelIndices.push(count - 1);
+  }
   const indices: number[] = [];
   const d0 = 0.02;
-  for (let i = 0; i < count; i += labelEvery) {
-    const theta = (2 * Math.PI * i) / count;
+  for (const i of labelIndices) {
+    const theta = ((arc.startDeg + (dir * arc.spanDeg * i) / denom) * Math.PI) / 180;
     const cs = Math.cos(theta);
     const sn = Math.sin(theta);
     const rx = cs * e1.x + sn * e2.x;
@@ -207,7 +220,7 @@ function buildLabelDecalIndices(
       normal: [nx, ny, nz],
       xAxis: [rightVec.x, rightVec.y, rightVec.z],
     };
-    const text = formatScaleLabelValue(i, count, labelMin, labelMax);
+    const text = formatScaleLabelValue(i, denom, labelMin, labelMax);
     const widths: number[] = [];
     let totalW = 0;
     for (let ci = 0; ci < text.length; ci++) {
@@ -567,6 +580,7 @@ function buildTickToolIdx(
   mode: 'decal' | 'engrave',
   tStart: number,
   explicitAxis?: 'x' | 'y' | 'z',
+  arc: ScaleTicksArcSpec = { startDeg: 0, spanDeg: 360, clockwise: false },
 ): number {
   const { e1, e2 } = host;
   const u = host.axis;
@@ -579,9 +593,12 @@ function buildTickToolIdx(
   const d1 = mode === 'decal' ? 0.02 + depth : Math.max(0.05, depth * 0.5);
   const dMid = 0.5 * (d0 + d1);
   const rSpan = d1 - d0;
+  const isFullCircle = Math.abs(arc.spanDeg - 360) <= 1e-6;
+  const dir = arc.clockwise ? -1 : 1;
+  const denom = isFullCircle ? count : count - 1;
 
   const pushTickAt = (i: number): number => {
-    const theta = (2 * Math.PI * i) / count;
+    const theta = ((arc.startDeg + (dir * arc.spanDeg * i) / denom) * Math.PI) / 180;
     const cs = Math.cos(theta);
     const sn = Math.sin(theta);
     const rx = cs * e1.x + sn * e2.x;
@@ -597,7 +614,7 @@ function buildTickToolIdx(
     const nx = ns * (cosA * rx - sinA * u[0]);
     const ny = ns * (cosA * ry - sinA * u[1]);
     const nz = ns * (cosA * rz - sinA * u[2]);
-    const isMajor = majorEvery === 0 || i % majorEvery === 0;
+    const isMajor = majorEvery === 0 || i % majorEvery === 0 || (!isFullCircle && i === count - 1);
     const tickH = isMajor ? h : 0.55 * h;
     const plane: DocPlane = {
       origin: [
@@ -641,28 +658,15 @@ function buildTickToolIdx(
     return cur;
   };
 
-  if (majorEvery === 0 || majorEvery === 1) {
-    const patterned = applyNestedCircularPattern(pushTickAt(0), count);
-    if (patterned !== null) return patterned;
-  } else if (count % majorEvery === 0) {
-    const groups = count / majorEvery;
-    const factors = factorCopiesWithinLimit(groups, MAX_CIRCULAR_COPIES);
-    if (factors) {
+  if (isFullCircle) {
+    if (majorEvery === 0 || majorEvery === 1) {
+      const patterned = applyNestedCircularPattern(pushTickAt(0), count);
+      if (patterned !== null) return patterned;
+    } else if (count % majorEvery === 0) {
+      const groups = count / majorEvery;
       const cluster = reduceBalancedUnion(ctx, Array.from({ length: majorEvery }, (_, i) => pushTickAt(i)));
-      let cur = cluster;
-      let stepAngle = 360 / groups;
-      for (const f of factors) {
-        cur = ctx.pushNode({
-          kind: 'circular-pattern',
-          parent: { node: cur, side: 'solid' },
-          ...patternAxisFields,
-          angle: stepAngle,
-          count: f,
-          result: 'one',
-        });
-        stepAngle *= f;
-      }
-      return cur;
+      const patterned = applyNestedCircularPattern(cluster, groups);
+      if (patterned !== null) return patterned;
     }
   }
 
@@ -736,30 +740,37 @@ export function tryEmitScaleTicksStatement(
   if (labelsMode === 'none') {
     if (kv.label_every !== undefined) throw new Error('scale_ticks label_every requires labels=deg');
     if (kv.label_size !== undefined) throw new Error('scale_ticks label_size requires labels=deg');
-    if (kv.label_min !== undefined || kv.label_max !== undefined) {
-      throw new Error('scale_ticks label_min/label_max requires labels=deg');
+    if (kv.label_min !== undefined || kv.label_max !== undefined) throw new Error('scale_ticks label_min/label_max requires labels=deg');
+    if (kv.label_orientation !== undefined) throw new Error('scale_ticks label_orientation requires labels=deg');
+  }
+  const startDeg = kv.start !== undefined ? evalAngleExpr(kv.start, env, 'scale_ticks start') : 0;
+  if (!Number.isFinite(startDeg)) throw new Error(`scale_ticks start must be finite (got ${kv.start})`);
+  const spanDeg = kv.span !== undefined ? evalAngleExpr(kv.span, env, 'scale_ticks span') : 360;
+  if (!Number.isFinite(spanDeg) || spanDeg <= 0 || spanDeg > 360 + 1e-6) {
+    throw new Error(`Invalid scale_ticks span "${kv.span}" (expected 0..360 degrees)`);
+  }
+  const clockwise = kv.clockwise !== undefined ? parseStrictBool(kv.clockwise, 'clockwise', false) : false;
+  const arc: ScaleTicksArcSpec = { startDeg, spanDeg: Math.min(360, spanDeg), clockwise };
+  let labelOrientation: 'radial' | 'upright' = 'upright';
+  const explicitLabelOrientation = kv.label_orientation !== undefined;
+  if (explicitLabelOrientation) {
+    const lo = unquote(kv.label_orientation).toLowerCase();
+    if (lo !== 'radial' && lo !== 'upright') {
+      throw new Error(`Invalid scale_ticks label_orientation "${kv.label_orientation}" (expected radial | upright)`);
     }
+    if (faceMode !== 'planar' && lo === 'radial') {
+      throw new Error('scale_ticks label_orientation=radial is only supported with face=planar');
+    }
+    labelOrientation = lo;
   }
 
   if (faceMode === 'planar') {
     const brep = extractTargetBrep(ctx, targetRec.nodeIdx);
     if (!brep) throw new Error(`scale_ticks could not evaluate target "${targetId}"`);
     emitPlanarScaleTicks({
-      targetId,
-      targetRec,
-      brep,
-      kv,
-      env,
-      scope,
-      ctx,
-      localBodies,
-      count,
-      majorEvery,
-      mode,
-      labelsMode,
-      maxScaleLabels: MAX_SCALE_LABELS,
-      allocateUniqueTickId,
-      glyphContours: GLYPH_CONTOURS,
+      targetId, targetRec, brep, kv, env, scope, ctx, localBodies,
+      count, majorEvery, mode, labelsMode, arc, labelOrientation, explicitLabelOrientation,
+      maxScaleLabels: MAX_SCALE_LABELS, allocateUniqueTickId, glyphContours: GLYPH_CONTOURS,
     });
     return true;
   }
@@ -839,7 +850,7 @@ export function tryEmitScaleTicksStatement(
   const bandLayout = computeTickAndLabelLayout(host, h, labelSize);
   const tStart = bandLayout.tTickStart;
   const minTickR = host.kind === 'cone' ? host.outerRadius + tStart * Math.tan(host.halfAngle) : host.outerRadius;
-  const circumference = 2 * Math.PI * minTickR;
+  const arcLen = (arc.spanDeg / 360) * 2 * Math.PI * minTickR;
   let width: number;
   if (kv.width !== undefined) {
     width = evalLengthExpr(kv.width, env, 'scale_ticks width');
@@ -847,11 +858,11 @@ export function tryEmitScaleTicksStatement(
       throw new Error(`scale_ticks width must be > 0 mm (got ${kv.width})`);
     }
   } else {
-    width = Math.min(0.45, (0.28 * circumference) / count);
+    width = Math.min(0.45, (0.28 * arcLen) / count);
   }
-  if (width * count >= 0.85 * circumference) {
+  if (width * count >= 0.85 * arcLen) {
     throw new Error(
-      `scale_ticks width (${width.toFixed(3)} mm) × count (${count}) overlaps circumference (${circumference.toFixed(2)} mm)`,
+      `scale_ticks width (${width.toFixed(3)} mm) × count (${count}) overlaps arc length (${arcLen.toFixed(2)} mm)`,
     );
   }
 
@@ -875,23 +886,18 @@ export function tryEmitScaleTicksStatement(
     }
   }
 
-  const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, tStart, explicitAxis);
+  const ticksBaseIdx = buildTickToolIdx(ctx, host, count, majorEvery, h, width, depth, mode, tStart, explicitAxis, arc);
   const ticksIdx = labelsMode === 'deg'
     ? reduceBalancedUnion(ctx, [
         ticksBaseIdx,
-        ...buildLabelDecalIndices(
-          ctx,
-          host,
-          count,
-          depth,
-          labelEvery!,
-          bandLayout.tLabel!,
-          bandLayout.effLabelSize!,
-          labelMin,
-          labelMax,
-        ),
+        ...buildLabelDecalIndices(ctx, host, count, depth, labelEvery!, bandLayout.tLabel!, bandLayout.effLabelSize!, labelMin, labelMax, arc),
       ])
     : ticksBaseIdx;
+  const arcMeta = {
+    ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
+    ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
+    ...(arc.clockwise ? { clockwise: true as const } : {}),
+  };
 
   if (mode === 'decal') {
     const look = ctx.resolveAppearance(kv, scope);
@@ -913,6 +919,7 @@ export function tryEmitScaleTicksStatement(
         h,
         width,
         depth,
+        ...arcMeta,
         ...(explicitAxis ? { axis: explicitAxis } : {}),
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
@@ -940,6 +947,9 @@ export function tryEmitScaleTicksStatement(
         h,
         width,
         depth,
+        ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
+        ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
+        ...(arc.clockwise ? { clockwise: 1 } : {}),
         mode: 'engrave',
         ...(explicitAxis ? { axis: explicitAxis } : {}),
       },

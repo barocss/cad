@@ -4904,4 +4904,78 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
       assert.equal(r.diagnostic?.remediation?.parameter, 'angle');
     }
   }
+
+  // 15. #6020: Invalid material <prop> (roughness/clearcoat_roughness/finish_scale/ior) and scale_ticks arc/orientation validation -> invalid_params
+  for (const [src, expectedParam] of [
+    ['material boro base="#f7fafc" metalness=0.0 roughness=0.015 transmission=0.96 ior=1.47\nbox b size=[10,10,10] material=boro', 'roughness'],
+    ['material lacquer base="#ffffff" clearcoat=0.8 clearcoat_roughness=0.01\nbox b size=[10,10,10] material=lacquer', 'clearcoat_roughness'],
+    ['material brushed base="#cccccc" finish=brushed_metal finish_scale=-1\nbox b size=[10,10,10] material=brushed', 'finish_scale'],
+    ['material glass base="#ffffff" ior=0.5\nbox b size=[10,10,10] material=glass', 'ior'],
+    ['cylinder d r=20 h=2\nscale_ticks d face=planar count=12 span=400', 'span'],
+    ['cylinder d r=20 h=2\nscale_ticks d face=planar count=12 labels=deg label_orientation=sideways', 'label_orientation'],
+  ] as const) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected refusal for:\n${src}`);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(r.diagnostic)} for:\n${src}`);
+      assert.equal(r.diagnostic?.remediation?.action, 'adjust_value');
+      assert.equal(r.diagnostic?.remediation?.parameter, expectedParam);
+    }
+  }
+  const orientNoLabels = compileBarocad('cylinder d r=20 h=2\nscale_ticks d face=planar count=12 label_orientation=radial');
+  assert.equal(orientNoLabels.ok, false);
+  if (!orientNoLabels.ok) {
+    assert.equal(orientNoLabels.diagnostic?.kind, 'invalid_params', JSON.stringify(orientNoLabels.diagnostic));
+  }
+
+  // 16. #5998: consecutive sketch fillet v= + chamfer v= preserves original polygon vertex indices, rejects double-corner, and updates prompt.ts within <= 30,400 chars
+  const cornerPlate = [
+    'part custom_corners:',
+    '  sketch sk on xy:',
+    '    polygon [[0, 0], [50, 0], [50, 35], [0, 35]]',
+    '    fillet v=[0, 2] r=6',
+    '    chamfer v=1 d1=4 d2=8',
+    '    fillet v=3 r=5',
+    '  extrude plate from sk depth=8',
+  ].join('\n');
+  const cCorner = compileBarocad(cornerPlate);
+  assert.equal(cCorner.ok, true, cCorner.ok ? '' : cCorner.errors.join('; '));
+  if (cCorner.ok) {
+    const expectedVol = (50 * 35 - 2 * (36 - 9 * Math.PI) - (25 - 6.25 * Math.PI) - 16) * 8;
+    const actualVol = cCorner.evalResult.bodies[0].volume ?? 0;
+    assert.ok(Math.abs(actualVol - expectedVol) <= 1e-2, `vol=${actualVol} expected=${expectedVol}`);
+  }
+  const chamferThenFillet = compileBarocad([
+    'sketch sk on xy:',
+    '  rect w=50 h=35',
+    '  chamfer v=0 d=4',
+    '  fillet v=[1, 3] r=5',
+    'extrude plate from sk depth=8',
+  ].join('\n'));
+  assert.equal(chamferThenFillet.ok, true, chamferThenFillet.ok ? '' : chamferThenFillet.errors.join('; '));
+
+  const dupCorner = compileBarocad([
+    'sketch sk on xy:',
+    '  polygon [[0, 0], [50, 0], [50, 35], [0, 35]]',
+    '  fillet v=[0, 2] r=6',
+    '  chamfer v=0 d1=4',
+    'extrude plate from sk depth=8',
+  ].join('\n'));
+  assert.equal(dupCorner.ok, false);
+  if (!dupCorner.ok) {
+    assert.match(dupCorner.errors[0]!, /vertex 0 was already filleted or chamfered/i);
+  }
+
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+  for (const sig of [
+    'pt <id> [x,y] [fixed=true] | seg <id> <pA> <pB> | circ <id> <pC> r=<e> | constrain horizontal|vertical|length|radius|tangent(...)',
+    'callout "<text>" at=<anchor|[x,y,z]>',
+    'isolate <id|[...]>',
+    '[start=<deg>] [span=<deg>] [clockwise=true]',
+    '[label_orientation=upright|radial]',
+    'engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]] [mode=solid|decal]',
+  ]) {
+    assert.ok(BAROCAD_SYSTEM_PROMPT.includes(sig), `BAROCAD_SYSTEM_PROMPT missing "${sig}"`);
+  }
 });

@@ -54,6 +54,7 @@ export interface Wave1SketchHost extends CurveChainSketchHost {
     readonly host: CurveChainSketchHost;
   };
   gcsState?: unknown;
+  cornerVertexMap?: (number | null)[];
 }
 
 function rotatePt2(

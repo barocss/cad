@@ -605,6 +605,12 @@ function reduceBalancedUnionLocal(ctx: SliceEvaluatorContext, bodyIndices: reado
   return layer[0];
 }
 
+export interface ScaleTicksArcSpec {
+  readonly startDeg: number;
+  readonly spanDeg: number;
+  readonly clockwise: boolean;
+}
+
 export function buildPlanarTickToolIdx(
   ctx: SliceEvaluatorContext,
   host: PlanarHostSpec,
@@ -615,48 +621,33 @@ export function buildPlanarTickToolIdx(
   width: number,
   depth: number,
   mode: 'decal' | 'engrave',
+  arc: ScaleTicksArcSpec = { startDeg: 0, spanDeg: 360, clockwise: false },
 ): number {
-  const c = host.center;
-  const n = host.normal;
-  const u = host.uAxis;
-  const v = host.vAxis;
+  const { center: c, normal: n, uAxis: u, vAxis: v } = host;
   const d0 = mode === 'decal' ? 0.02 : -depth;
   const extH = mode === 'decal' ? depth : depth + Math.max(0.05, depth * 0.5);
+  const isFullCircle = Math.abs(arc.spanDeg - 360) <= 1e-6;
+  const dir = arc.clockwise ? -1 : 1;
+  const denom = isFullCircle ? count : count - 1;
 
   const pushTickAt = (i: number): number => {
-    const theta = (2 * Math.PI * i) / count;
+    const theta = ((arc.startDeg + (dir * arc.spanDeg * i) / denom) * Math.PI) / 180;
     const cs = Math.cos(theta);
     const sn = Math.sin(theta);
-    const rx = cs * u[0] + sn * v[0];
-    const ry = cs * u[1] + sn * v[1];
-    const rz = cs * u[2] + sn * v[2];
-    const isMajor = majorEvery === 0 || i % majorEvery === 0;
+    const rx = cs * u[0] + sn * v[0], ry = cs * u[1] + sn * v[1], rz = cs * u[2] + sn * v[2];
+    const isMajor = majorEvery === 0 || i % majorEvery === 0 || (!isFullCircle && i === count - 1);
     const tickH = isMajor ? h : 0.55 * h;
     const rMid = outerR - 0.5 * tickH;
     const plane: DocPlane = {
-      origin: [
-        c[0] + rx * rMid + n[0] * d0,
-        c[1] + ry * rMid + n[1] * d0,
-        c[2] + rz * rMid + n[2] * d0,
-      ],
+      origin: [c[0] + rx * rMid + n[0] * d0, c[1] + ry * rMid + n[1] * d0, c[2] + rz * rMid + n[2] * d0],
       normal: [n[0], n[1], n[2]],
       xAxis: [rx, ry, rz],
     };
-    const skIdx = ctx.pushNode({
-      kind: 'sketch',
-      profile: 'rectangle',
-      min: [-tickH / 2, -width / 2],
-      max: [tickH / 2, width / 2],
-      plane,
-    });
+    const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'rectangle', min: [-tickH / 2, -width / 2], max: [tickH / 2, width / 2], plane });
     return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: extH });
   };
 
-  const patternAxisFields = {
-    axis: 'z' as const,
-    axisVector: [n[0], n[1], n[2]] as [number, number, number],
-    pivot: [c[0], c[1], c[2]] as [number, number, number],
-  };
+  const patternAxisFields = { axis: 'z' as const, axisVector: [n[0], n[1], n[2]] as [number, number, number], pivot: [c[0], c[1], c[2]] as [number, number, number] };
 
   const applyPattern = (clusterIdx: number, groups: number): number | null => {
     const factors = factorCopiesWithinLimit(groups, 512);
@@ -664,41 +655,21 @@ export function buildPlanarTickToolIdx(
     let cur = clusterIdx;
     let stepAngle = 360 / groups;
     for (const f of factors) {
-      cur = ctx.pushNode({
-        kind: 'circular-pattern',
-        parent: { node: cur, side: 'solid' },
-        ...patternAxisFields,
-        angle: stepAngle,
-        count: f,
-        result: 'one',
-      });
+      cur = ctx.pushNode({ kind: 'circular-pattern', parent: { node: cur, side: 'solid' }, ...patternAxisFields, angle: stepAngle, count: f, result: 'one' });
       stepAngle *= f;
     }
     return cur;
   };
 
-  if (majorEvery === 0 || majorEvery === 1) {
-    const patterned = applyPattern(pushTickAt(0), count);
-    if (patterned !== null) return patterned;
-  } else if (count % majorEvery === 0) {
-    const groups = count / majorEvery;
-    const factors = factorCopiesWithinLimit(groups, 512);
-    if (factors) {
+  if (isFullCircle) {
+    if (majorEvery === 0 || majorEvery === 1) {
+      const patterned = applyPattern(pushTickAt(0), count);
+      if (patterned !== null) return patterned;
+    } else if (count % majorEvery === 0) {
+      const groups = count / majorEvery;
       const cluster = reduceBalancedUnionLocal(ctx, Array.from({ length: majorEvery }, (_, i) => pushTickAt(i)));
-      let cur = cluster;
-      let stepAngle = 360 / groups;
-      for (const f of factors) {
-        cur = ctx.pushNode({
-          kind: 'circular-pattern',
-          parent: { node: cur, side: 'solid' },
-          ...patternAxisFields,
-          angle: stepAngle,
-          count: f,
-          result: 'one',
-        });
-        stepAngle *= f;
-      }
-      return cur;
+      const patterned = applyPattern(cluster, groups);
+      if (patterned !== null) return patterned;
     }
   }
 
@@ -721,49 +692,49 @@ export function buildPlanarLabelIndices(
     readonly holes: readonly (readonly (readonly [number, number])[])[];
     readonly narrow?: boolean;
   }>>,
+  arc: ScaleTicksArcSpec = { startDeg: 0, spanDeg: 360, clockwise: false },
+  labelOrientation: 'radial' | 'upright' = 'upright',
 ): number[] {
-  const c = host.center;
-  const n = host.normal;
-  const u = host.uAxis;
-  const v = host.vAxis;
+  const { center: c, normal: n, uAxis: u, vAxis: v } = host;
+  const isFullCircle = Math.abs(arc.spanDeg - 360) <= 1e-6;
+  const dir = arc.clockwise ? -1 : 1;
+  const denom = isFullCircle ? count : count - 1;
+  const uprightU = labelOrientation === 'upright' && Math.abs(n[2]) <= 0.9 ? basisForPlanarNormal(n).uAxis : u;
   const gap = Math.max(0.4, labelSize * 0.35);
   const rLabel = Math.max(labelSize * 0.75, outerR - h - gap - 0.5 * labelSize);
-  const digitW = labelSize * 0.56;
-  const charGap = labelSize * 0.22;
+  const digitW = labelSize * 0.56, charGap = labelSize * 0.22;
   const strokeW = Math.min(Math.max(0.06, labelSize * 0.14), digitW * 0.38, labelSize * 0.24);
-  const halfH = 0.5 * labelSize;
-  const halfW = 0.5 * digitW;
-  const halfS = 0.5 * strokeW;
+  const halfH = 0.5 * labelSize, halfW = 0.5 * digitW, halfS = 0.5 * strokeW;
   const xs = [-halfW, -halfW + strokeW, halfW - strokeW, halfW] as const;
   const ys = [-halfH, -halfH + strokeW, -halfS, halfS, halfH - strokeW, halfH] as const;
   const toLoop = (pts: readonly (readonly [number, number])[], xLeft: number, isNarrow: boolean) =>
-    pts.map(([gx, gy]) => ({
-      kind: 'line' as const,
-      start: [xLeft + (isNarrow ? gx * strokeW : xs[gx] + halfW), ys[gy]] as [number, number],
-    }));
+    pts.map(([gx, gy]) => ({ kind: 'line' as const, start: [xLeft + (isNarrow ? gx * strokeW : xs[gx] + halfW), ys[gy]] as [number, number] }));
 
+  const labelIndices: number[] = [];
+  for (let i = 0; i < count; i += labelEvery) labelIndices.push(i);
+  if (!isFullCircle && labelIndices.length > 0) {
+    const last = labelIndices[labelIndices.length - 1];
+    if (last < count - 1 && count - 1 - last >= Math.max(1, Math.ceil(labelEvery * 0.5))) {
+      labelIndices.push(count - 1);
+    }
+  }
   const out: number[] = [];
-  for (let i = 0; i < count; i += labelEvery) {
-    const theta = (2 * Math.PI * i) / count;
-    const cs = Math.cos(theta);
-    const sn = Math.sin(theta);
-    const rx = cs * u[0] + sn * v[0];
-    const ry = cs * u[1] + sn * v[1];
-    const rz = cs * u[2] + sn * v[2];
+  for (const i of labelIndices) {
+    const theta = ((arc.startDeg + (dir * arc.spanDeg * i) / denom) * Math.PI) / 180;
+    const cs = Math.cos(theta), sn = Math.sin(theta);
+    const rx = cs * u[0] + sn * v[0], ry = cs * u[1] + sn * v[1], rz = cs * u[2] + sn * v[2];
+    const xAxis: [number, number, number] = labelOrientation === 'radial'
+      ? [sn * u[0] - cs * v[0], sn * u[1] - cs * v[1], sn * u[2] - cs * v[2]]
+      : [uprightU[0], uprightU[1], uprightU[2]];
     const plane: DocPlane = {
-      origin: [
-        c[0] + rx * rLabel + n[0] * 0.02,
-        c[1] + ry * rLabel + n[1] * 0.02,
-        c[2] + rz * rLabel + n[2] * 0.02,
-      ],
+      origin: [c[0] + rx * rLabel + n[0] * 0.02, c[1] + ry * rLabel + n[1] * 0.02, c[2] + rz * rLabel + n[2] * 0.02],
       normal: [n[0], n[1], n[2]],
-      xAxis: [u[0], u[1], u[2]],
+      xAxis,
     };
-    const raw = labelMin + ((labelMax - labelMin) * i) / count;
+    const raw = labelMin + ((labelMax - labelMin) * i) / denom;
     const rounded = Math.abs(raw - Math.round(raw)) < 1e-6 ? Math.round(raw) : Number(raw.toFixed(1));
     const val = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
-    const labelStr = String(val);
-    const chars = [...labelStr].filter((ch) => glyphContours[ch]);
+    const chars = [...String(val)].filter((ch) => glyphContours[ch]);
     if (chars.length === 0) continue;
     const widths = chars.map((ch) => (glyphContours[ch].narrow ? strokeW : digitW));
     const totalW = widths.reduce((a, b) => a + b, 0) + Math.max(0, chars.length - 1) * charGap;
@@ -774,13 +745,7 @@ export function buildPlanarLabelIndices(
       cursorX += widths[ci] + charGap;
       const segments = toLoop(contour.outer, xLeft, Boolean(contour.narrow));
       const holes = contour.holes.map((hole) => toLoop(hole, xLeft, Boolean(contour.narrow)));
-      const skIdx = ctx.pushNode({
-        kind: 'sketch',
-        profile: 'loop',
-        segments,
-        ...(holes.length > 0 ? { holes } : {}),
-        plane,
-      });
+      const skIdx = ctx.pushNode({ kind: 'sketch', profile: 'loop', segments, ...(holes.length > 0 ? { holes } : {}), plane });
       out.push(ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth }));
     }
   }
@@ -800,6 +765,9 @@ export function emitPlanarScaleTicks(params: {
   readonly majorEvery: number;
   readonly mode: 'decal' | 'engrave';
   readonly labelsMode: 'none' | 'deg';
+  readonly arc: ScaleTicksArcSpec;
+  readonly labelOrientation: 'radial' | 'upright';
+  readonly explicitLabelOrientation: boolean;
   readonly maxScaleLabels: number;
   readonly allocateUniqueTickId: (localBodies: ReadonlyMap<string, BodyRecord>, targetId: string) => string;
   readonly glyphContours: Readonly<Record<string, {
@@ -810,7 +778,8 @@ export function emitPlanarScaleTicks(params: {
 }): void {
   const {
     targetId, targetRec, brep, kv, env, scope, ctx, localBodies,
-    count, majorEvery, mode, labelsMode, maxScaleLabels, allocateUniqueTickId, glyphContours,
+    count, majorEvery, mode, labelsMode, arc, labelOrientation, explicitLabelOrientation,
+    maxScaleLabels, allocateUniqueTickId, glyphContours,
   } = params;
   const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
   const sideRaw = (kv.side !== undefined ? unquote(kv.side).toLowerCase() : 'top') as BarocadFaceDirection;
@@ -861,12 +830,12 @@ export function emitPlanarScaleTicks(params: {
       `scale_ticks inner radius (r - h = ${(outerR - h).toFixed(3)} mm) extends into annular bore (minRadius = ${minR.toFixed(3)} mm; reduce h <= ${(outerR - minR).toFixed(3)} mm)`,
     );
   }
-  const circumference = 2 * Math.PI * (outerR - h);
+  const arcLen = ((arc.spanDeg / 360) * 2 * Math.PI) * (outerR - h);
   const width = kv.width !== undefined
     ? evalLengthExpr(kv.width, env, 'scale_ticks width')
-    : Math.min(0.45, (0.28 * circumference) / count);
-  if (!Number.isFinite(width) || width <= 0 || width * count >= 0.85 * circumference) {
-    throw new Error(`scale_ticks width (${width.toFixed(3)} mm) × count (${count}) overlaps planar inner circumference (${circumference.toFixed(2)} mm)`);
+    : Math.min(0.45, (0.28 * arcLen) / count);
+  if (!Number.isFinite(width) || width <= 0 || width * count >= 0.85 * arcLen) {
+    throw new Error(`scale_ticks width (${width.toFixed(3)} mm) × count (${count}) overlaps planar inner arc (${arcLen.toFixed(2)} mm)`);
   }
   const depth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'scale_ticks depth') : (mode === 'decal' ? 0.12 : 0.25);
   if (!Number.isFinite(depth) || depth <= 0) throw new Error(`scale_ticks depth must be > 0 mm (got ${kv.depth})`);
@@ -902,13 +871,18 @@ export function emitPlanarScaleTicks(params: {
       }
     }
   }
-  const ticksBaseIdx = buildPlanarTickToolIdx(ctx, pHost, outerR, count, majorEvery, h, width, depth, mode);
+  const ticksBaseIdx = buildPlanarTickToolIdx(ctx, pHost, outerR, count, majorEvery, h, width, depth, mode, arc);
   const ticksIdx = labelsMode === 'deg'
     ? reduceBalancedUnionLocal(ctx, [
         ticksBaseIdx,
-        ...buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours),
+        ...buildPlanarLabelIndices(ctx, pHost, outerR, h, count, depth, labelEvery!, labelSize!, labelMin, labelMax, glyphContours, arc, labelOrientation),
       ])
     : ticksBaseIdx;
+  const arcMeta = {
+    ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
+    ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
+    ...(arc.clockwise ? { clockwise: true as const } : {}),
+  };
   if (mode === 'decal') {
     const look = ctx.resolveAppearance(kv, scope);
     const tickId = allocateUniqueTickId(localBodies, targetId);
@@ -930,6 +904,7 @@ export function emitPlanarScaleTicks(params: {
         ...(kv.h !== undefined ? { h } : {}),
         ...(kv.width !== undefined ? { width } : {}),
         ...(kv.depth !== undefined ? { depth } : {}),
+        ...arcMeta,
         ...(kv.color !== undefined && look.color ? { color: look.color } : {}),
         ...(rawMatName ? { materialName: rawMatName } : {}),
         ...(labelsMode === 'deg'
@@ -937,6 +912,7 @@ export function emitPlanarScaleTicks(params: {
               labels: 'deg' as const,
               ...(kv.label_every !== undefined ? { labelEvery } : {}),
               ...(kv.label_size !== undefined ? { labelSize } : {}),
+              ...(explicitLabelOrientation || labelOrientation !== 'upright' ? { labelOrientation } : {}),
             }
           : {}),
         ...(labelsMode === 'deg' && hasCustomLabelRange ? { labelMin, labelMax } : {}),
@@ -962,6 +938,9 @@ export function emitPlanarScaleTicks(params: {
         ...(kv.h !== undefined ? { h } : {}),
         ...(kv.width !== undefined ? { width } : {}),
         ...(kv.depth !== undefined ? { depth } : {}),
+        ...(Math.abs(arc.startDeg) > 1e-6 ? { start: arc.startDeg } : {}),
+        ...(Math.abs(arc.spanDeg - 360) > 1e-6 ? { span: arc.spanDeg } : {}),
+        ...(arc.clockwise ? { clockwise: 1 } : {}),
         mode: 'engrave',
       },
     },

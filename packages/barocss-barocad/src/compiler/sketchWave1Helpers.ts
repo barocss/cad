@@ -610,6 +610,7 @@ export function tryHandleWave1SketchStatement(
     }
     sk.profileNode = existingHoles?.length ? { ...newNode, holes: existingHoles } : newNode;
     sk.analyticSpec = undefined;
+    activeSketch.cornerVertexMap = undefined;
     return true;
   }
 
