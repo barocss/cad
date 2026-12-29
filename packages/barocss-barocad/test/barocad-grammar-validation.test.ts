@@ -3727,3 +3727,62 @@ test('#5835/#5836: classifyBarocadError classifies [OFF_SURFACE]/split_face and 
   assert.equal(segErrNew.kind, 'geometry_refused');
   assert.equal(segErrNew.remediation?.action, 'adjust_value');
 });
+
+test('#5895 Sketch Wave 2 R2 adversarial refusals: chamfer/fillet/smooth_corners hole re-validation, oversized fillet, and GCS tangent circle', () => {
+  const badCases: readonly [string, RegExp][] = [
+    // Hole invalidated by chamfer
+    [
+      'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  hole circle r=2 cx=2.5 cy=2.5\n  chamfer v=0 d1=8 d2=8\nextrude b from s depth=5',
+      /outside outer profile|touch or cross/i,
+    ],
+    // Hole invalidated by vertex fillet
+    [
+      'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  hole circle r=2 cx=2.5 cy=2.5\n  fillet v=0 r=9\nextrude b from s depth=5',
+      /outside outer profile|touch or cross/i,
+    ],
+    // Hole invalidated by smooth_corners
+    [
+      'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  hole circle r=2 cx=2.5 cy=2.5\n  smooth_corners r=8 g2=100\nextrude b from s depth=5',
+      /outside outer profile|touch or cross/i,
+    ],
+    // Oversized vertex fillet refused (consistent with chamfer / rect r=)
+    [
+      'sketch s on xy:\n  rect w=10 h=10\n  fillet v=0 r=20\nextrude b from s depth=5',
+      /sketch fillet v=0 failed/i,
+    ],
+    // GCS tangent circle touching outer segment refused (never emits non-manifold B-Rep)
+    [
+      [
+        'sketch s on xy:',
+        '  pt p0 [0, 0] fixed=true',
+        '  pt p1 [40, 0]',
+        '  pt p2 [40, 25]',
+        '  pt p3 [0, 25]',
+        '  pt cc [20, 12]',
+        '  seg s0 p0 p1',
+        '  seg s1 p1 p2',
+        '  seg s2 p2 p3',
+        '  seg s3 p3 p0',
+        '  circ c1 cc r=8',
+        '  constrain horizontal(s0)',
+        '  constrain vertical(s1)',
+        '  constrain horizontal(s2)',
+        '  constrain vertical(s3)',
+        '  constrain length(s0, 40)',
+        '  constrain length(s1, 25)',
+        '  constrain tangent(s0, c1)',
+        '  constrain radius(c1, 8)',
+        '  constrain distance(p0, cc, 20)',
+        'extrude b from s depth=5',
+      ].join('\n'),
+      /GCS circle "c1".*(touch or cross|outside outer profile)/i,
+    ],
+  ];
+  for (const [src, pattern] of badCases) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected refusal for:\n${src}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('; '), pattern, `unexpected error for:\n${src}\ngot: ${r.errors.join('; ')}`);
+    }
+  }
+});

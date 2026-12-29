@@ -3,6 +3,7 @@ import {
   assertAllowedKvKeys,
   cross3,
   evalLengthExpr,
+  evalScalarExpr,
   normalize3,
   parseKvArgs,
   parseStrictBool,
@@ -10,10 +11,11 @@ import {
 } from './parseHelpers.js';
 import type { SketchRecord } from './types.js';
 
-const CURVE_CHAIN_CMD_RE = /^(?:move|line|arc|bezier|close)\b/i;
+const CURVE_CHAIN_CMD_RE = /^(?:move|line|arc|bezier|conic|close)\b/i;
 const VALID_MOVE_LINE_KEYS: ReadonlySet<string> = new Set(['to']);
 const VALID_ARC_KEYS: ReadonlySet<string> = new Set(['to', 'r', 'radius', 'cw', 'large', 'via']);
 const VALID_BEZIER_KEYS: ReadonlySet<string> = new Set(['c1', 'c2', 'to']);
+const VALID_CONIC_KEYS: ReadonlySet<string> = new Set(['to', 'via', 'rho']);
 
 export interface SketchCurveChainState {
   readonly start: [number, number];
@@ -128,7 +130,7 @@ export function applyCurveChainCommand(
   activeSketch: CurveChainSketchHost,
   sketches: Map<string, SketchRecord>,
 ): void {
-  const m = text.match(/^(move|line|arc|bezier|close)\b(.*)$/i);
+  const m = text.match(/^(move|line|arc|bezier|conic|close)\b(.*)$/i);
   if (!m) throw new Error(`Unknown sketch curve command "${text}"`);
   const cmd = m[1].toLowerCase();
   const rest = m[2].trim();
@@ -235,6 +237,39 @@ export function applyCurveChainCommand(
       knots: [0, 0, 0, 0, 1, 1, 1, 1],
       controlPoints: [[p0[0], p0[1]], c1, c2, to],
       weights: [1, 1, 1, 1],
+    });
+    chain.cursor = to;
+    return;
+  }
+
+  if (cmd === 'conic') {
+    const kv = parseKvArgs(rest);
+    assertAllowedKvKeys(kv, VALID_CONIC_KEYS, 'conic');
+    if (!kv.to || !kv.via || !kv.rho) {
+      throw new Error('conic requires to=[x, y], via=[px, py], and rho=<0.05..0.95>');
+    }
+    const via = parseFiniteVec2(kv.via, env, 'conic via');
+    const to = parseFiniteVec2(kv.to, env, 'conic to');
+    const rho = evalScalarExpr(kv.rho, env, 'conic rho');
+    if (!Number.isFinite(rho) || rho < 0.05 || rho > 0.95) {
+      throw new Error(`conic rho must be finite in [0.05, 0.95], got "${kv.rho}"`);
+    }
+    const p0 = chain.cursor;
+    if (Math.hypot(to[0] - p0[0], to[1] - p0[1]) <= 1e-6) {
+      throw new Error('conic requires distinct start and end points');
+    }
+    const cross = (via[0] - p0[0]) * (to[1] - p0[1]) - (via[1] - p0[1]) * (to[0] - p0[0]);
+    if (Math.abs(cross) <= 1e-6) {
+      throw new Error('conic via=[px, py] must not be collinear with start and end points');
+    }
+    const w = rho / (1 - rho);
+    chain.segments.push({
+      kind: 'nurbs',
+      start: [p0[0], p0[1]],
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [[p0[0], p0[1]], via, to],
+      weights: [1, w, 1],
     });
     chain.cursor = to;
     return;

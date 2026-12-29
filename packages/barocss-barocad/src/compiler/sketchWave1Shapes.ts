@@ -7,7 +7,7 @@ import {
   resolveEquationCurveInput,
   type SketchShape,
 } from '@barocss/cad-model/sketch';
-import { validateHolesAgainstOuterLoop2D } from './sketchLoopValidation2d.js';
+import { validateHolesAgainstOuterLoops2D } from './sketchLoopValidation2d.js';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -49,6 +49,11 @@ export interface Wave1SketchHost extends CurveChainSketchHost {
     readonly indent: number;
     readonly host: CurveChainSketchHost;
   };
+  regionChain?: {
+    readonly indent: number;
+    readonly host: CurveChainSketchHost;
+  };
+  gcsState?: unknown;
 }
 
 function rotatePt2(
@@ -423,7 +428,7 @@ export function sketchNodeToClosedLoopSegments(node: Extract<ModelNode, { kind: 
   throw new Error(`Cannot convert sketch profile "${node.profile}" to a hole loop`);
 }
 
-function sketchNodeToOffsettableShape(node: Extract<ModelNode, { kind: 'sketch' }>): SketchShape {
+export function sketchNodeToOffsettableShape(node: Extract<ModelNode, { kind: 'sketch' }>): SketchShape {
   if (node.profile === 'circle') {
     return { kind: 'circle', c: [Number(node.center[0]), Number(node.center[1])], r: Number(node.radius) };
   }
@@ -650,5 +655,9 @@ export function validateNewHolesAgainstSketch(
   } else {
     outerSegs = sketchNodeToClosedLoopSegments(outerNode);
   }
-  validateHolesAgainstOuterLoop2D(outerSegs, existingHoles, newHoles);
+  const outerLoops: readonly (readonly LoopSegment[])[] =
+    outerNode.profile === 'loop' && outerNode.regions?.length
+      ? [outerSegs, ...outerNode.regions]
+      : [outerSegs];
+  validateHolesAgainstOuterLoops2D(outerLoops, existingHoles, newHoles);
 }

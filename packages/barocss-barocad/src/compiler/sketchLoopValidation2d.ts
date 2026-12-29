@@ -553,31 +553,44 @@ export function isPointStrictlyInsideLoop2D(
   return Math.abs(totalAngle) > Math.PI;
 }
 
-export function validateHolesAgainstOuterLoop2D(
-  outerSegs: readonly LoopSegment[],
+export function validateHolesAgainstOuterLoops2D(
+  outerLoopsSegs: readonly (readonly LoopSegment[])[],
   existingHoles: readonly (readonly LoopSegment[])[],
   newHoles: readonly (readonly LoopSegment[])[],
 ): void {
   const tol = 1e-5;
-  const outer = buildAnalyzedLoop2D(outerSegs);
+  const outers = outerLoopsSegs.map(buildAnalyzedLoop2D);
   const allPrev = existingHoles.map(buildAnalyzedLoop2D);
   for (const hSegs of newHoles) {
     const h = buildAnalyzedLoop2D(hSegs);
-    if (
-      h.minX <= outer.minX + tol ||
-      h.maxX >= outer.maxX - tol ||
-      h.minY <= outer.minY + tol ||
-      h.maxY >= outer.maxY - tol
-    ) {
-      throw new Error('hole lies outside outer profile (must lie strictly inside the outer profile bounds)');
-    }
-    if (loopsTouchOrIntersect2D(h, outer, tol)) {
-      throw new Error('hole must lie strictly inside the outer profile (not touch or cross outer boundary)');
-    }
-    for (const wp of h.witnessPoints) {
-      if (!isPointStrictlyInsideLoop2D(wp[0], wp[1], outer, tol)) {
-        throw new Error('hole lies outside outer profile (must lie strictly inside the outer profile)');
+    for (const outer of outers) {
+      if (loopsTouchOrIntersect2D(h, outer, tol)) {
+        throw new Error('hole must lie strictly inside the outer profile (not touch or cross outer boundary)');
       }
+    }
+    let containedInAny = false;
+    let withinAnyBounds = false;
+    for (const outer of outers) {
+      if (
+        h.minX <= outer.minX + tol ||
+        h.maxX >= outer.maxX - tol ||
+        h.minY <= outer.minY + tol ||
+        h.maxY >= outer.maxY - tol
+      ) {
+        continue;
+      }
+      withinAnyBounds = true;
+      if (h.witnessPoints.every((wp) => isPointStrictlyInsideLoop2D(wp[0], wp[1], outer, tol))) {
+        containedInAny = true;
+        break;
+      }
+    }
+    if (!containedInAny) {
+      throw new Error(
+        withinAnyBounds
+          ? 'hole lies outside outer profile (must lie strictly inside the outer profile)'
+          : 'hole lies outside outer profile (must lie strictly inside the outer profile bounds)',
+      );
     }
     for (const prev of allPrev) {
       if (boxesSeparated(h.minX, h.minY, h.maxX, h.maxY, prev.minX, prev.minY, prev.maxX, prev.maxY, tol)) {
@@ -594,4 +607,12 @@ export function validateHolesAgainstOuterLoop2D(
     }
     allPrev.push(h);
   }
+}
+
+export function validateHolesAgainstOuterLoop2D(
+  outerSegs: readonly LoopSegment[],
+  existingHoles: readonly (readonly LoopSegment[])[],
+  newHoles: readonly (readonly LoopSegment[])[],
+): void {
+  validateHolesAgainstOuterLoops2D([outerSegs], existingHoles, newHoles);
 }

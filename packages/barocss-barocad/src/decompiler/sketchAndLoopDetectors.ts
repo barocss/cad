@@ -1,5 +1,6 @@
 import type { SketchNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import { tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
+import { emitExtraRegionsLines } from './sketchWave2Emitter.js';
 import {
   emitCurveSketchLine,
   emitEquationCurveLine,
@@ -769,8 +770,9 @@ export function emitSketchPrimitiveLines(
   params: Readonly<Record<string, number>>,
 ): string[] {
   const outerLines = emitOuterSketchPrimitiveLines(sk, params);
+  const regionLines = sk.profile === 'loop' ? emitExtraRegionsLines(sk, params) : [];
   const holeLines = emitSketchHoleLines(sk.holes, params, tryDetectRoundedPolygonLoop);
-  return holeLines.length > 0 ? [...outerLines, ...holeLines] : outerLines;
+  return regionLines.length > 0 || holeLines.length > 0 ? [...outerLines, ...regionLines, ...holeLines] : outerLines;
 }
 
 function emitOuterSketchPrimitiveLines(
@@ -807,6 +809,14 @@ function emitOuterSketchPrimitiveLines(
     return [`  ${sk.closed === false ? 'path' : 'polygon'} [${pts.join(', ')}]`];
   }
   if (sk.profile === 'loop') {
+    if (sk.regions && sk.regions.length > 0) {
+      const chainLines = tryEmitMixedCurveChainLines(sk, params);
+      if (chainLines) return chainLines;
+      if (sk.segments.every((s) => s.kind === 'line')) {
+        const pts = sk.segments.map((s) => `[${fmtNum(numDim(s.start[0], params))}, ${fmtNum(numDim(s.start[1], params))}]`);
+        return [`  polygon [${pts.join(', ')}]`];
+      }
+    }
     if (sk.slot) {
       return [formatSlotPrimitiveLine(sk.slot)];
     }

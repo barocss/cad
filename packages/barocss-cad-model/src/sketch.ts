@@ -104,3 +104,20 @@ export * from './sketch/planarLoops3d';
 export * from './sketch/parametricProfiles';
 export type { Pt2 } from './sketch/associativePattern';
 export * from './frames/sketch3dCurves';
+export {
+  evaluateCurve,
+  extractMinimalCurveRegions,
+  locateInRegion,
+  mergeCurveRegions,
+  regionInteriorPoint,
+  regionMoments,
+  solveGcs2D,
+  type CurveRegion2,
+  type CurveSegment2,
+  type GcsCircle2,
+  type GcsConstraint2,
+  type GcsLine2,
+  type GcsPoint2,
+  type GcsSketch2,
+  type GcsSolveResult2,
+} from '@barocss/cad';

@@ -5,7 +5,7 @@ type SketchNode = Extract<ModelNode, { kind: 'sketch' }>;
 
 function isUnitWeightNurbs(
   s: Extract<SketchNode, { profile: 'loop' }>['segments'][number],
-): s is Extract<Extract<SketchNode, { profile: 'loop' }>['segments'][number], { kind: 'nurbs' }> {
+): boolean {
   return (
     s.kind === 'nurbs' &&
     (!s.weights || s.weights.every((w) => Math.abs(w - 1) <= 1e-5)) &&
@@ -22,6 +22,19 @@ export function tryEmitMixedCurveChainLines(
   if (!hasCurve) return null;
   for (const s of sk.segments) {
     if (s.kind === 'line' || s.kind === 'arc' || isUnitWeightNurbs(s)) continue;
+    if (
+      s.kind === 'nurbs' &&
+      s.degree === 2 &&
+      s.controlPoints.length === 3 &&
+      s.weights &&
+      s.weights.length === 3 &&
+      Math.abs(s.weights[0] - 1) <= 1e-5 &&
+      Math.abs(s.weights[2] - 1) <= 1e-5 &&
+      s.weights[1] > 0.01 &&
+      s.weights[1] < 100
+    ) {
+      continue;
+    }
     return null;
   }
   const s0 = sk.segments[0];
@@ -82,7 +95,7 @@ export function tryEmitMixedCurveChainLines(
       // Invert exact C1 bi-quadratic split (from offsetSketchToXYPlane forLoft) back to its single cubic Bezier
       // so repeated loft decompile -> recompile round-trips never double segment counts.
       const next = !isLast ? sk.segments[i + 1] : undefined;
-      if (next && next.kind === 'nurbs' && next.degree === 2 && isUnitWeightNurbs(next)) {
+      if (isUnitWeightNurbs(seg) && next && next.kind === 'nurbs' && next.degree === 2 && isUnitWeightNurbs(next)) {
         const m2x = numDim(next.controlPoints[0][0], params);
         const m2y = numDim(next.controlPoints[0][1], params);
         const q1x = numDim(next.controlPoints[1][0], params);
@@ -104,14 +117,21 @@ export function tryEmitMixedCurveChainLines(
           continue;
         }
       }
-      // Exact degree elevation of a standalone quadratic Bezier [p0, q, m] to cubic [p0, c1, c2, m].
-      const c1x = p0x + (2 / 3) * (q0x - p0x);
-      const c1y = p0y + (2 / 3) * (q0y - p0y);
-      const c2x = mx + (2 / 3) * (q0x - mx);
-      const c2y = my + (2 / 3) * (q0y - my);
-      out.push(
-        `  bezier c1=[${fmtNum(c1x)}, ${fmtNum(c1y)}] c2=[${fmtNum(c2x)}, ${fmtNum(c2y)}] to=[${fmtNum(mx)}, ${fmtNum(my)}]`,
-      );
+      if (seg.weights && seg.weights.length === 3) {
+        const rho = seg.weights[1] / (1 + seg.weights[1]);
+        out.push(
+          `  conic to=[${fmtNum(mx)}, ${fmtNum(my)}] via=[${fmtNum(q0x)}, ${fmtNum(q0y)}] rho=${fmtNum(rho)}`,
+        );
+      } else {
+        // Exact degree elevation of a standalone non-rational quadratic Bezier [p0, q, m] to cubic [p0, c1, c2, m].
+        const c1x = p0x + (2 / 3) * (q0x - p0x);
+        const c1y = p0y + (2 / 3) * (q0y - p0y);
+        const c2x = mx + (2 / 3) * (q0x - mx);
+        const c2y = my + (2 / 3) * (q0y - my);
+        out.push(
+          `  bezier c1=[${fmtNum(c1x)}, ${fmtNum(c1y)}] c2=[${fmtNum(c2x)}, ${fmtNum(c2y)}] to=[${fmtNum(mx)}, ${fmtNum(my)}]`,
+        );
+      }
     } else {
       const c1 = seg.controlPoints[1];
       const c2 = seg.controlPoints[2];
