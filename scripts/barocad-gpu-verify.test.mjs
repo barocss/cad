@@ -21,11 +21,18 @@ import {
 } from './barocad-gpu-verify.mjs';
 import { DEFAULT_ORTHO_FILL, DEFAULT_PERSP_FILL, dirFromAzEl, orthonormalizeUp, resolveViewFill } from './barocad-gpu-view-specs.mjs';
 import {
+  bindFinishToBodyTransform,
   formatClearanceInterferenceWarning,
   formatInterferencePairLabel,
   isManifoldOk,
+  resolveBodyAccumulatedTransform,
   summarizeDeferredClearance,
 } from './barocad-gpu-verify-helpers.mjs';
+import {
+  computeAdaptiveNonBackgroundRatio,
+  estimateCornerBackgroundRgb,
+} from './barocad-png-decode.mjs';
+import { serializeCalloutOverlaySource } from './barocad-callout-overlay.mjs';
 import {
   detectMotionSweepParams,
   evaluateMotionFrames,
@@ -3154,5 +3161,95 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('estimates corner backdrop RGB for adaptive nonBackgroundRatio (#5875) and binds rotated body local finishAxis/finishOrigin (#6098)', () => {
+    // #5875: product --path-trace solid floor renders as uniform gray (206, 206, 206) vs nominal #ECEFF3 (236, 239, 243).
+    const w = 20, h = 20;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const inSubject = x >= 5 && x < 15 && y >= 5 && y < 15; // 100 / 400 = 0.25
+        rgba[i] = inSubject ? 80 : 206;
+        rgba[i + 1] = inSubject ? 90 : 206;
+        rgba[i + 2] = inSubject ? 100 : 206;
+        rgba[i + 3] = 255;
+      }
+    }
+    const est = estimateCornerBackgroundRgb(rgba, w, h, [236, 239, 243]);
+    assert.equal(est.consistent, true);
+    assert.deepEqual(est.rgb, [206, 206, 206]);
+    assert.equal(computeAdaptiveNonBackgroundRatio(rgba, w, h, [236, 239, 243], 8), 0.25);
+
+    // Vignetted studio-warm backdrop: corners slightly darker (240, 239, 235) than nominal center #F4F3EF (244, 243, 239).
+    const vig = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const inCenter = x >= 4 && x < 16 && y >= 4 && y < 16;
+        const inObj = x >= 8 && x < 12 && y >= 8 && y < 12; // 16 / 400 = 0.04
+        vig[i] = inObj ? 40 : (inCenter ? 244 : 240);
+        vig[i + 1] = inObj ? 40 : (inCenter ? 243 : 239);
+        vig[i + 2] = inObj ? 40 : (inCenter ? 239 : 235);
+        vig[i + 3] = 255;
+      }
+    }
+    assert.equal(computeAdaptiveNonBackgroundRatio(vig, w, h, [244, 243, 239], 8), 0.04);
+
+    // One occluded corner + 3 uniform corners still resolves the true backdrop.
+    rgba[0] = 20; rgba[1] = 20; rgba[2] = 20;
+    const est3 = estimateCornerBackgroundRgb(rgba, w, h, [236, 239, 243]);
+    assert.equal(est3.consistent, true);
+    assert.deepEqual(est3.rgb, [206, 206, 206]);
+
+    // Browser overlay bundle exports computeAdaptiveNonBackgroundRatio.
+    assert.match(serializeCalloutOverlaySource(), /export function computeAdaptiveNonBackgroundRatio/);
+
+    // #6098: revolve axis=x rot=[0, -22, 0] at=[10, 0, 50] transforms finish_axis=[1,0,0] -> [cos(22), 0, sin(22)].
+    const doc = {
+      parameters: [{ name: 'tilt', value: -22 }],
+      nodes: [
+        { kind: 'sketch' },
+        { kind: 'revolve', sketch: 0, axis: 'x', angle: 360 },
+        { kind: 'rotate', parent: { node: 1, side: 'solid' }, axis: 'y', angle: { parameter: 'tilt' }, pivot: [0, 0, 0] },
+        { kind: 'translate', parent: { node: 2, side: 'solid' }, offset: [10, 0, 50] },
+        { kind: 'difference', parent: { node: 3, side: 'solid' } },
+        { kind: 'rotate', parent: { node: 4, side: 'solid' }, axis: 'z', angle: 90, pivot: [0, 0, 0] },
+        { kind: 'mirror', parent: { node: 1, side: 'solid' }, plane: 'yz' },
+      ],
+      bodies: { b3: { name: 'handle' }, b5: { name: 'handle_z90' }, b6: { name: 'handle_mir' } },
+    };
+    const tf3 = resolveBodyAccumulatedTransform(doc, 'b3');
+    assert.equal(tf3.hasRotation, true);
+    assert.deepEqual(tf3.origin, [10, 0, 50]);
+    const fin3 = bindFinishToBodyTransform({ kind: 'wood_grain', scale: 1.5, strength: 0.92, axis: [1, 0, 0] }, tf3, [54, 0, 68]);
+    const c22 = Math.cos((22 * Math.PI) / 180);
+    const s22 = Math.sin((22 * Math.PI) / 180);
+    assert.ok(Math.abs(fin3.axis[0] - c22) < 1e-6 && Math.abs(fin3.axis[1]) < 1e-6 && Math.abs(fin3.axis[2] - s22) < 1e-6, `unexpected rotated axis: ${fin3.axis}`);
+    assert.deepEqual(fin3.origin, [54, 0, 68]);
+
+    // Chained difference + rotate(z, 90) maps [c22, 0, s22] -> [0, c22, s22].
+    const tf5 = resolveBodyAccumulatedTransform(doc, 'b5');
+    const fin5 = bindFinishToBodyTransform({ kind: 'brushed_metal', axis: [1, 0, 0] }, tf5);
+    assert.ok(Math.abs(fin5.axis[0]) < 1e-6 && Math.abs(fin5.axis[1] - c22) < 1e-6 && Math.abs(fin5.axis[2] - s22) < 1e-6, `unexpected chained axis: ${fin5.axis}`);
+
+    // Mirror across yz flips local X -> -X.
+    const tf6 = resolveBodyAccumulatedTransform(doc, 'b6');
+    const fin6 = bindFinishToBodyTransform({ kind: 'wood_grain', axis: [1, 0, 0] }, tf6);
+    assert.ok(Math.abs(fin6.axis[0] + 1) < 1e-6 && Math.abs(fin6.axis[1]) < 1e-6 && Math.abs(fin6.axis[2]) < 1e-6);
+
+    // Rotational finish without explicit axis (turned) stays unset so @barocss/gpu auto-infers from mesh geometry.
+    const finTurned = bindFinishToBodyTransform({ kind: 'turned', scale: 0.3 }, tf3);
+    assert.equal(finTurned.axis, undefined);
+
+    // buildScenePayload integrates rotated finishAxis into scene body payload.
+    const payload = buildScenePayload(
+      { doc, render: { bodyAppearances: { b3: { color: '#381606', metallic: 0, roughness: 0.58, finish: 'wood_grain', finishScale: 1.5, finishStrength: 0.92, finishAxis: [1, 0, 0] } } } },
+      [{ key: 'b3', mesh: { positions: [10, -8, 50, 98, 8, 86, 10, 8, 50], indices: [0, 1, 2] } }],
+      'studio-warm',
+    );
+    assert.ok(Math.abs(payload.bodies[0].finish.axis[0] - c22) < 1e-6 && Math.abs(payload.bodies[0].finish.axis[2] - s22) < 1e-6);
+    assert.deepEqual(payload.bodies[0].finish.origin, [54, 0, 68]);
   });
 });

@@ -15,6 +15,7 @@ import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceBloomBlurWGSL, pathTra
 import { surfaceWGSL } from '../dist/viewer/shaders/surface.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
 import { outputColorWGSL } from '../dist/viewer/shaders/output-color.js';
+import { outputWGSL } from '../dist/viewer/shaders/output.js';
 import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgba16Float, floatToHalf } from '../dist/viewer/studio-env.js';
 import { linear, packFrame, packOutput } from '../dist/viewer/lights.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT, OBJECT_BYTES } from '../dist/viewer/shaders.js';
@@ -995,4 +996,55 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   assert.match(rtWgsl, /let maxFp = max\(length\(dpx\), length\(dpy\)\);/);
   assert.match(rtWgsl, /let finishFp = select\(footprint, maxFp, u32\(object\.finish\.x \+ 0\.5\) == 4u\);/);
   assert.match(rtWgsl, /if \(warmStudioStyle\(\)\) \{ crGlass \*= mix\(0\.24, 1\.0, frost\); \}/);
+});
+
+test('WebGPU PT/RT micro-crevice engrave visibility (#5875) and studio-warm chrome negative-fill + azimuth rotation (#6098)', () => {
+  // #5875 PT: bounded BVH micro-crevice probe deepens enclosed narrow grooves without touching flat/convex/emissive/glass surfaces, within <= 8 storage bindings.
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /fn closestT\(o: vec3f, d: vec3f, minT: f32, maxT: f32\) -> Hit/);
+  assert.match(pathTraceWGSL, /fn creviceProbe\(o: vec3f, d: vec3f, gn: vec3f, maxT: f32\) -> f32/);
+  assert.match(pathTraceWGSL, /fn microCreviceOcc\(origin: vec3f, gn: vec3f, maxT: f32\) -> f32/);
+  assert.match(pathTraceWGSL, /if \(m\.params\.w > 1\.5 \|\| m\.normalScale\.z > 0\.5\) \{ return 0\.0; \}/);
+  assert.match(pathTraceWGSL, /let wallK = 1\.0 - smoothstep\(0\.35, 0\.72, dot\(hitGn, gn\)\);/);
+  assert.match(pathTraceWGSL, /if \(bounce == 0u && !isEmissiveHit\)/);
+
+  // #5875 RT: outputWGSL (both 1x and MSAA) includes opposing-pair microCreviceDepthAo inside occlusion().
+  for (const ms of [false, true]) {
+    const outSrc = outputWGSL(ms);
+    assert.match(outSrc, /fn microCreviceDepthAo\(p: vec2i, P: vec3f, n: vec3f, maxDepth: f32, maxPx: f32\) -> f32/);
+    assert.match(outSrc, /let creviceAo = 1\.0 - crevice \* min\(0\.76, output\.ao\.y \* 1\.35\);/);
+  }
+
+  // #6098: studio-warm HDR carves vertical negative-fill black scrims (< 0.035) flanking bright specular strips (> 3.5) around the horizon.
+  const hdr = studioEnvironmentHdr('studio-warm', 256);
+  const sampleAt = (env, azDeg, elDeg) => {
+    const u = (((azDeg + 180) % 360) + 360) % 360 / 360;
+    const v = (90 - elDeg) / 180;
+    const x = Math.min(env.width - 1, Math.max(0, Math.floor(u * env.width)));
+    const y = Math.min(env.height - 1, Math.max(0, Math.floor(v * env.height)));
+    return env.data[(y * env.width + x) * 4];
+  };
+  for (const [az, el] of [[-52, -10], [42, -10], [142, -8], [-158, -10]]) {
+    const dark = sampleAt(hdr, az, el);
+    assert.ok(dark < 0.035, `expected negative-fill black flag < 0.035 at (${az}, ${el}), got ${dark}`);
+  }
+  for (const [az, el] of [[82, -8], [-96, -8], [4, -8]]) {
+    const bright = sampleAt(hdr, az, el);
+    assert.ok(bright > 3.5, `expected vertical specular strip > 3.5 at (${az}, ${el}), got ${bright}`);
+  }
+  const flagDark = sampleAt(hdr, -52, -10);
+  const stripBright = sampleAt(hdr, -96, -8);
+  assert.ok(stripBright / Math.max(flagDark, 1e-4) > 150, `expected >150:1 vertical chrome horizon dynamic range, got ${stripBright / flagDark}`);
+
+  // #6098: azimuthOffsetDeg orbits studio-warm HDR cleanly and sanitizes non-finite inputs.
+  const hdrRot = studioEnvironmentHdr('studio-warm', 256, 45);
+  assert.ok(Math.abs(sampleAt(hdrRot, -52 + 45, -10) - flagDark) < 0.01, 'azimuthOffsetDeg=+45 shifts negative-fill flag by +45 deg');
+  assert.ok(Math.abs(sampleAt(hdrRot, -96 + 45, -8) - stripBright) < 0.15, 'azimuthOffsetDeg=+45 shifts vertical specular strip by +45 deg');
+  const hdrNan = studioEnvironmentHdr('studio-warm', 64, Number.NaN);
+  assert.ok(hdrNan.data.every(Number.isFinite), 'non-finite azimuthOffsetDeg falls back cleanly to 0');
+
+  // #6098: wood_grain centers evaluation on per-body finishOrigin (p - o / local - o).
+  assert.match(materialLayerWGSL, /woodGrainEval\(p - o, nl, a, s, fp\)/);
+  assert.match(materialLayerWGSL, /woodGrainEval\(local - o, nl, a, s, fp\)/);
 });

@@ -5,9 +5,9 @@ import { outputStructWGSL, outputColorWGSL } from './output-color.js';
 // The BVH uses the existing bounded traversal and packed source ids. Hit attributes are retained for shading.
 const hitWGSL = /* wgsl */ `
 struct Hit { t: f32, index: u32, uv: vec2f }
-fn closest(o: vec3f, d: vec3f, minT: f32) -> Hit {
+fn closestT(o: vec3f, d: vec3f, minT: f32, maxT: f32) -> Hit {
   var stack: array<i32, 64>; stack[0] = 0; var top = 1;
-  var best = Hit(INF, 0xffffffffu, vec2f(0.0));
+  var best = Hit(maxT, 0xffffffffu, vec2f(0.0));
   loop {
     if (top == 0) { break; } top--;
     let n = nodes[stack[top]];
@@ -33,6 +33,7 @@ fn closest(o: vec3f, d: vec3f, minT: f32) -> Hit {
   }
   return best;
 }
+fn closest(o: vec3f, d: vec3f, minT: f32) -> Hit { return closestT(o, d, minT, INF); }
 `;
 const dataWGSL = /* wgsl */ `
 struct TraceMaterial { model: mat4x4f, color: vec4f, params: vec4f, finish: vec4f, finishAxis: vec4f, finishOrigin: vec4f, tex: vec4f, pbrMaps: vec4f, normalScale: vec4f, emissive: vec4f }
@@ -262,6 +263,34 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
     minT = h.t + stepEps;
   }
   return vec3f(0.0);
+}
+fn creviceProbe(o: vec3f, d: vec3f, gn: vec3f, maxT: f32) -> f32 {
+  let h = closestT(o, d, 0.0, maxT);
+  if (h.index == 0xffffffffu) { return 0.0; }
+  let hw = o + d * h.t;
+  if (clippedAway(hw)) { return 0.0; }
+  let tr = tris[h.index];
+  let m = materials[u32(attrs[tr.id].n0.w)];
+  if (m.params.w > 1.5 || m.normalScale.z > 0.5) { return 0.0; }
+  let rawN = normalize(cross(tr.b - tr.a, tr.c - tr.a));
+  let hitGn = select(-rawN, rawN, dot(rawN, d) < 0.0);
+  let wallK = 1.0 - smoothstep(0.35, 0.72, dot(hitGn, gn));
+  return wallK * (1.0 - smoothstep(maxT * 0.45, maxT, h.t));
+}
+fn microCreviceOcc(origin: vec3f, gn: vec3f, maxT: f32) -> f32 {
+  let fr = basis(gn);
+  let phi = random() * 1.5707963;
+  let sinEl = 0.08 + 0.24 * random();
+  let cosEl = sqrt(max(0.0, 1.0 - sinEl * sinEl));
+  let c = cos(phi) * cosEl; let s = sin(phi) * cosEl;
+  let a0 = creviceProbe(origin, normalize(fr * vec3f(c, s, sinEl)), gn, maxT);
+  let b0 = creviceProbe(origin, normalize(fr * vec3f(-c, -s, sinEl)), gn, maxT);
+  let a1 = creviceProbe(origin, normalize(fr * vec3f(-s, c, sinEl)), gn, maxT);
+  let b1 = creviceProbe(origin, normalize(fr * vec3f(s, -c, sinEl)), gn, maxT);
+  let enc0 = min(a0, b0);
+  let enc1 = min(a1, b1);
+  let single = max(max(a0, b0), max(a1, b1));
+  return clamp(max(enc0, enc1) * 0.92 + 0.28 * min(enc0, enc1) + 0.24 * single * single, 0.0, 1.0);
 }
 fn misBalance(pdfA: f32, pdfB: f32) -> f32 {
   let denom = pdfA + pdfB;
@@ -764,6 +793,11 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     }
     let tint = filmTint(max(dot(n, v), 0.0), layer.film, world);
     let origin = world + gn * epsilon;
+    let isEmissiveHit = (object.emissive.w > 0.0 && any(emRgb > vec3f(0.0))) || object.params.z > 0.0;
+    if (bounce == 0u && !isEmissiveHit) {
+      let cavity = microCreviceOcc(origin, gn, 3.6);
+      if (cavity > 0.0) { throughput *= mix(1.0, 0.18, cavity); }
+    }
     let w = weights(metal, layer.coat);
     // Central-light next-event estimation, with optional disk-filtered visibility. Preserve the material across traversal.
     let own = object;

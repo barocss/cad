@@ -49,12 +49,42 @@ fn viewNormalAt(p: vec2i, P: vec3f) -> vec3f {
   return n;
 }
 /** Share of ambient light reaching a pixel: samples on a disc around it, against the normal from depth. */
+fn microCreviceDepthAo(p: vec2i, P: vec3f, n: vec3f, maxDepth: f32, maxPx: f32) -> f32 {
+  let dirs = array<vec2i, 4>(vec2i(1, 0), vec2i(0, 1), vec2i(1, 1), vec2i(1, -1));
+  let radii = array<i32, 4>(2, 4, 7, 10);
+  var best = 0.0;
+  for (var ri = 0; ri < 4; ri++) {
+    let r = radii[ri];
+    if (f32(r) > maxPx) { continue; }
+    for (var di = 0; di < 4; di++) {
+      let off = dirs[di] * r;
+      let dp = depthAt(p + off);
+      let dn = depthAt(p - off);
+      if (dp <= 0.0 || dn <= 0.0) { continue; }
+      let vp = viewAt(p + off, dp) - P;
+      let vn = viewAt(p - off, dn) - P;
+      let lp = length(vp);
+      let ln = length(vn);
+      if (lp < 1e-5 || ln < 1e-5) { continue; }
+      let hp = dot(n, vp);
+      let hn = dot(n, vn);
+      if (hp > 0.06 && hn > 0.06 && hp < maxDepth && hn < maxDepth) {
+        let sp = smoothstep(0.08, 0.42, hp / lp) * (1.0 - smoothstep(maxDepth * 0.65, maxDepth, hp));
+        let sn = smoothstep(0.08, 0.42, hn / ln) * (1.0 - smoothstep(maxDepth * 0.65, maxDepth, hn));
+        best = max(best, min(sp, sn));
+      }
+    }
+  }
+  return clamp(best, 0.0, 1.0);
+}
 fn occlusion(p: vec2i, d: f32) -> f32 {
   let P = viewAt(p, d);
   let n = viewNormalAt(p, P);
   let radius = output.ao.x;
   let px = select(output.ao.z * radius / max(-P.z, 1e-6), output.ao.z * radius, output.ao.w < 0.0);
   if (px < 1.0) { return 1.0; }
+  let crevice = microCreviceDepthAo(p, P, n, max(2.5, radius * 0.8), max(3.0, min(px * 0.65, 12.0)));
+  let creviceAo = 1.0 - crevice * min(0.76, output.ao.y * 1.35);
   // Interleaved gradient noise turns the sample spiral per pixel.
   let turn = fract(52.9829189 * fract(0.06711056 * f32(p.x) + 0.00583715 * f32(p.y))) * 6.2831853;
   if (output.contactK.z > 0.5) {
@@ -89,7 +119,7 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
       }
     }
     let occProduct = (occTight * 0.45 + occWide * 0.58) / f32(M);
-    return clamp(1.0 - output.ao.y * occProduct, 0.26, 1.0);
+    return min(clamp(1.0 - output.ao.y * occProduct, 0.26, 1.0), creviceAo);
   }
   var occ = 0.0;
   let N = 12;
@@ -105,7 +135,7 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
     // Full weight within the radius, fading beyond it (no dark halos from far surfaces).
     occ += max(0.0, dot(n, v / lv) - 0.15) * smoothstep(0.0, 1.0, radius / lv);
   }
-  return clamp(1.0 - output.ao.y * occ / f32(N), 0.0, 1.0);
+  return min(clamp(1.0 - output.ao.y * occ / f32(N), 0.0, 1.0), creviceAo);
 }
 /** G15b: the share of direct light a pixel keeps along a short ray toward the light through the depth buffer — 0.0 to 1.0. */
 fn contactShadow(p: vec2i, d: f32) -> f32 {
