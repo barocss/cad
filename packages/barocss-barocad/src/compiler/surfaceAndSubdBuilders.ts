@@ -108,10 +108,23 @@ function commitSurfaceModifier(
   newNodeIdx: number,
   look: { color?: string; material?: BodyRecord['material'] },
 ): void {
+  if (target.detachedSide && target.partCount && target.partCount > 1) {
+    for (let k = 0; k < target.partCount; k++) {
+      const s = `part${k}` as const;
+      if (s === target.detachedSide) continue;
+      let remId = target.partCount > 2 ? `${targetId}_rem_${k}` : `${targetId}_rem`;
+      let suffix = 2;
+      while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
+      localBodies.set(remId, { nodeIdx: target.nodeIdx, rootIdx: target.nodeIdx, side: s, consumed: false, color: target.color, material: target.material });
+    }
+  }
   if (aliasId === targetId) {
     localBodies.set(targetId, {
       ...target,
       nodeIdx: newNodeIdx,
+      side: 'solid',
+      detachedSide: undefined,
+      partCount: undefined,
       color: look.color,
       material: look.material,
       loftMeta: undefined,
@@ -122,6 +135,9 @@ function commitSurfaceModifier(
       ...target,
       nodeIdx: newNodeIdx,
       rootIdx: newNodeIdx,
+      side: 'solid',
+      detachedSide: undefined,
+      partCount: undefined,
       consumed: false,
       color: look.color,
       material: look.material,
@@ -461,7 +477,7 @@ export function tryEmitSurfaceOrSubdStatement(
     const thickenIdx = ctx.pushNode({
       kind: 'thicken',
       name: aliasId,
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: target.detachedSide ?? target.side ?? 'solid' },
       thickness,
       ...(side !== 'normal' ? { side } : {}),
     });
@@ -490,7 +506,7 @@ export function tryEmitSurfaceOrSubdStatement(
     const capIdx = ctx.pushNode({
       kind: 'cap-surface',
       version: 1,
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: target.detachedSide ?? target.side ?? 'solid' },
       ...(modeRaw !== 'solid' ? { mode: modeRaw } : {}),
     });
     const look = resolveModifierAppearance(kv, scope, ctx, target);

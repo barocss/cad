@@ -3440,3 +3440,57 @@ test('#5862/#5863/#5857 diagnostics classify parent, missing surface face, hollo
     assert.equal(thickWallRes.diagnostic?.kind, 'geometry_refused');
   }
 });
+
+test('#5899, #5900, #5881, #5880 adversarial refusals and structured diagnostics', () => {
+  // 1. #5899 Unknown material preset classifies as invalid_params (never syntax_error) with full preset list + closest match
+  const badPreset = compileBarocad('material m1 preset=brushed_aluminum\nbox b size=[10, 10, 10] material=m1');
+  assert.equal(badPreset.ok, false);
+  if (!badPreset.ok) {
+    assert.equal(badPreset.diagnostic?.kind, 'invalid_params');
+    assert.equal(badPreset.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(badPreset.diagnostic?.remediation?.parameter, 'preset');
+    assert.equal(badPreset.diagnostic?.remediation?.suggestedParameter, 'cast_aluminum');
+    assert.equal(badPreset.diagnostic?.remediation?.candidates?.length, 21);
+    assert.ok(badPreset.diagnostic?.remediation?.candidates?.includes('cast_iron'));
+    assert.ok(badPreset.diagnostic?.remediation?.candidates?.includes('cast_aluminum'));
+  }
+
+  // 2. #5900 Consumed split group alias suggests generated half IDs; invalid 2-tuple forms refuse cleanly
+  const consumedGroup = compileBarocad('box b size=[40, 20, 10]\nsplit b plane=yz at=0 keep=both as halves\nfillet halves r=2');
+  assert.equal(consumedGroup.ok, false);
+  if (!consumedGroup.ok) {
+    assert.equal(consumedGroup.diagnostic?.kind, 'unknown_reference');
+    assert.deepEqual(consumedGroup.diagnostic?.remediation?.candidates, ['halves_pos', 'halves_neg']);
+  }
+
+  for (const [src, re] of [
+    ['box b size=[40, 20, 10]\nsplit b plane=yz keep=positive as [a, b_half]', /expects a single alias.*not a 2-tuple/i],
+    ['box b size=[40, 20, 10]\nsplit b plane=yz keep=both as [same, same]', /distinct half identifiers/i],
+    ['box b size=[40, 20, 10]\nsplit b plane=yz keep=both as [a]', /requires syntax|two|2/i],
+  ] as const) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `expected refusal for:\n${src}`);
+    assert.match(r.errors.join('\n'), re);
+  }
+
+  // 3. #5881 Mis-aligned tab_and_slot resolves semantic edge=front and classifies geometric mismatch as geometry_refused (never syntax_error)
+  const badTab = compileBarocad([
+    'part tab_join:',
+    '  box pa size=[60, 40, 4] at=[0, 0, 2]',
+    '  box pb size=[4, 40, 30] at=[30, 0, 17]',
+    '  tab_and_slot pa pb edge=front face=left len=10 h=4 count=2 clearance=0.15',
+  ].join('\n'));
+  assert.equal(badTab.ok, false);
+  if (!badTab.ok) {
+    assert.equal(badTab.diagnostic?.kind, 'geometry_refused');
+    assert.match(badTab.errors[0] ?? '', /PLATES_DO_NOT_MATE/);
+    assert.doesNotMatch(badTab.errors[0] ?? '', /no edge named front/i);
+  }
+
+  // 4. #5880 untrim_surface kernel failure classifies as geometry_refused (not syntax_error)
+  const untrimDiag = classifyBarocadError(
+    'Line 4: untrim_surface failed on "s": [n3] untrim-surface: no trimmed loop found to remove',
+  );
+  assert.equal(untrimDiag.kind, 'geometry_refused');
+  assert.equal(untrimDiag.remediation?.action, 'adjust_value');
+});

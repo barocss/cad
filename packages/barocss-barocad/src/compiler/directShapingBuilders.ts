@@ -344,7 +344,9 @@ function emitPaintFace(
   if (!m) throw new Error('paint_face requires syntax: paint_face <targetId> face=<name|dir|all> {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]');
   const [, targetId, rest] = m;
   const targetRec = localBodies.get(targetId);
-  if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in paint_face`);
+  if (!targetRec || (targetRec.consumed && !targetRec.splitGroup)) {
+    throw new Error(`Unknown body "${targetId}" in paint_face`);
+  }
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_PAINT_FACE_KEYS, 'paint_face');
   const hasFace = kv.face !== undefined;
@@ -369,62 +371,92 @@ function emitPaintFace(
     hexColor = expandHex6(kv.color, 'paint_face color');
   }
   const sideFilter = kv.side !== undefined ? resolveSideNormalFilter(kv.side) : undefined;
-  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
-  if (!slice.ok) throw new Error(`paint_face cannot inspect target "${targetId}": ${slice.errorMessage}`);
 
-  const chosen: string[] = [];
-  const pushUnique = (name: string): void => {
-    if (!chosen.includes(name)) chosen.push(name);
-  };
-  if (hasFace) {
-    const faceTok = unquote(kv.face);
-    if (faceTok.toLowerCase() === 'all') {
-      for (const f of slice.body.mesh.faces) {
-        if (!f.name) continue;
-        if (sideFilter) {
-          const n = f.normal;
-          if (!n || n[sideFilter.axis] * sideFilter.sign <= 1e-4) continue;
-        }
-        if (f.nativeFaces?.length) {
-          for (const nf of f.nativeFaces) {
-            if (nf.name) {
-              if (sideFilter && (!nf.normal || nf.normal[sideFilter.axis] * sideFilter.sign <= 1e-4)) continue;
-              pushUnique(nf.name);
-            }
-          }
-        } else {
-          pushUnique(f.name);
-        }
+  const paintTargets: { id: string; rec: BodyRecord; effectiveSideFilter: typeof sideFilter }[] = [];
+  if (targetRec.splitGroup) {
+    const grp = targetRec.splitGroup;
+    const posRec = localBodies.get(grp.posId);
+    const negRec = localBodies.get(grp.negId);
+    if (sideFilter) {
+      const sideVec: [number, number, number] = [0, 0, 0];
+      sideVec[sideFilter.axis] = sideFilter.sign;
+      const proj = sideVec[0] * grp.normal[0] + sideVec[1] * grp.normal[1] + sideVec[2] * grp.normal[2];
+      if (proj > 1e-4) {
+        if (posRec && !posRec.consumed) paintTargets.push({ id: grp.posId, rec: posRec, effectiveSideFilter: hasFace && unquote(kv.face).toLowerCase() === 'all' ? sideFilter : undefined });
+      } else if (proj < -1e-4) {
+        if (negRec && !negRec.consumed) paintTargets.push({ id: grp.negId, rec: negRec, effectiveSideFilter: hasFace && unquote(kv.face).toLowerCase() === 'all' ? sideFilter : undefined });
+      } else {
+        if (posRec && !posRec.consumed) paintTargets.push({ id: grp.posId, rec: posRec, effectiveSideFilter: sideFilter });
+        if (negRec && !negRec.consumed) paintTargets.push({ id: grp.negId, rec: negRec, effectiveSideFilter: sideFilter });
       }
     } else {
-      const resolved = expandNativeFaceTargets(slice.body, faceTok, targetId, 'paint_face');
-      for (const name of resolved) pushUnique(name);
+      if (posRec && !posRec.consumed) paintTargets.push({ id: grp.posId, rec: posRec, effectiveSideFilter: undefined });
+      if (negRec && !negRec.consumed) paintTargets.push({ id: grp.negId, rec: negRec, effectiveSideFilter: undefined });
+    }
+    if (paintTargets.length === 0) {
+      throw new Error(`Unknown body "${targetId}" in paint_face (split keep=both halves already consumed; candidates: ${grp.posId}, ${grp.negId})`);
     }
   } else {
-    const trimmed = kv.faces.trim();
-    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
-      throw new Error(`paint_face faces must be a bracketed list [...], got "${kv.faces}"`);
+    paintTargets.push({ id: targetId, rec: targetRec, effectiveSideFilter: sideFilter });
+  }
+
+  for (const pt of paintTargets) {
+    const slice = ctx.evaluateTargetSlice(pt.rec.nodeIdx, pt.rec.side);
+    if (!slice.ok) throw new Error(`paint_face cannot inspect target "${pt.id}": ${slice.errorMessage}`);
+    const chosen: string[] = [];
+    const pushUnique = (name: string): void => {
+      if (!chosen.includes(name)) chosen.push(name);
+    };
+    if (hasFace) {
+      const faceTok = unquote(kv.face);
+      if (faceTok.toLowerCase() === 'all') {
+        for (const f of slice.body.mesh.faces) {
+          if (!f.name) continue;
+          if (pt.effectiveSideFilter) {
+            const n = f.normal;
+            if (!n || n[pt.effectiveSideFilter.axis] * pt.effectiveSideFilter.sign <= 1e-4) continue;
+          }
+          if (f.nativeFaces?.length) {
+            for (const nf of f.nativeFaces) {
+              if (nf.name) {
+                if (pt.effectiveSideFilter && (!nf.normal || nf.normal[pt.effectiveSideFilter.axis] * pt.effectiveSideFilter.sign <= 1e-4)) continue;
+                pushUnique(nf.name);
+              }
+            }
+          } else {
+            pushUnique(f.name);
+          }
+        }
+      } else {
+        const resolved = expandNativeFaceTargets(slice.body, faceTok, pt.id, 'paint_face');
+        for (const name of resolved) pushUnique(name);
+      }
+    } else {
+      const trimmed = kv.faces.trim();
+      if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+        throw new Error(`paint_face faces must be a bracketed list [...], got "${kv.faces}"`);
+      }
+      const items = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => s.trim()).filter(Boolean);
+      if (items.length === 0) throw new Error('paint_face faces list must not be empty');
+      for (const item of items) {
+        const resolved = expandNativeFaceTargets(slice.body, item, pt.id, 'paint_face');
+        for (const name of resolved) pushUnique(name);
+      }
     }
-    const items = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => s.trim()).filter(Boolean);
-    if (items.length === 0) throw new Error('paint_face faces list must not be empty');
-    for (const item of items) {
-      const resolved = expandNativeFaceTargets(slice.body, item, targetId, 'paint_face');
-      for (const name of resolved) pushUnique(name);
+    if (chosen.length === 0) {
+      throw new Error(`paint_face matched 0 faces on "${pt.id}"`);
     }
+    const faceColors = { ...(pt.rec.faceColors ?? {}) };
+    const faceMaterials = { ...(pt.rec.faceMaterials ?? {}) };
+    for (const name of chosen) {
+      faceColors[name] = hexColor;
+      if (matName) faceMaterials[name] = matName;
+      else delete faceMaterials[name];
+    }
+    pt.rec.faceColors = faceColors;
+    if (Object.keys(faceMaterials).length > 0) pt.rec.faceMaterials = faceMaterials;
+    else pt.rec.faceMaterials = undefined;
   }
-  if (chosen.length === 0) {
-    throw new Error(`paint_face matched 0 faces on "${targetId}"`);
-  }
-  const faceColors = { ...(targetRec.faceColors ?? {}) };
-  const faceMaterials = { ...(targetRec.faceMaterials ?? {}) };
-  for (const name of chosen) {
-    faceColors[name] = hexColor;
-    if (matName) faceMaterials[name] = matName;
-    else delete faceMaterials[name];
-  }
-  targetRec.faceColors = faceColors;
-  if (Object.keys(faceMaterials).length > 0) targetRec.faceMaterials = faceMaterials;
-  else targetRec.faceMaterials = undefined;
 }
 
 export function unquote(raw: string): string {
@@ -518,11 +550,24 @@ function emitSplit(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
 ): void {
-  const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'split');
+  let tupleAlias: [string, string] | undefined;
+  let effectiveHeader = rawHeader;
+  const tupleMatch = rawHeader.match(/\bas\s*\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]\s*$/i);
+  if (tupleMatch && tupleMatch.index !== undefined) {
+    tupleAlias = [tupleMatch[1], tupleMatch[2]];
+    effectiveHeader = rawHeader.slice(0, tupleMatch.index).trim();
+  }
+  const { targetId, trailingAlias, rest } = splitTargetAndAlias(effectiveHeader, 'split');
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_SPLIT_KEYS, 'split');
   const targetRec = localBodies.get(targetId);
-  if (!targetRec) throw new Error(`Unknown body "${targetId}" in split`);
+  if (!targetRec || targetRec.consumed) {
+    const grp = targetRec?.splitGroup;
+    if (grp) {
+      throw new Error(`Unknown body "${targetId}" in split (split keep=both created halves: ${grp.posId}, ${grp.negId}; candidates: ${grp.posId}, ${grp.negId})`);
+    }
+    throw new Error(`Unknown body "${targetId}" in split`);
+  }
   const specCount = Number(kv.plane !== undefined) + Number(kv.axis !== undefined) + Number(kv.normal !== undefined);
   if (specCount !== 1) {
     throw new Error('split requires exactly one of plane=xy|xz|yz, axis=x|y|z, or normal=[nx,ny,nz]');
@@ -557,7 +602,10 @@ function emitSplit(
   if (keepRaw !== 'both' && keepRaw !== 'positive' && keepRaw !== 'negative') {
     throw new Error(`Invalid split keep "${keepRaw}" (expected both | positive | negative)`);
   }
-  const outId = resolveAlias(kv, trailingAlias, targetId, 'split', localBodies);
+  if (tupleAlias && keepRaw !== 'both') {
+    throw new Error(`split with keep=${keepRaw} expects a single alias "as <id>", not a 2-tuple`);
+  }
+  const outId = tupleAlias ? targetId : resolveAlias(kv, trailingAlias, targetId, 'split', localBodies);
   const splitNode: ModelNode = {
     kind: 'split',
     parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
@@ -572,12 +620,30 @@ function emitSplit(
   }
   const splitIdx = ctx.pushNode(splitNode);
   if (keepRaw === 'both') {
-    const negId = `${outId}_neg`;
-    const posId = `${outId}_pos`;
-    if (localBodies.has(negId) || localBodies.has(posId)) {
-      throw new Error(`Duplicate body identifier "${negId}" or "${posId}" from split keep=both`);
+    const posId = tupleAlias ? tupleAlias[0] : `${outId}_pos`;
+    const negId = tupleAlias ? tupleAlias[1] : `${outId}_neg`;
+    if (posId === negId) {
+      throw new Error(`split keep=both requires two distinct half identifiers, got duplicate "${posId}"`);
     }
+    const existingPos = localBodies.get(posId);
+    const existingNeg = localBodies.get(negId);
+    if ((existingPos && posId !== targetId) || (existingNeg && negId !== targetId)) {
+      throw new Error(`Duplicate body identifier "${existingPos && posId !== targetId ? posId : negId}" from split keep=both`);
+    }
+    const effNormal: [number, number, number] = normal
+      ? (() => { const l = Math.hypot(normal[0], normal[1], normal[2]) || 1; return [normal[0] / l, normal[1] / l, normal[2] / l]; })()
+      : axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1];
     targetRec.consumed = true;
+    if (!tupleAlias) {
+      localBodies.set(outId, {
+        nodeIdx: splitIdx,
+        rootIdx: splitIdx,
+        consumed: true,
+        splitGroup: { posId, negId, normal: effNormal },
+        color: targetRec.color,
+        material: targetRec.material,
+      });
+    }
     localBodies.set(negId, { nodeIdx: splitIdx, rootIdx: splitIdx, side: 'negative', consumed: false, color: targetRec.color, material: targetRec.material });
     localBodies.set(posId, { nodeIdx: splitIdx, rootIdx: splitIdx, side: 'positive', consumed: false, color: targetRec.color, material: targetRec.material });
     return;
@@ -603,7 +669,13 @@ function emitOffsetFace(
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_OFFSET_FACE_KEYS, 'offset_face');
   const targetRec = localBodies.get(targetId);
-  if (!targetRec) throw new Error(`Unknown body "${targetId}" in offset_face`);
+  if (!targetRec || targetRec.consumed) {
+    const grp = targetRec?.splitGroup;
+    if (grp) {
+      throw new Error(`Unknown body "${targetId}" in offset_face (split keep=both created halves: ${grp.posId}, ${grp.negId}; candidates: ${grp.posId}, ${grp.negId})`);
+    }
+    throw new Error(`Unknown body "${targetId}" in offset_face`);
+  }
   if (kv.face === undefined) throw new Error('offset_face requires face=<name|top|bottom|front|back|left|right>');
   const dRaw = kv.d ?? kv.distance;
   if (dRaw === undefined) throw new Error('offset_face requires d=<mm>');
@@ -612,7 +684,7 @@ function emitOffsetFace(
     throw new Error('offset_face requires a non-zero finite distance d');
   }
   const outId = resolveAlias(kv, trailingAlias, targetId, 'offset_face', localBodies);
-  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx, targetRec.side);
   if (!slice.ok) throw new Error(`offset_face cannot inspect "${targetId}": ${slice.errorMessage}`);
   const targetBody = slice.body;
   const faceName = resolveFaceNameOnBody(targetBody, kv.face, targetId, 'offset_face');
@@ -673,7 +745,7 @@ function emitDeleteFace(
         return items;
       })();
   const outId = resolveAlias(kv, trailingAlias, targetId, 'delete_face', localBodies);
-  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx, targetRec.side);
   if (!slice.ok) throw new Error(`delete_face cannot inspect "${targetId}": ${slice.errorMessage}`);
   const resolvedFaces: string[] = [];
   for (const item of rawList) {

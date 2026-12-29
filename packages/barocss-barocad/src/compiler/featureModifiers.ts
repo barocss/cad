@@ -46,6 +46,24 @@ import {
 
 export { createSliceEvaluatorContext, evaluateBarocadDocCached } from './sliceEvalCache.js';
 
+function requireActiveBody(
+  localBodies: ReadonlyMap<string, BodyRecord>,
+  targetId: string,
+  op: string,
+): BodyRecord {
+  const rec = localBodies.get(targetId);
+  if (!rec || rec.consumed) {
+    const grp = rec?.splitGroup;
+    if (grp) {
+      throw new Error(
+        `Unknown body "${targetId}" in ${op} (split keep=both created halves: ${grp.posId}, ${grp.negId}; candidates: ${grp.posId}, ${grp.negId})`,
+      );
+    }
+    throw new Error(`Unknown body "${targetId}" in ${op}`);
+  }
+  return rec;
+}
+
 export function tryEmitBodyModifierStatement(
   lineNo: number,
   text: string,
@@ -57,8 +75,7 @@ export function tryEmitBodyModifierStatement(
   const draftMatch = text.match(/^draft\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (draftMatch) {
     const [, targetId, rest] = draftMatch;
-    const target = localBodies.get(targetId);
-    if (!target) throw new Error(`Unknown body "${targetId}" in draft`);
+    const target = requireActiveBody(localBodies, targetId, 'draft');
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_DRAFT_KEYS, 'draft');
     const angle = evalAngleExpr(kv.angle ?? '', env, 'draft angle');
@@ -74,7 +91,7 @@ export function tryEmitBodyModifierStatement(
       : axisRaw === 'y'
         ? [0, 1, 0]
         : [0, 0, 1];
-    const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+    const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
     if (!slice.ok) {
       throw new Error(`Could not evaluate "${targetId}" for draft face selection: ${slice.errorMessage}`);
     }
@@ -97,7 +114,7 @@ export function tryEmitBodyModifierStatement(
       angle,
       pull: axisRaw,
     });
-    localBodies.set(targetId, { ...target, nodeIdx: draftIdx, loftMeta: undefined });
+    localBodies.set(targetId, { ...target, nodeIdx: draftIdx, side: 'solid', loftMeta: undefined });
     return true;
   }
 
@@ -169,35 +186,38 @@ export function tryEmitBodyModifierStatement(
   const boolMatch = text.match(/^(union|subtract|intersect)\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?$/i);
   if (boolMatch) {
     const [, opRaw, aId, bId, asId] = boolMatch;
-    const a = localBodies.get(aId);
-    const b = localBodies.get(bId);
-    if (!a) throw new Error(`Unknown body "${aId}"`);
-    if (!b) throw new Error(`Unknown body "${bId}"`);
     const op = opRaw.toLowerCase();
-    if (aId === bId || a.nodeIdx === b.nodeIdx) {
+    const a = requireActiveBody(localBodies, aId, op);
+    const b = requireActiveBody(localBodies, bId, op);
+    if (aId === bId || (a.nodeIdx === b.nodeIdx && (a.side ?? 'solid') === (b.side ?? 'solid'))) {
       throw new Error(`Cannot ${op} body "${aId}" with itself`);
     }
     if (asId && asId !== aId && asId !== bId && localBodies.has(asId)) {
       throw new Error(`Duplicate body identifier "${asId}" in the same scope`);
     }
-    const nodeIdx = op === 'subtract'
+    const nodeIdx = op === 'subtract' && (!a.side || a.side === 'solid') && (!b.side || b.side === 'solid')
       ? ctx.pushRobustDifferenceNode(a.nodeIdx, b.nodeIdx, bId)
-      : ctx.pushNode({
-          kind: op === 'union' ? 'union' : 'intersect',
-          left: { node: a.nodeIdx, side: 'solid' },
-          right: { node: b.nodeIdx, side: 'solid' },
-        });
+      : op === 'subtract'
+        ? ctx.pushNode({
+            kind: 'difference',
+            parent: { node: a.nodeIdx, side: a.side ?? 'solid' },
+            tool: { node: b.nodeIdx, side: b.side ?? 'solid' },
+          })
+        : ctx.pushNode({
+            kind: op === 'union' ? 'union' : 'intersect',
+            left: { node: a.nodeIdx, side: a.side ?? 'solid' },
+            right: { node: b.nodeIdx, side: b.side ?? 'solid' },
+          });
     b.consumed = true;
     if (asId && asId !== aId) a.consumed = true;
-    localBodies.set(asId ?? aId, { nodeIdx, rootIdx: a.rootIdx, color: a.color, material: a.material });
+    localBodies.set(asId ?? aId, { nodeIdx, rootIdx: a.rootIdx, side: 'solid', color: a.color, material: a.material });
     return true;
   }
 
   const shellMatch = text.match(/^shell\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (shellMatch) {
     const [, targetId, rest] = shellMatch;
-    const target = localBodies.get(targetId);
-    if (!target) throw new Error(`Unknown body "${targetId}" in shell`);
+    const target = requireActiveBody(localBodies, targetId, 'shell');
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SHELL_KEYS, 'shell');
     const thickness = evalLengthExpr(kv.t ?? kv.thickness ?? '', env, 'shell thickness');
@@ -268,7 +288,7 @@ export function tryEmitBodyModifierStatement(
 
     const openFaces: string[] = [];
     if (openTokens.length > 0) {
-      const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+      const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
       if (!slice.ok) {
         throw new Error(`Could not evaluate "${targetId}" for shell face selection: ${slice.errorMessage}`);
       }
@@ -323,19 +343,18 @@ export function tryEmitBodyModifierStatement(
     }
     const shellIdx = ctx.pushNode({
       kind: 'shell',
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       thickness,
       open: openFaces,
     });
-    localBodies.set(targetId, { ...target, nodeIdx: shellIdx, loftMeta: undefined });
+    localBodies.set(targetId, { ...target, nodeIdx: shellIdx, side: 'solid', loftMeta: undefined });
     return true;
   }
 
   const holeMatch = text.match(/^hole\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (holeMatch) {
     const [, targetId, rest] = holeMatch;
-    const target = localBodies.get(targetId);
-    if (!target) throw new Error(`Unknown body "${targetId}" in hole`);
+    const target = requireActiveBody(localBodies, targetId, 'hole');
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_HOLE_KEYS, 'hole');
     const d = kv.d ?? kv.diameter
@@ -388,7 +407,7 @@ export function tryEmitBodyModifierStatement(
         : [at[0], at[1]];
     const holeNode: ModelNode = {
       kind: 'hole',
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       center,
       radius,
       axis: axisRaw,
@@ -397,18 +416,18 @@ export function tryEmitBodyModifierStatement(
       ...(cbD !== undefined && cbDepth !== undefined ? { counterbore: { diameter: cbD, depth: cbDepth } } : {}),
     };
 
-    const fastAabb = tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx);
+    const fastAabb = (!target.side || target.side === 'solid') ? tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx) : null;
     const outerR = cbD !== undefined ? Math.max(radius, cbD / 2) : radius;
     if (isGuaranteedSafeInteriorBoxHole(fastAabb, axisRaw, center, outerR, through, depth, cbDepth)) {
-      localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), loftMeta: undefined });
+      localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined });
       return true;
     }
 
     const tryHoleRes = ctx.tryExtraNodeSlice(holeNode);
     if (tryHoleRes.ok) {
-      localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), loftMeta: undefined });
+      localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined });
     } else {
-      const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+      const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
       const bounds = slice.ok ? slice.body.mesh.bounds : undefined;
       const axisIdx = axisRaw === 'x' ? 0 : axisRaw === 'y' ? 1 : 2;
       const minBound = bounds ? bounds.min[axisIdx] : at[axisIdx] - 50;
@@ -548,8 +567,7 @@ export function tryEmitBodyModifierStatement(
   const transformMatch = text.match(/^(?:transform|move)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (transformMatch) {
     const [, targetId, rest] = transformMatch;
-    const target = localBodies.get(targetId);
-    if (!target) throw new Error(`Unknown body "${targetId}" in transform`);
+    const target = requireActiveBody(localBodies, targetId, 'transform');
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'transform rot');
@@ -615,10 +633,9 @@ export function tryEmitBodyModifierStatement(
   const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (edgeOpMatch) {
     const [, opRaw, targetId, rest] = edgeOpMatch;
-    const target = localBodies.get(targetId);
-    if (!target) throw new Error(`Unknown body "${targetId}"`);
-    const kv = parseKvArgs(rest);
     const op = opRaw.toLowerCase();
+    const target = requireActiveBody(localBodies, targetId, op);
+    const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, op === 'fillet' ? VALID_FILLET_KEYS : VALID_CHAMFER_KEYS, op);
     const val = evalLengthExpr(
       op === 'fillet' ? (kv.r ?? kv.radius ?? '') : (kv.d ?? kv.distance ?? ''),
@@ -648,7 +665,7 @@ export function tryEmitBodyModifierStatement(
         edgeFilter = rawFilter;
       }
     }
-    const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+    const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
     if (!slice.ok) {
       ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${slice.errorMessage})`);
       return true;

@@ -101,18 +101,16 @@ function inferDecompiledEdgeFilterArg(
 function resolveSplitAwareRefId(
   nodes: readonly ModelNode[],
   bodyIdOfNode: ReadonlyMap<number, string>,
+  splitSideIds: ReadonlyMap<string, string>,
   ref: { readonly node: number; readonly side?: string },
 ): string | undefined {
+  const sideId = ref.side ? splitSideIds.get(`${ref.node}:${ref.side}`) : undefined;
+  if (sideId) return sideId;
   const id = bodyIdOfNode.get(ref.node);
   if (!id) return undefined;
   const refNode = nodes[ref.node];
-  if (
-    refNode?.kind === 'split'
-    && (refNode.outputSide ?? 'both') === 'both'
-    && (ref.side === 'negative' || ref.side === 'positive')
-  ) {
-    const baseId = id.endsWith('_pos') || id.endsWith('_neg') ? id.slice(0, -4) : id;
-    return `${baseId}_${ref.side === 'negative' ? 'neg' : 'pos'}`;
+  if (refNode?.kind === 'split' && (refNode.outputSide ?? 'both') === 'both' && (ref.side === 'negative' || ref.side === 'positive')) {
+    return `${id.replace(/_(?:pos|neg)$/, '')}_${ref.side === 'negative' ? 'neg' : 'pos'}`;
   }
   return id;
 }
@@ -147,6 +145,9 @@ export function decompileStudioDocToBarocad(
   const wave7bState = createWave7bDecompileState();
   const planeNameOfNode = new Map<number, string>();
   const sketchIdOfNode = new Map<number, string>();
+  const splitSideIds = new Map<string, string>();
+  const refId = (ref: { readonly node: number; readonly side?: string }): string | undefined =>
+    resolveSplitAwareRefId(nodes, bodyIdOfNode, splitSideIds, ref);
   let sketchSeq = 1;
 
   // 3b. Reconstruct compiled part/subassembly/place instance hierarchy when registered (#5656)
@@ -185,7 +186,7 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileWave7bMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), wave7bState }, lines)) {
       continue;
     }
-    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
+    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, splitSideIds, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
       continue;
     }
     if (tryDecompileWave7cNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
@@ -676,13 +677,14 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'draft') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const pullAxis = typeof node.pull === 'string'
         ? (node.pull.replace(/^-/, '') as 'x' | 'y' | 'z')
         : 'z';
       const axisArg = pullAxis !== 'z' ? ` axis=${pullAxis}` : '';
       lines.push(`draft ${parentId} angle=${fmtNum(node.angle)}${axisArg}`);
+      bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
@@ -690,7 +692,7 @@ export function decompileStudioDocToBarocad(
     if (node.kind === 'mirror') {
       const originIdx = tf.mirroredCloneOrigin.get(node.parent.node);
       const refForLookup = originIdx !== undefined ? { node: originIdx, side: node.parent.side } : node.parent;
-      const parentId = resolveSplitAwareRefId(nodes, bodyIdOfNode, refForLookup);
+      const parentId = refId(refForLookup);
       if (!parentId) continue;
       if (tryFoldMirroredMultiBody(doc, i, node, parentId, tf, lines)) continue;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
@@ -721,8 +723,8 @@ export function decompileStudioDocToBarocad(
 
     if (tryEmitEngraveScaleTicks(i, node, scaleTicksCtx, bodyIdOfNode, tf, lines)) continue;
     if (node.kind === 'union' || node.kind === 'intersect') {
-      const leftId = bodyIdOfNode.get(node.left.node);
-      const rightId = bodyIdOfNode.get(node.right.node);
+      const leftId = refId(node.left);
+      const rightId = refId(node.right);
       if (!leftId || !rightId) continue;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
@@ -735,8 +737,8 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'difference') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
-      const toolId = bodyIdOfNode.get(node.tool.node);
+      const parentId = refId(node.parent);
+      const toolId = refId(node.tool);
       if (!parentId || !toolId) continue;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
@@ -749,7 +751,7 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'fillet') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const r = numDim(node.radius, params, 1);
       const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
@@ -760,22 +762,24 @@ export function decompileStudioDocToBarocad(
         node.setback !== undefined ? `setback=${fmtNum(numDim(node.setback, params, 1))}` : '',
       ].filter(Boolean).join(' ');
       lines.push(`fillet ${parentId} r=${fmtNum(r)}${edgesArg}${extras ? ` ${extras}` : ''}`);
+      bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
 
     if (node.kind === 'chamfer') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const d = numDim(node.distance, params, 1);
       const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
       lines.push(`chamfer ${parentId} d=${fmtNum(d)}${edgesArg}`);
+      bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
 
     if (node.kind === 'shell') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const thickness = numDim(node.thickness, params, 1);
       const openDirs: string[] = [];
@@ -807,12 +811,13 @@ export function decompileStudioDocToBarocad(
           ? ` open=${openDirs[0]}`
           : ` open=[${openDirs.join(', ')}]`;
       lines.push(`shell ${parentId} t=${fmtNum(thickness)}${openArg}`);
+      bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
 
     if (node.kind === 'hole') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const r = numDim(node.radius, params, 2);
       const axis = node.axis ?? 'z';
@@ -837,12 +842,13 @@ export function decompileStudioDocToBarocad(
         parts.push(`cb_depth=${fmtNum(numDim(node.counterbore.depth, params, 2))}`);
       }
       lines.push(parts.join(' '));
+      bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;
     }
 
     if (node.kind === 'translate') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const at: [number, number, number] = [
         numDim(node.offset[0], params),
@@ -858,7 +864,7 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'rotate' && !node.axisVector) {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const rot: [number, number, number] = [
         node.axis === 'x' ? node.angle : 0,
@@ -874,7 +880,7 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'linear-pattern') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const deferTf = tf.mirroredCloneSources.has(i);
       const { terminalIdx, rot, at } = deferTf ? { terminalIdx: tf.peekTransformChain(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] } : tf.foldTransformChain(i);
@@ -897,7 +903,7 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'circular-pattern') {
-      const parentId = bodyIdOfNode.get(node.parent.node);
+      const parentId = refId(node.parent);
       if (!parentId) continue;
       const deferTf = tf.mirroredCloneSources.has(i);
       const { terminalIdx, rot, at } = deferTf ? { terminalIdx: tf.peekTransformChain(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] } : tf.foldTransformChain(i);

@@ -8,10 +8,39 @@ interface DirectShapingDecompileContext {
   readonly params: Readonly<Record<string, number>>;
   readonly folded: Set<number>;
   readonly bodyIdOfNode: Map<number, string>;
+  readonly splitSideIds: Map<string, string>;
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
   readonly appearanceSuffixFor: (idx: number, side?: 'solid' | 'negative' | 'positive' | `part${number}`) => string;
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[], side?: 'solid' | 'negative' | 'positive') => void;
+}
+
+function findTerminalSideKey(doc: StudioDoc, splitIdx: number, side: 'negative' | 'positive'): string {
+  const nodes = doc.nodes ?? [];
+  let curNode = splitIdx;
+  let curSide: 'solid' | 'negative' | 'positive' = side;
+  const visited = new Set<number>();
+  while (!visited.has(curNode)) {
+    visited.add(curNode);
+    const key = bodyKey({ node: curNode, side: curSide }, nodes);
+    if (doc.bodies?.[key]?.name) return key;
+    const nexts: number[] = [];
+    for (let k = 0; k < nodes.length; k++) {
+      const n = nodes[k];
+      if (!n || !('parent' in n) || !n.parent) continue;
+      if (n.parent.node === curNode && (n.parent.side ?? 'solid') === curSide) {
+        if (n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'shell' || n.kind === 'hole'
+          || n.kind === 'draft' || n.kind === 'offset-face' || n.kind === 'delete-face'
+          || n.kind === 'translate' || n.kind === 'rotate') {
+          nexts.push(k);
+        }
+      }
+    }
+    if (nexts.length !== 1) break;
+    curNode = nexts[0];
+    curSide = 'solid';
+  }
+  return bodyKey({ node: curNode, side: curSide }, nodes);
 }
 
 function foldSplitSideChain(
@@ -105,10 +134,12 @@ export function tryDecompileDirectShapingNode(
   ctx: DirectShapingDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, params, folded, bodyIdOfNode, lookSuffixFor, appearanceSuffixFor, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
+  const { doc, params, folded, bodyIdOfNode, splitSideIds, lookSuffixFor, appearanceSuffixFor, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;
+  const resolveParent = (ref: { readonly node: number; readonly side?: string }): string | undefined =>
+    (ref.side ? splitSideIds.get(`${ref.node}:${ref.side}`) : undefined) ?? bodyIdOfNode.get(ref.node);
 
   if (node.kind === 'split' && !node.toolSketch && !node.toolSurface) {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveParent(node.parent);
     if (!parentId) return false;
     const at = numDim(node.at, params, 0);
     const keep = node.outputSide ?? 'both';
@@ -125,14 +156,33 @@ export function tryDecompileDirectShapingNode(
       const posChain = foldSplitSideChain(doc, i, 'positive', params, folded);
       const negKey = negChain
         ? bodyKey({ node: negChain.terminalIdx, side: 'solid' }, doc.nodes)
-        : bodyKey({ node: i, side: 'negative' }, doc.nodes);
-      const negName = doc.bodies?.[negKey]?.name;
-      const rawBase = negName?.endsWith('_neg') ? negName.slice(0, -4) : parentId;
-      const baseId = rawBase.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || parentId;
-      const asArg = baseId !== parentId ? ` as ${baseId}` : '';
+        : findTerminalSideKey(doc, i, 'negative');
+      const posKey = posChain
+        ? bodyKey({ node: posChain.terminalIdx, side: 'solid' }, doc.nodes)
+        : findTerminalSideKey(doc, i, 'positive');
+      const sanitizeId = (raw: string | undefined): string | undefined => {
+        if (!raw) return undefined;
+        const clean = raw.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+        return clean || undefined;
+      };
+      const negSan = sanitizeId(doc.bodies?.[negKey]?.name);
+      const posSan = sanitizeId(doc.bodies?.[posKey]?.name);
+      const negBase = negSan?.endsWith('_neg') ? negSan.slice(0, -4) : undefined;
+      const posBase = posSan?.endsWith('_pos') ? posSan.slice(0, -4) : undefined;
+      let negId: string;
+      let posId: string;
+      let asArg: string;
+      if (posSan && negSan && posSan !== negSan && (!negBase || !posBase || negBase !== posBase)) {
+        posId = posSan;
+        negId = negSan;
+        asArg = ` as [${posId}, ${negId}]`;
+      } else {
+        const baseId = negBase ?? posBase ?? parentId;
+        asArg = baseId !== parentId ? ` as ${baseId}` : '';
+        negId = `${baseId}_neg`;
+        posId = `${baseId}_pos`;
+      }
       lines.push(`split ${parentId} ${planeArg}${atArg} keep=both${asArg}`);
-      const negId = `${baseId}_neg`;
-      const posId = `${baseId}_pos`;
       if (negChain) {
         bodyIdOfNode.set(negChain.terminalIdx, negId);
         const tSuffix = transformSuffix(negChain.rot, negChain.at);
@@ -152,6 +202,8 @@ export function tryDecompileDirectShapingNode(
         if (aSuffix) lines.push(`transform ${posId}${aSuffix}`);
       }
       bodyIdOfNode.set(i, posId);
+      splitSideIds.set(`${i}:positive`, posId);
+      splitSideIds.set(`${i}:negative`, negId);
       return true;
     }
     const sideKey = bodyKey({ node: i, side: keep }, doc.nodes);
@@ -169,7 +221,7 @@ export function tryDecompileDirectShapingNode(
   }
 
   if (node.kind === 'offset-face' && !node.target && typeof node.distance === 'number') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveParent(node.parent);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const faceName = node.faces[0];
@@ -182,7 +234,7 @@ export function tryDecompileDirectShapingNode(
   }
 
   if (node.kind === 'delete-face') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveParent(node.parent);
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const faceArg = node.faces.length === 1
@@ -208,7 +260,7 @@ export function tryDecompileDirectShapingNode(
   }
 
   if (node.kind === 'split-face') {
-    const parentId = bodyIdOfNode.get(node.parent.node);
+    const parentId = resolveParent(node.parent);
     if (!parentId) return false;
     let srcArg = '';
     if (node.pull) {

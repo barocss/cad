@@ -189,6 +189,31 @@ function resolveEdgesOnBrep(brep: Brep, rawTokens: readonly string[], bodyId: st
   return out;
 }
 
+function preserveUnstitchedSiblings(
+  targetRec: BodyRecord,
+  targetId: string,
+  localBodies: Map<string, BodyRecord>,
+): void {
+  if (!targetRec.detachedSide || !targetRec.partCount || targetRec.partCount <= 1) return;
+  const origNodeIdx = targetRec.nodeIdx;
+  const count = targetRec.partCount;
+  for (let k = 0; k < count; k++) {
+    const s = `part${k}` as const;
+    if (s === targetRec.detachedSide) continue;
+    let remId = count > 2 ? `${targetId}_rem_${k}` : `${targetId}_rem`;
+    let suffix = 2;
+    while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
+    localBodies.set(remId, {
+      nodeIdx: origNodeIdx,
+      rootIdx: origNodeIdx,
+      side: s,
+      consumed: false,
+      color: targetRec.color,
+      material: targetRec.material,
+    });
+  }
+}
+
 function applyModifierOutput(
   targetRec: BodyRecord,
   outId: string,
@@ -197,11 +222,13 @@ function applyModifierOutput(
   localBodies: Map<string, BodyRecord>,
   extra?: Partial<BodyRecord>,
 ): void {
+  preserveUnstitchedSiblings(targetRec, targetId, localBodies);
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;
     targetRec.side = 'solid';
+    targetRec.detachedSide = extra?.detachedSide;
+    targetRec.partCount = extra?.partCount;
     targetRec.loftMeta = undefined;
-    if (extra?.partCount !== undefined) targetRec.partCount = extra.partCount;
   } else {
     targetRec.consumed = true;
     localBodies.set(outId, { nodeIdx, rootIdx: nodeIdx, consumed: false, color: targetRec.color, material: targetRec.material, ...(extra ?? {}) });
@@ -226,7 +253,13 @@ function parseOptionalFaceList(kv: Record<string, string>, sliceBody: SliceBody,
 
 function requireBody(localBodies: ReadonlyMap<string, BodyRecord>, id: string, construct: string): BodyRecord {
   const rec = localBodies.get(id);
-  if (!rec || rec.consumed) throw new Error(`Unknown body "${id}" in ${construct}`);
+  if (!rec || rec.consumed) {
+    const grp = rec?.splitGroup;
+    if (grp) {
+      throw new Error(`Unknown body "${id}" in ${construct} (split keep=both created halves: ${grp.posId}, ${grp.negId}; candidates: ${grp.posId}, ${grp.negId})`);
+    }
+    throw new Error(`Unknown body "${id}" in ${construct}`);
+  }
   return rec;
 }
 
@@ -329,8 +362,9 @@ function emitExtendSurface(rawHeader: string, env: Readonly<Record<string, numbe
     edges = resolveEdgesOnBrep(getBrepForBody(ctx, targetRec, targetId, 'extend_surface'), tokens, targetId, 'extend_surface');
   }
   const outId = resolveAlias(kv, trailingAlias, targetId, 'extend_surface', localBodies);
+  const parentSide = targetRec.detachedSide ?? targetRec.side ?? 'solid';
   const node: Extract<ModelNode, { kind: 'extend-surface' }> = {
-    kind: 'extend-surface', version: 1, parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
+    kind: 'extend-surface', version: 1, parent: { node: targetRec.nodeIdx, side: parentSide },
     ...(edges ? { edges } : {}), ...(side ? { side } : {}), distance, ...(mode ? { mode } : {}),
   };
   const probe = ctx.tryExtraNodeSlice(node);
@@ -371,7 +405,8 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, kind === 'untrim-surface' ? VALID_UNTRIM_KEYS : VALID_UNSTITCH_KEYS, construct);
   const outId = resolveAlias(kv, trailingAlias, targetId, construct, localBodies);
-  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
+  const parentSide = targetRec.detachedSide ?? targetRec.side ?? 'solid';
+  const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx, parentSide);
   if (!slice.ok) throw new Error(`${construct} cannot inspect "${targetId}": ${slice.errorMessage}`);
   const faces = parseOptionalFaceList(kv, slice.body, targetId, construct);
   if (kind === 'untrim-surface') {
@@ -379,7 +414,7 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
     const keepParent = parseStrictBool(kv.keep_parent, 'keep_parent', false);
     if (keepParent && outId === targetId) throw new Error('untrim_surface keep_parent=true requires an alias "as <id>"');
     const node: Extract<ModelNode, { kind: 'untrim-surface' }> = {
-      kind: 'untrim-surface', version: 1, parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
+      kind: 'untrim-surface', version: 1, parent: { node: targetRec.nodeIdx, side: parentSide },
       ...(faces ? { faces } : {}), ...(mode ? { mode } : {}), ...(keepParent ? { keepParent: true } : {}),
     };
     const probe = ctx.tryExtraNodeSlice(node);
@@ -390,7 +425,7 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
     return;
   }
   const node: Extract<ModelNode, { kind: 'unstitch-surface' }> = {
-    kind: 'unstitch-surface', version: 1, parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
+    kind: 'unstitch-surface', version: 1, parent: { node: targetRec.nodeIdx, side: parentSide },
     ...(faces ? { faces } : {}),
   };
   const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetRec.nodeIdx], node);
@@ -398,7 +433,17 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
   const matching = entries.filter((e) => e.key === targetKey || e.key.startsWith(`${targetKey}_part`));
   if (matching.length === 0) throw new Error(`unstitch_surface failed on "${targetId}": produced 0 pieces`);
   if (matching.length > 1) node.pieces = matching.length;
-  applyModifierOutput(targetRec, outId, targetId, ctx.pushNode(node), localBodies, matching.length > 1 ? { partCount: matching.length } : undefined);
+  const detachedSide = faces?.length === 1 && matching.length >= 2 ? (`part${matching.length - 1}` as const) : undefined;
+  applyModifierOutput(
+    targetRec,
+    outId,
+    targetId,
+    ctx.pushNode(node),
+    localBodies,
+    matching.length > 1
+      ? { partCount: matching.length, ...(detachedSide ? { detachedSide } : {}) }
+      : undefined,
+  );
 }
 
 function emitReverseSurface(rawHeader: string, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
@@ -407,7 +452,8 @@ function emitReverseSurface(rawHeader: string, ctx: SliceEvaluatorContext, local
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_REVERSE_KEYS, 'reverse_surface');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'reverse_surface', localBodies);
-  const node: Extract<ModelNode, { kind: 'reverse-surface' }> = { kind: 'reverse-surface', version: 1, parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' } };
+  const parentSide = targetRec.detachedSide ?? targetRec.side ?? 'solid';
+  const node: Extract<ModelNode, { kind: 'reverse-surface' }> = { kind: 'reverse-surface', version: 1, parent: { node: targetRec.nodeIdx, side: parentSide } };
   const probe = ctx.tryExtraNodeSlice(node);
   if (!probe.ok) throw new Error(`reverse_surface failed on "${targetId}": ${probe.errorMessage}`);
   applyModifierOutput(targetRec, outId, targetId, ctx.pushNode(node), localBodies);

@@ -271,11 +271,15 @@ export function emitDecompiledFacePaints(
         }
         g.faces.push(fName);
       }
+      const rawBodyName = (side === 'negative' || side === 'positive') ? doc.bodies[bKey]?.name : undefined;
+      const effectiveBodyId = rawBodyName
+        ? (rawBodyName.replace(/[^A-Za-z0-9_]+/g, '_').replace(/^_+|_+$/g, '') || bodyId)
+        : bodyId;
       for (const g of groups.values()) {
         const targetArg = g.faces.length === 1
           ? `face=${JSON.stringify(g.faces[0])}`
           : `faces=[${g.faces.map((f) => JSON.stringify(f)).join(', ')}]`;
-        paintLines.push(`paint_face ${bodyId} ${targetArg} ${g.paintArg}`);
+        paintLines.push(`paint_face ${effectiveBodyId} ${targetArg} ${g.paintArg}`);
       }
     }
   }

@@ -520,7 +520,7 @@ export function createSliceEvaluatorContext(
     return nodes.length - 1;
   };
 
-  const sliceCache = new Map<number, SliceResult>();
+  const sliceCache = new Map<string, SliceResult>();
 
   const collectUpstreamSorted = (rootIndices: readonly number[], extraNode?: ModelNode): number[] => {
     const visited = new Set<number>();
@@ -571,6 +571,7 @@ export function createSliceEvaluatorContext(
     sorted: readonly number[],
     targetOldIdx: number,
     tempNodes: readonly ModelNode[],
+    side: Side = 'solid',
   ): SliceResult => {
     const sliceNodes = sorted.map((idx) => tempNodes[idx]);
     const spec = buildCanonicalSubgraph(tempNodes, sorted, paramEnv, true, collectBearingsForNodes(sliceNodes, bearingRowsMap), collectDrivesForNodes(sliceNodes, driveRowsMap), collectOringsForNodes(sliceNodes, oringRowsMap), collectRingsForNodes(sliceNodes, ringRowsMap), collectConnectorsForNodes(sliceNodes, connectorRowsMap));
@@ -580,7 +581,7 @@ export function createSliceEvaluatorContext(
       const compCached = lruGet(COMPONENT_EVAL_LRU, spec.cacheKey);
       if (compCached) {
         const bodies = instantiateComponentBodies(compCached, spec, tempNodes);
-        const expectedKey = bodyKey({ node: targetOldIdx, side: 'solid' }, tempNodes);
+        const expectedKey = bodyKey({ node: targetOldIdx, side }, tempNodes);
         const hitBody = bodies.find((b) => b.key === expectedKey) ?? bodies[0];
         if (hitBody) return { ok: true, body: hitBody };
       }
@@ -608,19 +609,20 @@ export function createSliceEvaluatorContext(
     lruSet(SLICE_PROBE_LRU, spec.cacheKey, { ok: true });
 
     const bodies = instantiateComponentBodies(canonComp, spec, tempNodes);
-    const expectedKey = bodyKey({ node: targetOldIdx, side: 'solid' }, tempNodes);
+    const expectedKey = bodyKey({ node: targetOldIdx, side }, tempNodes);
     const targetBody = bodies.find((b) => b.key === expectedKey) ?? bodies[0];
     return targetBody
       ? { ok: true, body: targetBody }
       : { ok: false, errorMessage: 'Target body produced 0 solid bodies' };
   };
 
-  const evaluateTargetSlice = (targetNodeIdx: number): SliceResult => {
-    const cached = sliceCache.get(targetNodeIdx);
+  const evaluateTargetSlice = (targetNodeIdx: number, side: Side = 'solid'): SliceResult => {
+    const cacheKey = `${targetNodeIdx}:${side}`;
+    const cached = sliceCache.get(cacheKey);
     if (cached) return cached;
     const sorted = collectUpstreamSorted([targetNodeIdx]);
-    const result = evaluateCanonicalSlice(sorted, targetNodeIdx, nodes);
-    sliceCache.set(targetNodeIdx, result);
+    const result = evaluateCanonicalSlice(sorted, targetNodeIdx, nodes, side);
+    sliceCache.set(cacheKey, result);
     return result;
   };
 
@@ -652,7 +654,7 @@ export function createSliceEvaluatorContext(
     const baseProbe = tryExtraNodeSlice(baseDiffNode);
     if (baseProbe.ok && isWatertightSliceBody(baseProbe.body)) {
       const diffIdx = pushNode(baseDiffNode);
-      sliceCache.set(diffIdx, { ok: true, body: baseProbe.body });
+      sliceCache.set(`${diffIdx}:solid`, { ok: true, body: baseProbe.body });
       return diffIdx;
     }
     if (!baseProbe.ok && GRAZING_SUBTRACT_ERROR_RE.test(baseProbe.errorMessage)) {
@@ -672,7 +674,7 @@ export function createSliceEvaluatorContext(
           const shiftedProbe = tryExtraNodeSlice(shiftedDiffNode);
           if (shiftedProbe.ok && isWatertightSliceBody(shiftedProbe.body)) {
             const diffIdx = pushNode(shiftedDiffNode);
-            sliceCache.set(diffIdx, { ok: true, body: shiftedProbe.body });
+            sliceCache.set(`${diffIdx}:solid`, { ok: true, body: shiftedProbe.body });
             warnings.push(
               `Auto-shifted grazing subtract tool "${toolId}" by 0.025 mm to resolve tangent boundary contact`,
             );
@@ -689,7 +691,7 @@ export function createSliceEvaluatorContext(
     startIdx: number,
     rot: [number, number, number],
     at: [number, number, number],
-    startSide: 'solid' | 'negative' | 'positive' = 'solid',
+    startSide: Side = 'solid',
   ): number => {
     let cur = startIdx;
     let curSide: Side = startSide;
@@ -730,7 +732,10 @@ export function createSliceEvaluatorContext(
     buildNodeSliceDoc,
     evaluateTargetSlice,
     invalidateSliceCache: (targetNodeIdx: number) => {
-      sliceCache.delete(targetNodeIdx);
+      const prefix = `${targetNodeIdx}:`;
+      for (const k of [...sliceCache.keys()]) {
+        if (k.startsWith(prefix)) sliceCache.delete(k);
+      }
     },
     tryExtraNodeSlice,
     pushRobustDifferenceNode,

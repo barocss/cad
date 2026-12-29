@@ -87,6 +87,22 @@ export const BAROCAD_MATERIAL_PRESETS = Object.freeze({
     finishScale: 1.8,
     finishStrength: 0.96,
   }),
+  cast_iron: Object.freeze<BarocadMaterialPreset>({
+    base: '#3a3d42',
+    metalness: 0.78,
+    roughness: 0.56,
+    finish: 'cast_grain',
+    finishScale: 1.1,
+    finishStrength: 0.85,
+  }),
+  cast_aluminum: Object.freeze<BarocadMaterialPreset>({
+    base: '#b8bcc2',
+    metalness: 0.76,
+    roughness: 0.42,
+    finish: 'cast_grain',
+    finishScale: 0.9,
+    finishStrength: 0.6,
+  }),
   // Organics, Composites & Ceramics
   walnut_oiled: Object.freeze<BarocadMaterialPreset>({
     base: '#381606',
