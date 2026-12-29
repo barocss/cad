@@ -38,12 +38,176 @@ export interface SmoothSweepSolidRequest {
   readonly sideTags?: SideTags;
 }
 
-interface Piece2 {
+export interface SweepPiece2 {
   readonly degree: number;
   readonly knots: readonly number[];
-  readonly p: XY[];
+  readonly p: readonly XY[];
   readonly w: readonly number[];
   readonly srcIndex: number;
+}
+type Piece2 = SweepPiece2 & { readonly p: XY[] };
+
+export interface SkinnedSweepBrepInput {
+  readonly id: string;
+  readonly isClosed: boolean;
+  readonly loopsPieces: readonly (readonly SweepPiece2[])[];
+  readonly chunks: readonly { readonly degree: number; readonly knots: readonly number[]; readonly cp: readonly Point[] }[];
+  readonly ringFrameAt: (s: number, li: number) => { readonly p: Point; readonly x: Point; readonly y: Point };
+  readonly chunkAxesAt: (s: number, li: number) => { readonly cx: readonly Point[]; readonly cy: readonly Point[] };
+  readonly wallName: (s: number, li: number, i: number) => string;
+  readonly caps?: {
+    readonly first: Frame;
+    readonly last: Frame;
+    readonly startBox: readonly [number, number, number, number];
+    readonly endBox: readonly [number, number, number, number];
+    readonly scaleAt?: (isStart: boolean, li: number) => number;
+  };
+}
+
+/** Builds a strictly validated rational NURBS swept solid B-rep from ring frames, trajectory chunks, and optional end caps. */
+export function buildSkinnedSweepBrep(spec: SkinnedSweepBrepInput): { readonly brep: Brep; readonly report: ReturnType<typeof checkBrepStrict> } {
+  const { id, isClosed, loopsPieces, chunks, ringFrameAt, chunkAxesAt, wallName, caps } = spec;
+  const K = chunks.length;
+  const ringCount = isClosed ? K : K + 1;
+  const vertices: { id: string; point: Point }[] = [];
+  const edges: BrepBuildInput['edges'][number][] = [];
+  const faces: BrepFaceInput[] = [];
+  const facesByLoop: BrepFaceInput[][] = loopsPieces.map(() => []);
+  const vertexPoint = new Map<string, Point>();
+  const vid = (s: number, li: number, i: number) => `${id}_v${s}_${li}_${i}`;
+  const rid = (s: number, li: number, i: number) => `${id}_r${s}_${li}_${i}`;
+  const cid = (s: number, li: number, i: number) => `${id}_c${s}_${li}_${i}`;
+
+  for (let li = 0; li < loopsPieces.length; li++) {
+    const pcs = loopsPieces[li];
+    const n = pcs.length;
+    const ringPoles: Point[][][] = new Array(ringCount);
+    for (let s = 0; s < ringCount; s++) {
+      const rf = ringFrameAt(s, li);
+      for (let i = 0; i < n; i++) {
+        const pt = mapPoint(rf.p, rf.x, rf.y, pcs[i].p[0]);
+        const vId = vid(s, li, i);
+        vertices.push({ id: vId, point: pt });
+        vertexPoint.set(vId, pt);
+      }
+      ringPoles[s] = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const pc = pcs[i];
+        const next = (i + 1) % n;
+        const poles: Point[] = pc.p.map(q => mapPoint(rf.p, rf.x, rf.y, q));
+        poles[0] = vertexPoint.get(vid(s, li, i))!;
+        poles[poles.length - 1] = vertexPoint.get(vid(s, li, next))!;
+        ringPoles[s][i] = poles;
+        const rId = rid(s, li, i);
+        const sideA = isClosed ? wallName((s - 1 + K) % K, li, i) : (s === 0 ? `${id}.start` : wallName(s - 1, li, i));
+        const sideB = isClosed ? wallName(s, li, i) : (s === K ? `${id}.end` : wallName(s, li, i));
+        edges.push({
+          id: rId,
+          name: [sideA, sideB].sort().join('|') + (isClosed && K <= 2 ? `#${s}` : ''),
+          curve: makeCurve(`${rId}c`, pc.degree, [...pc.knots], poles, [...pc.w]),
+          vertices: [vid(s, li, i), vid(s, li, next)],
+        });
+      }
+    }
+    for (let s = 0; s < K; s++) {
+      const nextS = isClosed ? (s + 1) % K : s + 1;
+      const ch = chunks[s];
+      const ax = chunkAxesAt(s, li);
+      const nCols = ch.cp.length;
+      const onesV = Array<number>(nCols).fill(1);
+      const seamCurves: Point[][] = new Array(n);
+      for (let i = 0; i < n; i++) {
+        const q = pcs[i].p[0];
+        const rail: Point[] = new Array(nCols);
+        for (let k = 0; k < nCols; k++) rail[k] = mapPoint(ch.cp[k], ax.cx[k], ax.cy[k], q);
+        rail[0] = vertexPoint.get(vid(s, li, i))!;
+        rail[nCols - 1] = vertexPoint.get(vid(nextS, li, i))!;
+        seamCurves[i] = rail;
+        const seamId = cid(s, li, i);
+        edges.push({
+          id: seamId,
+          name: [wallName(s, li, (i + n - 1) % n), wallName(s, li, i)].sort().join('|') + (n <= 2 ? `#${i}` : ''),
+          curve: makeCurve(`${seamId}c`, ch.degree, [...ch.knots], rail, [...onesV]),
+          vertices: [vid(s, li, i), vid(nextS, li, i)],
+        });
+      }
+      for (let i = 0; i < n; i++) {
+        const pc = pcs[i];
+        const next = (i + 1) % n;
+        const rows: Point[][] = pc.p.map((q, j) => {
+          if (j === 0) return seamCurves[i];
+          if (j === pc.p.length - 1) return seamCurves[next];
+          const mid: Point[] = new Array(nCols);
+          for (let k = 0; k < nCols; k++) mid[k] = mapPoint(ch.cp[k], ax.cx[k], ax.cy[k], q);
+          mid[0] = ringPoles[s][i][j];
+          mid[nCols - 1] = ringPoles[nextS][i][j];
+          return mid;
+        });
+        const faceId = `${id}_f${s}_${li}_${i}`;
+        const faceInput: BrepFaceInput = {
+          id: faceId,
+          name: wallName(s, li, i),
+          sense: 'forward',
+          surface: makeSurface(`${faceId}s`, pc.degree, ch.degree, [...pc.knots], [...ch.knots], rows, pc.w.map(w => Array<number>(nCols).fill(w))),
+          loops: [brepOuterLoop([
+            brepUse(rid(s, li, i), 'forward', lineCurve(`${faceId}_pc0`, [0, 0, 0], [1, 0, 0])),
+            brepUse(cid(s, li, next), 'forward', lineCurve(`${faceId}_pc1`, [1, 0, 0], [1, 1, 0])),
+            brepUse(rid(nextS, li, i), 'reversed', lineCurve(`${faceId}_pc2`, [0, 1, 0], [1, 1, 0])),
+            brepUse(cid(s, li, i), 'reversed', lineCurve(`${faceId}_pc3`, [0, 0, 0], [0, 1, 0])),
+          ])],
+        };
+        faces.push(faceInput);
+        facesByLoop[li].push(faceInput);
+      }
+    }
+  }
+
+  if (!isClosed && caps) {
+    const pushCap = (isStart: boolean) => {
+      const tag = isStart ? 'start' : 'end';
+      const frame = isStart ? caps.first : caps.last;
+      const [uLo, uHi, vLo, vHi] = isStart ? caps.startBox : caps.endBox;
+      const yAxis: Point = isStart ? [-frame.y[0], -frame.y[1], -frame.y[2]] : frame.y;
+      const normal: Point = isStart ? [-frame.t[0], -frame.t[1], -frame.t[2]] : frame.t;
+      const ySign = isStart ? -1 : 1;
+      const ringIdx = isStart ? 0 : K;
+      const surface: Surface = makeSurface(
+        `${id}_${tag}_s`, 1, 1, [uLo, uLo, uHi, uHi], [vLo, vLo, vHi, vHi],
+        [
+          [mapPoint(frame.p, frame.x, yAxis, [uLo, vLo]), mapPoint(frame.p, frame.x, yAxis, [uLo, vHi])],
+          [mapPoint(frame.p, frame.x, yAxis, [uHi, vLo]), mapPoint(frame.p, frame.x, yAxis, [uHi, vHi])],
+        ],
+        [[1, 1], [1, 1]],
+      );
+      const loops: BrepLoopInput[] = loopsPieces.map((pcs, li) => {
+        const sc = caps.scaleAt ? caps.scaleAt(isStart, li) : 1;
+        const uses: BrepLoopInput['uses'][number][] = [];
+        for (let step = 0; step < pcs.length; step++) {
+          const k = isStart ? pcs.length - 1 - step : step;
+          const pc = pcs[k];
+          const pcurve: Curve = makeCurve(`${id}_${tag}_pc_${li}_${k}`, pc.degree, [...pc.knots], pc.p.map(q => [q[0] * sc, ySign * q[1] * sc, 0] as Point), [...pc.w]);
+          uses.push(brepUse(rid(ringIdx, li, k), isStart ? 'reversed' : 'forward', pcurve));
+        }
+        return { kind: li === 0 ? 'outer' : 'inner', uses };
+      });
+      faces.push({
+        id: `${id}_${tag}`,
+        name: `${id}.${tag}`,
+        sense: 'forward',
+        surface,
+        analytic: { kind: 'plane', origin: frame.p, normal, xAxis: frame.x, yAxis },
+        loops,
+      });
+    };
+    pushCap(true);
+    pushCap(false);
+  }
+
+  const shells = isClosed
+    ? facesByLoop.map((loopFaces, li) => ({ id: li === 0 ? `${id}.shell` : `${id}.cavity${li - 1}`, faces: loopFaces, closed: true }))
+    : [{ id: `${id}.shell`, faces, closed: true }];
+  const brep = buildBrep({ source: { family: 'sweep-curve', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells }] });
+  return { brep, report: checkBrepStrict(brep) };
 }
 
 interface Frame {
@@ -71,7 +235,7 @@ interface FrameChunk {
 }
 
 const LINE_KNOTS: readonly number[] = Object.freeze([0, 0, 1, 1]);
-const QUAD_KNOTS: readonly number[] = Object.freeze([0, 0, 0, 1, 1, 1]);
+export const QUAD_KNOTS: readonly number[] = Object.freeze([0, 0, 0, 1, 1, 1]);
 const MAX_SURFACE_V_POLES = 16;
 
 const unit = (a: readonly number[]): Point => {
@@ -81,13 +245,28 @@ const unit = (a: readonly number[]): Point => {
 };
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => addScaled(a, b, k);
 
-const mapPoint = (p: Point, x: Point, y: Point, q: XY): Point => addScaled(addScaled(p, x, q[0]), y, q[1]);
+export const mapSweepPoint = (p: Point, x: Point, y: Point, q: XY): Point => addScaled(addScaled(p, x, q[0]), y, q[1]);
+const mapPoint = mapSweepPoint;
+
+/** Single double-reflection RMF frame step with tangent re-orthogonalization. */
+export function stepRmfX(curP: Point, curT: Point, curX: Point, nextP: Point, nextT: Point): Point {
+  const v1 = sub(nextP, curP);
+  const c1 = lenSq(v1);
+  if (!(c1 > 1e-24)) return curX;
+  const rL = addScaled(curX, v1, (-2 * dot(v1, curX)) / c1);
+  const tL = addScaled(curT, v1, (-2 * dot(v1, curT)) / c1);
+  const v2 = sub(nextT, tL);
+  const c2 = lenSq(v2);
+  const nextX = c2 > 1e-30 ? addScaled(rL, v2, (-2 * dot(v2, rL)) / c2) : rL;
+  return unit(sub(nextX, scale(nextT, dot(nextX, nextT))));
+}
+
 /**
  * Clamped cubic B-spline interpolation with prescribed endpoint derivatives D0, D1 (NURBS Book §9.2.2).
  * Produces M+3 poles and clamped knots [0,0,0,0, u_1..u_{M-1}, 1,1,1,1] so C'(0) === D0 and C'(1) === D1
  * to floating-point precision (ensuring swept walls meet planar end caps at an exact right angle).
  */
-function interpolateCubicClamped(
+export function interpolateCubicClamped(
   points: readonly Point[],
   params: readonly number[],
   d0: Point,
@@ -314,7 +493,7 @@ function wallNamesForLoop(prefix: string, pieces: readonly Piece2[], tags: reado
 }
 
 /** Evaluates point and derivative on a smooth curve, handling G1-smooth knots of multiplicity === degree (e.g. multi-arc circles). */
-function evalSmoothD1(path: Curve, u: number, t0: number, t1: number): { point: Point; derivative: Point } {
+export function evalSmoothD1(path: Curve, u: number, t0: number, t1: number): { point: Point; derivative: Point } {
   try {
     return evaluateCurveD1(path, u);
   } catch {
@@ -427,17 +606,7 @@ function sampleRmfFrames(
     out = [{ p: pts[0], t: tans[0], x: curX, y: unit(cross(tans[0], curX)) }];
   }
   for (let k = 0; k < totalSteps; k++) {
-    const v1 = sub(pts[k + 1], pts[k]);
-    const c1 = lenSq(v1);
-    if (c1 > 0) {
-      const rL = along(curX, -2 / c1 * dot(v1, curX), v1);
-      const tL = along(tans[k], -2 / c1 * dot(v1, tans[k]), v1);
-      const v2 = sub(tans[k + 1], tL);
-      const c2 = lenSq(v2);
-      const nextX = c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL;
-      // Re-orthogonalize against tans[k+1] to eliminate accumulated drift over long multi-turn spirals.
-      curX = unit(sub(nextX, along([0, 0, 0], dot(nextX, tans[k + 1]), tans[k + 1])));
-    }
+    curX = stepRmfX(pts[k], tans[k], curX, pts[k + 1], tans[k + 1]);
     if ((k + 1) % subFactor === 0) {
       const t = tans[k + 1];
       out.push({ p: pts[k + 1], t, x: curX, y: unit(cross(t, curX)) });
@@ -636,8 +805,6 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   const K = chunks.length;
   const first = frames[0];
   const last = frames[frames.length - 1];
-
-  // Ring frames at chunk boundaries: s = 0..K-1 (periodic) for closed paths, s = 0..K for open paths.
   const ringCount = isClosed ? K : K + 1;
   const ringFrames: { p: Point; x: Point; y: Point }[] = new Array(ringCount);
   ringFrames[0] = { p: first.p, x: first.x, y: first.y };
@@ -647,196 +814,25 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   }
   if (!isClosed) ringFrames[K] = { p: last.p, x: last.x, y: last.y };
 
-  const vertices: { id: string; point: Point }[] = [];
-  const edges: BrepBuildInput['edges'][number][] = [];
-  const faces: BrepFaceInput[] = [];
-  const facesByLoop: BrepFaceInput[][] = loopsPieces.map(() => []);
-
-  const vid = (s: number, li: number, i: number) => `${id}_v${s}_${li}_${i}`;
-  const rid = (s: number, li: number, i: number) => `${id}_r${s}_${li}_${i}`;
-  const cid = (s: number, li: number, i: number) => `${id}_c${s}_${li}_${i}`;
-
-  const vertexPoint = new Map<string, Point>();
   const baseLoopWallNames: string[][] = loopsPieces.map((pcs, li) => {
     const prefix = li === 0 ? id : `${id}.hole${li - 1}`;
     const tags = li === 0 ? req.sideTags?.outer : req.sideTags?.holes?.[li - 1];
     return wallNamesForLoop(prefix, pcs, tags);
   });
-  const wallName = (s: number, li: number, i: number) =>
-    K === 1 ? baseLoopWallNames[li][i] : `${baseLoopWallNames[li][i]}.s${s}`;
-
-  // 1. Vertices, ring edges, longitudinal seam edges, and smooth NURBS wall faces per loop.
-  for (let li = 0; li < loopsPieces.length; li++) {
-    const pcs = loopsPieces[li];
-    const n = pcs.length;
-
-    // Ring vertices and ring edges at chunk boundaries.
-    const ringPoles: Point[][][] = new Array(ringCount);
-    for (let s = 0; s < ringCount; s++) {
-      const rf = ringFrames[s];
-      for (let i = 0; i < n; i++) {
-        const pt = mapPoint(rf.p, rf.x, rf.y, pcs[i].p[0]);
-        const vId = vid(s, li, i);
-        vertices.push({ id: vId, point: pt });
-        vertexPoint.set(vId, pt);
-      }
-      ringPoles[s] = new Array(n);
-      for (let i = 0; i < n; i++) {
-        const pc = pcs[i];
-        const next = (i + 1) % n;
-        const knotsU = [...pc.knots];
-        const poles: Point[] = pc.p.map(q => mapPoint(rf.p, rf.x, rf.y, q));
-        poles[0] = vertexPoint.get(vid(s, li, i))!;
-        poles[poles.length - 1] = vertexPoint.get(vid(s, li, next))!;
-        ringPoles[s][i] = poles;
-        const rId = rid(s, li, i);
-        const prevS = (s - 1 + K) % K;
-        const sideA = isClosed ? wallName(prevS, li, i) : (s === 0 ? `${id}.start` : wallName(s - 1, li, i));
-        const sideB = isClosed ? wallName(s, li, i) : (s === K ? `${id}.end` : wallName(s, li, i));
-        const edgeSuffix = isClosed && K <= 2 ? `#${s}` : '';
-        edges.push({
-          id: rId,
-          name: [sideA, sideB].sort().join('|') + edgeSuffix,
-          curve: makeCurve(`${rId}c`, pc.degree, knotsU, poles, [...pc.w]),
-          vertices: [vid(s, li, i), vid(s, li, next)],
-        });
-      }
-    }
-
-    // Per longitudinal chunk s = 0..K-1: seam edges + NURBS wall faces.
-    for (let s = 0; s < K; s++) {
-      const nextS = isClosed ? (s + 1) % K : s + 1;
-      const ch = chunks[s];
-      const nCols = ch.cp.length;
-      const onesV = Array<number>(nCols).fill(1);
-      const seamCurves: Point[][] = new Array(n);
-      for (let i = 0; i < n; i++) {
-        const q = pcs[i].p[0];
-        const rail: Point[] = new Array(nCols);
-        for (let k = 0; k < nCols; k++) rail[k] = mapPoint(ch.cp[k], ch.cx[k], ch.cy[k], q);
-        rail[0] = vertexPoint.get(vid(s, li, i))!;
-        rail[nCols - 1] = vertexPoint.get(vid(nextS, li, i))!;
-        seamCurves[i] = rail;
-        const seamId = cid(s, li, i);
-        const prevWall = wallName(s, li, (i + n - 1) % n);
-        const currWall = wallName(s, li, i);
-        edges.push({
-          id: seamId,
-          name: [prevWall, currWall].sort().join('|') + (n <= 2 ? `#${i}` : ''),
-          curve: makeCurve(`${seamId}c`, ch.degree, [...ch.knots], rail, [...onesV]),
-          vertices: [vid(s, li, i), vid(nextS, li, i)],
-        });
-      }
-
-      for (let i = 0; i < n; i++) {
-        const pc = pcs[i];
-        const next = (i + 1) % n;
-        const knotsU = [...pc.knots];
-        const startPoles = ringPoles[s][i];
-        const endPoles = ringPoles[nextS][i];
-        const rows: Point[][] = pc.p.map((q, j) => {
-          if (j === 0) return seamCurves[i];
-          if (j === pc.p.length - 1) return seamCurves[next];
-          const mid: Point[] = new Array(nCols);
-          for (let k = 0; k < nCols; k++) mid[k] = mapPoint(ch.cp[k], ch.cx[k], ch.cy[k], q);
-          mid[0] = startPoles[j];
-          mid[nCols - 1] = endPoles[j];
-          return mid;
-        });
-        const weights: number[][] = pc.w.map(w => Array<number>(nCols).fill(w));
-        const faceId = `${id}_f${s}_${li}_${i}`;
-        const surface: Surface = makeSurface(`${faceId}s`, pc.degree, ch.degree, knotsU, [...ch.knots], rows, weights);
-        const faceInput: BrepFaceInput = {
-          id: faceId,
-          name: wallName(s, li, i),
-          sense: 'forward',
-          surface,
-          loops: [brepOuterLoop([
-              brepUse(rid(s, li, i), 'forward', lineCurve(`${faceId}_pc0`, [0, 0, 0], [1, 0, 0])),
-              brepUse(cid(s, li, next), 'forward', lineCurve(`${faceId}_pc1`, [1, 0, 0], [1, 1, 0])),
-              brepUse(rid(nextS, li, i), 'reversed', lineCurve(`${faceId}_pc2`, [0, 1, 0], [1, 1, 0])),
-              brepUse(cid(s, li, i), 'reversed', lineCurve(`${faceId}_pc3`, [0, 0, 0], [0, 1, 0])),
-            ])],
-        };
-        faces.push(faceInput);
-        facesByLoop[li].push(faceInput);
-      }
-    }
-  }
-
-  // 2. Exact planar end caps (`<id>.start` facing -T0, `<id>.end` facing +TM) for open paths only.
-  if (!isClosed) {
-    const pad = Math.max(1, 0.1 * size);
-    const uLo = minX - pad, uHi = maxX + pad;
-    const vLo = minY - pad, vHi = maxY + pad;
-
-    const negY0: Point = [-first.y[0], -first.y[1], -first.y[2]];
-    const negT0: Point = [-first.t[0], -first.t[1], -first.t[2]];
-    // S_start(u, v) = first.p + u * first.x + v * (-first.y)  =>  dS/du x dS/dv = first.x x (-first.y) = -first.t.
-    const startCapSurface: Surface = makeSurface(`${id}_start_s`, 1, 1, [uLo, uLo, uHi, uHi], [-vHi, -vHi, -vLo, -vLo], [
-        [mapPoint(first.p, first.x, negY0, [uLo, -vHi]), mapPoint(first.p, first.x, negY0, [uLo, -vLo])],
-        [mapPoint(first.p, first.x, negY0, [uHi, -vHi]), mapPoint(first.p, first.x, negY0, [uHi, -vLo])],
-      ], [[1, 1], [1, 1]]);
-    const startCapLoops: BrepLoopInput[] = loopsPieces.map((pcs, li) => {
-      const n = pcs.length;
-      const uses: BrepLoopInput['uses'][number][] = [];
-      for (let k = n - 1; k >= 0; k--) {
-        const pc = pcs[k];
-        const pcurve: Curve = makeCurve(`${id}_start_pc_${li}_${k}`, pc.degree, [...pc.knots], pc.p.map(q => [q[0], -q[1], 0] as Point), [...pc.w]);
-        uses.push(brepUse(rid(0, li, k), 'reversed', pcurve));
-      }
-      return { kind: li === 0 ? 'outer' : 'inner', uses };
-    });
-    faces.push({
-      id: `${id}_start`,
-      name: `${id}.start`,
-      sense: 'forward',
-      surface: startCapSurface,
-      analytic: { kind: 'plane', origin: first.p, normal: negT0, xAxis: first.x, yAxis: negY0 },
-      loops: startCapLoops,
-    });
-
-    // S_end(u, v) = last.p + u * last.x + v * last.y  =>  dS/du x dS/dv = last.x x last.y = +last.t.
-    const endCapSurface: Surface = makeSurface(`${id}_end_s`, 1, 1, [uLo, uLo, uHi, uHi], [vLo, vLo, vHi, vHi], [
-        [mapPoint(last.p, last.x, last.y, [uLo, vLo]), mapPoint(last.p, last.x, last.y, [uLo, vHi])],
-        [mapPoint(last.p, last.x, last.y, [uHi, vLo]), mapPoint(last.p, last.x, last.y, [uHi, vHi])],
-      ], [[1, 1], [1, 1]]);
-    const endCapLoops: BrepLoopInput[] = loopsPieces.map((pcs, li) => {
-      const n = pcs.length;
-      const uses: BrepLoopInput['uses'][number][] = [];
-      for (let k = 0; k < n; k++) {
-        const pc = pcs[k];
-        const pcurve: Curve = makeCurve(`${id}_end_pc_${li}_${k}`, pc.degree, [...pc.knots], pc.p.map(q => [q[0], q[1], 0] as Point), [...pc.w]);
-        uses.push(brepUse(rid(K, li, k), 'forward', pcurve));
-      }
-      return { kind: li === 0 ? 'outer' : 'inner', uses };
-    });
-    faces.push({
-      id: `${id}_end`,
-      name: `${id}.end`,
-      sense: 'forward',
-      surface: endCapSurface,
-      analytic: { kind: 'plane', origin: last.p, normal: last.t, xAxis: last.x, yAxis: last.y },
-      loops: endCapLoops,
-    });
-  }
-
-  const shells = isClosed
-    ? facesByLoop.map((loopFaces, li) => ({
-      id: li === 0 ? `${id}.shell` : `${id}.cavity${li - 1}`,
-      faces: loopFaces,
-      closed: true,
-    }))
-    : [{ id: `${id}.shell`, faces, closed: true }];
+  const pad = Math.max(1, 0.1 * size);
+  const uLo = minX - pad, uHi = maxX + pad, vLo = minY - pad, vHi = maxY + pad;
 
   try {
-    const brep = buildBrep({
-      source: { family: 'sweep-curve', id },
-      vertices,
-      edges,
-      bodies: [{ id, kind: 'solid', shells }],
+    const { brep, report } = buildSkinnedSweepBrep({
+      id,
+      isClosed,
+      loopsPieces,
+      chunks,
+      ringFrameAt: (s) => ringFrames[s],
+      chunkAxesAt: (s) => chunks[s],
+      wallName: (s, li, i) => (K === 1 ? baseLoopWallNames[li][i] : `${baseLoopWallNames[li][i]}.s${s}`),
+      ...(isClosed ? {} : { caps: { first, last, startBox: [uLo, uHi, -vHi, -vLo], endBox: [uLo, uHi, vLo, vHi] } }),
     });
-    const report = checkBrepStrict(brep);
     if (!report.valid) return null;
     return brep;
   } catch {

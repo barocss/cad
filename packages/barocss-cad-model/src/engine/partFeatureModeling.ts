@@ -874,6 +874,7 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
       ...(node.guide !== undefined ? { guide: node.guide?.path ?? node.guide } : {}),
       ...(node.sectionLaw !== undefined ? { sectionLaw: node.sectionLaw } : {}),
       ...(node.frameLaw !== undefined ? { frameLaw: node.frameLaw } : {}),
+      ...(node.corrugation !== undefined ? { corrugation: node.corrugation } : {}),
       ...(node.mode !== undefined ? { mode: node.mode } : {}) };
     case 'project-curve': return { ...at, kind: 'project-curve', target: ref(node.parent), faces: [...node.faces],
       ...(node.sketch !== undefined ? { sketch: id(node.sketch) } : {}),

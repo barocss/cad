@@ -269,6 +269,7 @@ export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
   'r_tip',
   'ribs',
   'length',
+  'path',
   'wall',
   'amplitude',
   'profile',
@@ -575,11 +576,19 @@ export interface GeometryScopeSpec {
   readonly localAnchors?: ReadonlyMap<string, BarocadAnchorSpec>;
 }
 
+export interface NodeOriginRecord {
+  readonly lineNo: number;
+  readonly command: string;
+  readonly bodyId?: string;
+}
+
 export interface SliceEvaluatorContext {
   readonly nodes: ModelNode[];
   readonly paramEnv: Record<string, number>;
   readonly warnings: string[];
   readonly materialsMap: Map<string, BarocadMaterialDef>;
+  readonly nodeOrigins?: ReadonlyMap<number, NodeOriginRecord>;
+  setCurrentOrigin?(origin: NodeOriginRecord | undefined): void;
   pushNode(node: ModelNode): number;
   buildNodeSliceDoc(rootIndices: readonly number[], extraNode?: ModelNode): { subDoc: StudioDoc; targetIdx: number; targetKey: string };
   evaluateTargetSlice(targetNodeIdx: number, side?: Side): SliceResult;

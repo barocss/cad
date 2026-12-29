@@ -16,6 +16,7 @@ import { isMeshBrepError } from '../mesh/mesh-brep.js';
 import { exactSweep, offsetExactPairedElbowOutletIfAdmitted, offsetExactPerpendicularAnnularInletIfAdmitted, offsetExactPerpendicularAnnularOutletIfAdmitted, replaceExactPairedSweepEndIfAdmitted, replaceExactPairedSweepEndAfterOppositeIfAdmitted } from '../brep/exact-sweep.js';
 import { sweepSolid } from '../brep/sweep-solid.js';
 import { trySmoothSweepSolid } from '../features/smooth-sweep-solid.js';
+import { buildCorrugatedSweepSolid } from '../features/corrugated-sweep-solid.js';
 import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silhouette-carve.js';
 import { splitSolidWithCurve, splitSolidWithSheet, type SplitProfile2D, type SplitSketchPlane } from '../features/split-by-tool.js';
 import { offsetToolBodyForCut, validateCombineCutClearanceOptions, type CombineCutClearanceOptions, type CombineCutOffsetEdges, type CombineCutOffsetFaces } from '../features/combine-cut-offset.js';
@@ -992,6 +993,16 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         };
       }
       if (sk.regions?.length) fail('CAPABILITY', 'a sweep takes one shape (holes allowed, no separate regions) yet');
+      const corrugation = f.corrugation;
+      if (corrugation !== undefined) {
+        return () => {
+          try {
+            if (profiling) profiling.sweeps++;
+            const brep = buildCorrugatedSweepSolid({ id: at, path: curve, corrugation, xAxis, yAxis });
+            return one({ kind: 'brep', brep });
+          } catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
+        };
+      }
       return () => {
         try {
           if (profiling) profiling.sweeps++;

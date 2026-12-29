@@ -133,6 +133,18 @@ export function splitCubicBezierMid(b: FlexPipeCubicBezier): [FlexPipeCubicBezie
  * Pure framework-free math exported directly for both `@barocss/barocad` compilation and
  * 60 fps live kinematic flexing inside CAD Studio motion tests (#4937).
  */
+export function mirrorFlexDirAcrossChord(
+  dirFrom: readonly [number, number, number],
+  chordUnit: readonly [number, number, number],
+): [number, number, number] {
+  const proj = dirFrom[0] * chordUnit[0] + dirFrom[1] * chordUnit[1] + dirFrom[2] * chordUnit[2];
+  const mx = 2 * proj * chordUnit[0] - dirFrom[0];
+  const my = 2 * proj * chordUnit[1] - dirFrom[1];
+  const mz = 2 * proj * chordUnit[2] - dirFrom[2];
+  const ml = Math.hypot(mx, my, mz);
+  return ml > 1e-9 ? [mx / ml, my / ml, mz / ml] : [-dirFrom[0], -dirFrom[1], -dirFrom[2]];
+}
+
 export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCenterlineResult {
   const { from, to } = input;
   if (!from.every(Number.isFinite) || !to.every(Number.isFinite)) {
@@ -160,23 +172,41 @@ export function solveFlexPipeCenterline(input: FlexPipeSolverInput): FlexPipeCen
     dy / chordLengthMm,
     dz / chordLengthMm,
   ];
-  const needsSlackArch =
-    sag > 0
-    || (input.length !== undefined && Number.isFinite(input.length) && input.length > chordLengthMm + 1e-3);
+  const isNearVertical = Math.abs(dz / chordLengthMm) > 0.99;
+  const hasExcessLength =
+    input.length !== undefined && Number.isFinite(input.length) && input.length > chordLengthMm + 1e-3;
+  // Natural gravity drape (sag > 0 without excess length) on a non-vertical span uses chord-aligned
+  // endpoints so B(t) = lerp(from, to, t) + [0, 0, -4*sag*t*(1-t)] has gentle curvature and never
+  // forms a vertical endpoint cusp (#5854). Excess-length slack loops (or purely vertical sagged
+  // spans where -Z is collinear with the chord) arch perpendicular to the chord.
+  const needsSlackArch = hasExcessLength || (sag > 0 && isNearVertical);
   const useChordDefault = !needsSlackArch;
   const defaultFrom: [number, number, number] = useChordDefault
     ? chordUnit
-    : Math.abs(dz / chordLengthMm) > 0.99
+    : isNearVertical
       ? [1, 0, 0]
       : [0, 0, 1];
   const t0 = input.dirFrom ? norm3(input.dirFrom, 'flex_pipe dir_from') : defaultFrom;
   const t1 = input.dirTo
     ? norm3(input.dirTo, 'flex_pipe dir_to')
-    : !input.dirFrom && useChordDefault
-      ? chordUnit
-      : ([-t0[0], -t0[1], -t0[2]] as const);
+    : input.dirFrom
+      ? mirrorFlexDirAcrossChord(t0, chordUnit)
+      : useChordDefault
+        ? chordUnit
+        : ([-t0[0], -t0[1], -t0[2]] as const);
 
-  let handleScaleMm = !input.dirFrom && !input.dirTo && useChordDefault ? chordLengthMm : 0.45 * chordLengthMm;
+  let handleScaleMm = !input.dirFrom && !input.dirTo && useChordDefault
+    ? chordLengthMm
+    : !input.dirFrom && !input.dirTo && !hasExcessLength && sag > 0 && isNearVertical
+      ? Math.max(chordLengthMm, 5.2 * sag)
+      : 0.45 * chordLengthMm;
+  if (input.length === undefined && sag > 0 && (input.dirFrom || input.dirTo)) {
+    // Compensate sagCtrl = -4*sag/3 so explicit upward tangents retain healthy curvature at endpoints.
+    const upwardComponent = Math.max(t0[2], -t1[2]);
+    if (upwardComponent > 0.2) {
+      handleScaleMm = Math.max(handleScaleMm, 0.6 * chordLengthMm + (4 * sag) / upwardComponent);
+    }
+  }
   if (input.length !== undefined) {
     const targetLen = input.length;
     if (!Number.isFinite(targetLen) || targetLen < chordLengthMm - 1e-6) {

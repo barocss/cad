@@ -4422,3 +4422,77 @@ test('#5871, #5955, #5939: inline-unit param range validation, non-parallel guid
     assert.match(collapse.errors[0] ?? '', /hole offset failed/i);
   }
 });
+
+test('#5854 & #5858: flex_pipe tight-bend mapping/remediation, pipe_flange hub/bcd diagnostics, and bellows path= validation', () => {
+  // 1. #5854: flex_pipe tight-bend kernel refusal maps [nK] -> Line N + body ID + flex_pipe-valid remediation (no corner_r/bend_r)
+  const badFlex = compileBarocad([
+    'material cable_mat base="#1e293b"',
+    'flex_pipe power_cable from=[0,0,0] to=[20,0,0] r=10.0 length=50 dir_from=[0,0,1] dir_to=[0,0,-1] sag=20 material=cable_mat',
+  ].join('\n'));
+  assert.equal(badFlex.ok, false);
+  if (!badFlex.ok) {
+    const err = badFlex.errors[0] ?? '';
+    assert.match(err, /^Line 2: flex_pipe "power_cable":/);
+    assert.ok(!/\[n\d+\]/.test(err), `raw node id leaked: ${err}`);
+    assert.equal(badFlex.diagnostic?.kind, 'geometry_refused');
+    assert.equal(badFlex.diagnostic?.line, 2);
+    assert.match(badFlex.diagnostic?.remediation?.hint ?? '', /\bsag=/);
+    assert.match(badFlex.diagnostic?.remediation?.hint ?? '', /\blength=/);
+    assert.ok(!/corner_r|bend_r/.test(badFlex.diagnostic?.remediation?.hint ?? ''));
+  }
+
+  // 2. #5858: pipe_flange hub clearance error includes line, body ID, computed hubDiameter, min bcd, hub_d range, and geometry_refused kind
+  const badFlange = compileBarocad('pipe_flange sg_flange od=36 t=4 bcd=28 bolt_d=3.6 bolt_count=6 bore=18');
+  assert.equal(badFlange.ok, false);
+  if (!badFlange.ok) {
+    const err = badFlange.errors[0] ?? '';
+    assert.match(err, /^Line 1: pipe_flange "sg_flange":/);
+    assert.match(err, /hubDiameter=36 mm/);
+    assert.match(err, /bcd >= 41\.6 mm/);
+    assert.match(err, /hub_d in \[22, 22\.4\] mm/);
+    assert.ok(!/\[n\d+\]/.test(err), `raw node id leaked: ${err}`);
+    assert.equal(badFlange.diagnostic?.kind, 'geometry_refused');
+    assert.equal(badFlange.diagnostic?.line, 1);
+    assert.equal(badFlange.diagnostic?.remediation?.parameter, 'bcd');
+  }
+  const okFlange = compileBarocad('pipe_flange sg_flange od=36 t=4 bcd=28 bolt_d=3.6 bolt_count=6 bore=18 hub_d=22');
+  assert.equal(okFlange.ok, true, okFlange.ok ? '' : okFlange.errors.join('; '));
+
+  // 3. #5858: curved bellows path= validation guards & clamp warning classification
+  const unknownPath = compileBarocad('bellows b1 r_base=10 r_tip=10 ribs=4 path=missing_path');
+  assert.equal(unknownPath.ok, false);
+  if (!unknownPath.ok) assert.match(unknownPath.errors[0] ?? '', /Unknown path sketch "missing_path"/);
+
+  const axisConflict = compileBarocad('sketch p on xz:\n  path [[0,0],[40,0]]\nbellows b1 r_base=10 r_tip=10 ribs=4 path=p axis=x');
+  assert.equal(axisConflict.ok, false);
+  if (!axisConflict.ok) assert.match(axisConflict.errors[0] ?? '', /cannot combine path=.*axis=/i);
+
+  const lengthConflict = compileBarocad('sketch p on xz:\n  path [[0,0],[40,0]]\nbellows b1 r_base=10 r_tip=10 ribs=4 path=p length=50');
+  assert.equal(lengthConflict.ok, false);
+  if (!lengthConflict.ok) assert.match(lengthConflict.errors[0] ?? '', /cannot combine path=.*length=/i);
+
+  const spinAxisCross = compileBarocad('bellows b1 r_base=10 r_tip=10 ribs=4 length=40 wall=6 amplitude=5');
+  assert.equal(spinAxisCross.ok, false);
+  if (!spinAxisCross.ok) {
+    assert.match(spinAxisCross.errors[0] ?? '', /cross(?:es)? the spin axis/i);
+    assert.equal(spinAxisCross.diagnostic?.kind, 'geometry_refused');
+  }
+
+  const closedSketchPath = compileBarocad('sketch c on xy:\n  circle r=10\nbellows b1 r_base=10 r_tip=10 ribs=4 path=c');
+  assert.equal(closedSketchPath.ok, false);
+  if (!closedSketchPath.ok) assert.match(closedSketchPath.errors[0] ?? '', /must be a sketch containing a path or open spline/i);
+
+  const clampedBellows = compileBarocad([
+    'sketch elbow_path on xz:',
+    '  path [[0,0],[20,0],[35,15],[35,35]] corner_r=8',
+    'bellows flex_joint r_base=10 r_tip=10 ribs=6 path=elbow_path wall=1.2 amplitude=2.5',
+  ].join('\n'));
+  assert.equal(clampedBellows.ok, true);
+  if (clampedBellows.ok) {
+    assert.equal(clampedBellows.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+
+  // 4. Prompt documents bellows path=<skId> within budget
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('path=<skId>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+});

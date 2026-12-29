@@ -227,7 +227,28 @@ export function matchSpecificGeometryRefusal(
     return geomRefused('Target a valid surface sheet or face with a trimmed loop, or adjust face=/mode=internal|all.', 'face');
   }
   if (/\b(bends too tightly|path bend radius|minimum bend radius)\b/i.test(msg)) {
-    return geomRefused('Reduce the profile radius or increase corner_r/bend_r (or lengthen adjacent path segments).');
+    const isFlexPipe =
+      /\bflex_pipe\b/i.test(msg)
+      || (loc.statement !== undefined && /^\s*flex_pipe\b/i.test(loc.statement));
+    return geomRefused(
+      isFlexPipe
+        ? 'Reduce flex_pipe r=, reduce sag=, or increase length= (or adjust dir_from=/dir_to=) so the curve clears the tube radius.'
+        : 'Reduce the profile radius or increase corner_r/bend_r (or lengthen adjacent path segments).',
+      isFlexPipe ? 'sag' : undefined,
+    );
+  }
+  if (/\bpipe[_-]flange\b.*\b(?:hubDiameter|bolt holes|outer rim|raisedFaceDiameter|rf_d|neckDiameter|neck_d|bcd|crowd)\b/i.test(msg)) {
+    const param = /\b(?:hubDiameter|hub_d)\b/i.test(msg)
+      ? 'bcd'
+      : /\bouter rim\b/i.test(msg)
+        ? 'od'
+        : /\b(?:raisedFaceDiameter|rf_d)\b/i.test(msg)
+          ? 'rf_d'
+          : 'bcd';
+    return geomRefused(
+      'Increase bcd= (or od=), set a smaller hub_d= (>= bore + 4 mm), or reduce bore=/bolt_d= so hub and bolt holes maintain >= 1 mm clearance.',
+      param,
+    );
   }
   if (/\bcylindrical_wrap\b.*(?:requires a closed 2D sketch profile|exceeds cylinder circumference|meets or exceeds cylinder circumference|requires an outward cylindrical face|could not find an outward cylindrical face|degenerate dimensions|failed on)/i.test(msg)) {
     return geomRefused(
@@ -238,7 +259,7 @@ export function matchSpecificGeometryRefusal(
           : 'Target a body with an outward cylindrical face or specify explicit r=<mm> and compatible sketch dimensions.',
     );
   }
-  if (/\brevolve:\s*the profile crosses the axis\b|\bcrosses the spin axis\b/i.test(msg)) {
+  if (/\brevolve:\s*the profile crosses the axis\b|\bcross(?:es)? the (?:spin )?axis\b/i.test(msg)) {
     return geomRefused('Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.');
   }
   if (/\bOffset face:\s*the parent must be\b/i.test(msg)) {

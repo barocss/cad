@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  evaluateCadPart, checkBrep, massPropertiesOf, exportStep, importStep, CadPartError,
+  evaluateCadPart, checkBrep, massPropertiesOf, brepMassProperties, exportStep, importStep, CadPartError,
   evaluateCurve,
 } from '../dist/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
 import { interpolateCurvePlain } from '../dist/features/fit-plain.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -145,4 +146,149 @@ test('#1068: C0-kinked polyline path falls back cleanly to faceted sweepSolid wi
   assert.equal(out.representation, 'planar');
   assert.equal(out.brep.source.family, 'mesh');
   assert.equal(checkBrep(out.brep).valid, true);
+});
+
+test('#5858: corrugated curved bellows sweep produces strict rational NURBS B-rep matching Pappus volume, signed cap normals, and STEP round-trip', () => {
+  // 1. Exact 90-degree quarter-circle elbow path of radius R = 40 mm in XZ plane (arc length = 20*pi mm)
+  const R = 40;
+  const w = Math.SQRT1_2;
+  const quarterArc = {
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[0, 0, 0], [R, 0, 0], [R, 0, R]],
+    weights: [1, w, 1],
+  };
+  const arcLen = (Math.PI / 2) * R;
+  const rBase = 10, rTip = 10, ribs = 6, amplitude = 2.5, wall = 1.2;
+
+  const hollowPart = evaluateCadPart(D([
+    { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rBase },
+    {
+      id: 'bel',
+      kind: 'sweep-curve',
+      sketch: 's',
+      path: quarterArc,
+      corrugation: { rBase, rTip, ribs, amplitude, wall, profile: 'sharp' },
+    },
+  ]));
+  const hOut = hollowPart.outputs[0];
+  const hStrict = checkBrep(hOut.brep, { strict: true });
+  assert.equal(hStrict.valid, true, hStrict.issues.join('\n'));
+  // Pillar 1: exact face count = (2 cuffs + 2*6 rib flanks) * 4 quarter-arcs * 2 walls + 2 annular caps = 114
+  assert.equal(hOut.brep.faces.length, 114);
+  const startFace = hOut.brep.faces.find(f => f.name === 'bel.start');
+  const endFace = hOut.brep.faces.find(f => f.name === 'bel.end');
+  assert.ok(startFace && endFace, 'missing start/end cap faces');
+  assert.equal(startFace.loops.length, 2, 'hollow start cap must have 1 outer + 1 inner loop');
+  assert.equal(endFace.loops.length, 2, 'hollow end cap must have 1 outer + 1 inner loop');
+  // Pillar 5: signed outward cap normals (-T0 = [-1,0,0], +T1 = [0,0,1])
+  assert.equal(startFace.analytic?.kind, 'plane');
+  assert.equal(endFace.analytic?.kind, 'plane');
+  const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  assert.ok(dot3(startFace.analytic.normal, [-1, 0, 0]) >= 1 - 1e-6);
+  assert.ok(dot3(endFace.analytic.normal, [0, 0, 1]) >= 1 - 1e-6);
+
+  // Pillar 5: Pappus closed-form analytical volume integral for symmetric annular bellows
+  const cuff = Math.min(arcLen * 0.1, (arcLen / (ribs + 2)) * 0.6);
+  const pleatLen = arcLen - 2 * cuff;
+  const cuffArea = Math.PI * (rBase * rBase - (rBase - wall) * (rBase - wall));
+  // Integral of ((r_c - (r_c - r_v)*u)^2 - (r_c - w - (r_c - r_v)*u)^2) du = w * (r_c + r_v - w)
+  const avgPleatArea = Math.PI * wall * (rBase + (rBase - amplitude) - wall);
+  const expectedPappusVol = 2 * cuff * cuffArea + pleatLen * avgPleatArea;
+  const actualVol = massPropertiesOf(hOut).volume;
+  const pappusErr = Math.abs(actualVol - expectedPappusVol) / expectedPappusVol;
+  assert.ok(pappusErr < 5e-4, `hollow elbow Pappus volume err=${pappusErr} (${actualVol} vs ${expectedPappusVol})`);
+
+  // STEP export/re-import round-trip parity
+  const stepImp = importStep(exportStep(hOut.brep));
+  assert.equal(checkBrep(stepImp, { strict: true }).valid, true);
+  const stepVol = brepMassProperties(stepImp, 1).volume;
+  assert.ok(Math.abs(stepVol - actualVol) / actualVol < 1e-12, `STEP relErr=${Math.abs(stepVol - actualVol) / actualVol}`);
+
+  // 2. Pillar 2: 3D non-planar tilted spiral path + tapered round solid bellows + straight amplitude=0 exact cylinder
+  const spiralPart = evaluateCadPart(D([
+    { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 },
+    {
+      id: 'sb',
+      kind: 'sweep-curve',
+      sketch: 's',
+      path: makeSpiralVolutePath(),
+      corrugation: { rBase: 10, rTip: 6, ribs: 4, amplitude: 1.5, profile: 'round' },
+    },
+  ]));
+  const sbOut = spiralPart.outputs[0];
+  assert.equal(checkBrep(sbOut.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(sbOut).volume > 10_000);
+
+  const straightZeroAmp = evaluateCadPart(D([
+    { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8 },
+    {
+      id: 'cyl',
+      kind: 'sweep-curve',
+      sketch: 's',
+      path: { degree: 1, knots: [0, 0, 1, 1], controlPoints: [[10, -5, 2], [42, 19, 2]], weights: [1, 1] },
+      corrugation: { rBase: 8, rTip: 8, ribs: 3, amplitude: 0, wall: 1.5, profile: 'sharp' },
+    },
+  ]));
+  const cylOut = straightZeroAmp.outputs[0];
+  assert.equal(checkBrep(cylOut.brep, { strict: true }).valid, true);
+  const expectedCylVol = Math.PI * (64 - 6.5 * 6.5) * 40;
+  assert.ok(Math.abs(massPropertiesOf(cylOut).volume - expectedCylVol) / expectedCylVol < 1e-10);
+
+  // 3. Pillar 3: Non-finite values, axis-crossing wall, closed path, and tight fold-over refusals
+  for (const bad of makeNonFiniteValues()) {
+    assert.throws(
+      () => evaluateCadPart(D([
+        { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 },
+        {
+          id: 'bad',
+          kind: 'sweep-curve',
+          sketch: 's',
+          path: quarterArc,
+          corrugation: { rBase: bad, rTip: 10, ribs: 4, amplitude: 1 },
+        },
+      ])),
+      CadPartError,
+    );
+  }
+  // Tight bend R=5 mm < rBase=10 mm must be refused instead of folding over
+  const tightArc = {
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 1],
+    controlPoints: [[0, 0, 0], [5, 0, 0], [5, 0, 5]],
+    weights: [1, w, 1],
+  };
+  assert.throws(
+    () => evaluateCadPart(D([
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 },
+      {
+        id: 'tight',
+        kind: 'sweep-curve',
+        sketch: 's',
+        path: tightArc,
+        corrugation: { rBase: 10, rTip: 10, ribs: 4, amplitude: 1.5 },
+      },
+    ])),
+    /bends too tightly/i,
+  );
+  // Closed path must be refused
+  const closedLoop = {
+    degree: 1,
+    knots: [0, 0, 0.25, 0.5, 0.75, 1, 1],
+    controlPoints: [[0, 0, 0], [40, 0, 0], [40, 40, 0], [0, 40, 0], [0, 0, 0]],
+    weights: [1, 1, 1, 1, 1],
+  };
+  assert.throws(
+    () => evaluateCadPart(D([
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5 },
+      {
+        id: 'cl',
+        kind: 'sweep-curve',
+        sketch: 's',
+        path: closedLoop,
+        corrugation: { rBase: 5, rTip: 5, ribs: 3, amplitude: 1 },
+      },
+    ])),
+    /open/i,
+  );
 });

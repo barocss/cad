@@ -18289,3 +18289,149 @@ test('#5871 param declarations with inline units (cm/in/m/rad) convert both defa
   assert.equal(res.ok, true, res.errors.join('; '));
   assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
 });
+
+test('#5854 flex_pipe natural gravity drape (sag=4..20, vertical, explicit dir_from) compiles watertight and round-trips losslessly', () => {
+  const cases = [
+    [
+      'repro sag=12 across 77mm 3D span',
+      'material cable_mat base="#1e293b" metalness=0.1 roughness=0.65\nflex_pipe power_cable from=[-16,0,18] to=[40,10,70] r=2.0 sag=12 material=cable_mat',
+    ],
+    [
+      'repro sag=4 across 77mm 3D span',
+      'flex_pipe power_cable from=[-16,0,18] to=[40,10,70] r=2.0 sag=4',
+    ],
+    [
+      'hollow sag=15 without explicit length',
+      'flex_pipe hose from=[-16,0,18] to=[40,10,70] r=3.0 wall=0.8 sag=15',
+    ],
+    [
+      'vertical sagged span bows sideways without cusping',
+      'flex_pipe drop from=[0,0,0] to=[0,0,80] r=2.0 sag=10',
+    ],
+    [
+      'explicit upward dir_from/dir_to with sag=12 without length avoids cusp',
+      'flex_pipe arch from=[0,0,0] to=[80,0,0] r=2.0 sag=12 dir_from=[0,0,1] dir_to=[0,0,-1]',
+    ],
+    [
+      'forward dir_from without dir_to mirrors across chord midplane (sag=8, no hairpin cusp)',
+      'flex_pipe c from=[0, 0, 20] to=[100, 20, 25] r=3 sag=8 dir_from=[1, 0, 0.5]',
+    ],
+    [
+      'forward dir_from without dir_to mirrors across chord midplane (sag=0, no hairpin cusp)',
+      'flex_pipe c from=[0, 0, 20] to=[100, 20, 25] r=3 sag=0 dir_from=[1, 0, 0.5]',
+    ],
+  ] as const;
+
+  for (const [label, src] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5854 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1, `#5854 [${label}] body count`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5854 [${label}] rtErr=${res.roundTripVolRelErr}`);
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true);
+    if (comp.ok) {
+      const breps = partBreps(comp.doc);
+      assert.equal(breps[0].brep.shells.filter((s) => !s.closed).length, 0, `#5854 [${label}] openShells`);
+    }
+  }
+
+  // Quantitative curvature & exact Pappus volume on the exact #5854 repro
+  const repro = compileBarocad('flex_pipe power_cable from=[-16,0,18] to=[40,10,70] r=2.0 sag=12');
+  assert.equal(repro.ok, true);
+  if (repro.ok && repro.evalResult?.ok) {
+    const fp = repro.flexPipes[0];
+    assert.ok(fp.resolvedMinBendR > 30, `expected smooth R_min > 30 mm, got ${fp.resolvedMinBendR}`);
+    const expectedVol = Math.PI * 4 * fp.resolvedArcLength;
+    const actualVol = repro.evalResult.bodies[0].volume ?? 0;
+    assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-4);
+  }
+});
+
+test('#5858 curved bellows path=<sketchId> (hollow elbow, tapered round, open spline, straight parity) compiles watertight with exact STEP and round-trip parity', () => {
+  const cases = [
+    [
+      'repro hollow elbow with corner_r=8 < r_base=10',
+      [
+        'material ss_mat base="#cfd6de" metalness=0.92 roughness=0.25',
+        'sketch elbow_path on xz:',
+        '  path [[0,0],[20,0],[35,15],[35,35]] corner_r=8',
+        'bellows flex_joint r_base=10 r_tip=10 ribs=6 path=elbow_path wall=1.2 amplitude=2.5 material=ss_mat',
+      ].join('\n'),
+    ],
+    [
+      'tapered solid round curved bellows with rot/at',
+      [
+        'sketch elbow_path on xz:',
+        '  path [[0,0],[30,0],[55,25],[55,55]] corner_r=18',
+        'bellows flex_round r_base=12 r_tip=8 ribs=5 path=elbow_path amplitude=2.0 profile=round at=[10,5,0] rot=[0,0,30]',
+      ].join('\n'),
+    ],
+    [
+      'hollow curved bellows along open spline path',
+      [
+        'sketch s_path on xy:',
+        '  spline [[0,0],[30,10],[60,-10],[90,0]] closed=false',
+        'bellows hose r_base=8 r_tip=8 ribs=8 path=s_path wall=1.0 amplitude=1.8',
+      ].join('\n'),
+    ],
+  ] as const;
+
+  for (const [label, src] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5858 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1, `#5858 [${label}] body count`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5858 [${label}] rtErr=${res.roundTripVolRelErr}`);
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true);
+    if (compiled.ok) {
+      const stepText = exportStudioStep(compiled.doc, { name: 'barocad_test' }).text;
+      const manifold = verifyStepClosedShellManifold(stepText);
+      assert.equal(manifold.valid, true, `#5858 [${label}] STEP manifold failed: ${JSON.stringify(manifold)}`);
+    }
+  }
+
+  // Straight-path curved bellows volume matches axisymmetric straight bellows identically
+  const parity = compileBarocad([
+    'sketch st on xz:',
+    '  path [[0,0],[0,60]]',
+    'bellows b_curved r_base=10 r_tip=10 ribs=6 path=st wall=1.2 amplitude=2.5',
+    'bellows b_straight r_base=10 r_tip=10 ribs=6 length=60 wall=1.2 amplitude=2.5 at=[40,0,0]',
+  ].join('\n'));
+  assert.equal(parity.ok, true, parity.ok ? '' : parity.errors.join('; '));
+  if (parity.ok && parity.evalResult?.ok) {
+    const vCurved = parity.evalResult.bodies[0].volume ?? 0;
+    const vStraight = parity.evalResult.bodies[1].volume ?? 0;
+    assert.ok(vCurved > 3000 && Math.abs(vCurved - vStraight) / vStraight < 1e-6, `curved=${vCurved} vs straight=${vStraight}`);
+  }
+});
+
+test('#5885 smooth loft(rect r=8 -> circle r=14) eval volume matches STEP export/re-import to < 1e-9', () => {
+  const src = [
+    'part p:',
+    '  sketch s0 on xy at=[0, 0, 0]:',
+    '    rect w=50 h=30 r=8',
+    '  sketch s1 on xy at=[0, 0, 50]:',
+    '    circle r=14',
+    '  loft b from [s0, s1] smooth=true',
+  ].join('\n');
+  const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(res.ok, true, res.errors.join('; '));
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true);
+  if (compiled.ok && compiled.evalResult?.ok) {
+    const evalVol = compiled.evalResult.bodies[0].volume ?? 0;
+    const stepText = exportStudioStep(compiled.doc, { name: 'barocad_test' }).text;
+    const manifold = verifyStepClosedShellManifold(stepText);
+    assert.equal(manifold.valid, true, `#5885 STEP manifold failed: ${JSON.stringify(manifold)}`);
+    const reimported = evaluateDoc(
+      prefixDoc({ ...emptyDoc(), nodes: [{ kind: 'import', name: 'imp', step: stepText }] }, 1),
+      1,
+    );
+    assert.equal(reimported.ok, true);
+    if (reimported.ok) {
+      const impVol = reimported.bodies[0].volume ?? 0;
+      const relErr = Math.abs(evalVol - impVol) / impVol;
+      assert.ok(relErr < 1e-9, `#5885 evalVol=${evalVol} vs impVol=${impVol} relErr=${relErr}`);
+    }
+  }
+});

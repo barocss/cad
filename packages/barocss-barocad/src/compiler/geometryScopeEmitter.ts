@@ -199,6 +199,14 @@ export function emitGeometryLines(
   let activeSketch: Wave1SketchHost | null = null;
 
   for (const { lineNo, indent, text } of lines) {
+    const stmtMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+([A-Za-z_][A-Za-z0-9_]*))?/);
+    const stmtCmd = stmtMatch?.[1]?.toLowerCase();
+    const stmtBodyId = stmtMatch?.[2] && !stmtMatch[2].includes('=')
+      ? (scope.prefix ? `${scope.prefix}.${stmtMatch[2]}` : stmtMatch[2])
+      : undefined;
+    sliceCtx.setCurrentOrigin?.(
+      stmtCmd ? { lineNo, command: stmtCmd, ...(stmtBodyId ? { bodyId: stmtBodyId } : {}) } : undefined,
+    );
     try {
       if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
         recordNodeBudgetError(state.errors, lineNo);
@@ -821,7 +829,7 @@ export function emitGeometryLines(
       if (tryEmitFlexPipeStatement(text, env, anchorScope, sliceCtx, localBodies, state.flexPipesList)) {
         continue;
       }
-      if (tryEmitPrimitiveOrPipeDomeStrut(text, env, anchorScope, sliceCtx, localBodies)) {
+      if (tryEmitPrimitiveOrPipeDomeStrut(text, env, anchorScope, sliceCtx, localBodies, sketches)) {
         continue;
       }
       if (
@@ -905,6 +913,8 @@ export function emitGeometryLines(
         state.errors,
         `Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`,
       );
+    } finally {
+      sliceCtx.setCurrentOrigin?.(undefined);
     }
   }
 

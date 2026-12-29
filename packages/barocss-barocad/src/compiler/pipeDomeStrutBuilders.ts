@@ -30,6 +30,7 @@ import {
   VALID_STRUT_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
+  type SketchRecord,
   type SliceEvaluatorContext,
 } from './types.js';
 
@@ -68,12 +69,27 @@ function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: st
   }
 }
 
+function approxSweepPathLength(path: SweepCurvePath): number {
+  const pts = path.controlPoints;
+  if (pts.length < 2) return 0;
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    total += Math.hypot(
+      pts[i][0] - pts[i - 1][0],
+      pts[i][1] - pts[i - 1][1],
+      pts[i][2] - pts[i - 1][2],
+    );
+  }
+  return total;
+}
+
 export function tryEmitPrimitiveOrPipeDomeStrut(
   text: string,
   env: Readonly<Record<string, number>>,
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  sketches?: ReadonlyMap<string, SketchRecord>,
 ): boolean {
   const boxMatch = text.match(/^box\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (boxMatch) {
@@ -603,11 +619,17 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     if (kv.r_base === undefined) throw new Error('bellows requires r_base=<mm>');
     if (kv.r_tip === undefined) throw new Error('bellows requires r_tip=<mm>');
     if (kv.ribs === undefined) throw new Error('bellows requires integer ribs in [1, 32]');
-    if (kv.length === undefined) throw new Error('bellows requires length=<mm>');
+    const hasPath = kv.path !== undefined;
+    if (!hasPath && kv.length === undefined) throw new Error('bellows requires length=<mm> or path=<sketchId>');
+    if (hasPath && kv.length !== undefined) {
+      throw new Error('bellows cannot combine path=<sketchId> with length= (length follows the path)');
+    }
+    if (hasPath && kv.axis !== undefined) {
+      throw new Error('bellows cannot combine path=<sketchId> with axis= (orientation follows the path)');
+    }
     const rBase = evalLengthExpr(kv.r_base, env, 'bellows r_base');
     const rTip = evalLengthExpr(kv.r_tip, env, 'bellows r_tip');
     const ribsRaw = evalScalarExpr(kv.ribs, env, 'bellows ribs');
-    const length = evalLengthExpr(kv.length, env, 'bellows length');
     if (!Number.isFinite(rBase) || rBase <= 0) {
       throw new Error(`bellows r_base must be > 0 mm (got ${kv.r_base})`);
     }
@@ -618,8 +640,61 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       throw new Error(`bellows ribs must be an integer in [1, 32] (got ${kv.ribs})`);
     }
     const ribs = ribsRaw;
+
+    let curvedPath: SweepCurvePath | undefined;
+    if (hasPath) {
+      const pathId = kv.path.trim().replace(/^["']|["']$/g, '');
+      const pathSk = sketches?.get(pathId);
+      if (!pathSk) throw new Error(`Unknown path sketch "${pathId}" in bellows`);
+      if (!pathSk.isPath || (!pathSk.splineSweepPath && (!pathSk.pathPoints3D || pathSk.pathPoints3D.length < 2))) {
+        throw new Error(`bellows path "${pathId}" must be a sketch containing a path or open spline`);
+      }
+      const maxOuterR = Math.max(rBase, rTip);
+      if (pathSk.splineSweepPath) {
+        curvedPath = pathSk.splineSweepPath;
+      } else if (pathSk.pathCornerR !== undefined) {
+        if (pathSk.pathCornerR > maxOuterR + 1e-3) {
+          curvedPath = buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D!, pathSk.pathCornerR);
+        } else {
+          // Requested corner_r <= outer radius would self-intersect on the inside of the bend;
+          // expand corner_r gently along the same polyline legs (or fall back to smooth centerline).
+          const targetR = Math.max(pathSk.pathCornerR, maxOuterR * 1.25);
+          let minAppliedR = targetR;
+          let expanded: SweepCurvePath | undefined;
+          try {
+            expanded = buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D!, targetR, {
+              clampToSegments: true,
+              onCornerClamped: ({ appliedRadius }) => {
+                if (appliedRadius < minAppliedR) minAppliedR = appliedRadius;
+              },
+            });
+          } catch {
+            expanded = undefined;
+          }
+          if (expanded && minAppliedR > maxOuterR + 0.05) {
+            curvedPath = expanded;
+            ctx.warnings.push(
+              `bellows "${id}": path corner_r (${pathSk.pathCornerR} mm) clamped to ${Number(minAppliedR.toFixed(2))} mm to clear outer radius (${maxOuterR} mm)`,
+            );
+          } else {
+            curvedPath = buildSmoothSweepCurvePath(pathSk.pathPoints3D!);
+            ctx.warnings.push(
+              `bellows "${id}": path corner_r (${pathSk.pathCornerR} mm) clamped to smooth centerline to clear outer radius (${maxOuterR} mm)`,
+            );
+          }
+        }
+      } else {
+        curvedPath = pathSk.pathPoints3D!.length === 2
+          ? buildPolylineSweepCurvePath(pathSk.pathPoints3D!)
+          : buildSmoothSweepCurvePath(pathSk.pathPoints3D!);
+      }
+    }
+
+    const length = curvedPath
+      ? approxSweepPathLength(curvedPath)
+      : evalLengthExpr(kv.length!, env, 'bellows length');
     if (!Number.isFinite(length) || length <= 0) {
-      throw new Error(`bellows length must be > 0 mm (got ${kv.length})`);
+      throw new Error(`bellows length must be > 0 mm (got ${kv.length ?? length})`);
     }
     let wall: number | undefined;
     if (kv.wall !== undefined) {
@@ -658,9 +733,53 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       throw new Error(`bellows profile must be sharp | round (got ${kv.profile})`);
     }
     const profile: 'sharp' | 'round' = profileRaw;
-    const axis = parsePrincipalAxisOpt(kv.axis, 'bellows');
     const userRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'bellows rot');
     const userAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'bellows at', scope);
+
+    if (curvedPath) {
+      const innerR = wall !== undefined ? rBase - wall : undefined;
+      const skIdx = ctx.pushNode({
+        kind: 'sketch',
+        profile: 'circle',
+        center: [0, 0],
+        radius: rBase,
+        ...(innerR !== undefined
+          ? { holes: [[{ kind: 'arc', start: [innerR, 0], center: [0, 0], direction: 'ccw' }]] }
+          : {}),
+        plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      });
+      const sweepIdx = ctx.pushNode({
+        kind: 'sweep-curve',
+        sketch: skIdx,
+        name: id,
+        path: curvedPath,
+        corrugation: {
+          rBase,
+          rTip,
+          ribs,
+          amplitude,
+          ...(wall !== undefined ? { wall } : {}),
+          ...(profile === 'round' ? { profile } : {}),
+        },
+        made: {
+          command: 'bellows',
+          values: {
+            rBase,
+            rTip,
+            ribs,
+            ...(wall !== undefined ? { wall } : {}),
+            amplitude,
+            ...(profile === 'round' ? { profile } : {}),
+          },
+        },
+      });
+      const finalIdx = ctx.applyTransforms(sweepIdx, userRot, userAt);
+      const look = ctx.resolveAppearance(kv, scope);
+      localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sweepIdx, color: look.color, material: look.material });
+      return true;
+    }
+
+    const axis = parsePrincipalAxisOpt(kv.axis, 'bellows');
     const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
     const totalRot = mat3ToEulerXYZ(mulMat3(eulerXYZToMat3(userRot), eulerXYZToMat3(axisRot)));
 

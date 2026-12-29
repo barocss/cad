@@ -80,7 +80,7 @@ BaroCAD v10 DSL Grammar:
   cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
   sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]  # dome origin=base
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z]
-  bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [profile=sharp|round] [axis=x|y|z]
+  bellows <id> r_base=<e> r_tip=<e> ribs=<N> {length=<e> [axis=x|y|z] | path=<skId>} [wall=<e>] [amplitude=<e>] [profile=sharp|round]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] | torus <id> R=<e> r=<e> [axis=x|y|z]
   strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>]
 

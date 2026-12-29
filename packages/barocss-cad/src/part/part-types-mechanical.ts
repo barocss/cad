@@ -149,7 +149,7 @@ export type CadPartMechanicalFeature = Base & (
    * The `exact-straight` mode sweeps one closed line-and-arc profile along a single straight segment.
    * The outer profile's area centroid starts at the first path point. One interior circular hole is allowed.
    */
-  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path?: RawNurbsPath; readonly pathCurve?: string; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: ClosedSweepFrameLaw; readonly mode?: 'exact' | 'exact-straight' }
+  | { readonly kind: 'sweep-curve'; readonly sketch: string; readonly path?: RawNurbsPath; readonly pathCurve?: string; readonly guide?: RawNurbsPath; readonly sectionLaw?: ClosedSweepSectionLaw; readonly frameLaw?: ClosedSweepFrameLaw; readonly corrugation?: { readonly rBase: number; readonly rTip: number; readonly ribs: number; readonly amplitude: number; readonly wall?: number; readonly profile?: 'sharp' | 'round' }; readonly mode?: 'exact' | 'exact-straight' }
   /**
    * Project 2D sketch or explicit NURBS curve(s) onto one or more faces of a body (read, never consumed)
    * along a direction vector (default: sketch plane normal) or by closest-point normal projection,
