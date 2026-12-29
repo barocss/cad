@@ -27,6 +27,7 @@ import { parseBarocadMaterialDef } from './materialPresets.js';
 import { tryEmitClassASurfacingStatement } from './classASurfacingBuilders.js';
 import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
 import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
+import { tryEmitSubpartImportStatement, type SubpartImportSession } from './subpartImport.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
 import {
@@ -134,6 +135,7 @@ export interface GeometryEmitterState {
   hoistedParamLines?: ReadonlySet<number>;
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
+  readonly importSession?: SubpartImportSession;
 }
 
 function pushUniqueStateError(errors: string[], msg: string): void {
@@ -903,6 +905,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+        continue;
+      }
+      if (tryEmitSubpartImportStatement(text, env, scope, sliceCtx, localBodies, state.importSession)) {
         continue;
       }
       if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes)) {

@@ -247,7 +247,7 @@ function parseSkippedBrokenRef(msg: string): {
   };
 }
 
-const INFO_NOTICE_RE = /^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b/i;
+const INFO_NOTICE_RE = /^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b|^cut import ".*" keeping stock body intact$|^import ".*" produced 0 solid bodies$/i;
 
 /**
  * Classifies a non-fatal BaroCAD compiler or verifier warning without ever falling
@@ -626,11 +626,11 @@ export function classifyBarocadError(
     };
   }
   const unkRefMatch = msg.match(
-    /\bUnknown\s+(?:tank\s+)?(anchor|body(?:\s+or\s+part)?|sketch|material|part|subassembly|plane|identifier|isolate\s+target)\s+"([^"]+)"/i,
+    /\bUnknown\s+(?:tank\s+)?(anchor|body(?:\s+or\s+part)?|sketch|material|part|subassembly|plane|identifier|import|isolate\s+target)\s+"([^"]+)"/i,
   );
   if (unkRefMatch) {
     const rawKind = unkRefMatch[1].toLowerCase();
-    const refKind = (rawKind.startsWith('isolate') || rawKind.startsWith('body') ? 'body' : rawKind) as BarocadBrokenRefKind;
+    const refKind = (rawKind.startsWith('isolate') || rawKind.startsWith('body') ? 'body' : rawKind === 'import' ? 'identifier' : rawKind) as BarocadBrokenRefKind;
     const badRef = unkRefMatch[2];
     const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
     const inlineCands = parseInlineCandidates(msg);
@@ -660,6 +660,18 @@ export function classifyBarocadError(
         hint,
       },
     };
+  }
+
+  if (/\bCircular import detected:/i.test(msg)) {
+    return { kind: 'invalid_params', severity: 'error', message: msg, ...loc, remediation: { action: 'replace_reference', hint: 'Break the circular import cycle so sub-part dependencies form a DAG.' } };
+  }
+  const impBudget = /\bImport nesting depth exceeded\b/i.test(msg)
+    ? ['maxImportDepth', 'Flatten nested sub-part imports or increase maxImportDepth.'] as const
+    : /\bImport read budget exceeded\b/i.test(msg)
+      ? ['maxImportReads', 'Reduce total sibling import references or increase maxImportReads.'] as const
+      : null;
+  if (impBudget) {
+    return { kind: 'invalid_params', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', parameter: impBudget[0], hint: impBudget[1] } };
   }
 
   // 3. Invalid parameter enum or value / range / sign / domain (checked before generic geometry terms so `Invalid chamfer edges filter "end"` and `cylinder c r=-5` classify accurately).
@@ -851,7 +863,7 @@ export function classifyBarocadError(
     };
   }
   if (
-    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|is supported only with mode=decal|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
+    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|is supported only with mode=decal|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances|maxImportDepth|maxImportReads)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
   ) {
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {

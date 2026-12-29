@@ -1,5 +1,5 @@
 import { classifyBarocadError, classifyBarocadWarning } from './compiler/diagnostics.js';
-import { emptyDoc, prefixDoc, type ModelNode } from '@barocss/cad-model/doc';
+import { bodyNodeOf, emptyDoc, prefixDoc, type ModelNode } from '@barocss/cad-model/doc';
 import {
   detectSubassemblyCycles,
   instantiateAssemblyAndRepeats,
@@ -40,6 +40,13 @@ import {
 } from './compiler/renderMatesStudies.js';
 import { attachToursToDoc, parseTourSpecs } from './compiler/tourBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
+import {
+  DEFAULT_MAX_IMPORT_DEPTH,
+  DEFAULT_MAX_IMPORT_READS,
+  normalizeImportPath,
+  type CachedSubpartBuild,
+  type SubpartImportSession,
+} from './compiler/subpartImport.js';
 import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
@@ -73,6 +80,15 @@ export function compileBarocad(
   _baseDocName?: string,
   options?: BarocadCompileOptions,
 ): BarocadCompileResult {
+  return compileBarocadInternal(source, _baseDocName, options, undefined);
+}
+
+function compileBarocadInternal(
+  source: string,
+  _baseDocName: string | undefined,
+  options: BarocadCompileOptions | undefined,
+  parentSession: SubpartImportSession | undefined,
+): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
   const maxTotalInstances = options?.maxTotalInstances;
@@ -83,6 +99,59 @@ export function compileBarocad(
     const msg = `Invalid maxTotalInstances option (${String(maxTotalInstances)}): expected a positive finite integer.`;
     return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
   }
+  const maxImportDepth = options?.maxImportDepth ?? parentSession?.maxImportDepth ?? DEFAULT_MAX_IMPORT_DEPTH;
+  if (!Number.isFinite(maxImportDepth) || !Number.isInteger(maxImportDepth) || maxImportDepth < 1) {
+    const msg = `Invalid maxImportDepth option (${String(maxImportDepth)}): expected a positive finite integer.`;
+    return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
+  }
+  const maxImportReads = options?.maxImportReads ?? parentSession?.maxImportReads ?? DEFAULT_MAX_IMPORT_READS;
+  if (!Number.isFinite(maxImportReads) || !Number.isInteger(maxImportReads) || maxImportReads < 1) {
+    const msg = `Invalid maxImportReads option (${String(maxImportReads)}): expected a positive finite integer.`;
+    return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
+  }
+  const compileSubSource = (subSrc: string, subPath: string, sess: SubpartImportSession): CachedSubpartBuild => {
+    const childSession: SubpartImportSession = { ...sess, sourcePath: subPath };
+    const subPartitioned = partitionBarocadSourceLines(subSrc, []);
+    const hasAnyNonComment =
+      subPartitioned.topLevelLines.length > 0
+      || subPartitioned.partOrder.length > 0
+      || subPartitioned.subassemblyOrder.length > 0
+      || subPartitioned.placementEntries.length > 0;
+    if (!hasAnyNonComment) return { nodes: [], bodies: [] };
+    const subRes = compileBarocadInternal(subSrc, subPath, { ...options, sourcePath: subPath }, childSession);
+    if (!subRes.ok) {
+      if (subRes.errors.length === 1 && subRes.errors[0] === 'BaroCAD script produced no 3D geometry nodes.') {
+        return { nodes: [], bodies: [] };
+      }
+      throw new Error(`Failed compiling imported "${subPath}": ${subRes.errors[0]}`);
+    }
+    const subBodies: CachedSubpartBuild['bodies'] = Object.entries(subRes.doc.bodies ?? {}).map(([k, meta]) => {
+      const ref = bodyNodeOf(subRes.doc.nodes, k);
+      const nodeIdx = ref?.node ?? 0;
+      const side = (ref?.side as BodyRecord['side']) ?? 'solid';
+      return {
+        name: meta.name || `body_${nodeIdx}`,
+        nodeIdx,
+        side,
+        ...(meta.color ? { color: meta.color } : {}),
+      };
+    });
+    return { nodes: subRes.doc.nodes, bodies: subBodies };
+  };
+  const entryPath = options?.sourcePath ? normalizeImportPath(options.sourcePath) : undefined;
+  const importSession: SubpartImportSession = parentSession
+    ? { ...parentSession, ...(entryPath ? { sourcePath: entryPath } : {}) }
+    : {
+        resolveImport: options?.resolveImport,
+        files: options?.files,
+        sourcePath: entryPath,
+        maxImportDepth,
+        maxImportReads,
+        importStack: entryPath ? [entryPath] : [],
+        counters: { totalReads: 0 },
+        cache: new Map(),
+        compileSubSource,
+      };
   const warnings: string[] = [];
   const skippedBlends: BarocadSkippedBlend[] = [];
   const params: BarocadParam[] = [];
@@ -139,6 +208,7 @@ export function compileBarocad(
     calloutsList,
     errors,
     sliceCtx,
+    importSession,
   };
 
   // Detect any cyclic subassembly references upfront, hoist top-level params (supporting

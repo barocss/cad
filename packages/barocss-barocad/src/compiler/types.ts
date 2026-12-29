@@ -447,7 +447,7 @@ export interface RepeatBlock {
   readonly kind: 'repeat';
   readonly lineNo: number;
   readonly countRaw: string;
-  readonly mode: 'circular' | 'linear';
+  readonly mode: 'circular' | 'linear' | 'points';
   readonly kv: Record<string, string>;
   readonly places: PlaceStatement[];
 }

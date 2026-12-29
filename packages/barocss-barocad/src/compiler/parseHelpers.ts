@@ -261,6 +261,7 @@ export function parseKvArgs(raw: string): Record<string, string> {
     } else {
       let paren = 0;
       let bracket = 0;
+      let brace = 0;
       let sawBracket = false;
       let inQuote: '"' | "'" | null = null;
       while (i < len) {
@@ -278,42 +279,29 @@ export function parseKvArgs(raw: string): Record<string, string> {
           continue;
         }
         if (ch === '"' || ch === "'") {
-          if (paren === 0 && bracket === 0) {
+          if (paren === 0 && bracket === 0 && brace === 0) {
             throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
           }
           inQuote = ch;
           i++;
           continue;
         }
-        if (ch === '(') {
-          paren++;
-        } else if (ch === ')') {
-          if (paren === 0) {
-            throw new Error(`Unexpected extra ")" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-          }
-          paren--;
-        } else if (ch === '[') {
-          sawBracket = true;
-          bracket++;
-        } else if (ch === ']') {
-          if (bracket === 0) {
-            throw new Error(`Unexpected extra "]" in ${key}=${raw.slice(valStart, i + 1)}`);
-          }
-          bracket--;
-        } else if (ch === ',' && paren === 0 && bracket === 0 && sawBracket) {
+        if (ch === '(') paren++;
+        else if (ch === ')') { if (paren === 0) throw new Error(`Unexpected extra ")" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`); paren--; }
+        else if (ch === '[') { sawBracket = true; bracket++; }
+        else if (ch === ']') { if (bracket === 0) throw new Error(`Unexpected extra "]" in ${key}=${raw.slice(valStart, i + 1)}`); bracket--; }
+        else if (ch === '{') brace++;
+        else if (ch === '}') { if (brace === 0) throw new Error(`Unexpected extra "}" in ${key}=${raw.slice(valStart, i + 1)}`); brace--; }
+        else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0 && sawBracket) {
           throw new Error(`Unexpected "," in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-        } else if (paren === 0 && bracket === 0 && /\s/.test(ch)) {
-          const rest = raw.slice(i).trimStart();
-          if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(rest)) break;
+        } else if (paren === 0 && bracket === 0 && brace === 0 && /\s/.test(ch)) {
+          if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(raw.slice(i).trimStart())) break;
         }
         i++;
       }
-      if (inQuote !== null) {
-        throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
-      }
-      if (bracket !== 0) {
-        throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
-      }
+      if (inQuote !== null) throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
+      if (bracket !== 0) throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
+      if (brace !== 0) throw new Error(`Unterminated "{" in ${key}=${raw.slice(valStart)}`);
       if (paren !== 0) {
         throw new Error(`Unterminated "(" in ${key}=${raw.slice(valStart)}`);
       }
@@ -926,10 +914,18 @@ export function buildSketchPlane(
 }
 
 export function parseRepeatHeader(text: string, lineNo: number): Omit<RepeatBlock, 'places'> {
+  const ptsMatch = text.match(/^repeat\s+(?:points\s+)?(at\s*=\s*.+?):\s*$/i);
+  if (ptsMatch) {
+    const kv = parseKvArgs(ptsMatch[1]);
+    for (const key of Object.keys(kv)) {
+      if (key !== 'at') throw new Error(`Unknown option "${key}" on repeat at=...`);
+    }
+    return { kind: 'repeat', lineNo, countRaw: '0', mode: 'points', kv };
+  }
   const m = text.match(/^repeat\s+(.+?)\s+(circular|linear)\b(.*):\s*$/i);
   if (!m) {
     throw new Error(
-      `Invalid repeat syntax "${text}" (expected "repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]:" or "repeat <count> linear step=[dx,dy,dz]:")`,
+      `Invalid repeat syntax "${text}" (expected "repeat <count> circular ...", "repeat <count> linear step=[dx,dy,dz]:", or "repeat at=[[x,y,z], ...]:")`,
     );
   }
   const [, countRaw, modeRaw, restRaw] = m;

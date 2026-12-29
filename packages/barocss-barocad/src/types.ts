@@ -420,6 +420,16 @@ export interface BarocadCompileFailure {
 export interface BarocadCompileOptions {
   /** Override the default maximum expanded placed instance count (`4096`). */
   readonly maxTotalInstances?: number;
+  /** Optional synchronous resolver returning `.barocad` source for an `import "<path>"` specifier (#6079). */
+  readonly resolveImport?: (specifier: string, fromFile?: string) => string | null | undefined;
+  /** Optional in-memory virtual file map (`path -> .barocad source`) for sub-part `import` / `cut import` (#6079). */
+  readonly files?: Readonly<Record<string, string>>;
+  /** Logical source path of the entry script (used for relative `import` resolution and cycle traces). */
+  readonly sourcePath?: string;
+  /** Maximum nested `import` depth (default `16`). */
+  readonly maxImportDepth?: number;
+  /** Maximum flat sibling `import` read count per compile (default `1024`). */
+  readonly maxImportReads?: number;
 }
 
 export type BarocadCompileResult = BarocadCompileSuccess | BarocadCompileFailure;

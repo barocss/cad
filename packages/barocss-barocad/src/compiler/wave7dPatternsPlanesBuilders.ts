@@ -18,6 +18,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { evaluateConstructionPlaneNode, partBreps } from '@barocss/cad-model/engine';
 import { buildFaceSigMap, resolveAlias, resolveFaceNameOnBody, splitTargetAndAlias, unquote } from './directShapingBuilders.js';
+import { emitFillFeaturePatternStatement } from './patternSpreadHelper.js';
 import { resolveCurvedFaceOnBody as resolveCurvedFaceImpl, resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
 import {
   assertAllowedKvKeys,
@@ -38,7 +39,6 @@ import type { BodyRecord, PlaneRecord, SketchRecord, SliceBody, SliceEvaluatorCo
 
 const VALID_LIN_FP_KEYS = new Set(['axis', 'spacing', 'count', 'source', 'as']);
 const VALID_CIRC_FP_KEYS = new Set(['axis', 'axis_vec', 'pivot', 'count', 'span', 'full', 'source', 'as']);
-const VALID_FILL_FP_KEYS = new Set(['region', 'holes', 'anchor', 'spacing', 'count', 'spacing2', 'count2', 'margin', 'source', 'as']);
 const VALID_CURVE_FP_KEYS = new Set(['path', 'spacing', 'count', 'source', 'as']);
 const VALID_CURVE_BP_KEYS = new Set([
   'path', 'target', 'edge', 'face', 'count', 'spacing', 'ratios',
@@ -148,40 +148,6 @@ function parseNonZeroVec3(raw: string, env: Readonly<Record<string, number>>, la
   const v = parseFiniteVec3(raw, env, 'scalar', label);
   if (Math.hypot(v[0], v[1], v[2]) <= 1e-9) throw new Error(`${label} must be a non-zero vector`);
   return v;
-}
-
-function parsePoint2Array(raw: string, env: Readonly<Record<string, number>>, label: string): [number, number][] {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Invalid ${label} "${raw}" (expected [[x,y], ...])`);
-  const inner = trimmed.slice(1, -1).trim();
-  if (!inner) throw new Error(`${label} must contain 3 to 16 points`);
-  const items = splitTopLevelCommas(inner);
-  if (items.length < 3 || items.length > 16) throw new Error(`${label} must contain 3 to 16 points`);
-  return items.map((item) => {
-    const t = item.trim();
-    if (!t.startsWith('[') || !t.endsWith(']')) throw new Error(`Invalid ${label} point "${item}" (expected [x,y])`);
-    const coords = splitTopLevelCommas(t.slice(1, -1));
-    if (coords.length !== 2) throw new Error(`Invalid ${label} point "${item}" (expected [x,y])`);
-    const x = evalLengthExpr(coords[0], env, label);
-    const y = evalLengthExpr(coords[1], env, label);
-    if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 10000 || Math.abs(y) > 10000) {
-      throw new Error(`Invalid ${label} point "${item}" (expected finite within ±10000 mm)`);
-    }
-    return [x, y];
-  });
-}
-
-function parsePoint2(raw: string, env: Readonly<Record<string, number>>, label: string): [number, number] {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Invalid ${label} "${raw}" (expected [x,y])`);
-  const coords = splitTopLevelCommas(trimmed.slice(1, -1));
-  if (coords.length !== 2) throw new Error(`Invalid ${label} "${raw}" (expected [x,y])`);
-  const x = evalLengthExpr(coords[0], env, label);
-  const y = evalLengthExpr(coords[1], env, label);
-  if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 10000 || Math.abs(y) > 10000) {
-    throw new Error(`Invalid ${label} "${raw}" (expected finite within ±10000 mm)`);
-  }
-  return [x, y];
 }
 
 function parseStringOrIdentList(raw: string, label: string): string[] {
@@ -398,48 +364,9 @@ function emitCircularFeaturePattern(raw: string, env: Readonly<Record<string, nu
 }
 
 function emitFillFeaturePattern(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
-  const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'fill_feature_pattern');
-  const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_FILL_FP_KEYS, 'fill_feature_pattern');
-  const targetRec = requireBody(localBodies, targetId, 'fill_feature_pattern');
-  const outId = resolveAlias(kv, trailingAlias, targetId, 'fill_feature_pattern', localBodies);
-  if (!kv.region) throw new Error('fill_feature_pattern requires region=[[x,y], ...]');
-  if (!kv.anchor) throw new Error('fill_feature_pattern requires anchor=[ax,ay]');
-  const points = parsePoint2Array(kv.region, env, 'fill_feature_pattern region');
-  let holes: [number, number][][] | undefined;
-  if (kv.holes !== undefined) {
-    const trimmed = kv.holes.trim();
-    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error('Invalid fill_feature_pattern holes (expected [[[x,y],...],...])');
-    holes = splitTopLevelCommas(trimmed.slice(1, -1)).map((h) => parsePoint2Array(h, env, 'fill_feature_pattern hole'));
-    if (holes.length === 0) throw new Error('fill_feature_pattern holes must be non-empty');
-  }
-  const anchor = parsePoint2(kv.anchor, env, 'fill_feature_pattern anchor');
-  const spacing = parsePosLen(kv.spacing, env, 'fill_feature_pattern spacing');
-  const spacing2 = kv.spacing2 !== undefined ? parsePosLen(kv.spacing2, env, 'fill_feature_pattern spacing2') : spacing;
-  const margin = parseOptNonNegLen(kv.margin, env, 'fill_feature_pattern margin');
-  const m = margin ?? 0;
-  const maxX = Math.max(...points.map((p) => p[0])), maxY = Math.max(...points.map((p) => p[1]));
-  let count = kv.count !== undefined ? parseIntInRange(kv.count, env, 'fill_feature_pattern count', 1, 64) : Math.max(1, Math.min(64, Math.floor(Math.max(0, maxX - anchor[0] - m) / spacing) + 1));
-  let count2 = kv.count2 !== undefined ? parseIntInRange(kv.count2, env, 'fill_feature_pattern count2', 1, 64) : Math.max(1, Math.min(64, Math.floor(Math.max(0, maxY - anchor[1] - m) / spacing2) + 1));
-  if (count * count2 > 64 && (kv.count === undefined || kv.count2 === undefined)) {
-    if (kv.count !== undefined) count2 = Math.max(1, Math.floor(64 / count));
-    else if (kv.count2 !== undefined) count = Math.max(1, Math.floor(64 / count2));
-    else { count = Math.max(1, Math.min(64, Math.floor(count * Math.sqrt(64 / (count * count2))))); count2 = Math.max(1, Math.min(64, Math.floor(64 / count))); }
-  }
-  const source = resolveOptionalSource(kv, localBodies, 'fill_feature_pattern');
-  const node: ModelNode = {
-    kind: 'fill-feature-pattern',
-    parent: bodyRefOf(targetRec),
-    ...(source ? { source } : {}),
-    region: { points, ...(holes ? { holes } : {}) },
-    anchor,
-    spacing,
-    count,
-    spacing2,
-    count2,
-    ...(margin !== undefined ? { margin } : {}),
-  };
-  commitBodyNode(node, targetId, outId, targetRec, ctx, localBodies, 'fill_feature_pattern');
+  emitFillFeaturePatternStatement(raw, env, ctx, localBodies, (node, targetId, outId, targetRec, construct) => {
+    commitBodyNode(node, targetId, outId, targetRec, ctx, localBodies, construct);
+  });
 }
 
 function emitCurveFeaturePattern(
