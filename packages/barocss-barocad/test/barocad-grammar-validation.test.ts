@@ -3843,6 +3843,21 @@ part bad_crossing:
     assert.equal(d.kind, 'geometry_refused', `classify ${msg}`);
     assert.equal(d.remediation?.action, 'adjust_value', `action ${msg} (must not be reduce_50/check_syntax)`);
   }
+
+  // 4. #5914 & #5870: cliff-to-end [CONTACT_LEAVES_FACE] and [SHELL_FACE_KIND] classify as adjust_value (NEVER reduce_50)
+  const dCliff = classifyBarocadWarning(
+    'Line 8: skipped fillet on "b1" ([n6] [CONTACT_LEAVES_FACE] edge n1.side7|n3.bottom: the fillet of 1.2 mm rolls along a sharp edge to the end of its run there; that is not supported yet)',
+  );
+  assert.equal(dCliff.kind, 'geometry_refused');
+  assert.equal(dCliff.remediation?.action, 'adjust_value');
+  assert.equal(dCliff.remediation?.suggestedValue, undefined);
+
+  const dShellKind = classifyBarocadError(
+    '[n3] [SHELL_FACE_KIND] shell: trimmed NURBS region 0 cannot be untrimmed for shelling',
+  );
+  assert.equal(dShellKind.kind, 'geometry_refused');
+  assert.equal(dShellKind.remediation?.action, 'adjust_value');
+  assert.equal(dShellKind.remediation?.suggestedValue, undefined);
 });
 
 test('batch diagnostics & prompt accuracy (#5918, #5940, #5954, #5953, #5960)', () => {

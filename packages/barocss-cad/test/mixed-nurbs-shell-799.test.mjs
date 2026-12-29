@@ -429,3 +429,88 @@ test('mixed-face NURBS shell clearly refuses folded, self-intersecting, and unsu
     err => err?.code === 'SHELL_OPENING_NOT_PLANAR' || err?.code === 'SHELL_REGIONS_SHARP' || err?.code === 'CAPABILITY',
   );
 });
+
+test('#5870: filleted elliptical extrusion shells via exact iso-box UV sub-patch clipping (open, closed, SE(3)-invariant, and excessive-wall refusal)', () => {
+  const makeEllipseSegs = (rx, ry) => {
+    const w = Math.SQRT1_2;
+    const pts = [[rx, 0], [0, ry], [-rx, 0], [0, -ry]];
+    const corners = [[rx, ry], [-rx, ry], [-rx, -ry], [rx, -ry]];
+    return pts.map((start, k) => ({
+      kind: 'nurbs',
+      start,
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [start, corners[k], pts[(k + 1) % 4]],
+      weights: [1, w, 1],
+    }));
+  };
+  const baseFeatures = (plane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }) => [
+    { id: 'ell', kind: 'sketch', plane, profile: 'loop', segments: makeEllipseSegs(36, 22) },
+    { id: 'tray', kind: 'extrude', sketch: 'ell', height: 24 },
+  ];
+  const baseTray = evaluatePart(baseFeatures()).outputs[0].brep;
+  const bottomEdges = baseTray.edges.filter(e => e.name?.includes('bottom')).map(e => e.name);
+  assert.equal(bottomEdges.length, 4);
+
+  // 1. Open-top shell on bottom-filleted ellipse tray (offsetShell path after exact iso-box UV clipping)
+  const openSnap = evaluatePart([
+    ...baseFeatures(),
+    { id: 'fil', kind: 'fillet', target: 'tray', edges: bottomEdges, radius: 3.0 },
+    { id: 'sh', kind: 'shell', target: 'fil', thickness: 2.5, open: ['tray.top'] },
+  ]);
+  const openOut = openSnap.outputs[0];
+  assert.equal(checkBrep(openOut.brep, { strict: true }).valid, true);
+  assert.ok(openOut.shellOffset && openOut.shellOffset.deviationMM <= openOut.shellOffset.targetMM);
+  const openVol = brepMassProperties(openOut.brep, 1).volume;
+  assert.ok(openVol > 15200 && openVol < 15600, `open-top elliptical shell vol=${openVol}`);
+  const openBottom = openOut.brep.faces.find(f => f.name === 'tray.bottom');
+  assert.ok(openBottom, 'expected surviving tray.bottom face');
+  assert.equal(openBottom.surface.degreeU, 1);
+  assert.equal(openBottom.surface.degreeV, 1);
+  // Signed outward normal of tray.bottom must point strictly along [0, 0, -1] (never inverted)
+  const faceOutwardNormal = (face) => {
+    const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(face.surface);
+    const ev = surfaceEvaluator(face.surface);
+    const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1), du = 1e-4 * (u1 - u0), dv = 1e-4 * (v1 - v0);
+    const p = ev(um, vm), pu = ev(um + du, vm), pv = ev(um, vm + dv);
+    const su = [pu[0] - p[0], pu[1] - p[1], pu[2] - p[2]], sv = [pv[0] - p[0], pv[1] - p[1], pv[2] - p[2]];
+    const cx = su[1] * sv[2] - su[2] * sv[1], cy = su[2] * sv[0] - su[0] * sv[2], cz = su[0] * sv[1] - su[1] * sv[0];
+    const l = Math.hypot(cx, cy, cz), sgn = face.sense === 'reversed' ? -1 : 1;
+    return [(cx / l) * sgn, (cy / l) * sgn, (cz / l) * sgn];
+  };
+  const bN = faceOutwardNormal(openBottom);
+  assert.ok(bN[2] < -1 + 1e-6, `expected downward bottom normal [0,0,-1], got ${JSON.stringify(bN)}`);
+
+  // 2. Closed hollow shell on bottom-filleted ellipse tray (regionShell + regionSlab path)
+  const closedOut = evaluatePart([
+    ...baseFeatures(),
+    { id: 'fil', kind: 'fillet', target: 'tray', edges: bottomEdges, radius: 3.0 },
+    { id: 'sh', kind: 'shell', target: 'fil', thickness: 2.5, open: [] },
+  ]).outputs[0];
+  assert.equal(checkBrep(closedOut.brep, { strict: true }).valid, true);
+  const closedVol = brepMassProperties(closedOut.brep, 1).volume;
+  // Adding the 2.5 mm top elliptical cap adds ~pi * 33.5 * 19.5 * 2.5 ≈ 5131 mm³
+  assert.ok(Math.abs((closedVol - openVol) - 5114) < 60, `closed-open delta=${closedVol - openVol}`);
+
+  // 3. Tilted off-origin SE(3) invariance: identical enclosed volume and rotated outward normal
+  const tiltNormal = [0, -0.6, 0.8];
+  const tiltX = [1, 0, 0];
+  const tiltOpenOut = evaluatePart([
+    ...baseFeatures({ origin: [15, -20, 30], normal: tiltNormal, xAxis: tiltX }),
+    { id: 'fil', kind: 'fillet', target: 'tray', edges: bottomEdges, radius: 3.0 },
+    { id: 'sh', kind: 'shell', target: 'fil', thickness: 2.5, open: ['tray.top'] },
+  ]).outputs[0];
+  assert.equal(checkBrep(tiltOpenOut.brep, { strict: true }).valid, true);
+  const tiltVol = brepMassProperties(tiltOpenOut.brep, 1).volume;
+  assert.ok(Math.abs(tiltVol - openVol) / openVol < 1e-5, `SE(3) drift: tiltVol=${tiltVol} vs openVol=${openVol}`);
+
+  // 4. Excessive thickness (>= minor radius ry=22 & depth=24) refuses cleanly
+  assert.throws(
+    () => evaluatePart([
+      ...baseFeatures(),
+      { id: 'fil', kind: 'fillet', target: 'tray', edges: bottomEdges, radius: 3.0 },
+      { id: 'sh', kind: 'shell', target: 'fil', thickness: 25.0, open: ['tray.top'] },
+    ]),
+    err => err?.code === 'OFFSET_FOLDS' || err?.code === 'WALL_TOO_THIN' || err?.code === 'SHELL_NO_HOLLOW' || /WALL_TOO_THIN|OFFSET_FOLDS|no hollow/i.test(String(err?.message)),
+  );
+});

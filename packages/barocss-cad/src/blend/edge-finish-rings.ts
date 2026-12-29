@@ -639,10 +639,29 @@ export function cornerJoin(e: Edge, o: Edge, v: string, usesOf: Map<string, Use[
     return { x: end.x, out: end.out, sides: usesOf.get(x.id)!.map(u => { const n = sheetNormal(u.face, end.x); return { n, w: unitCross(n, orientSense(own, u.sense)) }; }) }; };
   const ie = into(e, v), io = into(o, v), ik = into(k[0], v), si = usesOf.get(e.id)!.findIndex(u => u.face.id === shared[0]);
   // (Not where o carries e on, nor across a smooth edge — a seam between halves of one surface — and only where o leaves
-  // v clearly into the side away from the shared face.)
-  if (dot(io.out, ie.out) <= -1 + 1e-9 || dist(ik.sides[0].n, ik.sides[1].n) < 1e-9 || !(dot(io.out, ie.sides[si].w) < -1e-6)) return null;
+  // v clearly into the side away from the shared face. At a 180° tangent cusp where e and o leave v with identical
+  // tangents — e.g. mirrored fillet arcs across a symmetry plane — inspect a short chord along o to classify reflex turn.)
+  if (dot(io.out, ie.out) <= -1 + 1e-9 || dist(ik.sides[0].n, ik.sides[1].n) < 1e-9) return null;
+  let oDir = io.out;
+  if (dot(io.out, ie.out) > 1 - 1e-6 && Math.abs(dot(io.out, ie.sides[si].w)) <= 1e-6) {
+    const [o0] = ends(o), [ot0, ot1] = curveDomain(o.curve);
+    const stepT = o0.v === v ? ot0 + 0.02 * (ot1 - ot0) : ot1 - 0.02 * (ot1 - ot0);
+    const ch = sub(evaluateCurve(o.curve, stepT), io.x);
+    if (len(ch) > 1e-9) oDir = unit(ch);
+  }
+  if (!(dot(oDir, ie.sides[si].w) < -1e-6)) return null;
   const convex = convexAt(ie.sides);
-  if (convexAt(io.sides) !== convex || convexAt(ik.sides) === convex) return null;
+  if (convexAt(io.sides) !== convex) return null;
+  const kAntipodal = dot(ik.sides[0].n, ik.sides[1].n) <= -1 + 1e-6;
+  let kConvex = convexAt(ik.sides);
+  if (kAntipodal) {
+    const [e0] = ends(e), [et0, et1] = curveDomain(e.curve);
+    const eStepT = e0.v === v ? et0 + 0.02 * (et1 - et0) : et1 - 0.02 * (et1 - et0);
+    const eCh = sub(evaluateCurve(e.curve, eStepT), ie.x);
+    const nextIdx = usesOf.get(k[0].id)!.findIndex(u => u.face.id === next);
+    if (len(eCh) > 1e-9 && nextIdx >= 0) kConvex = dot(eCh, ik.sides[nextIdx].n) < 0;
+  }
+  if (kConvex === convex) return null;
   return { e: e.id, shared: shared[0], edge: k[0], before, next };
 }
 /** A group of edges as one closed loop, in order (each with whether it runs backwards), or null (open, or branching). */

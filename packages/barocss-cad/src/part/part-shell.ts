@@ -27,7 +27,7 @@ import { originalCylinderCaps, closedCylinderCaps, topOpenCylinderFloor, bottomO
 import { isCanonicalCapsuleRevolve, openRevolvedCapsuleShell } from './part-capsule-shell.js';
 import { shellRevolvedNurbs } from './part-revolve-nurbs-shell.js';
 import { perFaceShellOperation } from './part-per-face-shell.js';
-import { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } from '../blend/offset-cavity.js';
+import { offsetCavity, offsetShell, retrimIsoBoxNurbsFaces, smoothOffsetBody, type OffsetCavityReport } from '../blend/offset-cavity.js';
 import { regionShellWithReport } from '../blend/region-shell.js';
 import { meshInnerOffset } from '../mesh/mesh-offset.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
@@ -1308,22 +1308,23 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
     }
     // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept
     // faces trimmed planes and cylinders too, offset exactly, where the opening leaves no sharp edge (R11.2c-1, D112).
-    if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message) && smoothOffsetBody(body, new Set(open))) {
-      // Opened faces (R11.2b, D111): the kept faces, their offset and the wall's end at the opening's edges.
-      try {
-        if (open.length) {
-          const built = offsetShell(body, t, new Set(open), at, at);
-          return { solid: { kind: 'brep', brep: built.shell }, shellOffset: built.report };
-        }
-        const built = offsetCavity(body, t, `${at}_in`, at);
-        return { solid: { kind: 'brep', brep: withCavities(body, built.cavity, { family: 'shell', id: at }) }, shellOffset: built.report };
-      }
-      catch (inner) { return handleInner(inner); }
-    }
-    // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
     if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
+      const offsetBody = retrimIsoBoxNurbsFaces(body);
+      if (smoothOffsetBody(offsetBody, new Set(open))) {
+        // Opened faces (R11.2b, D111): the kept faces, their offset and the wall's end at the opening's edges.
+        try {
+          if (open.length) {
+            const built = offsetShell(offsetBody, t, new Set(open), at, at);
+            return { solid: { kind: 'brep', brep: built.shell }, shellOffset: built.report };
+          }
+          const built = offsetCavity(offsetBody, t, `${at}_in`, at);
+          return { solid: { kind: 'brep', brep: withCavities(offsetBody, built.cavity, { family: 'shell', id: at }) }, shellOffset: built.report };
+        }
+        catch (inner) { return handleInner(inner); }
+      }
+      // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
       try {
-        const built = regionShellWithReport(body, t, new Set(open), at);
+        const built = regionShellWithReport(offsetBody, t, new Set(open), at);
         return { solid: { kind: 'brep', brep: built.brep }, shellOffset: built.report };
       }
       catch (inner) { return handleInner(inner); }

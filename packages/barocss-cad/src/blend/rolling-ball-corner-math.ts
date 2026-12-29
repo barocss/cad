@@ -1,5 +1,5 @@
 // Rolling-ball corner & cliff numerical solvers and geometric helpers (R10.3a / R10.4b).
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, reject3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, clamp, dir3, reject3 } from '../core/vec3.js';
 import type { Curve, Point, XY } from '../types.js';
 import {
   clampU, clampV, invertOn, norm, normalOn, offsetPoint, pointOn,
@@ -16,16 +16,20 @@ export function setCornerTrace(f: typeof cornerTrace): void { cornerTrace = f; }
 export function smooth(x: number): number { const y = clamp(x, 0, 1); return y * y * (3 - 2 * y); }
 /** The unit part of x square to the unit e. */
 export function across(x: Point, e: Point): Point { return unit(reject3(x, e)); }
-/** From a to b (unit, square to the edge) by the fraction θ of the angle between them, the short way round. */
-export function slerpUnit(a: Point, b: Point, theta: number): Point {
-  const om = Math.acos(clamp(dot(a, b), -1, 1));
+/** From a to b (unit, square to the edge) by the fraction θ of the angle between them, the short way round (or via `mid` for a 180° antipodal cusp). */
+export function slerpUnit(a: Point, b: Point, theta: number, mid?: Point): Point {
+  const c = clamp(dot(a, b), -1, 1);
+  if (c <= -1 + 1e-9 && mid) {
+    return unit(addScaled(scale(a, Math.cos(theta * Math.PI)), mid, Math.sin(theta * Math.PI)));
+  }
+  const om = Math.acos(c);
   if (!(om > 1e-12)) return a;
   return unit(addScaled(scale(a, Math.sin((1 - theta) * om)), b, Math.sin(theta * om)));
 }
 /** F(q) for q = (u, v, t): the ball on S (its centre c) r from the edge C(t), the foot square to C there, at the angle θ round it. */
-export function cornerResidual(S: Sheet, sigma: number, r: number, C: Curve, n1: Point, n2: Point, theta: number, q: readonly number[]): number[] {
+export function cornerResidual(S: Sheet, sigma: number, r: number, C: Curve, n1: Point, n2: Point, theta: number, q: readonly number[], mid?: Point): number[] {
   const c = offsetPoint(S, sigma, r, q[0], q[1]), { ev, t0, t1 } = cachedCurve(C), t = Math.min(t1, Math.max(t0, q[2]));
-  const e = unit(curveTangent(C, t)), d = sub(c, ev(t)), m = slerpUnit(across(scale(n1, sigma), e), across(scale(n2, sigma), e), theta);
+  const e = unit(curveTangent(C, t)), d = sub(c, ev(t)), m = slerpUnit(across(scale(n1, sigma), e), across(scale(n2, sigma), e), theta, mid ? across(mid, e) : undefined);
   return [dot(d, e), len(d) - r, dot(d, cross(e, m))];
 }
 /** The faces' outward normals at a point of the edge between them. */
@@ -40,18 +44,18 @@ export function edgeNormals(before: Sheet, next: Sheet, p: Point, hints: [XY | u
  * the ball lies on the wrong side of the edge.
  */
 export const ZERO_JACOBIAN_ROW = () => [0, 0, 0];
-export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before: Sheet, next: Sheet, theta: number, seedS: XY, seedT: number, size: number): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
+export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before: Sheet, next: Sheet, theta: number, seedS: XY, seedT: number, size: number, mid?: Point): { c: Point; pS: Point; uvS: XY; nS: Point; foot: Point; t: number; m: Point } | null {
   const { ev, t0, t1 } = cachedCurve(C), clampT = (t: number) => Math.min(t1, Math.max(t0, t)), tol = 1e-12 * size;
   let q = [clampU(S, seedS[0]), clampV(S, seedS[1]), clampT(seedT)], frame = edgeNormals(before, next, ev(q[2]), [undefined, undefined]);
   const hs = [10 * S.hu, 10 * S.hv, 1e-7 * (t1 - t0)];
   for (let outer = 0; outer < 4; outer++) {
-    let f = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, q);
+    let f = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, q, mid);
     for (let it = 0; it < 40 && norm(f) > tol; it++) {
       const J = [ZERO_JACOBIAN_ROW(), ZERO_JACOBIAN_ROW(), ZERO_JACOBIAN_ROW()];
       for (let k = 0; k < 3; k++) {
         const qp = [k === 0 ? q[0] + hs[0] : q[0], k === 1 ? q[1] + hs[1] : q[1], k === 2 ? q[2] + hs[2] : q[2]], qm = [k === 0 ? q[0] - hs[0] : q[0], k === 1 ? q[1] - hs[1] : q[1], k === 2 ? q[2] - hs[2] : q[2]];
         qp[0] = clampU(S, qp[0]); qp[1] = clampV(S, qp[1]); qp[2] = clampT(qp[2]); qm[0] = clampU(S, qm[0]); qm[1] = clampV(S, qm[1]); qm[2] = clampT(qm[2]);
-        const fp = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, qp), fm = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, qm);
+        const fp = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, qp, mid), fm = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, qm, mid);
         for (let i = 0; i < 3; i++) J[i][k] = (fp[i] - fm[i]) / (qp[k] - qm[k]);
       }
       let step: number[];
@@ -60,7 +64,7 @@ export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before
       let lambda = 1, nextQ = q, fn = f;
       for (let k = 0; k < 20; k++) {
         nextQ = [clampU(S, q[0] + lambda * step[0]), clampV(S, q[1] + lambda * step[1]), clampT(q[2] + lambda * step[2])];
-        fn = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, nextQ);
+        fn = cornerResidual(S, sigma, r, C, frame.n1, frame.n2, theta, nextQ, mid);
         if (norm(fn) < norm(f)) break;
         lambda /= 2;
       }
@@ -73,7 +77,7 @@ export function solveCorner(S: Sheet, sigma: number, r: number, C: Curve, before
     if (settled) break;
   }
   const uvS: XY = [q[0], q[1]], pS = pointOn(S, ...uvS), nS = normalOn(S, ...uvS), c = addScaled(pS, nS, sigma * r), foot = ev(q[2]);
-  const e = unit(curveTangent(C, q[2])), m = slerpUnit(across(scale(frame.n1, sigma), e), across(scale(frame.n2, sigma), e), theta);
+  const e = unit(curveTangent(C, q[2])), m = slerpUnit(across(scale(frame.n1, sigma), e), across(scale(frame.n2, sigma), e), theta, mid ? across(mid, e) : undefined);
   if (!(dotSub(c, foot, m) > 0) || Math.abs(dist(c, foot) - r) > 1e-9 * size) return null;
   return { c, pS, uvS, nS, foot, t: q[2], m };
 }

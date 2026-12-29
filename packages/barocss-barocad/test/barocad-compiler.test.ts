@@ -10488,7 +10488,7 @@ test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round
   // 4. split_face across pull (cylinder native #1/#2, sphere nativeFaces), curve+dir, inline curves, names+as, placed part
   const splitCases: readonly (readonly [string, string, number, number])[] = [
     ['split_cyl_pull', 'cylinder c r=12 h=40 axis=x\nsplit_face c face=side0 pull=[0,1,0]', 1, 6],
-    ['split_sphere_x', 'sphere s r=20\nsplit_face s face=side0 pull=[1,0,0]', 1, 23],
+    ['split_sphere_x', 'sphere s r=20\nsplit_face s face=side0 pull=[1,0,0]', 1, 4],
     [
       'split_box_curve',
       'box b size=[40, 30, 10]\nsketch p on xy at=[0, 0, 10]:\n  path [[-25, 0], [0, 5], [25, 0]]\nsplit_face b face=top curve=p dir=[0, 0, -1]',
@@ -10669,7 +10669,7 @@ test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round
         'paint_face s face=all side=-x material=carbon',
       ].join('\n'),
       1,
-      80,
+      4,
     ],
     [
       'cylinder_split_and_paint',
@@ -10716,9 +10716,9 @@ test('Wave 6E Class-A 3D curve-network surface, split_face, and paint_face round
         const c1Colors = countColors(c1.doc, c1.evalResult!.bodies[0].key);
         const c2Colors = countColors(c2.doc, c2.evalResult!.bodies[0].key);
         const expected = label === 'sphere_split_and_paint'
-          ? { '#1f2937': 40, '#f8fafc': 40 }
+          ? { '#1f2937': 2, '#f8fafc': 2 }
           : { '#2563eb': 2, '#ef4444': 2 };
-        assert.equal(c1.evalResult!.bodies[0].mesh.faces.length, label === 'sphere_split_and_paint' ? 80 : 6);
+        assert.equal(c1.evalResult!.bodies[0].mesh.faces.length, label === 'sphere_split_and_paint' ? 4 : 6);
         assert.deepEqual(c1Colors, expected, `${label} color survival mismatch`);
         assert.deepEqual(c2Colors, expected, `${label} round-trip color survival mismatch`);
       }
@@ -16558,4 +16558,151 @@ test('#5906, #5897, #5896, #5832: P1 kernel blend/fillet/chamfer edge fixes comp
     assert.ok(dV > 30, `expected slit + ear concave fillets (>30 mm^3), got ${dV.toFixed(3)}`);
     assert.ok(c5832.warnings.some((w) => /partially applied fillet on "split_clamp" \(5\/6 edges; skipped 1:/.test(w)), `unexpected #5832 warnings: ${c5832.warnings.join('; ')}`);
   }
+});
+
+test('#5914/#5911/#5902/#5870: orthogonal rounded-rect junction fillet, symmetric cusp mirror fillet, analytic sphere 3-way boolean fillet, and filleted ellipse shell', () => {
+  // 1. #5902: exact analytic sphere volume & lossless `sphere` decompile
+  const sphRes = compileBarocad('sphere s r=20');
+  assert.equal(sphRes.ok, true);
+  if (sphRes.ok) {
+    const sphBrep = partBreps(sphRes.doc)[0]?.brep;
+    assert.ok(sphBrep);
+    assert.equal(checkBrep(sphBrep, { strict: true }).valid, true);
+    assert.equal(sphBrep.faces.length, 2);
+    assert.ok(sphBrep.faces.every((f) => f.analytic?.kind === 'sphere'));
+    const exactVol = (4 / 3) * Math.PI * 20 ** 3;
+    const measVol = sphRes.evalResult!.bodies[0].volume!;
+    assert.ok(Math.abs(measVol - exactVol) / exactVol < 1e-6, `sphere vol=${measVol} vs exact=${exactVol}`);
+    assert.match(decompileStudioDocToBarocad(sphRes.doc), /^sphere s r=20$/m);
+  }
+
+  // 2. #5902: sphere + 2 orthogonal cylinders union + junction fillet, and cube ∩ sphere all-edge fillet
+  const sphere2Cyl = `
+sphere hub r=18
+cylinder arm1 r=10 h=36 axis=x
+cylinder arm2 r=10 h=36 axis=y
+union hub arm1
+union hub arm2
+fillet hub r=2.0 edges=junction
+`;
+  const cHub = compileBarocad(sphere2Cyl);
+  assert.equal(cHub.ok, true);
+  if (cHub.ok) {
+    assert.deepEqual(cHub.warnings, []);
+    const b = partBreps(cHub.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    assert.ok(b.faces.length > 10, `expected filleted faces, got ${b.faces.length}`);
+  }
+  const rtHub = verifyBarocadRoundTripFixedPoint(sphere2Cyl);
+  assert.equal(rtHub.ok, true, `5902 hub rt failed: ${rtHub.errors.join('; ')}`);
+
+  const cubeSphere = `
+box b size=[30, 30, 30]
+sphere s r=20
+intersect b s
+fillet b r=1.0 edges=all
+`;
+  const cDice = compileBarocad(cubeSphere);
+  assert.equal(cDice.ok, true);
+  if (cDice.ok) {
+    assert.deepEqual(cDice.warnings, []);
+    const b = partBreps(cDice.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    const vol = cDice.evalResult!.bodies[0].volume!;
+    assert.ok(vol > 24500 && vol < 25200, `5902 dice vol=${vol}`);
+  }
+  const rtDice = verifyBarocadRoundTripFixedPoint(cubeSphere);
+  assert.equal(rtDice.ok, true, `5902 dice rt failed: ${rtDice.errors.join('; ')}`);
+
+  // Over-large radius on r=21 sphere bridge (0.43 mm bridge) refuses accurately as CONTACT_LEAVES_FACE (never bogus VERTEX_BLEND_UNSUPPORTED)
+  const diceOver = compileBarocad('box b size=[30, 30, 30]\nsphere s r=21\nintersect b s\nfillet b r=1.5 edges=all');
+  assert.equal(diceOver.ok, true);
+  if (diceOver.ok) {
+    assert.ok(diceOver.warnings.some((w) => /CONTACT_LEAVES_FACE|RADIUS_EXCEEDS_FACE/.test(w)), `got warnings: ${diceOver.warnings}`);
+    assert.ok(diceOver.warnings.every((w) => !/VERTEX_BLEND_UNSUPPORTED/.test(w)));
+  }
+
+  // 3. #5911: mirrored rounded half-sketch with 180-deg tangent cusp at yz mirror seam + top fillet
+  const symShell = `
+part sym_shell:
+  sketch half_s on xy at=[0, 0, 0]:
+    polygon [[0, -20], [32, -16], [36, 0], [28, 22], [0, 24]] corner_r=4
+  extrude half_r from half_s depth=18
+  mirror half_l from half_r across yz keep=true
+  fillet half_l r=2.5 edges=top
+`;
+  const cSym = compileBarocad(symShell);
+  assert.equal(cSym.ok, true);
+  if (cSym.ok) {
+    assert.deepEqual(cSym.warnings, []);
+    const b = partBreps(cSym.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    assert.ok(b.faces.length > 40, `expected filleted sym_shell faces, got ${b.faces.length}`);
+    const vol = cSym.evalResult!.bodies[0].volume!;
+    assert.ok(vol > 47500 && vol < 47620, `sym_shell filleted vol=${vol}`);
+  }
+  const rtSym = verifyBarocadRoundTripFixedPoint(symShell);
+  assert.equal(rtSym.ok, true, `5911 sym_shell rt failed: ${rtSym.errors.join('; ')}`);
+
+  // 4. #5914: orthogonal rounded-rect union + edges=junction applies valid 4/8 junction edges instead of silently skipping all 8
+  const orthoJunction = `
+sketch a on xy:
+  rect w=50 h=24 r=6
+extrude b1 from a depth=30
+sketch c on yz:
+  rect w=24 h=30 r=6
+extrude b2 from c depth=40 at=[-20,0,0]
+union b1 b2
+fillet b1 r=1.2 edges=junction
+`;
+  const cOrtho = compileBarocad(orthoJunction);
+  assert.equal(cOrtho.ok, true);
+  if (cOrtho.ok) {
+    const b = partBreps(cOrtho.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    assert.equal(b.faces.length, 30);
+    assert.ok(cOrtho.warnings.some((w) => /partially applied fillet on "b1" \(4\/8 edges; skipped 4:/.test(w)), `warnings=${cOrtho.warnings}`);
+    assert.ok(cOrtho.warnings.every((w) => !/skipped fillet/.test(w)));
+  }
+  const rtOrtho = verifyBarocadRoundTripFixedPoint(orthoJunction);
+  assert.equal(rtOrtho.ok, true, `5914 ortho junction rt failed: ${rtOrtho.errors.join('; ')}`);
+
+  // Narrower orthogonal rounded-rect union (no 0.084 mm sliver) applies 100% of junction edges with zero warnings
+  const orthoFull = `
+sketch a on xy:
+  rect w=50 h=24 r=6
+extrude b1 from a depth=30
+sketch c on yz:
+  rect w=20 h=30 r=6
+extrude b2 from c depth=40 at=[-20,0,0]
+union b1 b2
+fillet b1 r=1.2 edges=junction
+`;
+  const cOrthoFull = compileBarocad(orthoFull);
+  assert.equal(cOrthoFull.ok, true);
+  if (cOrthoFull.ok) {
+    assert.deepEqual(cOrthoFull.warnings, []);
+    const b = partBreps(cOrthoFull.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+  }
+
+  // 5. #5870: filleted elliptical extrusion + shell open=top and closed shell with lossless round-trip
+  const ellTray = `
+sketch ell on xy:
+  ellipse rx=36 ry=22
+extrude tray from ell depth=24
+fillet tray r=3.0 edges=bottom
+shell tray t=2.5 open=top
+`;
+  const cEll = compileBarocad(ellTray);
+  assert.equal(cEll.ok, true);
+  if (cEll.ok) {
+    assert.deepEqual(cEll.warnings, []);
+    const b = partBreps(cEll.doc)[0]?.brep;
+    assert.ok(b && checkBrep(b, { strict: true }).valid);
+    const vol = cEll.evalResult!.bodies[0].volume!;
+    assert.ok(vol > 15200 && vol < 15600, `5870 open vol=${vol}`);
+  }
+  const rtEll = verifyBarocadRoundTripFixedPoint(ellTray);
+  assert.equal(rtEll.ok, true, `5870 ell tray rt failed: ${rtEll.errors.join('; ')}`);
 });

@@ -185,20 +185,14 @@ function extractLineAndStatement(
 
 function extractInvalidParamName(message: string, statement?: string): string | undefined {
   const fromMsg = message.match(/\b(?:requires positive|Invalid|parameter|option)\s+(?:[a-z]+\s+)?([a-z_][a-z0-9_]*)\b/i);
-  if (fromMsg && REDUCE_PARAM_ORDER.includes(fromMsg[1].toLowerCase())) {
-    return fromMsg[1].toLowerCase();
-  }
-  if (statement) {
-    const neg = statement.match(/(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*=\s*-\d+(?:\.\d+)?/i);
-    if (neg) return neg[1];
-  }
-  return undefined;
+  if (fromMsg && REDUCE_PARAM_ORDER.includes(fromMsg[1].toLowerCase())) return fromMsg[1].toLowerCase();
+  const neg = statement?.match(/(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*=\s*-\d+(?:\.\d+)?/i);
+  return neg ? neg[1] : undefined;
 }
 
 function parseInlineCandidates(msg: string): string[] {
   const m = msg.match(/\bcandidates:\s*([^;)]+)/i);
-  if (!m) return [];
-  return m[1].split(',').map((s) => s.trim()).filter(Boolean);
+  return m ? m[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
 }
 
 function parseCouldNotFindRef(msg: string): {

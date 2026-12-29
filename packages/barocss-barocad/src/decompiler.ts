@@ -3,7 +3,7 @@ import { tryDecompileMixedCurveSweepPath } from './decompiler/sketchChainEmitter
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
 import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
-import { tryDetectDomeLoop, tryFormatArcCollar, tryFormatBellows, tryDetectGearLoop, tryDetectInternalGearSketch, tryDetectRackPolygon, tryDetectStrutExtrude } from './decompiler/gearRackPipeStrutDetectors.js';
+import { tryDetectDomeLoop, tryDetectSphereLoop, tryFormatArcCollar, tryFormatBellows, tryDetectGearLoop, tryDetectInternalGearSketch, tryDetectRackPolygon, tryDetectStrutExtrude } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
@@ -410,6 +410,13 @@ export function decompileStudioDocToBarocad(
       if (bellowsLine) { lines.push(bellowsLine); continue; }
 
       if (node.axis !== 'x') {
+        if (Math.abs(angle - 360) < 1e-4) {
+          const sphereR = tryDetectSphereLoop(skNode, params);
+          if (sphereR !== null) {
+            lines.push(`sphere ${id} r=${fmtNum(sphereR)}${transformSuffix(rot, at)}${suffix}`);
+            continue;
+          }
+        }
         const dome = tryDetectDomeLoop(skNode, params);
         if (dome) {
           const hArg = dome.h !== undefined ? ` h=${fmtNum(dome.h)}` : '';
