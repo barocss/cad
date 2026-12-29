@@ -68,7 +68,7 @@ test('relative raster public WebGPU renders, picks, updates all supported primit
     assert.equal(results.updates.contourPacket.length, 36);
     results.fallback = await page.evaluate(() => window.relativeRasterBrowser.fallback());
     assert.equal(results.fallback.legacyReturnedNull, true, 'whole legacy scalar profile retains its declared far precision limit');
-    assert.equal(results.fallback.restoredHit, true); assert.ok(results.fallback.contrast > 1000); assert.equal(results.fallback.frameBytes, 2368);
+    assert.equal(results.fallback.restoredHit, true); assert.ok(results.fallback.contrast > 1000); assert.equal(results.fallback.frameBytes, 2384);
     results.recovery = await page.evaluate(() => window.relativeRasterBrowser.recover());
     assert.equal(results.recovery.supported, true, 'only this viewer owned device is destroyed'); assert.equal(results.recovery.changedDevice, true);
     assert.ok(results.recovery.budget.pointBound < results.recovery.budget.pointCeiling);

@@ -18,6 +18,13 @@ fn lines(uv: vec2f, size: f32) -> f32 {
   let g = abs(fract(c - 0.5) - 0.5) / max(fwidth(c), vec2f(1e-6));
   return 1.0 - min(min(g.x, g.y), 1.0);
 }
+fn dots(uv: vec2f, size: f32, radiusFrac: f32) -> f32 {
+  let c = uv / size;
+  let cellDist = length(fract(c + 0.5) - 0.5);
+  let fw = max(length(fwidth(c)), 1e-6);
+  let pxRadius = max(radiusFrac, fw * 0.75);
+  return 1.0 - smoothstep(pxRadius - fw * 0.65, pxRadius + fw * 0.65, cellDist);
+}
 fn axisLine(x: f32) -> f32 { return 1.0 - min(abs(x) / max(fwidth(x), 1e-6) / 1.5, 1.0); }
 @fragment fn fs(in: GOut) -> GFrag {
   let a = frame.invViewProj * vec4f(in.ndc, 1.0, 1.0);
@@ -32,27 +39,38 @@ fn axisLine(x: f32) -> f32 { return 1.0 - min(abs(x) / max(fwidth(x), 1e-6) / 1.
   let e2 = normalize(select(cross(up, vec3f(1.0, 0.0, 0.0)), cross(up, vec3f(0.0, 1.0, 0.0)), abs(up.x) > 0.9));
   let e1 = cross(e2, up);
   let uv = vec2f(dot(hit, e1), dot(hit, e2));
+  let isDots = frame.grid.y < 0.0;
+  let majorCount = max(1.0, abs(frame.grid.y));
   var minor = lines(uv, frame.grid.x);
-  var major = lines(uv, frame.grid.x * frame.grid.y);
+  var major = lines(uv, frame.grid.x * majorCount);
   var axes = uv;
   if (frame.origin.w != 0.0) {
     minor = lines(uv + frame.gridPhase.xy, frame.grid.x);
-    major = lines(uv + frame.gridPhase.zw, frame.grid.x * frame.grid.y);
+    major = lines(uv + frame.gridPhase.zw, frame.grid.x * majorCount);
     axes = uv + frame.gridAxis.xy;
   }
-  let ax = axisLine(axes.y);
-  let ay = axisLine(axes.x);
-  // Fade with distance and at grazing angles (where lines would alias).
+  // Fade with distance and at grazing angles (where lines or dots would alias).
   var dist = length(hit - select(p0, frame.eye.xyz, frame.eye.w > 0.5));
   // Parallel rays fade from the eye plane, not the arbitrary signed raster near plane.
   if (frame.eye.w <= 0.5) { dist = abs(dot(hit - frame.eye.xyz, normalize(dir))); }
-  let fade = (1.0 - smoothstep(frame.grid.z * 0.4, frame.grid.z, dist)) * smoothstep(0.02, 0.25, abs(dot(normalize(dir), up)));
+  let fade = (1.0 - smoothstep(frame.grid.z * 0.35, frame.grid.z * 0.92, dist)) * smoothstep(0.02, 0.25, abs(dot(normalize(dir), up)));
   var color = frame.gridColor.rgb;
-  var k = max(minor * 0.45, major) * frame.gridColor.a;
-  // Axes a little stronger than the grid's major lines.
-  let axisAlpha = clamp(frame.gridColor.a * 2.0, 0.0, 0.9);
-  if (ax > 0.0) { color = mix(color, vec3f(0.75, 0.12, 0.10), ax); k = max(k, ax * axisAlpha); }
-  if (ay > 0.0) { color = mix(color, vec3f(0.15, 0.55, 0.12), ay); k = max(k, ay * axisAlpha); }
+  var k = 0.0;
+  if (isDots) {
+    let dotUv = select(uv, uv + frame.gridPhase.xy, frame.origin.w != 0.0);
+    let majUv = select(uv, uv + frame.gridPhase.zw, frame.origin.w != 0.0);
+    let dMinor = dots(dotUv, frame.grid.x, 0.045);
+    let dMajor = dots(majUv, frame.grid.x * majorCount, 0.018);
+    k = max(dMinor * 0.55, dMajor * 0.95) * frame.gridColor.a;
+  } else {
+    let ax = axisLine(axes.y);
+    let ay = axisLine(axes.x);
+    k = max(minor * 0.45, major) * frame.gridColor.a;
+    // Axes a little stronger than the grid's major lines.
+    let axisAlpha = clamp(frame.gridColor.a * 2.0, 0.0, 0.9);
+    if (ax > 0.0) { color = mix(color, vec3f(0.75, 0.12, 0.10), ax); k = max(k, ax * axisAlpha); }
+    if (ay > 0.0) { color = mix(color, vec3f(0.15, 0.55, 0.12), ay); k = max(k, ay * axisAlpha); }
+  }
   k *= fade;
   let clip = frame.viewProj * vec4f(hit, 1.0);
   var o: GFrag;

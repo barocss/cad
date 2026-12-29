@@ -1,6 +1,6 @@
 import { suggestClosestIdentifier } from './diagnostics.js';
 import { cloneEnvWithSymbols, getOrAttachEnvSymbols } from '../expr.js';
-import type { BarocadAnchorSpec } from '../types.js';
+import type { BarocadAnchorSpec, BarocadCalloutSpec } from '../types.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
@@ -8,6 +8,7 @@ import {
   eulerXYZToMat3,
   evalLengthExpr,
   mulMat3Vec3,
+  parseColor,
   parseKvArgs,
   parseScalarVec3,
   parseVec3,
@@ -151,6 +152,57 @@ export function tryEmitAnchorStatement(
   if (!scope.prefix && globalAnchors) {
     globalAnchors.set(name, def);
   }
+  return true;
+}
+
+const VALID_CALLOUT_KEYS: ReadonlySet<string> = new Set(['at', 'offset', 'color']);
+
+/**
+ * Parses `callout "<label>" at=[x,y,z]|<anchor> [offset=[dx,dy,dz]] [color="#hex"]` at top level
+ * or inside a `part` block, transforming `at` and `offset` through any active `place` SE(3)/mirror.
+ */
+export function tryEmitCalloutStatement(
+  text: string,
+  env: Readonly<Record<string, number>>,
+  localAnchors: ReadonlyMap<string, BarocadAnchorSpec>,
+  globalAnchors: ReadonlyMap<string, BarocadAnchorSpec> | undefined,
+  scope: GeometryScopeSpec,
+  calloutsOut: BarocadCalloutSpec[] | undefined,
+): boolean {
+  if (!/^callout\b/i.test(text)) return false;
+  const m = text.match(/^callout\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')(?:\s+(.*)|$)$/i);
+  if (!m) {
+    throw new Error(`Invalid callout syntax "${text}" (expected callout "<label>" at=[x,y,z]|<anchor> [offset=[dx,dy,dz]] [color="#hex"])`);
+  }
+  const rawLabel = (m[1] ?? m[2] ?? '').replace(/\\(["'\\])/g, '$1').trim();
+  if (!rawLabel) throw new Error('callout label must not be empty');
+  const kv = parseKvArgs(m[3]);
+  assertAllowedKvKeys(kv, VALID_CALLOUT_KEYS, 'callout');
+  if (kv.at === undefined) throw new Error(`callout "${rawLabel}" requires at=[x,y,z]|<anchor>`);
+  const lookup: AnchorLookupScope = { anchors: globalAnchors, localAnchors };
+  const localAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', `callout "${rawLabel}" at`, lookup);
+  if (!localAt.every(Number.isFinite)) throw new Error(`callout "${rawLabel}" at coordinates must be finite`);
+  const snapZero = (v: number): number => (Math.abs(v) < 1e-12 ? 0 : v);
+  const rawWorldAt = transformAnchor({ at: localAt }, scope.instanceRot, scope.instanceAt, scope.instanceMirror).at;
+  const worldAt: [number, number, number] = [snapZero(rawWorldAt[0]), snapZero(rawWorldAt[1]), snapZero(rawWorldAt[2])];
+  let worldOffset: readonly [number, number, number] | undefined;
+  if (kv.offset !== undefined) {
+    const localOff = parseVec3(kv.offset, env, [0, 0, 0], 'length', `callout "${rawLabel}" offset`);
+    if (!localOff.every(Number.isFinite)) throw new Error(`callout "${rawLabel}" offset coordinates must be finite`);
+    const rawOff = transformAnchor({ at: localOff }, scope.instanceRot, [0, 0, 0], scope.instanceMirror).at;
+    worldOffset = [snapZero(rawOff[0]), snapZero(rawOff[1]), snapZero(rawOff[2])];
+  }
+  let color: string | undefined;
+  if (kv.color !== undefined) {
+    color = parseColor(kv.color.replace(/^["']|["']$/g, '').trim());
+    if (!color) throw new Error(`Invalid callout color "${kv.color}" (expected #hex)`);
+  }
+  calloutsOut?.push({
+    label: rawLabel,
+    at: worldAt,
+    ...(worldOffset ? { offset: worldOffset } : {}),
+    ...(color ? { color } : {}),
+  });
   return true;
 }
 

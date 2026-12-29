@@ -16,7 +16,7 @@ import { BufferUsage, MapMode, TextureUsage, gpuOf, type BindGroup, type Buffer,
 import { Geometry, ImageTexture, INSTANCE_STRIDE, Mesh, ViewerError, packColorMap, packInstances, type AddMeshOptions, type CapHatch, type CapHatchPattern, type ClipPlane, type ColorMap, type InstancesInput, type Material, type ShaderMaterial, type TextureOptions, type TextureSource } from './scene.js';
 export { Geometry, ImageTexture, Mesh, ViewerError, packColorMap };
 export type { AddMeshOptions, CapHatch, CapHatchPattern, ClipPlane, ColorMap, InstancesInput, Material, ShaderMaterial, TextureOptions, TextureSource };
-import { defaultLights, directionalLights, spotLights, pointLights, packFrame, packOutput, parseColor, type Background, type ClipFrame, type ContactFrame, type Environment, type GridFrame, type Light, type ShadowFrame } from './lights.js';
+import { defaultLights, directionalLights, linear, spotLights, pointLights, packFrame, packOutput, parseColor, type Background, type ClipFrame, type ContactFrame, type Environment, type GridFrame, type Light, type ShadowFrame } from './lights.js';
 import { spotShadowFrame, validateSpotShadowLights } from './spot-shadow.js';
 import { pointShadowFrames, validatePointShadowLights } from './point-shadow.js';
 import { add, cross, dot, identity, invert, lookAt, multiply, normalize, orthographic, scale, sub, type Mat4, type Vec3 } from './math.js';
@@ -143,7 +143,10 @@ export class Viewer {
       if (!Number.isFinite(unx) || !Number.isFinite(uny) || !Number.isFinite(unz) || !Number.isFinite(uoff)) return;
       planes.push({ normal: [unx, uny, unz] as Vec3, offset: uoff });
     }
-    this.clip = { normal: planes[0].normal, offset: planes[0].offset, cap: parseColor(list.find(p => p.cap)?.cap, [0.85, 0.7, 0.35]), planes, cutout: this._cutout };
+    const firstOutline = list.find(p => p.outline != null);
+    const outline = firstOutline ? parseColor(firstOutline.outline, [0.23, 0.51, 0.96]) : undefined;
+    const outlineWidth = firstOutline ? Math.min(8, Math.max(0.5, Number.isFinite(firstOutline.outlineWidth) ? firstOutline.outlineWidth! : 2)) : undefined;
+    this.clip = { normal: planes[0].normal, offset: planes[0].offset, cap: parseColor(list.find(p => p.cap)?.cap, [0.85, 0.7, 0.35]), planes, cutout: this._cutout, ...(outline ? { outline, outlineWidth } : {}) };
     this.requestRender();
   }
   /**
@@ -1262,7 +1265,7 @@ export class Viewer {
     const g = this.grid;
     if (!g.visible) return null;
     const d = Math.max(this.camera.distance, 1e-9), cell = g.cell ?? Math.pow(10, Math.floor(Math.log10(d / 8)));
-    return { cell, major: g.major ?? 10, fade: d * 6, height: g.height ?? 0, color: parseColor(g.color, [0.55, 0.56, 0.6]), opacity: g.opacity ?? 0.5 };
+    return { cell, major: g.major ?? 10, fade: d * 6, height: g.height ?? 0, color: parseColor(g.color, [0.55, 0.56, 0.6]), opacity: g.opacity ?? 0.5, ...(g.style ? { style: g.style } : {}) };
   }
 
   private writeUniforms(viewProjection: Mat4, shadows: readonly (ShadowFrame | null)[] = [], width = this.canvas.width, height = this.canvas.height): void {
@@ -1852,7 +1855,14 @@ export class Viewer {
       this.alive();
       if (device !== this.device || this.recovering) throw new ViewerError('DEVICE_LOST', 'Viewer changed device before creating a still');
       this.requireTraceClipping(); this.prepareCamera();
-      const session = await Session.create(device, { meshes: this.meshes, camera: this.camera, environment: this.environment, lights: this.lights, background: this.background, width: this.canvas.width, height: this.canvas.height, clipped: !!this.clip, clipPlanes: this.clip?.planes }, options, disposed => { this.pathTraces.delete(disposed); });
+      const gridSnapshot = this.gridFrame();
+      const clipOutlinePacked = this.clip?.outline && (this.clip.outlineWidth ?? 0) > 0
+        ? [...linear(this.clip.outline), this.clip.outlineWidth!] as const
+        : undefined;
+      const floorDotsPacked = gridSnapshot?.style === 'dots'
+        ? [gridSnapshot.cell, Math.max(1, Math.abs(gridSnapshot.major)), gridSnapshot.height, gridSnapshot.opacity] as const
+        : undefined;
+      const session = await Session.create(device, { meshes: this.meshes, camera: this.camera, environment: this.environment, lights: this.lights, background: this.background, width: this.canvas.width, height: this.canvas.height, clipped: !!this.clip, clipPlanes: this.clip?.planes, ...(clipOutlinePacked ? { clipOutline: clipOutlinePacked } : {}), ...(floorDotsPacked ? { floorDots: floorDotsPacked } : {}) }, options, disposed => { this.pathTraces.delete(disposed); });
       if (this.disposed || this.device !== device || this.recovering) { session.dispose(); throw new ViewerError('DEVICE_LOST', 'Viewer changed device while creating a still'); }
       if (this.manualFiniteClipping()) { session.dispose(); throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing does not support manual finite raster clipping'); }
       this.pathTraces.add(session); return session;

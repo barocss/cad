@@ -159,6 +159,7 @@ export function emitDecompiledMaterialsAndRender(
   if (matDedupe.size > 0 || emittedFaceMat) lines.push('');
 
   if (matMeta['barocad:syntheticRender'] === 'true') {
+    emitCalloutsFromMeta(matMeta, lines);
     return materialByKey;
   }
 
@@ -204,8 +205,31 @@ export function emitDecompiledMaterialsAndRender(
     if (secPlane && Number.isFinite(secPlane.offset)) {
       const secAxis = secPlane.axis
         ?? (Math.abs(secPlane.normal[0]) > 0.5 ? 'x' : Math.abs(secPlane.normal[1]) > 0.5 ? 'y' : 'z');
-      renderBlock.push(`  section ${secAxis} offset=${fmtNum(secPlane.offset)}`);
+      const flipArg = matMeta['barocad:sectionFlip'] === 'true' ? ' flip=true' : '';
+      const outHex = typeof matMeta['barocad:sectionOutline'] === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(matMeta['barocad:sectionOutline'])
+        ? ` outline="${matMeta['barocad:sectionOutline']}"`
+        : '';
+      const outW = typeof matMeta['barocad:sectionOutlineWidth'] === 'string' ? Number(matMeta['barocad:sectionOutlineWidth']) : NaN;
+      const outWArg = Number.isFinite(outW) && outW >= 0.5 && outW <= 8 ? ` outline_width=${fmtNum(outW)}` : '';
+      renderBlock.push(`  section ${secAxis} offset=${fmtNum(secPlane.offset)}${flipArg}${outHex}${outWArg}`);
     }
+  }
+  if (typeof matMeta['barocad:isolate'] === 'string') {
+    try {
+      const iso = JSON.parse(matMeta['barocad:isolate']) as { targets?: unknown; ghostOpacity?: unknown };
+      if (Array.isArray(iso.targets) && iso.targets.length > 0 && iso.targets.every((t): t is string => typeof t === 'string' && /^[A-Za-z_][A-Za-z0-9_.-]*$/.test(t))) {
+        const tgtArg = iso.targets.length === 1 ? iso.targets[0] : `[${iso.targets.join(', ')}]`;
+        const goArg = typeof iso.ghostOpacity === 'number' && Number.isFinite(iso.ghostOpacity) && iso.ghostOpacity >= 0.02 && iso.ghostOpacity <= 0.6
+          ? ` ghost_opacity=${fmtNum(iso.ghostOpacity)}`
+          : '';
+        renderBlock.push(`  isolate ${tgtArg}${goArg}`);
+      }
+    } catch {
+      // Ignore malformed metadata entry
+    }
+  }
+  if (matMeta['barocad:floor'] === 'solid' || matMeta['barocad:floor'] === 'dots' || matMeta['barocad:floor'] === 'none') {
+    renderBlock.push(`  floor ${matMeta['barocad:floor']}`);
   }
   if (doc.render.animation?.turntable || typeof matMeta['barocad:turntable'] === 'string') {
     const enabled = typeof matMeta['barocad:turntable'] === 'string'
@@ -230,8 +254,38 @@ export function emitDecompiledMaterialsAndRender(
     lines.push(...renderBlock);
     lines.push('');
   }
+  emitCalloutsFromMeta(matMeta, lines);
 
   return materialByKey;
+}
+
+function emitCalloutsFromMeta(matMeta: Readonly<Record<string, string>>, lines: string[]): void {
+  const raw = matMeta['barocad:callouts'];
+  if (typeof raw !== 'string') return;
+  try {
+    const list = JSON.parse(raw) as unknown;
+    if (!Array.isArray(list) || list.length === 0) return;
+    let emitted = false;
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const c = item as { label?: unknown; at?: unknown; offset?: unknown; color?: unknown };
+      if (typeof c.label !== 'string' || !c.label.trim()) continue;
+      if (!Array.isArray(c.at) || c.at.length !== 3 || !c.at.every((v) => typeof v === 'number' && Number.isFinite(v))) continue;
+      const esc = c.label.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      const parts = [`callout "${esc}" at=${fmtVec3([c.at[0], c.at[1], c.at[2]])}`];
+      if (Array.isArray(c.offset) && c.offset.length === 3 && c.offset.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        parts.push(`offset=${fmtVec3([c.offset[0], c.offset[1], c.offset[2]])}`);
+      }
+      if (typeof c.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(c.color)) {
+        parts.push(`color="${c.color}"`);
+      }
+      lines.push(parts.join(' '));
+      emitted = true;
+    }
+    if (emitted) lines.push('');
+  } catch {
+    // Ignore malformed metadata entry
+  }
 }
 
 export function emitDecompiledFacePaints(

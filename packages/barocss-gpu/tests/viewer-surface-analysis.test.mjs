@@ -96,7 +96,7 @@ test('surfaceAnalysisOf validates inputs, applies defaults, and clamps numeric r
 });
 
 test('packFrame preserves exact FRAME_BYTES and zero-overhead default layout across zebra, draft, and curvature modes', () => {
-  assert.equal(FRAME_BYTES, 2368);
+  assert.equal(FRAME_BYTES, 2384);
   const cam = new Camera({ position: [4, -6, 4], target: [0, 0, 0], up: [0, 0, 1] });
   const vp = cam.viewProjection(1.5);
   const baseline = packFrame(vp, cam, [{ kind: 'directional', direction: [-0.4, 0.6, -1] }], {});

@@ -40,6 +40,7 @@ import {
 import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
+  BarocadCalloutSpec,
   BarocadCheckResult,
   BarocadCompileOptions,
   BarocadCompileResult,
@@ -99,6 +100,7 @@ export function compileBarocad(
   const connectorRowsMap = new Map<string, BarocadConnectorRow>();
   const flexPipesList: BarocadFlexPipeSpec[] = [];
   const anchorsMap = new Map<string, BarocadAnchorSpec>();
+  const calloutsList: BarocadCalloutSpec[] = [];
   const rawInstances: BarocadInstanceSpec[] = [];
   const partsList: string[] = [];
 
@@ -127,6 +129,7 @@ export function compileBarocad(
     connectorRowsMap,
     flexPipesList,
     anchorsMap,
+    calloutsList,
     errors,
     sliceCtx,
   };
@@ -204,6 +207,7 @@ export function compileBarocad(
     checks,
     params,
     materialsMap,
+    calloutsList,
   );
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
   const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);
@@ -274,6 +278,7 @@ export function compileBarocad(
     parts: finalParts,
     instances,
     ...(anchorsMap.size > 0 ? { anchors: anchorsMapToRecord(anchorsMap) } : {}),
+    ...(calloutsList.length > 0 ? { callouts: calloutsList } : {}),
     checks,
     materials: materialsList,
     mates: matesList,

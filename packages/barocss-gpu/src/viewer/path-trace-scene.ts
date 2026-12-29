@@ -24,7 +24,7 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
     if (m.shader || mesh.colorMap || g.contour) throw new ViewerError('PATH_TRACE_UNSUPPORTED', 'Path tracing needs triangle surfaces without custom shaders, scalar maps, contours');
     const material = materials.length / 52, color = linear(parseColor(m.color));
     // The exact G15a object frame (instance transforms affect geometry, not the finish frame).
-    materials.push(...mesh.transform, ...color, m.opacity ?? 1, m.metallic ?? 0, m.roughness ?? 0.5, m.emissive ?? 0, m.unlit ? 1 : 0);
+    materials.push(...mesh.transform, ...color, m.opacity ?? 1, m.metallic ?? 0, m.roughness ?? 0.5, m.emissive ?? 0, m.ghost ? 2 : m.unlit ? 1 : 0);
     const f = m.finish;
     materials.push(f ? SURFACE_FINISHES.indexOf(f.kind) + 1 : 0, f?.scale ?? 1, f?.strength ?? 0.5, m.clearcoat ?? 0,
       ...resolveFinishAxis(f, mesh.explicitFinishAxis, g), m.clearcoatRoughness ?? 0.04, ...resolveFinishOrigin(f, mesh.explicitFinishOrigin, mesh.geometry.bounds), m.film ?? 0,

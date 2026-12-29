@@ -6,7 +6,7 @@ export const MAX_SHADOWS = POINT_SHADOW_START + POINT_SHADOW_FACES;
 /** Byte sizes and offsets of the uniform blocks (kept with the WGSL below and packFrame in lights.ts). */
 /** Clip planes at most (G19: a box section's six). */
 export const MAX_CLIP_PLANES = 6;
-export const FRAME_BYTES = 160 + MAX_DIRECTIONAL * 32 + MAX_POINT * 32 + MAX_SPOT * 64 + 80 + 16 + 96 + 16 + MAX_CLIP_PLANES * 16 + MAX_SHADOWS * 80 + 16 + MAX_SPOT * 16 + 16 + 48;
+export const FRAME_BYTES = 160 + MAX_DIRECTIONAL * 32 + MAX_POINT * 32 + MAX_SPOT * 64 + 80 + 16 + 96 + 16 + MAX_CLIP_PLANES * 16 + MAX_SHADOWS * 80 + 16 + MAX_SPOT * 16 + 16 + 48 + 16;
 export const OBJECT_BYTES = 288, OBJECT_STRIDE = 512;
 
 /** The WGSL every program starts with (internal: its frame and object blocks, its helpers). */
@@ -56,6 +56,8 @@ struct Frame {
   origin: vec4f,
   gridPhase: vec4f,
   gridAxis: vec4f,
+  // Cut-edge section cap outline colour (linear rgb) and width in CSS px (w > 0 when enabled).
+  clipOutline: vec4f,
 }
 struct Object {
   model: mat4x4f,

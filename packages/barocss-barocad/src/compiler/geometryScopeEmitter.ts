@@ -5,8 +5,8 @@ import {
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from '../expr.js';
-import type { BarocadAnchorSpec, BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
-import { resolvePointRefOrVec3, tryEmitAnchorStatement } from './anchorHelpers.js';
+import type { BarocadAnchorSpec, BarocadCalloutSpec, BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
+import { resolvePointRefOrVec3, tryEmitAnchorStatement, tryEmitCalloutStatement } from './anchorHelpers.js';
 import { containsAssemblyQuery, type DeferredAssemblyCheckSpec } from '../assemblyClearance.js';
 import { emitScopedBodyWithMirror } from './placeTransforms.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
@@ -128,6 +128,7 @@ export interface GeometryEmitterState {
   readonly connectorRowsMap: Map<string, BarocadConnectorRow>;
   readonly flexPipesList: BarocadFlexPipeSpec[];
   readonly anchorsMap?: Map<string, BarocadAnchorSpec>;
+  readonly calloutsList?: BarocadCalloutSpec[];
   readonly errors: string[];
   readonly sliceCtx: SliceEvaluatorContext;
 }
@@ -359,6 +360,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitAnchorStatement(text, env, localAnchors, state.anchorsMap, anchorScope)) {
+        continue;
+      }
+      if (tryEmitCalloutStatement(text, env, localAnchors, state.anchorsMap, anchorScope, state.calloutsList)) {
         continue;
       }
 

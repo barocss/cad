@@ -19,6 +19,8 @@ export interface GridOptions {
   opacity?: number;
   /** Offset of the plane along the up axis (default 0). */
   height?: number;
+  /** Rendering style: `'lines'` (default architectural grid) or `'dots'` (subtle dotted studio floor). */
+  style?: 'lines' | 'dots';
 }
 
 export type BackgroundInput = Color | { top: Color; bottom: Color } | 'transparent';
@@ -267,7 +269,7 @@ export const OIT_ACCUM = 'rgba16float';
 export const OIT_REVEAL = 'r16float';
 
 /** Whether a mesh goes through the order-independent pass (G11): a see-through surface (a shadow catcher darkens, it stays). */
-export const oitSurface = (m: Mesh): boolean => m.geometry.topology === 'triangles' && m.transparent && !m.material.shadowOnly;
+export const oitSurface = (m: Mesh): boolean => m.geometry.topology === 'triangles' && (m.transparent || m.material.ghost === true) && !m.material.shadowOnly;
 
 export const sortKeys = new Map<Mesh, number>();
 const pipelineIds = new Map<string, number>();

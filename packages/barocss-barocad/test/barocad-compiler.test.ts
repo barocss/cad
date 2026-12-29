@@ -16115,3 +16115,103 @@ test('#5895 Sketch Wave 2 R2 regressions: text counter holes ("O", "O8A"), corne
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt headroom check: got ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#5892 #5893: render section flip/outline, isolate ghost_opacity, floor/grid dots, callout SE(3) transforms, and lossless round-trip', () => {
+  const src = [
+    'material chamber_mat base="#94a3b8" metalness=0.85 roughness=0.28',
+    'material heater_mat base="#1e293b" metalness=0.15 roughness=0.4 emissive="#ff6b2b" emissive_strength=8',
+    'anchor chamber_rim at=[0, 24, 28]',
+    'part core_heater:',
+    '  anchor tip at=[0, 0, 12]',
+    '  cylinder coil r=8 h=24 material=heater_mat',
+    '  callout "Heater Core" at=tip offset=[14, 0, 10] color="#ef4444"',
+    'cylinder chamber r=24 h=30 material=chamber_mat',
+    'place core_heater as h1 at=[0, 0, 4] rot=[0, 0, 90]',
+    'callout "Vacuum Chamber" at=chamber_rim offset=[-18, 8, 12] color="#3b82f6"',
+    'render:',
+    '  look studio-white',
+    '  section y offset=0 flip=true outline="#3b82f6" outline_width=2.5',
+    '  isolate h1 ghost_opacity=0.14',
+    '  floor dots',
+  ].join('\n');
+
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.render?.section?.flip, true);
+  assert.equal(res.render?.section?.outline, '#3b82f6');
+  assert.equal(res.render?.section?.outlineWidth, 2.5);
+  assert.deepEqual(res.render?.isolate, { targets: ['h1'], ghostOpacity: 0.14 });
+  assert.equal(res.render?.floor, 'dots');
+  assert.equal(res.callouts?.length, 2);
+  assert.deepEqual(res.callouts?.[0], {
+    label: 'Vacuum Chamber',
+    at: [0, 24, 28],
+    offset: [-18, 8, 12],
+    color: '#3b82f6',
+  });
+  assert.equal(res.callouts?.[1]?.label, 'Heater Core');
+  assert.equal(res.callouts?.[1]?.color, '#ef4444');
+  for (let k = 0; k < 3; k++) {
+    assert.ok(Math.abs((res.callouts?.[1]?.at[k] ?? 999) - [0, 0, 16][k]) < 1e-12);
+    assert.ok(Math.abs((res.callouts?.[1]?.offset?.[k] ?? 999) - [0, 14, 10][k]) < 1e-12);
+  }
+
+  // grid=dots alias maps to floor='dots'; isolate list syntax parses multiple targets.
+  const aliasRes = compileBarocad([
+    'box a size=[10, 10, 10]',
+    'box b size=[10, 10, 10] at=[20, 0, 0]',
+    'render:',
+    '  grid=dots',
+    '  isolate [a, b] ghost_opacity=0.22',
+  ].join('\n'));
+  assert.equal(aliasRes.ok, true, aliasRes.ok ? '' : aliasRes.errors.join('; '));
+  if (!aliasRes.ok) return;
+  assert.equal(aliasRes.render?.floor, 'dots');
+  assert.deepEqual(aliasRes.render?.isolate, { targets: ['a', 'b'], ghostOpacity: 0.22 });
+
+  // Standalone callout without render: block persists via syntheticRender metadata & round-trips cleanly.
+  const calloutOnly = compileBarocad('box b size=[10, 10, 10]\ncallout "Top" at=[0, 0, 10]');
+  assert.equal(calloutOnly.ok, true, calloutOnly.ok ? '' : calloutOnly.errors.join('; '));
+  if (calloutOnly.ok) {
+    const decOnly = decompileStudioDocToBarocad(calloutOnly.doc);
+    assert.match(decOnly, /callout "Top" at=\[0, 0, 10\]/);
+    const reOnly = compileBarocad(decOnly);
+    assert.equal(reOnly.ok, true, reOnly.ok ? '' : reOnly.errors.join('; '));
+    if (reOnly.ok) assert.deepEqual(reOnly.callouts, [{ label: 'Top', at: [0, 0, 10] }]);
+  }
+
+  // Full lossless round-trip parity for render directives + callouts.
+  const decomp = decompileStudioDocToBarocad(res.doc);
+  assert.match(decomp, /section y offset=0 flip=true outline="#3b82f6" outline_width=2\.5/);
+  assert.match(decomp, /isolate h1 ghost_opacity=0\.14/);
+  assert.match(decomp, /floor dots/);
+  assert.match(decomp, /callout "Heater Core" at=\[0, 0, 16\] offset=\[0, 14, 10\] color="#ef4444"/);
+  assert.match(decomp, /callout "Vacuum Chamber" at=\[0, 24, 28\] offset=\[-18, 8, 12\] color="#3b82f6"/);
+  const rt = compileBarocad(decomp);
+  assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  if (rt.ok) {
+    assert.equal(rt.render?.section?.flip, true);
+    assert.equal(rt.render?.section?.outline, '#3b82f6');
+    assert.equal(rt.render?.section?.outlineWidth, 2.5);
+    assert.deepEqual(rt.render?.isolate, { targets: ['h1'], ghostOpacity: 0.14 });
+    assert.equal(rt.render?.floor, 'dots');
+    assert.deepEqual(rt.callouts, res.callouts);
+  }
+
+  // Validation refusals for invalid bounds, colors, anchors, and empty labels.
+  const badCases = [
+    'box b size=[10,10,10]\nrender:\n  isolate b ghost_opacity=0.01',
+    'box b size=[10,10,10]\nrender:\n  isolate b ghost_opacity=0.85',
+    'box b size=[10,10,10]\nrender:\n  section y offset=0 outline="blue"',
+    'box b size=[10,10,10]\nrender:\n  section y offset=0 outline_width=12',
+    'box b size=[10,10,10]\nrender:\n  floor carpet',
+    'box b size=[10,10,10]\ncallout "" at=[0,0,0]',
+    'box b size=[10,10,10]\ncallout "Bad" at=missing_anchor',
+    'box b size=[10,10,10]\ncallout "Bad" at=[0,0,0] color="nope"',
+  ];
+  for (const bad of badCases) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected failure for:\n${bad}`);
+  }
+});

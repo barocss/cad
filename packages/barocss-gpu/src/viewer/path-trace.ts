@@ -80,7 +80,7 @@ export interface PathTraceInteractiveStats {
 /** Pixels and their completed accumulation count, fixed when the queued capture runs. */
 export interface PathTraceImage { width: number; height: number; samples: number; data: Uint8Array }
 export interface TraceClipPlane { readonly normal: readonly [number, number, number]; readonly offset: number }
-export interface TraceSnapshot { meshes: readonly Mesh[]; camera: Camera; environment: Environment; lights: readonly Light[]; background: Background; width: number; height: number; clipped: boolean; clipPlanes?: readonly TraceClipPlane[] }
+export interface TraceSnapshot { meshes: readonly Mesh[]; camera: Camera; environment: Environment; lights: readonly Light[]; background: Background; width: number; height: number; clipped: boolean; clipPlanes?: readonly TraceClipPlane[]; clipOutline?: readonly [number, number, number, number]; floorDots?: readonly [number, number, number, number] }
 
 /** Frozen still. start() samples until stop(); sample() permits deterministic, bounded batches for tools and tests. */
 export class PathTraceSession {
@@ -293,7 +293,7 @@ export class PathTraceSession {
       const dofLensRadius = camera.projection === 'perspective' && dofConfig
         ? Math.min(dofConfig.focusDistance * 0.35, (dofConfig.aperture * 2 * dofConfig.focusDistance * half) / Math.max(1, height))
         : 0;
-      const f = new Float32Array(80), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(88), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, dofFocusDist], 12);
@@ -328,6 +328,16 @@ export class PathTraceSession {
         f.set([n[0], n[1], n[2], pl.offset], 40 + i * 4);
       }
       if (packedCatcher) f.set(packedCatcher, 64);
+      if (snapshot.clipOutline && snapshot.clipOutline[3] > 0) {
+        f.set([snapshot.clipOutline[0], snapshot.clipOutline[1], snapshot.clipOutline[2], Math.min(8, Math.max(0.5, snapshot.clipOutline[3]))], 80);
+      }
+      if (snapshot.floorDots && snapshot.floorDots[3] > 0 && snapshot.floorDots[0] > 0) {
+        f.set([snapshot.floorDots[0], Math.max(1, Math.abs(snapshot.floorDots[1])), snapshot.floorDots[2], Math.min(1, Math.max(0, snapshot.floorDots[3]))], 84);
+        if (!packedCatcher) {
+          const tgt = camera.target;
+          f.set([Number.isFinite(tgt[0]) ? tgt[0] : 0, Number.isFinite(tgt[1]) ? tgt[1] : 0, snapshot.floorDots[2], 0], 68);
+        }
+      }
       session.block = f; session.params = storage(f, 'trace camera', true);
       const lights = storage(lightData, 'trace lights');
       session.atlas = device.createTexture({ label: 'trace image atlas', size: [atlasWidth, atlasHeight, maps.length + 1], format: 'rgba8unorm-srgb', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
