@@ -6,7 +6,7 @@ import { maxAt, minAt } from '../core/extent.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, unitCross, sub2, add2, scale2, dot2, cross2, isFinitePoint3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import type { AnalyticSurfaceDescriptor } from './analytic-descriptor.js';
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from './brep-core.js';
 
 import { makeSurface } from '../core/math.js';
 
@@ -787,13 +787,13 @@ export function tryExactClosedPlanarSweep(req: ExactClosedPlanarSweepRequest): B
         allVertices.push({ id: vId(spIdx, sdIdx), point: currentRimW[0] });
         allEdges.push({
           id: rim,
-          name: `${fName(prevSp, sdIdx)}|${fName(spIdx, sdIdx)}`,
+          name: [fName(prevSp, sdIdx), fName(spIdx, sdIdx)].sort().join('|'),
           vertices: [vId(spIdx, sdIdx), vId(spIdx, nextSd)],
           curve: makeCurve(rim, currentRimW, secWeights),
         });
         allEdges.push({
           id: seam,
-          name: `${fName(spIdx, prevSd)}|${fName(spIdx, sdIdx)}`,
+          name: [fName(spIdx, prevSd), fName(spIdx, sdIdx)].sort().join('|'),
           vertices: [vId(spIdx, sdIdx), vId(nextSp, sdIdx)],
           curve: makeCurve(seam, currentSeamW, railWeights),
         });

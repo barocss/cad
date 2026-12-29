@@ -12,7 +12,8 @@ import {
   rotateEulerXYZ,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { ParsedPathSpec } from './types.js';
+import type { ParsedPathSpec, SketchRecord } from './types.js';
+import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
 export function parsePipePathPoints3D(
@@ -168,6 +169,119 @@ export interface FilletedPolylinePathOptions {
  * degree-elevated linear cubic straight legs joined by exact degree-elevated rational quadratic
  * circular corner arcs (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
  */
+export function buildSweepCurvePathFromSketch(
+  pathSk: SketchRecord,
+  pathId: string,
+  getProfileR: () => number,
+  explicitSmooth: boolean,
+): SweepCurvePath {
+  const prof = pathSk.profileNode;
+  const isOpenMixedLoopPath =
+    !pathSk.splineSweepPath
+    && prof.profile === 'loop'
+    && prof.closed === false
+    && prof.segments.length >= 1;
+  if (isOpenMixedLoopPath && prof.profile === 'loop') {
+    if (explicitSmooth) {
+      throw new Error('sweep cannot combine smooth=true with an open curve chain path');
+    }
+    return buildOpenLoopSweepCurvePath(prof, pathSk.plane);
+  }
+  if (pathSk.splineSweepPath) {
+    return pathSk.splineSweepPath;
+  }
+  if (pathSk.isPath && pathSk.pathPoints3D && pathSk.pathPoints3D.length >= 2) {
+    if (pathSk.pathCornerR !== undefined) {
+      if (explicitSmooth) {
+        throw new Error('sweep cannot combine smooth=true with a corner_r path');
+      }
+      const profileR = getProfileR();
+      if (pathSk.pathCornerR <= profileR + 1e-3) {
+        throw new Error(
+          `corner_r (${pathSk.pathCornerR} mm) must exceed profile radius (${profileR.toFixed(2)} mm) to prevent elbow self-intersection`,
+        );
+      }
+      return buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D, pathSk.pathCornerR);
+    }
+    const useSmoothPath = Boolean(pathSk.pathSmooth) || explicitSmooth;
+    return useSmoothPath
+      ? buildSmoothSweepCurvePath(pathSk.pathPoints3D)
+      : buildPolylineSweepCurvePath(pathSk.pathPoints3D);
+  }
+
+  // #6097: Closed planar sketch paths (move/bezier/arc/line/close, circle, rect, slot, ellipse, spline closed=true, polygon, ngon).
+  if (prof.holes?.length) {
+    throw new Error(`sweep path "${pathId}" cannot contain inner holes; use a single closed or open path loop`);
+  }
+  if (prof.profile === 'loop') {
+    if (prof.regions?.length) {
+      throw new Error(`sweep path "${pathId}" must be a single loop without extra region blocks`);
+    }
+    if (prof.segments.length < 1) {
+      throw new Error(`sweep path "${pathId}" loop must contain at least one segment`);
+    }
+    const allLines = prof.segments.every((s) => s.kind === 'line');
+    if (allLines) {
+      const pts3 = prof.segments.map((s) =>
+        projectSketchPointTo3D([Number(s.start[0]), Number(s.start[1])], pathSk.plane),
+      );
+      if (pts3.length < 3) {
+        throw new Error(`sweep path "${pathId}" closed line loop requires at least 3 vertices`);
+      }
+      pts3.push([...pts3[0]] as [number, number, number]);
+      return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
+    }
+    if (explicitSmooth) {
+      throw new Error('sweep cannot combine smooth=true with a closed curve loop path');
+    }
+    return buildOpenLoopSweepCurvePath(prof, pathSk.plane);
+  }
+  if (prof.profile === 'circle') {
+    const cx = Number(prof.center[0]);
+    const cy = Number(prof.center[1]);
+    const r = Number(prof.radius);
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(r) || r <= 1e-6) {
+      throw new Error(`sweep path "${pathId}" circle must have finite center and positive radius`);
+    }
+    const circleLoop: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }> = {
+      kind: 'sketch',
+      profile: 'loop',
+      segments: [{ kind: 'arc', start: [cx + r, cy], end: [cx + r, cy], center: [cx, cy], direction: 'ccw' }],
+      plane: pathSk.plane,
+    };
+    return buildOpenLoopSweepCurvePath(circleLoop, pathSk.plane);
+  }
+  if (prof.profile === 'rectangle') {
+    const x0 = Number(prof.min[0]);
+    const y0 = Number(prof.min[1]);
+    const x1 = Number(prof.max[0]);
+    const y1 = Number(prof.max[1]);
+    const pts3: [number, number, number][] = [
+      projectSketchPointTo3D([x0, y0], pathSk.plane),
+      projectSketchPointTo3D([x1, y0], pathSk.plane),
+      projectSketchPointTo3D([x1, y1], pathSk.plane),
+      projectSketchPointTo3D([x0, y1], pathSk.plane),
+      projectSketchPointTo3D([x0, y0], pathSk.plane),
+    ];
+    return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
+  }
+  if (prof.profile === 'polygon') {
+    if (!prof.points || prof.points.length < 3) {
+      throw new Error(`sweep path "${pathId}" polygon requires at least 3 points`);
+    }
+    const pts3 = prof.points.map(([x, y]) => projectSketchPointTo3D([Number(x), Number(y)], pathSk.plane));
+    const first = pts3[0];
+    const last = pts3[pts3.length - 1];
+    if (Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]) > 1e-6) {
+      pts3.push([first[0], first[1], first[2]]);
+    }
+    return explicitSmooth ? buildSmoothSweepCurvePath(pts3) : buildPolylineSweepCurvePath(pts3);
+  }
+  throw new Error(
+    `sweep path "${pathId}" must be a sketch containing a path [[x1,y1], ...], spline, circle, rect, polygon, or curve chain`,
+  );
+}
+
 export function buildFilletedPolylineSweepCurvePath(
   points3D: readonly (readonly [number, number, number])[],
   cornerR: number,

@@ -661,6 +661,13 @@ export function tryDecompileMixedCurveSweepPath(
     const l1 = Math.hypot(vx1, vy1);
     const l2 = Math.hypot(vx2, vy2);
     if (!(l1 > 1e-6 && l2 > 1e-6)) return null;
+    if (Math.abs(l1 - l2) > 1e-3 * Math.max(l1, l2)) {
+      const rho = wq / (1 + wq);
+      if (!(rho >= 0.05 && rho <= 0.95)) return null;
+      const rhoStr = String(Number(rho.toFixed(8)));
+      lines.push(`  conic to=[${fmtNum(p3[0])}, ${fmtNum(p3[1])}] via=[${fmtNum(q1x)}, ${fmtNum(q1y)}] rho=${rhoStr}`);
+      continue;
+    }
     const cross = vx1 * vy2 - vy1 * vx2;
     const cosA = Math.max(-1, Math.min(1, (vx1 * vx2 + vy1 * vy2) / (l1 * l2)));
     const alpha = Math.acos(cosA);
@@ -675,6 +682,10 @@ export function tryDecompileMixedCurveSweepPath(
     const cx = p0[0] + r * (cw ? uInY : -uInY);
     const cy = p0[1] + r * (cw ? -uInX : uInX);
     lines.push(formatArcChainLine(p0[0], p0[1], p3[0], p3[1], cx, cy, cw, alpha, r));
+  }
+  const sEnd = proj2(cp[cp.length - 1]);
+  if (Math.hypot(sEnd[0] - s0[0], sEnd[1] - s0[1]) <= 1e-5) {
+    lines.push('  close');
   }
   return { planeName, origin, rot, lines };
 }

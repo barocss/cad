@@ -359,9 +359,12 @@ export function buildOpenLoopSweepCurvePath(
   };
   const spans: CubicSpan[] = [];
   const segs = profileNode.segments;
+  const isClosed = profileNode.closed !== false;
   for (let i = 0; i < segs.length; i++) {
     const seg = segs[i];
-    const nextStart = i < segs.length - 1 ? segs[i + 1].start : profileNode.end;
+    const nextStart = i < segs.length - 1
+      ? segs[i + 1].start
+      : (isClosed ? segs[0].start : profileNode.end);
     if (seg.kind === 'line') {
       const endPt = seg.end ?? nextStart;
       if (!endPt) throw new Error(`open curve path segment ${i} is missing an end point`);
