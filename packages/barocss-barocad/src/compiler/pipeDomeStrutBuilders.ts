@@ -882,7 +882,11 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     }
     if (wireR <= 0) throw new Error('helix requires positive wire radius');
     if (turns <= 0) throw new Error('helix requires positive turns');
-    if (turns > 50) throw new Error('helix turns must not exceed 50');
+    if (turns > 50) {
+      throw new Error(
+        `helix turns must not exceed 50 (requested ${turns}, limit 50; split into shorter helix segments or reduce turns)`,
+      );
+    }
     if (majorR <= wireR) {
       throw new Error(`helix major radius r (${majorR}) must be strictly greater than wire radius (${wireR})`);
     }

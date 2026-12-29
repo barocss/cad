@@ -274,8 +274,8 @@ export interface StudioDocCheckSpec {
   readonly rhs?: number;
 }
 
-export type StudioDocParamDimensionType = 'length' | 'angle' | 'count' | 'ratio';
-export type StudioDocParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad';
+export type StudioDocParamDimensionType = 'length' | 'angle' | 'mass' | 'count' | 'ratio';
+export type StudioDocParamUnit = 'mm' | 'cm' | 'm' | 'in' | 'deg' | 'rad' | 'g' | 'kg';
 
 /** Optional physical dimension, slider bounds, unit, and UI label metadata for a `StudioDoc` parameter (#5493). */
 export interface StudioDocParameterMeta {

@@ -28,6 +28,7 @@ import {
   emitDecompiledMates,
   emitDecompiledParams,
   emitDecompiledSimulationStudy,
+  emitDecompiledSpecVersionHeader,
   emitDecompiledToursSection,
 } from './decompiler/renderMatesEmitter.js';
 import {
@@ -120,6 +121,7 @@ function resolveSplitAwareRefId(
 export function decompileStudioDocToBarocad(
   doc: StudioDoc,
   options?: {
+    readonly specVersion?: string;
     readonly flexPipes?: readonly BarocadFlexPipeSpec[];
     /** @internal */ readonly _forcedMaterialByKey?: ReadonlyMap<string, string>;
     /** @internal */ readonly _forcedFaceMaterialsByKey?: ReadonlyMap<string, ReadonlyMap<string, string>>;
@@ -129,7 +131,7 @@ export function decompileStudioDocToBarocad(
   const usedIds = new Set<string>();
   const flexPipeByNode = buildFlexPipeIndexMap(doc, options?.flexPipes);
 
-  // 1. Parameters & 2. Materials + Render settings
+  emitDecompiledSpecVersionHeader(doc, lines, options?.specVersion);
   const params = emitDecompiledParams(doc, lines);
   const materialByKey = options?._forcedMaterialByKey
     ? new Map(options._forcedMaterialByKey)
@@ -854,23 +856,22 @@ export function decompileStudioDocToBarocad(
       const axis = node.axis ?? 'z';
       const c0 = numDim(node.center[0], params, 0);
       const c1 = numDim(node.center[1], params, 0);
-      const at: [number, number, number] = axis === 'x'
-        ? [0, c0, c1]
-        : axis === 'y'
-          ? [c0, 0, c1]
-          : [c0, c1, 0];
-      const parts = [`hole ${parentId} d=${fmtNum(r * 2)}`];
-      if (node.to === 'through' || node.depth === undefined) {
-        parts.push('through=true');
-      } else {
-        parts.push(`depth=${fmtNum(numDim(node.depth, params, 10))}`);
-      }
-      parts.push(`at=${fmtVec3(at)}`);
+      const at: [number, number, number] = axis === 'x' ? [0, c0, c1] : axis === 'y' ? [c0, 0, c1] : [c0, c1, 0];
+      const parts = [
+        `hole ${parentId} d=${fmtNum(r * 2)}`,
+        node.to === 'through' || node.depth === undefined ? 'through=true' : `depth=${fmtNum(numDim(node.depth, params, 10))}`,
+        `at=${fmtVec3(at)}`,
+      ];
       if (axis !== 'z') parts.push(`axis=${axis}`);
       if (node.side) parts.push(`side=${node.side}`);
       if (node.counterbore) {
-        parts.push(`cb_d=${fmtNum(numDim(node.counterbore.diameter, params, r * 3))}`);
-        parts.push(`cb_depth=${fmtNum(numDim(node.counterbore.depth, params, 2))}`);
+        parts.push(`cb_d=${fmtNum(numDim(node.counterbore.diameter, params, r * 3))}`, `cb_depth=${fmtNum(numDim(node.counterbore.depth, params, 2))}`);
+      }
+      if (node.countersink !== undefined) {
+        parts.push(`countersink_d=${fmtNum(node.countersink)}`);
+        if (node.countersinkAngle !== undefined && Math.abs(node.countersinkAngle - 90) > 1e-6) {
+          parts.push(`countersink_angle=${fmtNum(node.countersinkAngle)}`);
+        }
       }
       lines.push(parts.join(' '));
       bodyIdOfNode.set(i, parentId);

@@ -2286,3 +2286,234 @@ test('#5871 param declarations with inline units (cm/in/m/rad) convert both defa
   assert.equal(res.ok, true, res.errors.join('; '));
   assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${res.roundTripVolRelErr}`);
 });
+
+test('#6080: version header, flexible param forward references, Mass (g/kg) dimension, hole countersink_angle, check min_wall, cut-miss warnings, and arc center=', () => {
+  // 1. version 1.1 header + flexible param order (after sketch/extrude/part + 3-level forward ref + range forward ref) + Mass (g, kg)
+  const src1 = `
+version 1.1
+
+sketch prof on xy:
+  rect w=outer_w h=outer_h
+extrude body from prof depth=plate_t
+
+check total_mass == 750 g
+
+param outer_w = base_w * 2 [min_w..max_w]
+param outer_h = 30 mm
+param base_w = 20 mm
+param min_w = 10 mm
+param max_w = 80 mm
+param plate_t = 10 mm
+param target_mass = 120 g [50..500]
+param heavy_mass = 0.5 kg [0.1..2.0]
+param total_mass = heavy_mass + 250 g
+let alu_density = 2.7 g / ((10 mm) ^ 3)
+let mass_from_density = alu_density * (20 mm * 20 mm * 10 mm)
+check mass_from_density == 10.8 g
+`;
+  const c1 = compileBarocad(src1);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (!c1.ok) return;
+  assert.equal(c1.specVersion, '1.1');
+  assert.deepEqual(c1.params.map((p) => p.name), ['outer_w', 'outer_h', 'base_w', 'min_w', 'max_w', 'plate_t', 'target_mass', 'heavy_mass', 'total_mass']);
+  const pMap = new Map(c1.params.map((p) => [p.name, p]));
+  assert.equal(pMap.get('outer_w')?.value, 40);
+  assert.equal(pMap.get('outer_w')?.min, 10);
+  assert.equal(pMap.get('outer_w')?.max, 80);
+  assert.equal(pMap.get('target_mass')?.value, 120);
+  assert.equal(pMap.get('target_mass')?.dimensionType, 'mass');
+  assert.equal(pMap.get('target_mass')?.unit, 'g');
+  assert.equal(pMap.get('heavy_mass')?.value, 500);
+  assert.equal(pMap.get('heavy_mass')?.min, 100);
+  assert.equal(pMap.get('heavy_mass')?.max, 2000);
+  assert.equal(pMap.get('heavy_mass')?.dimensionType, 'mass');
+  assert.equal(pMap.get('heavy_mass')?.unit, 'kg');
+  assert.equal(pMap.get('total_mass')?.value, 750);
+  assert.equal(c1.checks.length, 2);
+  assert.ok(c1.checks.every((ch) => ch.passed), JSON.stringify(c1.checks));
+  assert.ok(Math.abs((c1.evalResult?.ok ? c1.evalResult.bodies[0].volume : 0) - 40 * 30 * 10) < 1e-3);
+
+  // Decompiler preserves `version 1.1` (even after JSON serialization without a render: block) and Mass params across round-trip
+  const dec1 = decompileStudioDocToBarocad(c1.doc);
+  assert.ok(dec1.startsWith('version 1.1\n'), `expected version 1.1 header, got:\n${dec1.slice(0, 120)}`);
+  assert.ok(!/^render:/m.test(dec1), 'synthetic render metadata must not emit a render: block');
+  assert.match(dec1, /param heavy_mass = 0\.5 \[0\.1\.\.2\] type=mass unit=kg/);
+  const parsedJson = readStudioDoc(JSON.stringify(c1.doc));
+  assert.ok('doc' in parsedJson, `readStudioDoc failed: ${'error' in parsedJson ? parsedJson.error : ''}`);
+  if ('doc' in parsedJson) {
+    const decFromJson = decompileStudioDocToBarocad(parsedJson.doc);
+    assert.ok(decFromJson.startsWith('version 1.1\n'), `expected version 1.1 after JSON round-trip, got:\n${decFromJson.slice(0, 120)}`);
+    assert.ok(!/^render:/m.test(decFromJson), 'JSON round-trip must not emit a synthetic render: block');
+  }
+  const re1 = compileBarocad(dec1);
+  assert.equal(re1.ok, true, re1.ok ? '' : re1.errors.join('; '));
+  if (re1.ok) {
+    assert.equal(re1.specVersion, '1.1');
+    const reHeavy = re1.params.find((p) => p.name === 'heavy_mass');
+    assert.equal(reHeavy?.value, 500);
+    assert.equal(reHeavy?.unit, 'kg');
+  }
+  const noVer = compileBarocad('box b size=[10, 10, 10]');
+  assert.equal(noVer.ok, true);
+  if (noVer.ok) {
+    assert.equal(noVer.specVersion, undefined);
+    assert.ok(!decompileStudioDocToBarocad(noVer.doc).startsWith('version '));
+    assert.ok(decompileStudioDocToBarocad(noVer.doc, { specVersion: '1.0' }).startsWith('version 1.0\n'));
+  }
+
+  // Backward compatibility: sequential `let -> param` still works cleanly
+  const letParam = compileBarocad('let k = 2\nparam w = k * 15\nbox b size=[w, 10, 10]');
+  assert.equal(letParam.ok, true, letParam.ok ? '' : letParam.errors.join('; '));
+  if (letParam.ok) assert.equal(letParam.params[0].value, 30);
+
+  // 2. hole countersink_d + countersink_angle (82deg, default 90deg, 100deg, 2D at=[10,10], blind, strict B-Rep & lossless round-trip)
+  for (const ang of [82, 90, 100]) {
+    const holeSrc = [
+      'box plate size=[40, 40, 10] at=[0, 0, 5]',
+      `hole plate at=[10, 10] d=4 countersink_d=8${ang === 90 ? '' : ` countersink_angle=${ang}deg`}`,
+    ].join('\n');
+    const hc = compileBarocad(holeSrc);
+    assert.equal(hc.ok, true, `angle=${ang}: ${hc.ok ? '' : hc.errors.join('; ')}`);
+    if (!hc.ok || !hc.evalResult?.ok) return;
+    const r = 2;
+    const R = 4;
+    const hCs = (R - r) / Math.tan((ang * Math.PI) / 360);
+    const vFrustum = ((Math.PI * hCs) / 3) * (R * R + R * r + r * r);
+    const vCyl = Math.PI * r * r * (10 - hCs);
+    const expectedVol = 40 * 40 * 10 - (vFrustum + vCyl);
+    const gotVol = hc.evalResult.bodies[0].volume;
+    const relErr = Math.abs(gotVol - expectedVol) / expectedVol;
+    assert.ok(relErr < 1e-4, `countersink_angle=${ang} vol relErr=${relErr} (got=${gotVol}, expected=${expectedVol})`);
+
+    const vRes = verifyBarocadScript(holeSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vRes.ok, true, `angle=${ang} verify: ${vRes.errors.join('; ')}`);
+    assert.ok((vRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `angle=${ang} rtErr=${vRes.roundTripVolRelErr}`);
+    const decH = decompileStudioDocToBarocad(hc.doc);
+    assert.match(decH, /countersink_d=8/);
+    if (ang !== 90) assert.match(decH, new RegExp(`countersink_angle=${ang}\\b`));
+  }
+
+  // 3. check min_wall(<bodyId>) >= <len>: shelled housing (pass + fail), off-center hole web, hollow cylinder, rotated/tilted housing, round-trip
+  const housingSrc = `
+version 1.1
+param min_t = 2.0 mm
+box housing size=[60, 40, 30] at=[0, 0, 15]
+shell housing t=2.5 open=top
+check min_wall(housing) >= min_t
+check min_wall(housing) >= 3.0 mm
+`;
+  const hRes = compileBarocad(housingSrc);
+  assert.equal(hRes.ok, true, hRes.ok ? '' : hRes.errors.join('; '));
+  if (!hRes.ok) return;
+  assert.equal(hRes.checks.length, 2);
+  assert.equal(hRes.checks[0].passed, true, JSON.stringify(hRes.checks[0]));
+  assert.ok(Math.abs((hRes.checks[0].minWallMm ?? 0) - 2.5) < 0.05, `expected ~2.5 mm, got ${hRes.checks[0].minWallMm}`);
+  assert.equal(hRes.checks[1].passed, false, JSON.stringify(hRes.checks[1]));
+  assert.equal(hRes.checks[1].thresholdMm, 3.0);
+  assert.ok(hRes.checks[1].note?.includes('violates'), `expected structured note, got ${hRes.checks[1].note}`);
+  assert.ok(hRes.warningDiagnostics?.some((d) => d.kind === 'check_failed'));
+
+  // Round-trip preserves check min_wall(housing) >= ...
+  const decHousing = decompileStudioDocToBarocad(hRes.doc);
+  assert.match(decHousing, /check min_wall\(housing\) >= min_t/);
+  const reHousing = compileBarocad(decHousing);
+  assert.equal(reHousing.ok, true, reHousing.ok ? '' : reHousing.errors.join('; '));
+  if (reHousing.ok) {
+    assert.equal(reHousing.checks[0].passed, true);
+    assert.equal(reHousing.checks[1].passed, false);
+  }
+
+  // Off-center hole thin web (20 - (8 + 10) = 2.0 mm) + rotated/tilted shelled housing (Pillar 2.5: no AABB shortcut)
+  // + two-sided min_wall comparison preserving LHS minWallMm
+  const webAndTilted = compileBarocad(`
+box plate size=[40, 40, 10] at=[0, 0, 5]
+hole plate d=20 at=[8, 0]
+check min_wall(plate) >= 1.8 mm
+check min_wall(plate) <= 2.2 mm
+
+box tilted size=[50, 36, 24] at=[50, -30, 20] rot=[25, 35, 15]
+shell tilted t=2.5 open=top
+check min_wall(tilted) >= 2.3 mm
+check min_wall(tilted) <= 2.7 mm
+check min_wall(plate) <= min_wall(tilted)
+`);
+  assert.equal(webAndTilted.ok, true, webAndTilted.ok ? '' : webAndTilted.errors.join('; '));
+  if (webAndTilted.ok) {
+    assert.ok(webAndTilted.checks.every((ch) => ch.passed), JSON.stringify(webAndTilted.checks));
+    const cmpBoth = webAndTilted.checks[4];
+    assert.ok(Math.abs((cmpBoth.minWallMm ?? 0) - 2.0) < 0.15, `expected LHS minWallMm ~2.0, got ${cmpBoth.minWallMm}`);
+    assert.ok(Math.abs((cmpBoth.thresholdMm ?? 0) - 2.5) < 0.15, `expected RHS thresholdMm ~2.5, got ${cmpBoth.thresholdMm}`);
+  }
+
+  // Valid small pin cut (r=0.5, 7.85 mm^3 = 1.57e-6 of stock) in huge 500x500x20 plate must NOT trigger false cut-miss warning
+  const smallCutHugeStock = compileBarocad(`
+box huge_plate size=[500, 500, 20] at=[0, 0, 10]
+cylinder micro_pin r=0.5 h=10 at=[0, 0, 15]
+subtract huge_plate micro_pin
+`);
+  assert.equal(smallCutHugeStock.ok, true, smallCutHugeStock.ok ? '' : smallCutHugeStock.errors.join('; '));
+  if (smallCutHugeStock.ok) {
+    assert.equal(
+      smallCutHugeStock.warnings.some((w) => /Cut miss warning:/i.test(w)),
+      false,
+      `unexpected false cut-miss warning on valid small pin cut: ${JSON.stringify(smallCutHugeStock.warnings)}`,
+    );
+  }
+
+  // 4. Quantitative cut-miss warnings (disjoint subtract, non-convex L-shape notch subtract, missed hole)
+  const cutMissSub = compileBarocad(`
+box plate size=[40, 40, 10] at=[0, 0, 5]
+box cutter size=[20, 20, 10] at=[50, 0, 5]
+subtract plate cutter
+`);
+  assert.equal(cutMissSub.ok, true);
+  if (cutMissSub.ok) {
+    const warn = cutMissSub.warnings.find((w) => /Cut miss warning:/i.test(w));
+    assert.ok(warn, `expected cut miss warning, got: ${JSON.stringify(cutMissSub.warnings)}`);
+    assert.match(warn!, /Line 4, Col 1:/);
+    assert.match(warn!, /deltaX=\+20\.00 mm/);
+    assert.match(warn!, /deltaY=\+0\.00 mm/);
+    assert.ok(cutMissSub.warningDiagnostics?.some((d) => d.kind === 'geometry_clamped' && d.line === 4));
+  }
+
+  // Non-convex L-shape stock with tool inside empty notch (overlapping AABBs, 0 volume removed!)
+  const lNotchMiss = compileBarocad(`
+sketch lprof on xy:
+  polygon [[0, 0], [40, 0], [40, 10], [10, 10], [10, 40], [0, 40]]
+extrude lstock from lprof depth=10
+box notch_tool size=[10, 10, 10] at=[30, 30, 5]
+subtract lstock notch_tool
+`);
+  assert.equal(lNotchMiss.ok, true);
+  if (lNotchMiss.ok) {
+    assert.ok(lNotchMiss.warnings.some((w) => /Cut miss warning:/i.test(w)), JSON.stringify(lNotchMiss.warnings));
+  }
+
+  // Missed hole emits quantitative Cut miss warning
+  const missedHole = compileBarocad(`
+box plate size=[40, 40, 10] at=[0, 0, 5]
+hole plate d=4 at=[80, 0, 0]
+`);
+  assert.equal(missedHole.ok, true);
+  if (missedHole.ok) {
+    const warn = missedHole.warnings.find((w) => /Cut miss warning:/i.test(w));
+    assert.ok(warn, `expected hole cut miss warning, got: ${JSON.stringify(missedHole.warnings)}`);
+    assert.match(warn!, /Line 3, Col 1:/);
+  }
+
+  // 5. Valid center-based arc (`arc to=[10, 0] center=[5, 0]`) compiles to exact semicircle volume
+  const centerArcSrc = `
+sketch semi on xy:
+  move [0, 0]
+  arc to=[10, 0] center=[5, 0]
+  close
+extrude dome_slice from semi depth=6
+`;
+  const caRes = compileBarocad(centerArcSrc);
+  assert.equal(caRes.ok, true, caRes.ok ? '' : caRes.errors.join('; '));
+  if (caRes.ok && caRes.evalResult?.ok) {
+    const expectedVol = 0.5 * Math.PI * 5 * 5 * 6;
+    const relErr = Math.abs(caRes.evalResult.bodies[0].volume - expectedVol) / expectedVol;
+    assert.ok(relErr < 1e-4, `center arc semicircle vol relErr=${relErr}`);
+  }
+});

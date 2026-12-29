@@ -14,6 +14,7 @@ import type {
   GeometryScopeSpec, PartTemplate, PlaceStatement, PlacementEntry, ScopedMateLine, SourceLine,
   StudyBlock, SubassemblyTemplate, TourBlock,
 } from './types.js';
+import { parseVersionHeaderLine } from './versionAndParamOrder.js';
 
 export const MAX_TOTAL_INSTANCES = 4096;
 export const MAX_SUBASSEMBLY_DEPTH = 8;
@@ -30,6 +31,7 @@ class AssemblyBudgetError extends Error {
 }
 
 export interface PartitionedBarocadSource {
+  readonly specVersion?: string;
   readonly partTemplates: Map<string, PartTemplate>;
   readonly partOrder: PartTemplate[];
   readonly subassemblyTemplates: Map<string, SubassemblyTemplate>;
@@ -56,6 +58,7 @@ export function partitionBarocadSourceLines(
   const tourBlocks: TourBlock[] = [];
   const renderLines: SourceLine[] = [];
   const topLevelLines: SourceLine[] = [];
+  let specVersion: string | undefined;
 
   const nulIdx = source.indexOf('\0');
   if (nulIdx >= 0) {
@@ -273,6 +276,15 @@ export function partitionBarocadSourceLines(
       subRepeatStack.length = 0;
       skipRejectedSubRepeatIndent = null;
 
+      if (/^version\b/i.test(text)) {
+        if (indent !== 0) {
+          errors.push(`Line ${lineNo}: version header must be declared at top-level (indent 0)`);
+        } else {
+          specVersion = parseVersionHeaderLine(text, specVersion);
+        }
+        continue;
+      }
+
       if (/^render\s*:$/i.test(text)) {
         if (seenRenderBlock) {
           errors.push(`Line ${lineNo}: Duplicate render: block (only one render: block is allowed per script)`);
@@ -413,6 +425,7 @@ export function partitionBarocadSourceLines(
   }
 
   return {
+    ...(specVersion ? { specVersion } : {}),
     partTemplates,
     partOrder,
     subassemblyTemplates,

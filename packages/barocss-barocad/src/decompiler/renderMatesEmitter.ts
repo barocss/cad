@@ -1,7 +1,20 @@
 import { bodyKey, type StudioDoc } from '@barocss/cad-model/doc';
 import { UNIT_SPECS } from '../expr.js';
 import { emitDecompiledTours } from '../compiler/tourBuilder.js';
+import { getCompiledSpecVersion } from '../compiler/versionAndParamOrder.js';
 import { fmtNum, fmtVec3 } from './transformFolding.js';
+
+export function emitDecompiledSpecVersionHeader(
+  doc: StudioDoc,
+  lines: string[],
+  explicitSpecVersion?: string,
+): void {
+  const ver = explicitSpecVersion ?? getCompiledSpecVersion(doc);
+  if (ver) {
+    lines.push(`version ${ver}`);
+    lines.push('');
+  }
+}
 
 export function emitDecompiledParams(
   doc: StudioDoc,
@@ -529,10 +542,10 @@ function substituteLetVarsOutsideAssemblyCalls(
   letVars: Readonly<Record<string, number>>,
   declaredParams: ReadonlySet<string>,
 ): string {
-  // Mask clearance(...) and interference(...) spans so body/part names inside them stay untouched.
+  // Mask clearance(...), interference(...), and min_wall(...) spans so body/part names inside them stay untouched.
   const masked: string[] = [];
   const placeholderExpr = expr.replace(
-    /\b(clearance|interference)\s*\([^()]*\)/gi,
+    /\b(clearance|interference|min_wall)\s*\([^()]*\)/gi,
     (full) => {
       const idx = masked.length;
       masked.push(full);
@@ -575,24 +588,30 @@ export function emitDecompiledChecks(
     return [trimmed];
   };
   const remapAssemblyCalls = (expr: string): string =>
-    expr.replace(/\b(clearance|interference)\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/gi, (_m, fn: string, a: string, b: string) => {
-      const fnLower = fn.toLowerCase();
-      const refsA = resolveRefs(a);
-      const refsB = resolveRefs(b);
-      const pairs: [string, string][] = [];
-      for (const ra of refsA) {
-        for (const rb of refsB) {
-          if (ra !== rb) pairs.push([ra, rb]);
+    expr
+      .replace(/\bmin_wall\s*\(\s*([^,()]+?)\s*\)/gi, (_m, a: string) => {
+        const refsA = resolveRefs(a);
+        if (refsA.length <= 1) return `min_wall(${refsA[0]})`;
+        return refsA.reduce((acc, ra) => (acc ? `min(${acc}, min_wall(${ra}))` : `min_wall(${ra})`), '');
+      })
+      .replace(/\b(clearance|interference)\s*\(\s*([^,()]+?)\s*,\s*([^,()]+?)\s*\)/gi, (_m, fn: string, a: string, b: string) => {
+        const fnLower = fn.toLowerCase();
+        const refsA = resolveRefs(a);
+        const refsB = resolveRefs(b);
+        const pairs: [string, string][] = [];
+        for (const ra of refsA) {
+          for (const rb of refsB) {
+            if (ra !== rb) pairs.push([ra, rb]);
+          }
         }
-      }
-      if (pairs.length === 0) return `${fnLower}(${refsA[0]}, ${refsB[0]})`;
-      if (pairs.length === 1) return `${fnLower}(${pairs[0][0]}, ${pairs[0][1]})`;
-      if (fnLower === 'clearance') {
-        return pairs.reduce((acc, [ra, rb]) => (acc ? `min(${acc}, clearance(${ra}, ${rb}))` : `clearance(${ra}, ${rb})`), '');
-      }
-      return `(${pairs.map(([ra, rb]) => `interference(${ra}, ${rb})`).join(' + ')})`;
-    });
-  const asmCallRe = /\b(clearance|interference)\s*\(/i;
+        if (pairs.length === 0) return `${fnLower}(${refsA[0]}, ${refsB[0]})`;
+        if (pairs.length === 1) return `${fnLower}(${pairs[0][0]}, ${pairs[0][1]})`;
+        if (fnLower === 'clearance') {
+          return pairs.reduce((acc, [ra, rb]) => (acc ? `min(${acc}, clearance(${ra}, ${rb}))` : `clearance(${ra}, ${rb})`), '');
+        }
+        return `(${pairs.map(([ra, rb]) => `interference(${ra}, ${rb})`).join(' + ')})`;
+      });
+  const asmCallRe = /\b(clearance|interference|min_wall)\s*\(/i;
   const formatSide = (sideRaw: string, sideVal: number | undefined): string => {
     if (asmCallRe.test(sideRaw)) {
       const sub = Object.keys(letVars).length > 0

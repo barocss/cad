@@ -14,7 +14,7 @@ import type { SketchRecord } from './types.js';
 
 const CURVE_CHAIN_CMD_RE = /^(?:move|line|arc|bezier|conic|close)\b/i;
 const VALID_MOVE_LINE_KEYS: ReadonlySet<string> = new Set(['to']);
-const VALID_ARC_KEYS: ReadonlySet<string> = new Set(['to', 'r', 'radius', 'cw', 'large', 'via']);
+const VALID_ARC_KEYS: ReadonlySet<string> = new Set(['to', 'r', 'radius', 'cw', 'large', 'via', 'center']);
 const VALID_BEZIER_KEYS: ReadonlySet<string> = new Set(['c1', 'c2', 'to']);
 const VALID_CONIC_KEYS: ReadonlySet<string> = new Set(['to', 'via', 'rho']);
 
@@ -84,7 +84,12 @@ function solveArcCenterFromRadius(
   }
   const halfChord = chord / 2;
   if (r < halfChord - 1e-6) {
-    throw new Error(`arc r (${r} mm) must be >= half chord length (${halfChord.toFixed(4)} mm)`);
+    const deltaMm = halfChord - r;
+    throw new Error(
+      `Arc radius mismatch: arc r (${r} mm) must be >= half chord length (${halfChord.toFixed(4)} mm) ` +
+        `(r_start=${r.toFixed(4)} mm, r_end=${halfChord.toFixed(4)} mm, delta_mm=${deltaMm.toFixed(4)} mm; ` +
+        `fix: increase r >= ${halfChord.toFixed(4)} mm or move endpoint closer)`,
+    );
   }
   const h = Math.sqrt(Math.max(0, r * r - halfChord * halfChord));
   const nx = -dy / chord;
@@ -173,12 +178,46 @@ export function applyCurveChainCommand(
     if (!kv.to) throw new Error('arc requires to=[x, y]');
     const to = parseFiniteVec2(kv.to, env, 'arc to');
     const hasVia = kv.via !== undefined;
+    const hasCenter = kv.center !== undefined;
     const rRaw = kv.r ?? kv.radius;
-    if (hasVia && rRaw !== undefined) {
-      throw new Error('arc: specify either r=<e> or via=[mx, my], not both');
+    const modeCount = (hasVia ? 1 : 0) + (hasCenter ? 1 : 0) + (rRaw !== undefined ? 1 : 0);
+    if (modeCount > 1) {
+      throw new Error('arc: specify either r=<e> or via=[mx, my] (or center=[cx, cy]), not multiple');
     }
-    if (!hasVia && rRaw === undefined) {
-      throw new Error('arc requires either r=<e> or via=[mx, my]');
+    if (modeCount === 0) {
+      throw new Error('arc requires either r=<e> or via=[mx, my] (or center=[cx, cy])');
+    }
+    if (hasCenter) {
+      if (kv.large !== undefined) {
+        throw new Error('arc center= determines arc sweep uniquely from start, center, end, and cw; omit large');
+      }
+      const center = parseFiniteVec2(kv.center!, env, 'arc center');
+      const rStart = Math.hypot(chain.cursor[0] - center[0], chain.cursor[1] - center[1]);
+      const rEnd = Math.hypot(to[0] - center[0], to[1] - center[1]);
+      if (!(rStart > 1e-6) || !(rEnd > 1e-6)) {
+        throw new Error('arc center= requires non-zero radius from center to start and end points');
+      }
+      const deltaMm = Math.abs(rStart - rEnd);
+      if (deltaMm > 1e-3) {
+        const targetR = (rStart + rEnd) / 2;
+        throw new Error(
+          `Arc radius mismatch: r_start=${rStart.toFixed(4)} mm, r_end=${rEnd.toFixed(4)} mm, delta_mm=${deltaMm.toFixed(4)} mm ` +
+            `(tolerance 0.001 mm; fix: adjust center=[${center[0]}, ${center[1]}] or to=[${to[0]}, ${to[1]}] so both distances equal ${targetR.toFixed(4)} mm, or use r=/via=)`,
+        );
+      }
+      if (Math.hypot(to[0] - chain.cursor[0], to[1] - chain.cursor[1]) <= 1e-6) {
+        throw new Error('arc requires distinct start and end points');
+      }
+      const cw = kv.cw !== undefined ? parseStrictBool(kv.cw, 'arc cw', false) : false;
+      chain.segments.push({
+        kind: 'arc',
+        start: [chain.cursor[0], chain.cursor[1]],
+        end: to,
+        center,
+        direction: cw ? 'cw' : 'ccw',
+      });
+      chain.cursor = to;
+      return;
     }
     if (hasVia) {
       if (kv.cw !== undefined || kv.large !== undefined) {
