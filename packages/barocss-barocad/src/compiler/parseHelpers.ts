@@ -29,6 +29,7 @@ const STRICT_IDENT_KEYWORDS = new Set([
   'pipe', 'flex_pipe', 'dome', 'arc_collar', 'bellows', 'scale_ticks', 'strut', 'gear', 'rack', 'helix',
   'bearing', 'shaft', 'bevel_gear', 'worm', 'worm_wheel', 'bolt', 'nut', 'cam',
   'hex_fitting', 'elbow_fitting', 'rubber_foot', 'toggle_switch', 'control_knob',
+  'tube', 'annulus', 'clamp_ring', 'panel_socket',
   'sprocket', 'pulley', 'belt', 'coupling', 'keyway', 'spring',
   'clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle', 'oring_gland',
   'internal_gear', 'pipe_flange', 'lobed_knob', 'ratchet_wheel', 'geneva_wheel', 'handwheel',

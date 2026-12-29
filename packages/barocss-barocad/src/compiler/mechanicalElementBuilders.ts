@@ -13,6 +13,7 @@ import {
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
 import { tryEmitCotsHardwareStatement } from './cotsHardwareBuilders.js';
+import { tryEmitModelingPrimitivesStatement } from './modelingPrimitivesMacros.js';
 
 export type BarocadBearingRow = NonNullable<StudioDoc['bearings']>['rows'][number];
 
@@ -888,6 +889,9 @@ export function tryEmitMechanicalElementStatement(
     return true;
   }
   if (tryEmitCotsHardwareStatement(text, env, scope, ctx, localBodies)) {
+    return true;
+  }
+  if (tryEmitModelingPrimitivesStatement(text, env, scope, ctx, localBodies)) {
     return true;
   }
   return false;
