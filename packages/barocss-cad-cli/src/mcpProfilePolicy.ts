@@ -79,6 +79,20 @@ export const MCP_UNIFIED_TOOL_POLICIES: readonly McpToolExposurePolicy[] = [
     sideEffect: 'write_scoped_path',
     remoteAllowed: true,
   },
+  {
+    name: 'robot_sequence_declare',
+    domain: 'robot',
+    profiles: MCP_DOMAIN_DEFAULT_PROFILES.robot,
+    sideEffect: 'write_scoped_path',
+    remoteAllowed: true,
+  },
+  {
+    name: 'robot_sequence_verify',
+    domain: 'robot',
+    profiles: ['verification', 'agent', 'full'],
+    sideEffect: 'read_only',
+    remoteAllowed: true,
+  },
 ];
 
 const POLICY_BY_NAME: ReadonlyMap<string, McpToolExposurePolicy> = new Map(

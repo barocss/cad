@@ -1883,6 +1883,70 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     annotations: { title: 'Restore Session Checkpoint', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
   {
+    name: 'robot_sequence_declare',
+    title: 'Declare Multi-Robot Cooperative Task Sequence',
+    description:
+      'Validate and store a multi-robot cooperative task sequence (ordered/DAG steps, robot/tool assignment, grasp attach/detach events with force margin, inter-robot wait/signal sync, and per-step success criteria) in the session document under `doc.robot.cooperativeSequences`. Refuses cyclic, out-of-order, or unsynchronized sequences atomically without mutating the document. Exposed in `--tools full` profile only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sequence: {
+          type: 'object',
+          description: 'CooperativeTaskSequence object ({ version: 1, id, name?, robots?, steps: [...] }).',
+        },
+        expectedRevision: { type: 'string', description: 'Optional 16-hex revision pin for the live document.' },
+      },
+      required: ['sequence'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      sequenceId: { type: 'string' },
+      stepCount: { type: 'integer' },
+      robots: { type: 'array', items: { type: 'string' } },
+      revisionBefore: { type: 'string' },
+      revisionAfter: { type: 'string' },
+      digest: { type: 'string' },
+      savedPath: { type: ['string', 'null'] },
+    }, ['sequenceId', 'stepCount', 'robots', 'revisionBefore', 'revisionAfter']),
+    annotations: { title: 'Declare Multi-Robot Cooperative Task Sequence', readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'robot_sequence_verify',
+    title: 'Verify Multi-Robot Cooperative Task Sequence',
+    description:
+      'Execute kinematic replay, rigid SE(3) grasped-part attachment tracking, quasi-static grasp force safety margin diagnostics, and swept 3D triangle-mesh interference checks across all steps of a declared or inline multi-robot cooperative task sequence. Returns structured per-step PASS/FAIL verdicts and exact failure locations. Read-only. Exposed in `--tools full` profile only.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sequenceId: { type: 'string', description: 'ID of a sequence previously stored in `doc.robot.cooperativeSequences`.' },
+        sequence: { type: 'object', description: 'Optional inline CooperativeTaskSequence object (overrides `sequenceId`).' },
+        workcell: {
+          type: 'object',
+          description: 'CooperativeWorkcellSpec ({ robots: [...], parts?: [...], obstacles?: [...] }) with poses and meshes/boxes.',
+        },
+        samplesPerStep: { type: 'integer', minimum: 2, maximum: 64, description: 'Trajectory interpolation samples per step (default 9).' },
+        handoffConsistencyTolMm: { type: 'number', exclusiveMinimum: 0, description: 'Max allowable separation (mm) while two grippers simultaneously hold one part (default 1.0).' },
+        allowConcurrentIndependentSteps: { type: 'boolean', description: 'Allow independent steps without explicit startTimeSec to run concurrently (default false).' },
+      },
+      required: ['workcell'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      schema: { type: 'string' },
+      version: { type: 'string' },
+      sequenceId: { type: 'string' },
+      status: { type: 'string', enum: ['PASS', 'FAIL', 'REFUSED'] },
+      totalDurationSec: { type: 'number' },
+      passedSteps: { type: 'integer' },
+      failedSteps: { type: 'integer' },
+      firstFailedStepId: { type: ['string', 'null'] },
+      stepVerdicts: { type: 'array', items: { type: 'object' } },
+      finalAttachedParts: { type: 'object' },
+      emittedSignals: { type: 'array', items: { type: 'string' } },
+    }, ['schema', 'version', 'sequenceId', 'status', 'passedSteps', 'failedSteps', 'stepVerdicts']),
+    annotations: { title: 'Verify Multi-Robot Cooperative Task Sequence', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'run_command_script',
     title: 'Execute JSON Command Script via Unified Registry',
     description:
@@ -3871,6 +3935,12 @@ export function buildCommandsSchemas(filter?: { group?: string; id?: string }): 
       usage: 'barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <fmt>] [--strict] [--out <path>]',
       description: 'Evaluate B-Rep assembly occurrences, 3-state interference/clearance (PASS/FAIL/NOT_RUN), kinematic reach, BOM, and STEP AP242/robot exports.',
       exitCodes: { 0: 'Assembly probe completed without failure', 1: 'Refusal, unbound evaluator, interference FAIL, or strict NOT_RUN', 2: 'Usage error' },
+    },
+    {
+      name: 'robot-sequence',
+      usage: 'barocss-cad robot-sequence <declare|verify> <doc.bcad> [--sequence <seq.json>] [--sequence-id <id>] [--workcell <workcell.json>] [--samples <n>] [--out <path>]',
+      description: 'Declare and kinematically verify multi-robot cooperative task sequences with rigid grasp tracking, sync checks, and swept mesh interference verdicts.',
+      exitCodes: { 0: 'Sequence declared or verified PASS', 1: 'Sequence verification FAIL or refusal', 2: 'Usage error' },
     },
     {
       name: 'export',

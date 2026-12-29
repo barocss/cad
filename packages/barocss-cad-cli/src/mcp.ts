@@ -69,6 +69,14 @@ import {
   type Transactions,
 } from '@barocss/cad-model/chat';
 import {
+  COOPERATIVE_SEQUENCE_REFUSAL_CODES,
+  declareCooperativeSequence,
+  readRobot,
+  verifyCooperativeSequence,
+  type CooperativeTaskSequence,
+  type CooperativeWorkcellSpec,
+} from '@barocss/cad-model/robot';
+import {
   exportTimelineScript,
   replayTimelineScript,
   type TimelineScriptDocument,
@@ -3063,6 +3071,105 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
           diff,
           savedPath: finalized.path,
         });
+      }
+
+      case 'robot_sequence_declare': {
+        if (session.toolExposure !== 'full') {
+          return toolRefusal({
+            code: 'PROFILE_RESTRICTED',
+            message: `robot_sequence_declare is not exposed in profile "${session.toolExposure}". Start MCP with --tools full.`,
+            details: { tool: 'robot_sequence_declare', profile: session.toolExposure, atomic: true, applied: false },
+          });
+        }
+        const revBefore = revisionOf(session.doc);
+        const revRefusal = checkExpectedRevision(session.doc, args.expectedRevision, 'COMMAND', 'base');
+        if (revRefusal) {
+          return toolRefusal({
+            ...revRefusal,
+            details: { ...(revRefusal.details ?? {}), atomic: true, applied: false },
+          });
+        }
+        const seqInput = args.sequence as CooperativeTaskSequence;
+        const declared = declareCooperativeSequence(session.doc, seqInput);
+        if (!declared.ok) {
+          return toolRefusal({
+            code: declared.refusal.code,
+            message: declared.refusal.message,
+            details: {
+              ...(declared.refusal.stepId ? { stepId: declared.refusal.stepId } : {}),
+              ...(declared.refusal.details ?? {}),
+              atomic: true,
+              applied: false,
+            },
+          });
+        }
+        const finalized = commitSessionDoc(session, declared.doc);
+        const robotsUsed = [...new Set(declared.sequence.steps.map(s => s.robot))];
+        return toolOk({
+          ok: true,
+          sequenceId: declared.sequence.id,
+          stepCount: declared.sequence.steps.length,
+          robots: robotsUsed,
+          revisionBefore: revBefore,
+          revisionAfter: finalized.revision,
+          digest: finalized.digest,
+          savedPath: finalized.path,
+        });
+      }
+
+      case 'robot_sequence_verify': {
+        if (session.toolExposure !== 'full') {
+          return toolRefusal({
+            code: 'PROFILE_RESTRICTED',
+            message: `robot_sequence_verify is not exposed in profile "${session.toolExposure}". Start MCP with --tools full.`,
+            details: { tool: 'robot_sequence_verify', profile: session.toolExposure, atomic: true, applied: false },
+          });
+        }
+        let targetSeq: CooperativeTaskSequence | undefined;
+        if (isRecord(args.sequence)) {
+          targetSeq = args.sequence as unknown as CooperativeTaskSequence;
+        } else if (typeof args.sequenceId === 'string' && args.sequenceId.trim()) {
+          const wanted = args.sequenceId.trim();
+          const stored = readRobot(session.doc.robot).cooperativeSequences ?? [];
+          targetSeq = stored.find(s => s.id === wanted);
+          if (!targetSeq) {
+            return toolRefusal({
+              code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.SEQUENCE_NOT_FOUND,
+              message: `No cooperative sequence "${wanted}" in active document (available: ${stored.map(s => s.id).join(', ') || 'none'}).`,
+              details: { sequenceId: wanted, available: stored.map(s => s.id) },
+            });
+          }
+        } else {
+          return toolRefusal({
+            code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE,
+            message: 'robot_sequence_verify requires either `sequence` or `sequenceId`.',
+          });
+        }
+        if (!isRecord(args.workcell)) {
+          return toolRefusal({
+            code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE,
+            message: 'robot_sequence_verify requires a `workcell` object with `robots`.',
+          });
+        }
+        const workcell = args.workcell as unknown as CooperativeWorkcellSpec;
+        const report = verifyCooperativeSequence(targetSeq, workcell, {
+          ...(typeof args.samplesPerStep === 'number' ? { samplesPerStep: args.samplesPerStep } : {}),
+          ...(typeof args.handoffConsistencyTolMm === 'number'
+            ? { handoffConsistencyTolMm: args.handoffConsistencyTolMm }
+            : {}),
+          ...(args.allowConcurrentIndependentSteps === true ? { allowConcurrentIndependentSteps: true } : {}),
+        });
+        if (report.status === 'REFUSED' && report.refusal) {
+          return toolRefusal({
+            code: report.refusal.code,
+            message: report.refusal.message,
+            details: {
+              ...(report.refusal.stepId ? { stepId: report.refusal.stepId } : {}),
+              ...(report.refusal.details ?? {}),
+            },
+          });
+        }
+        return toolOk(report as unknown as Record<string, unknown>);
       }
 
       case 'run_command_script': {
