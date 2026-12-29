@@ -516,7 +516,20 @@ export function tryEmitThreadOrTextModifier(
         throw new Error('emboss color/material requires mode=decal');
       }
     }
-    const offset2D: [number, number] = kv.at !== undefined ? parseVec2(kv.at, env, 'length', `${op} at`) : [0, 0];
+    let offset2D: [number, number] = [0, 0];
+    if (kv.at !== undefined) {
+      try {
+        offset2D = parseVec2(kv.at, env, 'length', `${op} at`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (/Expected 2 components|Expected \[u,v\]/i.test(msg)) {
+          throw new Error(
+            `${op} at=${kv.at} expects face-local 2D [u, v] offset from the "${faceRaw}" face center, not 3D [x, y, z] (front/back=+X/-X uses u=Y,v=Z; left/right=+Y/-Y uses u=X,v=Z; top/bottom=+Z/-Z uses u=X,v=Y)`,
+          );
+        }
+        throw err;
+      }
+    }
     const strokes = layoutVectorTextStrokes(label, size, offset2D);
     if (strokes.length === 0) {
       throw new Error(`${op} text "${label}" produced no drawable strokes`);
@@ -531,6 +544,56 @@ export function tryEmitThreadOrTextModifier(
         throw new Error(`Could not evaluate "${targetId}" for ${op} face placement: ${slice.errorMessage}`);
       }
       bounds = slice.body.mesh.bounds;
+    }
+    const faceW =
+      faceRaw === 'front' || faceRaw === 'back'
+        ? bounds.max[1] - bounds.min[1]
+        : bounds.max[0] - bounds.min[0];
+    const faceH =
+      faceRaw === 'top' || faceRaw === 'bottom'
+        ? bounds.max[1] - bounds.min[1]
+        : bounds.max[2] - bounds.min[2];
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    for (const stroke of strokes) {
+      if (stroke.kind === 'rect') {
+        if (stroke.min[0] < minU) minU = stroke.min[0];
+        if (stroke.max[0] > maxU) maxU = stroke.max[0];
+        if (stroke.min[1] < minV) minV = stroke.min[1];
+        if (stroke.max[1] > maxV) maxV = stroke.max[1];
+      } else {
+        for (const p of stroke.points) {
+          if (p[0] < minU) minU = p[0];
+          if (p[0] > maxU) maxU = p[0];
+          if (p[1] < minV) minV = p[1];
+          if (p[1] > maxV) maxV = p[1];
+        }
+      }
+    }
+    const textW = Math.max(0, maxU - minU);
+    const textH = Math.max(0, maxV - minV);
+    const halfFaceW = faceW * 0.5;
+    const halfFaceH = faceH * 0.5;
+    if (
+      minU < -halfFaceW - 1e-3 ||
+      maxU > halfFaceW + 1e-3 ||
+      minV < -halfFaceH - 1e-3 ||
+      maxV > halfFaceH + 1e-3
+    ) {
+      const scaleW = textW > 1e-6 ? (faceW * 0.9) / textW : 1;
+      const scaleH = textH > 1e-6 ? (faceH * 0.9) / textH : 1;
+      const suggestedSize = Math.max(0.5, Math.floor(size * Math.min(scaleW, scaleH) * 10) / 10);
+      if (textW > faceW + 1e-3 || textH > faceH + 1e-3) {
+        ctx.warnings.push(
+          `${op} text "${label}" (${textW.toFixed(1)}×${textH.toFixed(1)} mm at size=${size}) overflows "${targetId}" ${faceRaw} face (${faceW.toFixed(1)}×${faceH.toFixed(1)} mm); reduce size<=${suggestedSize.toFixed(1)} or choose a wider face (front/back=+X/-X, left/right=+Y/-Y, top/bottom=+Z/-Z)`,
+        );
+      } else {
+        ctx.warnings.push(
+          `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} face bounds (±${halfFaceW.toFixed(1)}×±${halfFaceH.toFixed(1)} mm); adjust at=[u,v] or reduce size<=${suggestedSize.toFixed(1)}`,
+        );
+      }
     }
     const normalAxisIdx: 0 | 1 | 2 =
       faceRaw === 'front' || faceRaw === 'back' ? 0 : faceRaw === 'left' || faceRaw === 'right' ? 1 : 2;

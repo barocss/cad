@@ -3189,7 +3189,7 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
   const badCases = [
     ['bellows b r_base=20 r_tip=12 ribs=4 length=40 profile=square', /profile/i],
     ['cylinder cy r=16 h=12\nscale_ticks cy face=conical count=24', /conical/i],
-    ['cone cn r1=20 r2=14 h=12\nscale_ticks cn face=planar count=24', /curved.*conical/i],
+    ['cone cn r1=20 r2=14 h=12\nscale_ticks cn face=spherical count=24', /curved.*conical.*planar/i],
     ['cone cn r1=20 r2=14 h=12\nscale_ticks cn face=conical count=24 h=20', /scale_ticks h must be in/i],
     [
       'sketch p on xz:\n  polygon [[18, 0], [20, 0], [14, 12], [12, 12]]\nrevolve hc from p axis=z angle=360\nscale_ticks hc face=conical count=12 h=8 depth=3 mode=engrave',
@@ -3214,12 +3214,11 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
     if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[profile=sharp|round]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[face=curved|conical]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[face=curved|conical|planar]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[mode=decal|engrave]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg] [label_every=<N>] [label_size=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_min=<e> label_max=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('labels=deg requires mode=decal'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('h <= host curved face height'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
@@ -3321,6 +3320,81 @@ test('#5823, #5850, #5851 diagnostics classification, prefix-aware suggestions, 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[at=[u,v]]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  // 8. #5821 / #5822 / #5825 prompt coverage
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face=curved|conical|planar'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('dome <id> r=<e> [h=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('sketch=<sId> depth=<e>'));
+});
+
+test('#5840 engrave/emboss face overflow warnings, 3D at= guidance, and #5821/#5822/#5825 strict validation refusals', () => {
+  // 1. #5840 engrave overflow on narrow front face (10x30 mm) emits actionable warning + diagnostic
+  const overEng = compileBarocad(`
+part p:
+  box panel size=[80, 10, 30]
+  engrave panel text="CLASS A" face=front size=6 depth=0.8
+`);
+  assert.equal(overEng.ok, true, overEng.ok ? '' : overEng.errors.join('; '));
+  if (overEng.ok) {
+    assert.equal(overEng.warnings.length, 1);
+    assert.match(overEng.warnings[0], /engrave text "CLASS A".*overflows "panel" front face.*size<=/i);
+    const diag = classifyBarocadWarning(overEng.warnings[0]);
+    assert.equal(diag.kind, 'geometry_clamped');
+    assert.equal(diag.remediation?.parameter, 'size');
+  }
+
+  // Emboss decal overflow + offset-only overflow both warn; fitting text produces 0 warnings
+  const overDecal = compileBarocad(`
+part p:
+  box panel size=[80, 10, 30]
+  emboss panel text="OK" face=front size=3 depth=0.3 at=[4, 0] mode=decal color="#ffffff"
+`);
+  assert.equal(overDecal.ok, true);
+  if (overDecal.ok) {
+    assert.equal(overDecal.warnings.length, 1);
+    assert.match(overDecal.warnings[0], /extends past "panel" front face bounds/i);
+  }
+
+  const fitsCleanly = compileBarocad(`
+part p:
+  box panel size=[80, 10, 30]
+  engrave panel text="CLASS A" face=left size=6 depth=0.8
+  emboss panel text="A" face=front size=4 depth=0.3 mode=decal color="#ffffff"
+`);
+  assert.equal(fitsCleanly.ok, true, fitsCleanly.ok ? '' : fitsCleanly.errors.join('; '));
+  if (fitsCleanly.ok) {
+    assert.equal(fitsCleanly.warnings.length, 0, `unexpected warnings: ${fitsCleanly.warnings.join('; ')}`);
+  }
+
+  // 3D at=[-28, 0, -7] produces face-local 2D [u, v] guidance with axis mapping
+  const bad3dAt = compileBarocad(`
+part p:
+  box panel size=[80, 10, 30]
+  engrave panel text="CLASS A" face=front size=6 depth=0.8 at=[-28, 0, -7]
+`);
+  assert.equal(bad3dAt.ok, false);
+  if (!bad3dAt.ok) {
+    assert.match(bad3dAt.errors[0] ?? '', /expects face-local 2D \[u, v\] offset.*front\/back=\+X\/-X/i);
+  }
+
+  // 2. Strict refusals for #5821, #5822, and #5825
+  const refusedCases: readonly [string, RegExp][] = [
+    ['cylinder d r=10 h=2\nscale_ticks d face=planar side=inward count=12', /side must be top \| bottom/i],
+    ['cylinder d r=10 h=2\nscale_ticks d face=planar r=12 count=12', /scale_ticks r must be in/i],
+    ['cylinder d r=10 h=2\nscale_ticks d face=planar r=8 h=8 count=12', /scale_ticks h must be in/i],
+    ['dome d r=20 h=25', /dome h .*must satisfy 0 < h <= r/i],
+    ['dome d r=20 h=0', /dome h .*must satisfy 0 < h <= r/i],
+    ['dome d r=20 h=4 wall=4', /dome wall/i],
+    ['cylinder c r=10 h=10\ncylindrical_wrap c sketch=missing depth=2', /unknown sketch "missing"/i],
+    ['cylinder c r=10 h=10\nsketch s on xy:\n  rect w=20 h=6\ncylindrical_wrap c sketch=s depth=0', /depth must be finite and > 0/i],
+    ['cylinder c r=10 h=10\nsketch s on xy:\n  rect w=80 h=6\ncylindrical_wrap c sketch=s r=10.2 depth=2', /exceeds cylinder circumference/i],
+    ['cylinder c r=10 h=10\nsketch s on xy:\n  rect w=20 h=6\ncylindrical_wrap c sketch=s face=n1.side0 depth=2', /cannot be combined with face=, u=, or v=/i],
+  ];
+  for (const [src, re] of refusedCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    assert.match(res.errors.join('\n'), re, `unexpected error for:\n${src}\ngot: ${res.errors.join('\n')}`);
+  }
 });
 
 test('Sketch Wave 1 adversarial validation refusals and prompt coverage', () => {

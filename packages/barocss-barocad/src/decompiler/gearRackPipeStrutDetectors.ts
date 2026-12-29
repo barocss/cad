@@ -97,7 +97,7 @@ export function tryFormatBellows(
 export function tryDetectDomeLoop(
   sk: SketchNode,
   params: Readonly<Record<string, number>>,
-): { r: number; wall?: number } | null {
+): { r: number; h?: number; wall?: number } | null {
   if (sk.profile !== 'loop' || sk.holes?.length || sk.regions?.length) return null;
   const plane = sk.plane;
   if (detectRevolveAxis(plane) !== 'z') return null;
@@ -111,15 +111,17 @@ export function tryDetectDomeLoop(
     const p2: [number, number] = [numDim(s2.start[0], params), numDim(s2.start[1], params)];
     const c1: [number, number] = [numDim(s1.center[0], params), numDim(s1.center[1], params)];
     const r = p1[0];
+    const h = p2[1];
+    if (r <= 0 || h <= 0 || h > r + 1e-4) return null;
+    const expectedCz = (h * h - r * r) / (2 * h);
     if (
-      r > 0 &&
       Math.hypot(p0[0], p0[1]) < 1e-5 &&
       Math.abs(p1[1]) < 1e-5 &&
       Math.abs(p2[0]) < 1e-5 &&
-      Math.abs(p2[1] - r) < 1e-5 &&
-      Math.hypot(c1[0], c1[1]) < 1e-5
+      Math.abs(c1[0]) < 1e-4 &&
+      Math.abs(c1[1] - expectedCz) < 1e-3
     ) {
-      return { r };
+      return Math.abs(h - r) > 1e-4 ? { r, h } : { r };
     }
   } else if (segs.length === 4) {
     const [s0, s1, s2, s3] = segs;
@@ -141,21 +143,25 @@ export function tryDetectDomeLoop(
     const c3: [number, number] = [numDim(s3.center[0], params), numDim(s3.center[1], params)];
     const ri = p0[0];
     const r = p1[0];
-    const wall = r - ri;
+    const h = p2[1];
+    const hi = p3[1];
+    const wall = h - hi;
+    if (r <= ri || ri <= 0.2 - 1e-4 || h <= 0 || h > r + 1e-4 || wall <= 0) return null;
+    const sphereR = (r * r + h * h) / (2 * h);
+    const expectedCz = h - sphereR;
+    const expectedRi = Math.sqrt(Math.max(0, (sphereR - wall) * (sphereR - wall) - expectedCz * expectedCz));
     if (
-      r > ri &&
-      ri > 0.2 - 1e-5 &&
-      wall > 0 &&
       Math.abs(p0[1]) < 1e-5 &&
       Math.abs(p1[1]) < 1e-5 &&
       Math.abs(p2[0]) < 1e-5 &&
-      Math.abs(p2[1] - r) < 1e-5 &&
       Math.abs(p3[0]) < 1e-5 &&
-      Math.abs(p3[1] - ri) < 1e-5 &&
-      Math.hypot(c1[0], c1[1]) < 1e-5 &&
-      Math.hypot(c3[0], c3[1]) < 1e-5
+      Math.abs(ri - expectedRi) < 1e-3 &&
+      Math.abs(c1[0]) < 1e-4 &&
+      Math.abs(c3[0]) < 1e-4 &&
+      Math.abs(c1[1] - expectedCz) < 1e-3 &&
+      Math.abs(c3[1] - expectedCz) < 1e-3
     ) {
-      return { r, wall };
+      return Math.abs(h - r) > 1e-4 ? { r, h, wall } : { r, wall };
     }
   }
   return null;

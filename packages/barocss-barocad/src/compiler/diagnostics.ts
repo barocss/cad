@@ -402,6 +402,22 @@ export function classifyBarocadWarning(
   }
 
   // 3. Auto-clamped geometry warnings (e.g. `pipe ... bend_r ... clamped to ...`).
+  if (/\b(?:emboss|engrave)\s+text\s+"[^"]+".*(?:overflows|extends past)\b/i.test(msg)) {
+    const sizeMatch = msg.match(/\bsize<=([0-9.]+)/i);
+    return {
+      kind: 'geometry_clamped',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'size',
+        hint: sizeMatch
+          ? `Reduce text size to <= ${sizeMatch[1]} mm, adjust at=[u,v], or target a wider face.`
+          : 'Reduce text size, adjust at=[u,v], or target a wider face.',
+      },
+    };
+  }
   if (/\b(?:clamped to|exceeds segment limit)\b/i.test(msg)) {
     const clampedParam = msg.match(/\b(bend_r|corner_r)\b/i)?.[1]?.toLowerCase();
     return {

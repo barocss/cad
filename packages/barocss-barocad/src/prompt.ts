@@ -79,7 +79,7 @@ BaroCAD v10 DSL Grammar:
   box <id> size=[w,d,h] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]  # origin=center|base
   cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]
   sphere <id> r=<e> [at=...] [color=...] [material=...]
-  dome <id> r=<e> [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]  # origin=base
+  dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]  # origin=base
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [profile=sharp|round] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]
@@ -257,14 +257,14 @@ BaroCAD v10 DSL Grammar:
   full_round <targetId> {face=<sel>|faces=[...]} [along=x|y] [as <id>]
   transform_face <targetId> {face=<sel>|faces=[...]} mode=translate|rotate|normal-offset|resize-cylinder
     [d=|offset=|pivot=|axis=|angle=|r=] [as <id>]
-  cylindrical_wrap <targetId> face=<name> u=[u0,u1] v=[v0,v1] h=<e> [as <id>]
+  cylindrical_wrap <targetId> {face=<name> u=[u0,u1] v=[v0,v1] h=<e> | sketch=<sId> depth=<e> [r=|offset=] [axis=] [material=]} [as <id>]
   face_knurl <targetId> face=<name|curved> [pattern=diamond|straight|diagonal-right|diagonal-left]
     [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [as <id>]
   face_thread <targetId> face=<name|curved> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
-  scale_ticks <targetId> [face=curved|conical] count=<4..360> [major_every=<M>] [h=<e>] [width=<e>] [depth=<e>]
-    [mode=decal|engrave] [axis=x|y|z] [labels=none|deg] [label_every=<N>] [label_size=<e>]
-    [label_min=<e> label_max=<e>] [color=...] [material=...]  # labels=deg requires mode=decal; h <= host curved face height
+  scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
+    [h=<e>] [width=<e>] [depth=<e>] [mode=decal|engrave] [axis=x|y|z] [labels=none|deg] [label_every=<N>] [label_size=<e>]
+    [label_min=<e> label_max=<e>] [color=...] [material=...]  # labels=deg requires mode=decal
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
     [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
   emboss <targetId> text="<str>" depth=<mm> [size=<mm>] [face=top|bottom|front|back|left|right] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]
