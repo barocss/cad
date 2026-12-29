@@ -13,7 +13,7 @@ import { isThinExtrudeError, type ThinChainSegmentInput } from '../features/thin
 import { isSolidMassError } from '../brep/solid-mass.js';
 import { isExtrudedProfileError, type ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { Curve, Point } from '../types.js';
-import { add, profileLine2 } from '../core/vec3.js';
+import { profileLine2 } from '../core/vec3.js';
 import { getFrameEndpointBeadHooks } from './part-registry.js';
 import { expectOf } from './part-expect.js';
 import { kernelDiagnosticOf, type KernelDiagnostic } from '../core/barocss-error.js';
@@ -779,22 +779,45 @@ export function resolveSketchResult(
       const endPt = f.end === undefined ? undefined : xyTrack(f.end as CadPartPoint2, 'end');
       const rawSegs = f.segments as CadPartLoopSegment[];
       openChain = rawSegs.map((s, i): ThinChainSegmentInput => {
-        if (isRecord(s) && s.kind === 'nurbs') {
-          if (typeof s.degree !== 'number' || !Number.isInteger(s.degree) || s.degree < 1
-            || !Array.isArray(s.controlPoints) || s.controlPoints.length < s.degree + 1
-            || !Array.isArray(s.knots) || s.knots.length !== s.controlPoints.length + s.degree + 1) {
-            return fail('INPUT', `segment ${i} must be a valid nurbs curve`);
+        if (!isRecord(s)) {
+          return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a nurbs curve`);
+        }
+        if (s.kind === 'nurbs') {
+          if (typeof s.degree !== 'number' || !Number.isInteger(s.degree) || s.degree < 1 || s.degree > 5) {
+            return fail('INPUT', `segment ${i} degree must be 1..5`);
+          }
+          if (!Array.isArray(s.controlPoints) || s.controlPoints.length < s.degree + 1 || s.controlPoints.length > 64) {
+            return fail('INPUT', `segment ${i} needs between ${s.degree + 1} and 64 controlPoints`);
           }
           const controlPoints = (s.controlPoints as CadPartPoint2[]).map((p, k) => xyTrack(p, `segment ${i} controlPoints[${k}]`));
-          const knots = (s.knots as unknown[]).map((v, k) => typeof v === 'number' && Number.isFinite(v) ? v : fail('INPUT', `segment ${i} knots[${k}] must be finite`));
-          const weights = s.weights === undefined ? undefined : Array.isArray(s.weights) && s.weights.length === controlPoints.length
-            ? (s.weights as unknown[]).map((v, k) => typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fail('INPUT', `segment ${i} weights[${k}] must be positive finite`))
-            : fail('INPUT', `segment ${i} weights must match controlPoints length`);
+          if (
+            !Array.isArray(s.knots) ||
+            s.knots.length !== controlPoints.length + s.degree + 1 ||
+            s.knots.some(k => typeof k !== 'number' || !Number.isFinite(k))
+          ) {
+            return fail('INPUT', `segment ${i} knots must be ${controlPoints.length + s.degree + 1} finite numbers`);
+          }
+          for (let k = 1; k < s.knots.length; k++) {
+            if (s.knots[k] < s.knots[k - 1] - 1e-12) {
+              return fail('INPUT', `segment ${i} knots must be non-decreasing`);
+            }
+          }
+          if (
+            s.knots[s.knots.length - 1] <= s.knots[0] + 1e-12 ||
+            s.knots[controlPoints.length] <= s.knots[s.degree] + 1e-12
+          ) {
+            return fail('INPUT', `segment ${i} knots must span a positive parameter range`);
+          }
+          const weights = s.weights === undefined ? undefined : (
+            Array.isArray(s.weights) && s.weights.length === controlPoints.length && s.weights.every(w => typeof w === 'number' && Number.isFinite(w) && w > 0)
+              ? [...s.weights]
+              : fail('INPUT', `segment ${i} weights must be positive finite numbers matching controlPoints`)
+          );
           const start = s.start !== undefined ? xyTrack(s.start as CadPartPoint2, `segment ${i} start`) : controlPoints[0];
-          return { kind: 'nurbs', start, degree: s.degree, knots, controlPoints, ...(weights ? { weights } : {}) };
+          return { kind: 'nurbs', start, degree: s.degree, knots: [...s.knots], controlPoints, ...(weights ? { weights } : {}) };
         }
-        if (!isRecord(s) || (s.kind !== 'line' && s.kind !== 'arc')) {
-          return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a valid nurbs curve`);
+        if (s.kind !== 'line' && s.kind !== 'arc') {
+          return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a nurbs curve`);
         }
         const segEnd = s.end !== undefined ? xyTrack(s.end, `segment ${i} end`)
           : i < rawSegs.length - 1 ? xyTrack(rawSegs[i + 1].start, `segment ${i + 1} start`)
@@ -803,7 +826,7 @@ export function resolveSketchResult(
         if (s.direction === 'ccw' || s.direction === 'cw') {
           return { kind: 'arc', start: xyTrack(s.start, `segment ${i} start`), end: segEnd, center: xyTrack(s.center, `segment ${i} center`), direction: s.direction };
         }
-        return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a valid nurbs curve`);
+        return fail('INPUT', `segment ${i} must be a line, an arc with direction ccw or cw, or a nurbs curve`);
       });
     }
     const tags = f.sideTags === undefined ? undefined : sideTagsOf(f.sideTags, { outer: openChain }, fail);

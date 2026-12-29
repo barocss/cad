@@ -4,10 +4,13 @@
 // multi-face tangent chaining; typed refusals; and downstream sweep-curve / split-face compatibility.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { openChainToCurve } from '../dist/part/part-project-curve.js';
 import {
   CAD_ERROR_CODES,
   CAD_REFUSAL_CODES,
   CadPartError,
+  brepMassProperties,
+  checkBrep,
   checkOutput,
   closestPointOnSurface,
   curveDomain,
@@ -17,7 +20,10 @@ import {
   ProjectCurveError,
   projectCurvesOntoFaces,
   refusalCodeOf,
+  revolveProfile,
+  splitFaceAlongCurve,
   tessellateBrep,
+  transformBrep,
   validateCurve,
 } from '../dist/index.js';
 
@@ -676,4 +682,313 @@ test('downstream compatibility: associative project-curve -> sweep-curve (pipe) 
   assert.equal(checkOutput(splitOut).valid, true, 'split-face along projected curve must stay a valid closed solid');
   const topPieces = splitOut.brep.faces.filter(f => f.name?.startsWith('plate.top#'));
   assert.equal(topPieces.length, 2, 'projected curve should split top face cleanly into 2 faces');
+});
+
+test('#5835: project-curve + split-face accuracy (<= 1e-7 mm) on analytic cylinder (straight, S-curve, tilted), cone, and sphere + open NURBS sketch', () => {
+  const expectedCylVol = Math.PI * 30 * 30 * 60;
+  // 1. Horizontal line onto upright analytic cylinder -> exact rational quadratic arc (<= 1e-12 mm) + clean split into 2 curved faces per half
+  const cylSnap = evaluateCadPart(docOf([
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 30 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 60 },
+  ]));
+  const cylBrep = outputOf(cylSnap, 'cyl').brep;
+  for (const halfFace of ['cyl.side0#1', 'cyl.side0#2']) {
+    const straightProj = projectCurvesOntoFaces({
+      id: 'p_cyl_line',
+      brep: cylBrep,
+      faces: [halfFace],
+      curves: [lineCurve('hcut', [-40, 0, 24], [40, 0, 24])],
+      mode: 'along-direction',
+      direction: [0, 1, 0],
+    });
+    assert.ok(straightProj.report.maxSurfaceErrorMM <= 1e-11, `expected exact arc error <= 1e-11 mm on ${halfFace}, got ${straightProj.report.maxSurfaceErrorMM}`);
+    assert.equal(straightProj.curves[0].degree, 2, 'horizontal cylinder projection should use exact rational quadratic arc');
+    const split = splitFaceAlongCurve(cylBrep, halfFace, straightProj.curves);
+    assert.equal(checkBrep(split.brep, { strict: true }).valid, true);
+    assert.equal(split.pieces.length, 2);
+    assert.ok(Math.abs(brepMassProperties(split.brep, 1).volume - expectedCylVol) / expectedCylVol < 1e-8);
+
+    // 2. S-curve onto upright analytic cylinder -> adaptive cubic B-spline <= 1e-7 mm + clean split
+    const sCurve = cubicSpline('scurve', [[-40, 0, 20], [-15, 0, 28], [15, 0, 16], [40, 0, 24]]);
+    const sProj = projectCurvesOntoFaces({
+      id: 'p_cyl_s',
+      brep: cylBrep,
+      faces: [halfFace],
+      curves: [sCurve],
+      mode: 'along-direction',
+      direction: [0, 1, 0],
+    });
+    assert.ok(sProj.report.maxSurfaceErrorMM <= 1e-7, `expected S-curve surface error <= 1e-7 mm on ${halfFace}, got ${sProj.report.maxSurfaceErrorMM}`);
+    const sSplit = splitFaceAlongCurve(cylBrep, halfFace, sProj.curves);
+    assert.equal(checkBrep(sSplit.brep, { strict: true }).valid, true);
+    assert.equal(sSplit.pieces.length, 2);
+    assert.ok(Math.abs(brepMassProperties(sSplit.brep, 1).volume - expectedCylVol) / expectedCylVol < 1e-6);
+  }
+
+  // 3. Analytic cone frustum (r1=30 -> r2=12, h=60) split at z=25: boundary edge snap eliminates silhouette [OPEN_END]
+  const coneBrep = revolveProfile({
+    id: 'cn',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [30, 0] },
+      { kind: 'line', start: [12, 60] },
+      { kind: 'line', start: [0, 60] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const coneVol = (Math.PI * 60 / 3) * (30 * 30 + 30 * 12 + 12 * 12);
+  const coneProj = projectCurvesOntoFaces({
+    id: 'p_cone',
+    brep: coneBrep,
+    faces: ['cn.side1#1'],
+    curves: [lineCurve('cone_cut', [-40, 25, 0], [40, 25, 0])],
+    mode: 'along-direction',
+    direction: [0, 0, 1],
+  });
+  assert.ok(coneProj.report.maxSurfaceErrorMM <= 1e-7, `cone proj err=${coneProj.report.maxSurfaceErrorMM}`);
+  const coneSplit = splitFaceAlongCurve(coneBrep, 'cn.side1#1', coneProj.curves);
+  assert.equal(checkBrep(coneSplit.brep, { strict: true }).valid, true);
+  assert.equal(coneSplit.pieces.length, 2);
+  assert.ok(Math.abs(brepMassProperties(coneSplit.brep, 1).volume - coneVol) / coneVol < 1e-6);
+
+  // 4. Analytic sphere (r=30) split along latitude plane y=5: boundary snap + <= 1e-7 mm accuracy
+  const sphBrep = revolveProfile({
+    id: 'sp',
+    profile: [
+      { kind: 'arc', start: [0, -30], center: [0, 0], direction: 'ccw' },
+      { kind: 'line', start: [0, 30] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const sphVol = (4 / 3) * Math.PI * 30 ** 3;
+  const sphProj = projectCurvesOntoFaces({
+    id: 'p_sph',
+    brep: sphBrep,
+    faces: ['sp.side0#1'],
+    curves: [lineCurve('sph_cut', [-40, 5, 0], [40, 5, 0])],
+    mode: 'along-direction',
+    direction: [0, 0, 1],
+  });
+  assert.ok(sphProj.report.maxSurfaceErrorMM <= 1e-7, `sphere proj err=${sphProj.report.maxSurfaceErrorMM}`);
+  const sphSplit = splitFaceAlongCurve(sphBrep, 'sp.side0#1', sphProj.curves);
+  assert.equal(checkBrep(sphSplit.brep, { strict: true }).valid, true);
+  assert.equal(sphSplit.pieces.length, 2);
+  assert.ok(Math.abs(brepMassProperties(sphSplit.brep, 1).volume - sphVol) / sphVol < 1e-6);
+
+  // 5. Pillar 2: Off-origin tilted cylinder projection + split
+  const ang = 0.6;
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const offset = [15, -12, 7];
+  const baseCyl = revolveProfile({
+    id: 'tc',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [30, 0] },
+      { kind: 'line', start: [30, 60] },
+      { kind: 'line', start: [0, 60] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  });
+  const tiltedCyl = transformBrep(baseCyl, { matrix: [c, -s, 0, s, c, 0, 0, 0, 1], offset });
+  const axisPt = [offset[0] - s * 25, offset[1] + c * 25, offset[2]];
+  const pA = [axisPt[0] - 40 * c, axisPt[1] - 40 * s, axisPt[2]];
+  const pB = [axisPt[0] + 40 * c, axisPt[1] + 40 * s, axisPt[2]];
+  const tiltProj = projectCurvesOntoFaces({
+    id: 'p_tilt',
+    brep: tiltedCyl,
+    faces: ['tc.side1#1'],
+    curves: [lineCurve('tcut', pA, pB)],
+    mode: 'along-direction',
+    direction: [0, 0, 1],
+  });
+  assert.ok(tiltProj.report.maxSurfaceErrorMM <= 1e-11);
+  const tiltSplit = splitFaceAlongCurve(tiltedCyl, 'tc.side1#1', tiltProj.curves);
+  assert.equal(checkBrep(tiltSplit.brep, { strict: true }).valid, true);
+  assert.equal(tiltSplit.pieces.length, 2);
+
+  // 6. #5836: open loop sketch containing a NURBS segment projects onto a cylinder via openChainToCurve
+  const openNurbsSnap = evaluateCadPart(docOf([
+    { id: 'c_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 30 },
+    { id: 'cyl', kind: 'extrude', sketch: 'c_sk', height: 60 },
+    {
+      id: 'open_sp',
+      kind: 'sketch',
+      profile: 'loop',
+      closed: false,
+      plane: { origin: [0, -40, 0], xAxis: [1, 0, 0], normal: [0, -1, 0] },
+      segments: [
+        {
+          kind: 'nurbs',
+          start: [-20, 20],
+          degree: 3,
+          knots: [0, 0, 0, 0, 1, 1, 1, 1],
+          controlPoints: [[-20, 20], [-8, 30], [8, 16], [20, 26]],
+          weights: [1, 1, 1, 1],
+        },
+      ],
+    },
+    {
+      id: 'proj_open_nurbs',
+      kind: 'project-curve',
+      target: 'cyl',
+      faces: ['cyl.side0'],
+      sketch: 'open_sp',
+      mode: 'along-direction',
+      direction: [0, 1, 0],
+    },
+  ]));
+  assert.equal(openNurbsSnap.curves?.length, 1);
+  assert.ok(openNurbsSnap.curves[0].report.maxSurfaceErrorMM <= 1e-7);
+
+  // 7. Off-seam rotated upright cylinders (35 deg and 1 deg near-seam sliver):
+  //    each half-face straddles a silhouette where rays intersect the face twice; branch separation
+  //    and silhouette stitching must produce exact boundary-to-boundary arcs with <= 1e-11 mm error.
+  for (const deg of [35, 1]) {
+    const rad = (deg * Math.PI) / 180;
+    const rc = Math.cos(rad), rs = Math.sin(rad);
+    const rotCyl = transformBrep(cylBrep, { matrix: [rc, -rs, 0, rs, rc, 0, 0, 0, 1], offset: [0, 0, 0] });
+    for (const halfFace of ['cyl.side0#1', 'cyl.side0#2']) {
+      const proj = projectCurvesOntoFaces({
+        id: `p_rot_${deg}`,
+        brep: rotCyl,
+        faces: [halfFace],
+        curves: [lineCurve('rot_hcut', [-50, 0, 24], [50, 0, 24])],
+        mode: 'along-direction',
+        direction: [0, 1, 0],
+      });
+      assert.equal(proj.curves.length, 1);
+      assert.ok(proj.report.maxSurfaceErrorMM <= 1e-11, `rot=${deg} ${halfFace} err=${proj.report.maxSurfaceErrorMM}`);
+      const sp = splitFaceAlongCurve(rotCyl, halfFace, proj.curves);
+      assert.equal(checkBrep(sp.brep, { strict: true }).valid, true);
+      assert.equal(sp.pieces.length, 2);
+      assert.ok(Math.abs(brepMassProperties(sp.brep, 1).volume - expectedCylVol) / expectedCylVol < 1e-8);
+    }
+  }
+
+  // 8. Doubly-tilted off-origin cylinder (rot=[25,-15,40] at=[15,-20,30]) with straight & S-curve
+  //    projected along unaligned global +Y across interior silhouettes.
+  const mul3 = (A, B) => [
+    A[0] * B[0] + A[1] * B[3] + A[2] * B[6], A[0] * B[1] + A[1] * B[4] + A[2] * B[7], A[0] * B[2] + A[1] * B[5] + A[2] * B[8],
+    A[3] * B[0] + A[4] * B[3] + A[5] * B[6], A[3] * B[1] + A[4] * B[4] + A[5] * B[7], A[3] * B[2] + A[4] * B[5] + A[5] * B[8],
+    A[6] * B[0] + A[7] * B[3] + A[8] * B[6], A[6] * B[1] + A[7] * B[4] + A[8] * B[7], A[6] * B[2] + A[7] * B[5] + A[8] * B[8],
+  ];
+  const rx = (25 * Math.PI) / 180, ry = (-15 * Math.PI) / 180, rz = (40 * Math.PI) / 180;
+  const Rx = [1, 0, 0, 0, Math.cos(rx), -Math.sin(rx), 0, Math.sin(rx), Math.cos(rx)];
+  const Ry = [Math.cos(ry), 0, Math.sin(ry), 0, 1, 0, -Math.sin(ry), 0, Math.cos(ry)];
+  const Rz = [Math.cos(rz), -Math.sin(rz), 0, Math.sin(rz), Math.cos(rz), 0, 0, 0, 1];
+  const centeredCyl = transformBrep(cylBrep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, -30] });
+  const offTiltCyl = transformBrep(centeredCyl, { matrix: mul3(Rz, mul3(Ry, Rx)), offset: [15, -20, 30] });
+  for (const [label, srcCv] of [
+    ['line', lineCurve('tilt_l', [-40, -20, 30], [70, -20, 30])],
+    ['scurve', cubicSpline('tilt_s', [[-40, -20, 26], [0, -20, 34], [30, -20, 26], [70, -20, 34]])],
+  ]) {
+    for (const halfFace of ['cyl.side0#1', 'cyl.side0#2']) {
+      const proj = projectCurvesOntoFaces({
+        id: `p_offtilt_${label}`,
+        brep: offTiltCyl,
+        faces: [halfFace],
+        curves: [srcCv],
+        mode: 'along-direction',
+        direction: [0, 1, 0],
+      });
+      assert.ok(proj.report.maxSurfaceErrorMM <= 5e-7, `off-tilt ${label} ${halfFace} err=${proj.report.maxSurfaceErrorMM}`);
+      const sp = splitFaceAlongCurve(offTiltCyl, halfFace, proj.curves);
+      assert.equal(checkBrep(sp.brep, { strict: true }).valid, true);
+      assert.equal(sp.pieces.length, 2);
+      assert.ok(Math.abs(brepMassProperties(sp.brep, 1).volume - expectedCylVol) / expectedCylVol < 1e-6);
+    }
+  }
+
+  // 9. #5836: openChainToCurve exact multi-span deg-2, deg-4 Bezier, >64-pole wave cap, and constant-knot refusal
+  const deg2Seg = {
+    kind: 'nurbs',
+    start: [0, 0],
+    degree: 2,
+    knots: [0, 0, 0, 0.5, 1, 1, 1],
+    controlPoints: [[0, 0], [10, 20], [30, 20], [40, 0]],
+    weights: [1, 1, 1, 1],
+  };
+  for (const [label, chain] of [
+    ['single', [deg2Seg]],
+    ['multi', [deg2Seg, { kind: 'line', start: [40, 0], end: [50, 0] }]],
+  ]) {
+    const cv = openChainToCurve(chain, undefined, `deg2_${label}`);
+    validateCurve(cv);
+    const [u0, u1] = curveDomain(cv);
+    let lo = u0, hi = u1;
+    for (let k = 0; k < 50; k++) {
+      const mid = 0.5 * (lo + hi);
+      if (evaluateCurve(cv, mid)[0] < 10) lo = mid;
+      else hi = mid;
+    }
+    const yAt10 = evaluateCurve(cv, 0.5 * (lo + hi))[1];
+    assert.ok(Math.abs(yAt10 - 15) < 1e-11, `deg-2 ${label} y(x=10) expected 15.0, got ${yAt10}`);
+  }
+
+  const deg4Seg = {
+    kind: 'nurbs',
+    start: [0, 0],
+    degree: 4,
+    knots: [0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+    controlPoints: [[0, 0], [0, 30], [20, 30], [40, 30], [40, 0]],
+    weights: [1, 1, 1, 1, 1],
+  };
+  for (const [label, chain] of [
+    ['single', [deg4Seg]],
+    ['multi', [deg4Seg, { kind: 'line', start: [40, 0], end: [50, 0] }]],
+  ]) {
+    const cv = openChainToCurve(chain, undefined, `deg4_${label}`);
+    validateCurve(cv);
+    const [u0, u1] = curveDomain(cv);
+    let lo = u0, hi = u1;
+    for (let k = 0; k < 50; k++) {
+      const mid = 0.5 * (lo + hi);
+      if (evaluateCurve(cv, mid)[0] < 20) lo = mid;
+      else hi = mid;
+    }
+    const yAt20 = evaluateCurve(cv, 0.5 * (lo + hi))[1];
+    assert.ok(Math.abs(yAt20 - 26.25) < 1e-11, `deg-4 ${label} y(x=20) expected 26.25, got ${yAt20}`);
+  }
+
+  for (const spanCount of [25, 70]) {
+    const waveChain = Array.from({ length: spanCount }, (_, i) => {
+      const x0 = i * 4, x3 = (i + 1) * 4;
+      return {
+        kind: 'nurbs',
+        start: [x0, 0],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[x0, 0], [x0 + 1.33, 10], [x3 - 1.33, -10], [x3, 0]],
+        weights: [1, 1, 1, 1],
+      };
+    });
+    const waveCv = openChainToCurve(waveChain, undefined, `wave_${spanCount}`);
+    validateCurve(waveCv);
+    assert.ok(waveCv.controlPoints.length <= 64, `${spanCount}-span curve exceeded 64-pole cap: ${waveCv.controlPoints.length}`);
+    if (spanCount === 25) {
+      const pts = sampleCurvePoints(waveCv, 500);
+      const maxAbsY = Math.max(...pts.map(p => Math.abs(p[1])));
+      assert.ok(maxAbsY > 2.0, `25-span wave must preserve curvature amplitude, got maxAbsY=${maxAbsY}`);
+    }
+  }
+
+  assert.throws(
+    () => evaluateCadPart(docOf([{
+      id: 'const_knots',
+      kind: 'sketch',
+      profile: 'loop',
+      closed: false,
+      segments: [{
+        kind: 'nurbs',
+        start: [0, 0],
+        degree: 3,
+        knots: [0, 0, 0, 0, 0, 0, 0, 0],
+        controlPoints: [[0, 0], [10, 10], [20, 10], [30, 0]],
+      }],
+    }])),
+    e => e instanceof CadPartError && /positive parameter range/i.test(e.message),
+  );
 });

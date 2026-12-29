@@ -353,6 +353,7 @@ export interface LoftShellMeta {
 
 export interface BuiltSplineSpec {
   readonly closed: boolean;
+  readonly points: [number, number][];
   readonly profileNode: Extract<ModelNode, { kind: 'sketch' }>;
   readonly openPoints3D?: [number, number, number][];
   readonly openSweepPath?: SweepCurvePath;
@@ -502,6 +503,7 @@ export interface SketchRecord {
   pathSmooth?: boolean;
   pathCornerR?: number;
   splineSweepPath?: SweepCurvePath;
+  splinePoints?: [number, number][];
 }
 
 export interface StudyBlock {

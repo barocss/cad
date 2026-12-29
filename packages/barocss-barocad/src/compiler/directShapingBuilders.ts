@@ -341,7 +341,7 @@ function emitPaintFace(
   localBodies: Map<string, BodyRecord>,
 ): void {
   const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
-  if (!m) throw new Error('paint_face requires syntax: paint_face <targetId> face=<name|dir|all> {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]');
+  if (!m) throw new Error('paint_face requires syntax: paint_face <targetId> face=<name|dir|all|curved> {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]');
   const [, targetId, rest] = m;
   const targetRec = localBodies.get(targetId);
   if (!targetRec || (targetRec.consumed && !targetRec.splitGroup)) {
@@ -352,7 +352,7 @@ function emitPaintFace(
   const hasFace = kv.face !== undefined;
   const hasFaces = kv.faces !== undefined;
   if (hasFace === hasFaces) {
-    throw new Error('paint_face requires exactly one of face=<name|dir|all> or faces=[...]');
+    throw new Error('paint_face requires exactly one of face=<name|dir|all|curved> or faces=[...]');
   }
   const hasColor = kv.color !== undefined;
   const hasMaterial = kv.material !== undefined;
@@ -377,14 +377,16 @@ function emitPaintFace(
     const grp = targetRec.splitGroup;
     const posRec = localBodies.get(grp.posId);
     const negRec = localBodies.get(grp.negId);
+    const faceLowerRaw = hasFace ? unquote(kv.face).toLowerCase() : '';
+    const keepSideFilter = faceLowerRaw === 'all' || faceLowerRaw === 'curved' ? sideFilter : undefined;
     if (sideFilter) {
       const sideVec: [number, number, number] = [0, 0, 0];
       sideVec[sideFilter.axis] = sideFilter.sign;
       const proj = sideVec[0] * grp.normal[0] + sideVec[1] * grp.normal[1] + sideVec[2] * grp.normal[2];
       if (proj > 1e-4) {
-        if (posRec && !posRec.consumed) paintTargets.push({ id: grp.posId, rec: posRec, effectiveSideFilter: hasFace && unquote(kv.face).toLowerCase() === 'all' ? sideFilter : undefined });
+        if (posRec && !posRec.consumed) paintTargets.push({ id: grp.posId, rec: posRec, effectiveSideFilter: keepSideFilter });
       } else if (proj < -1e-4) {
-        if (negRec && !negRec.consumed) paintTargets.push({ id: grp.negId, rec: negRec, effectiveSideFilter: hasFace && unquote(kv.face).toLowerCase() === 'all' ? sideFilter : undefined });
+        if (negRec && !negRec.consumed) paintTargets.push({ id: grp.negId, rec: negRec, effectiveSideFilter: keepSideFilter });
       } else {
         if (posRec && !posRec.consumed) paintTargets.push({ id: grp.posId, rec: posRec, effectiveSideFilter: sideFilter });
         if (negRec && !negRec.consumed) paintTargets.push({ id: grp.negId, rec: negRec, effectiveSideFilter: sideFilter });
@@ -409,22 +411,53 @@ function emitPaintFace(
     };
     if (hasFace) {
       const faceTok = unquote(kv.face);
-      if (faceTok.toLowerCase() === 'all') {
+      const faceLower = faceTok.toLowerCase();
+      if (faceLower === 'all' || faceLower === 'curved') {
+        const onlyCurved = faceLower === 'curved';
+        const candidates: Array<{ name: string; normal?: readonly [number, number, number]; centroid?: readonly [number, number, number] }> = [];
         for (const f of slice.body.mesh.faces) {
           if (!f.name) continue;
-          if (pt.effectiveSideFilter) {
-            const n = f.normal;
-            if (!n || n[pt.effectiveSideFilter.axis] * pt.effectiveSideFilter.sign <= 1e-4) continue;
-          }
+          if (onlyCurved && f.kind !== 'curved') continue;
           if (f.nativeFaces?.length) {
             for (const nf of f.nativeFaces) {
-              if (nf.name) {
-                if (pt.effectiveSideFilter && (!nf.normal || nf.normal[pt.effectiveSideFilter.axis] * pt.effectiveSideFilter.sign <= 1e-4)) continue;
-                pushUnique(nf.name);
-              }
+              if (!nf.name) continue;
+              if (onlyCurved && nf.kind !== 'curved') continue;
+              candidates.push({ name: nf.name, normal: nf.normal, centroid: nf.centroid });
             }
           } else {
-            pushUnique(f.name);
+            candidates.push({ name: f.name, normal: f.normal, centroid: f.centroid });
+          }
+        }
+        const sf = pt.effectiveSideFilter;
+        if (!sf) {
+          for (const c of candidates) pushUnique(c.name);
+        } else {
+          for (const c of candidates) {
+            if (c.normal && c.normal[sf.axis] * sf.sign > 1e-4) {
+              pushUnique(c.name);
+            }
+          }
+          // When painting curved faces with side=+/-axis where either no face normal points strictly toward
+          // that side (e.g. an upright cylinder split along z) OR every curved face tilts the same way
+          // (e.g. a tapered cone split horizontally along z where all 4 halves have n.z > 0), partition by centroid.
+          if (onlyCurved && candidates.length >= 2 && (chosen.length === 0 || chosen.length === candidates.length)) {
+            let minC = Infinity;
+            let maxC = -Infinity;
+            for (const c of candidates) {
+              if (!c.centroid) continue;
+              const v = c.centroid[sf.axis];
+              if (v < minC) minC = v;
+              if (v > maxC) maxC = v;
+            }
+            if (Number.isFinite(minC) && Number.isFinite(maxC) && maxC - minC > 1e-4) {
+              chosen.length = 0;
+              const midC = 0.5 * (minC + maxC);
+              for (const c of candidates) {
+                if (c.centroid && (c.centroid[sf.axis] - midC) * sf.sign > 1e-6) {
+                  pushUnique(c.name);
+                }
+              }
+            }
           }
         }
       } else {

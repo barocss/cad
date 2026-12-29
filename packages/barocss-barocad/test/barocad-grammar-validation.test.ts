@@ -3552,11 +3552,6 @@ test('#5905 mixed curve chain geometric refusals classify as geometry_refused (n
       'sketch s on xy:\n  move [0, 0]\n  line [20, 0]\n  arc to=[30, 10] r=10\nextrude b from s depth=10',
       undefined,
     ],
-    [
-      'closed revolve+shell with cubic bezier',
-      'sketch prof on xz:\n  move [0, 0]\n  line [24, 0]\n  bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n  arc to=[16, 72] via=[13, 65]\n  line [0, 72]\n  close\nrevolve bottle from prof axis=z angle=360\nshell bottle t=2.5',
-      undefined,
-    ],
   ];
   for (const [label, src, expectedParam] of scriptCases) {
     const res = compileBarocad(src, { strictBrep: true });
@@ -3569,12 +3564,29 @@ test('#5905 mixed curve chain geometric refusals classify as geometry_refused (n
       }
     }
   }
+  // Valid-thickness closed revolve+shell with cubic bezier now succeeds strictly (#5837),
+  // while over-thick closed revolve+shell refuses cleanly as geometry_refused (reduce_50).
+  const closedDecanter = compileBarocad(
+    'sketch prof on xz:\n  move [0, 0]\n  line [24, 0]\n  bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n  arc to=[16, 72] via=[13, 65]\n  line [0, 72]\n  close\nrevolve bottle from prof axis=z angle=360\nshell bottle t=2.5',
+    { strictBrep: true },
+  );
+  assert.equal(closedDecanter.ok, true, 'valid closed revolve+shell with cubic bezier now succeeds strictly');
+  const overThickDecanter = compileBarocad(
+    'sketch prof on xz:\n  move [0, 0]\n  line [24, 0]\n  bezier c1=[32, 18] c2=[28, 42] to=[14, 58]\n  arc to=[16, 72] via=[13, 65]\n  line [0, 72]\n  close\nrevolve bottle from prof axis=z angle=360\nshell bottle t=20',
+    { strictBrep: true },
+  );
+  assert.equal(overThickDecanter.ok, false, 'over-thick closed revolve+shell should fail');
+  if (!overThickDecanter.ok) {
+    assert.equal(overThickDecanter.diagnostic?.kind, 'geometry_refused');
+    assert.equal(overThickDecanter.diagnostic?.remediation?.action, 'reduce_50');
+  }
 
   for (const msg of [
     'Line 4: line segment length must be > 1e-6 mm',
     'Line 5: close requires at least one segment',
     'Line 6: [n1] Extruded profile: The loop crosses itself',
     'Line 6: [n1] Extruded profile: A loop needs 1..64 segments',
+    'Line 8: [n2] shell cannot hollow a section with curves other than lines and arcs',
   ]) {
     const d = classifyBarocadError(msg);
     assert.equal(d.kind, 'geometry_refused', `classify ${msg}`);
@@ -3588,4 +3600,30 @@ test('#5905 mixed curve chain geometric refusals classify as geometry_refused (n
     assert.equal(d.kind, 'invalid_params', `classify ${msg}`);
     assert.equal(d.remediation?.action, 'adjust_value', `action ${msg}`);
   }
+});
+
+test('#5835/#5836: classifyBarocadError classifies [OFF_SURFACE]/split_face and unsupported sketch segment errors as geometry_refused/invalid_params (not syntax_error)', () => {
+  const offSurface = classifyBarocadError(
+    'Line 6: split_face failed on "body" (n1.side0#2): [n4] [OFF_SURFACE] face split: curve 0 is 0.00000594 mm off the face\'s surface at (21.2136, 21.2128, 24) (the tolerance 0.000001 mm)',
+  );
+  assert.equal(offSurface.kind, 'geometry_refused');
+  assert.equal(offSurface.remediation?.action, 'adjust_value');
+
+  const splitProjFail = classifyBarocadError(
+    'Line 6: split_face curve projection failed on "body" (n1.side0): [PROJECT_CURVE_MISS] projection misses target face',
+  );
+  assert.equal(splitProjFail.kind, 'geometry_refused');
+  assert.equal(splitProjFail.remediation?.action, 'adjust_value');
+
+  const segErrLegacy = classifyBarocadError(
+    'Line 6: curve_body_pattern failed on "dot": segment 0 must be a line or an arc with direction ccw or cw',
+  );
+  assert.equal(segErrLegacy.kind, 'invalid_params');
+  assert.equal(segErrLegacy.remediation?.action, 'adjust_value');
+
+  const segErrNew = classifyBarocadError(
+    '[n0] segment 0 must be a line, an arc with direction ccw or cw, or a nurbs curve',
+  );
+  assert.equal(segErrNew.kind, 'geometry_refused');
+  assert.equal(segErrNew.remediation?.action, 'adjust_value');
 });

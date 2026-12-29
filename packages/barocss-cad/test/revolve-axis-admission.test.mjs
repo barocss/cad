@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { revolveProfile, revolveMassProperties } from '../dist/features/revolve.js';
 import { BrepError, assertValidBrep, checkBrep } from '../dist/brep/brep-core.js';
 import { brepMassProperties } from '../dist/brep/solid-mass.js';
+import { evaluateCadPart, massPropertiesOf, outputOf, CadPartError } from '../dist/index.js';
 
 // Same relative criterion as the existing FRk4 revolve tests; no new tolerance.
 const near = (actual, expected) => assert.ok(Math.abs(actual - expected) <= 1e-12 * Math.max(1, Math.abs(expected)), `${actual} vs ${expected}`);
@@ -225,4 +226,198 @@ test('#5130: revolveProfile refuses missing/malformed input, profile, or axis wi
       `expected BrepError('INPUT') for ${JSON.stringify(bad)}`,
     );
   }
+});
+
+test('#5837: closed NURBS spline with r >= 0 axis spine sanitizes bow overshoot, supports 360 shell (open & closed), and still refuses genuine axis crossings', () => {
+  // 1. Axis-spanning NURBS chord [0, 74] -> [0, 0] with Catmull-Rom negative-r control handles (-6 mm),
+  //    while all authored vertices satisfy r >= 0.
+  const vaseInput = {
+    id: 'vase',
+    profile: [
+      { kind: 'line', start: [0, 0] },
+      {
+        kind: 'nurbs',
+        start: [22, 0],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[22, 0], [32, 8], [30, 16], [30, 20]],
+        weights: [1, 1, 1, 1],
+      },
+      {
+        kind: 'nurbs',
+        start: [30, 20],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[30, 20], [28, 34], [17, 42], [18, 52]],
+        weights: [1, 1, 1, 1],
+      },
+      {
+        kind: 'nurbs',
+        start: [18, 52],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[18, 52], [19, 62], [21, 68], [22, 74]],
+        weights: [1, 1, 1, 1],
+      },
+      { kind: 'line', start: [22, 74] },
+      {
+        kind: 'nurbs',
+        start: [0, 74],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[0, 74], [-6, 50], [-6, 24], [0, 0]],
+        weights: [1, 1, 1, 1],
+      },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  };
+  const vaseBrep = revolveProfile(vaseInput);
+  assert.equal(checkBrep(vaseBrep, { strict: true }).valid, true);
+  const vSolidBrep = brepMassProperties(vaseBrep, 1).volume;
+  const vSolidExact = revolveMassProperties(vaseInput, 1).volume;
+  assert.ok(vSolidBrep > 1e5 && Math.abs(vSolidBrep - vSolidExact) / vSolidExact < 1e-4, `volume parity: ${vSolidBrep} vs ${vSolidExact}`);
+
+  // 2. Shelling the revolved NURBS vase (open top & closed cavity) via evaluateCadPart
+  const basePartFeatures = [
+    { id: 'prof', kind: 'sketch', profile: 'loop', segments: vaseInput.profile },
+    { id: 'vase', kind: 'revolve', sketch: 'prof', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+  ];
+  const openShellSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [...basePartFeatures, { id: 'hollow', kind: 'shell', target: 'vase', thickness: 2.8, open: ['vase.side4'] }],
+  });
+  const openHollow = outputOf(openShellSnap, 'hollow');
+  assert.equal(checkBrep(openHollow.brep, { strict: true }).valid, true);
+  const vHollow = brepMassProperties(openHollow.brep, 1).volume;
+  assert.ok(vHollow > 0 && vHollow < vSolidExact * 0.5, `expected hollow volume strictly smaller than solid: ${vHollow} vs ${vSolidExact}`);
+
+  // Closed cavity shell (open: []) produces closed 2-shell solid with positive cavity volume
+  const closedShellSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [...basePartFeatures, { id: 'cavity', kind: 'shell', target: 'vase', thickness: 2.8, open: [] }],
+  });
+  const closedHollow = outputOf(closedShellSnap, 'cavity');
+  assert.equal(checkBrep(closedHollow.brep, { strict: true }).valid, true);
+  const vClosedHollow = brepMassProperties(closedHollow.brep, 1).volume;
+  assert.ok(vClosedHollow > vHollow && vClosedHollow < vSolidExact, `closed shell volume ${vClosedHollow} must be between open shell ${vHollow} and solid ${vSolidExact}`);
+  // Closed-cavity inertia tensor must match brepMassProperties via parallel-axis subtraction (< 0.1% err)
+  const mpExactCav = massPropertiesOf(closedHollow, 1);
+  const mpBrepCav = brepMassProperties(closedHollow.brep, 1);
+  for (let axis = 0; axis < 3; axis++) {
+    const relErr = Math.abs(mpExactCav.inertia[axis][axis] - mpBrepCav.inertia[axis][axis]) / mpBrepCav.inertia[axis][axis];
+    assert.ok(relErr < 1e-3, `closed-cavity inertia[${axis}][${axis}] error ${relErr} >= 1e-3`);
+  }
+
+  // Valid 2-segment NURBS dome (endpoints on axis, control points bulge to r=35) shells cleanly without collapsing to axial line
+  const domeSnap = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'dp',
+        kind: 'sketch',
+        profile: 'loop',
+        segments: [
+          { kind: 'nurbs', start: [0, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[0, 0], [35, 10], [35, 64], [0, 74]], weights: [1, 1, 1, 1] },
+          { kind: 'line', start: [0, 74] },
+        ],
+      },
+      { id: 'dome', kind: 'revolve', sketch: 'dp', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: 'dome_sh', kind: 'shell', target: 'dome', thickness: 3, open: [] },
+    ],
+  });
+  const domeSh = outputOf(domeSnap, 'dome_sh');
+  assert.equal(checkBrep(domeSh.brep, { strict: true }).valid, true);
+  const domeExactMp = massPropertiesOf(domeSh, 1);
+  const domeBrepMp = brepMassProperties(domeSh.brep, 1);
+  assert.ok(Math.abs(domeExactMp.volume - domeBrepMp.volume) / domeBrepMp.volume < 1e-3);
+  for (let axis = 0; axis < 3; axis++) {
+    const relErr = Math.abs(domeExactMp.inertia[axis][axis] - domeBrepMp.inertia[axis][axis]) / domeBrepMp.inertia[axis][axis];
+    assert.ok(relErr < 1e-3, `dome closed-cavity inertia[${axis}][${axis}] error ${relErr} >= 1e-3`);
+  }
+
+  // Over-thick wide low bowl (R=60, H=30) with t=16 open=[] (t > H/2) and t=35 open=top (t > H) refuses cleanly with structured diagnostic
+  const bowlProfile = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'nurbs', start: [60, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[60, 0], [64, 10], [64, 20], [60, 30]], weights: [1, 1, 1, 1] },
+    { kind: 'line', start: [60, 30] },
+    { kind: 'line', start: [0, 30] },
+  ];
+  for (const [t, openFaces] of [[16, []], [35, ['bowl.side2']]]) {
+    assert.throws(
+      () => evaluateCadPart({
+        format: 'barocss-cad-part',
+        version: 1,
+        units: 'mm',
+        parameters: {},
+        features: [
+          { id: 'bp', kind: 'sketch', profile: 'loop', segments: bowlProfile },
+          { id: 'bowl', kind: 'revolve', sketch: 'bp', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+          { id: 'bad_bowl', kind: 'shell', target: 'bowl', thickness: t, open: openFaces },
+        ],
+      }),
+      e => e instanceof CadPartError && /SHELL_NO_HOLLOW|OFFSET_FOLDS/i.test(e.message),
+      `over-thick wide bowl t=${t} open=${JSON.stringify(openFaces)} must fail with SHELL_NO_HOLLOW/OFFSET_FOLDS`,
+    );
+  }
+
+  // Over-thick wall (25 mm > 18 mm waist radius) refuses cleanly
+  assert.throws(
+    () => evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [...basePartFeatures, { id: 'bad', kind: 'shell', target: 'vase', thickness: 25, open: ['vase.side4'] }],
+    }),
+    e => e instanceof CadPartError && /SHELL_NO_HOLLOW|OFFSET_FOLDS/i.test(e.message),
+  );
+
+  // 3. Adversarial negative controls: MUST STILL refuse profiles that genuinely cross the axis!
+  // 3a. Authored vertex strictly at r = -2
+  refused({
+    id: 'bad_vertex',
+    profile: [
+      { kind: 'line', start: [-2, 0] },
+      { kind: 'line', start: [22, 0] },
+      { kind: 'line', start: [22, 40] },
+      { kind: 'line', start: [-2, 40] },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }, 'B-rep: revolve: the profile crosses the axis');
+
+  // 3b. 2-segment NURBS oval centered ON the axis (both vertices at r = 0, one bulge +x, one bulge -x)
+  refused({
+    id: 'centered_oval',
+    profile: [
+      {
+        kind: 'nurbs',
+        start: [0, -10],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[0, -10], [13, -10], [13, 10], [0, 10]],
+        weights: [1, 1, 1, 1],
+      },
+      {
+        kind: 'nurbs',
+        start: [0, 10],
+        degree: 3,
+        knots: [0, 0, 0, 0, 1, 1, 1, 1],
+        controlPoints: [[0, 10], [-13, 10], [-13, -10], [0, -10]],
+        weights: [1, 1, 1, 1],
+      },
+    ],
+    axis: { origin: [0, 0], direction: [0, 1] },
+    angle: 360,
+  }, 'B-rep: revolve: the profile crosses the axis');
 });
