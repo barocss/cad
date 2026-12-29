@@ -265,3 +265,134 @@ test('#6091: thin watch-crown cylinders (1.2 < h <= 2.5 mm) auto-scale symmetric
     }));
   }
 });
+
+test('#5997: high-tooth-count optical knurling (count=120 & 180, straight & diamond, raised & cut) on Ø92 mm hollow chamfered ring stays strictly manifold and rejects count=7 / 181', () => {
+  // 1. Direct sleeve checks at count=120 and count=180 across straight & diamond
+  for (const [pattern, count] of [['straight', 120], ['diamond', 120], ['straight', 180], ['diamond', 180]]) {
+    const brep = buildKnurlSleeveBrep({
+      id: `opt_${pattern}_${count}`,
+      valleyRadius: 46.2,
+      innerRadius: 45.6,
+      depth: 0.45,
+      z0: 1.0,
+      z1: 9.2,
+      count,
+      pattern,
+      helixAngleDeg: 30,
+    });
+    const chk = checkBrep(brep, { strict: true });
+    assert.equal(chk.valid, true, `${pattern} ${count}T strict failed: ${chk.issues.join('; ')}`);
+    const vol = brepMassProperties(brep, 1).volume;
+    const baseAnn = Math.PI * (46.2 * 46.2 - 45.6 * 45.6) * 8.2;
+    const fullCrest = Math.PI * (46.65 * 46.65 - 45.6 * 45.6) * 8.2;
+    assert.ok(vol > baseAnn && vol < fullCrest, `${pattern} ${count}T vol=${vol} outside (${baseAnn}, ${fullCrest})`);
+  }
+
+  // 2. Full part integration: hollow ring (OD=92.4, ID=83.2, h=10.2) + straight/diamond raised/cut at count=80..180
+  const baseRingFeatures = [
+    {
+      id: 'skRing',
+      kind: 'sketch',
+      profile: 'circle',
+      center: [0, 0],
+      radius: 46.2,
+      holes: [[{ kind: 'arc', start: [41.6, 0], center: [0, 0], direction: 'ccw' }]],
+    },
+    { id: 'ring', kind: 'extrude', sketch: 'skRing', height: 10.2 },
+  ];
+  const baseVol = Math.PI * (46.2 * 46.2 - 41.6 * 41.6) * 10.2;
+  for (const [pattern, mode, count] of [
+    ['straight', 'raised', 80],
+    ['straight', 'raised', 96],
+    ['straight', 'raised', 120],
+    ['straight', 'cut', 120],
+    ['diamond', 'raised', 120],
+    ['straight', 'raised', 160],
+    ['straight', 'raised', 180],
+    ['diamond', 'cut', 180],
+  ]) {
+    const res = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        ...baseRingFeatures,
+        { id: 'kn', kind: 'face-knurl', target: 'ring', face: 'ring.side0', pattern, mode, count, depth: 0.45 },
+      ],
+    });
+    const out = res.outputs.find(o => o.id === 'kn');
+    assert.ok(out, `${pattern}/${mode}/${count}T missing output`);
+    const chk = checkBrep(out.brep, { strict: true });
+    assert.equal(chk.valid, true, `${pattern}/${mode}/${count}T strict failed: ${chk.issues.join('; ')}`);
+    const maxR = Math.max(...out.brep.vertices.map(v => Math.hypot(v.point[0], v.point[1])));
+    const expectedR = mode === 'raised' ? 46.65 : 46.2;
+    assert.ok(Math.abs(maxR - expectedR) < 0.02, `${pattern}/${mode}/${count}T expected maxR~${expectedR}, got ${maxR}`);
+    const vol = brepMassProperties(out.brep, 1).volume;
+    if (mode === 'raised') assert.ok(vol > baseVol, `${pattern}/${mode}/${count}T vol ${vol} <= ${baseVol}`);
+    else assert.ok(vol < baseVol, `${pattern}/${mode}/${count}T vol ${vol} >= ${baseVol}`);
+  }
+
+  // 2b. Chamfered vertical axis=z Ø92.4 mm hollow ring across seam/ray-sensitive counts (80, 88, 92, 96, 120, 160)
+  const chamferedRingFeatures = [
+    ...baseRingFeatures,
+    {
+      id: 'ch',
+      kind: 'chamfer',
+      target: 'ring',
+      distance: 1.0,
+      edges: [
+        'ring.bottom|ring.side0#1',
+        'ring.bottom|ring.side0#2',
+        'ring.side0#1|ring.top',
+        'ring.side0#2|ring.top',
+        'ring.bottom|ring.hole0.side0#1',
+        'ring.bottom|ring.hole0.side0#2',
+        'ring.hole0.side0#1|ring.top',
+        'ring.hole0.side0#2|ring.top',
+      ],
+    },
+  ];
+  for (const count of [80, 88, 92, 96, 120, 160]) {
+    const res = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        ...chamferedRingFeatures,
+        { id: 'kn', kind: 'face-knurl', target: 'ch', face: 'ring.side0', pattern: 'straight', mode: 'raised', count, depth: 0.45 },
+      ],
+    });
+    const out = res.outputs.find(o => o.id === 'kn');
+    assert.ok(out, `chamfered axis=z straight/raised/${count}T missing output`);
+    const chk = checkBrep(out.brep, { strict: true });
+    assert.equal(chk.valid, true, `chamfered axis=z straight/raised/${count}T strict failed: ${chk.issues.join('; ')}`);
+    const maxR = Math.max(...out.brep.vertices.map(v => Math.hypot(v.point[0], v.point[1])));
+    assert.ok(Math.abs(maxR - 46.65) < 0.02, `chamfered axis=z ${count}T expected maxR~46.65, got ${maxR}`);
+  }
+
+  // 3. Bounds & non-finite refusal: count=7, count=181, non-integer, NaN, Infinity
+  for (const badCount of [7, 181, 256, 24.5, ...makeNonFiniteValues()]) {
+    assert.throws(() => buildKnurlSleeveBrep({
+      id: 'bad_cnt',
+      valleyRadius: 46.2,
+      innerRadius: 45.6,
+      depth: 0.45,
+      z0: 1.0,
+      z1: 9.2,
+      count: badCount,
+      pattern: 'straight',
+    }), /between 8 and 180/);
+    assert.throws(() => evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        ...baseRingFeatures,
+        { id: 'kn', kind: 'face-knurl', target: 'ring', face: 'ring.side0', pattern: 'straight', count: badCount, depth: 0.45 },
+      ],
+    }), /between 8 and 180/);
+  }
+});

@@ -676,8 +676,8 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         fail('PARAMETER', 'knurl mode must be raised or cut');
       }
       const count = f.count === undefined ? 24 : Number(f.count);
-      if (!Number.isInteger(count) || count < 8 || count > 64) {
-        fail('PARAMETER', 'knurl tooth count must be an integer between 8 and 64');
+      if (!Number.isInteger(count) || count < 8 || count > 180) {
+        fail('PARAMETER', 'knurl tooth count must be an integer between 8 and 180');
       }
       const depth = f.depth === undefined ? 0.6 : dim(f.depth as CadPartDim, 'depth', true);
       const helixAngle = f.helixAngle === undefined ? 30 : Number(f.helixAngle);
@@ -737,7 +737,11 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         });
 
         const embed = Math.min(0.45, Math.max(0.18, depth * 0.45, R * 0.04));
-        const valleyR = mode === 'cut' ? R - depth : R;
+        // For raised knurls, inset valleyR by a tiny clearance (adding the same inset to tooth height so crestR = R + depth
+        // stays exact) so sleeve end-cap vertices sit strictly inside the recessed annulus instead of creating 2*N triple-
+        // coincidence points on the circular (r = R, z = r0/r1) host-cylinder/recess-shelf seam (#5997).
+        const valleyInset = mode === 'raised' ? Math.min(0.005, depth * 0.015, Math.max(0, R * 0.4 - depth) * 0.5) : 0;
+        const valleyR = mode === 'cut' ? R - depth : R - valleyInset;
         // Polygonal valley ring chords dip inward to apothem = valleyR * cos(pi / ringVerts).
         // Pre-cutting a clean 3-face analytic annular recess strictly inside the valley apothem prevents
         // hundreds of spurious diamond-chord-vs-cylinder lens sliver intersections during the B-rep union (10x faster, #582).
@@ -755,7 +759,7 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             id: at,
             valleyRadius: valleyR,
             innerRadius: innerR,
-            depth,
+            depth: depth + valleyInset,
             z0: r0,
             z1: r1,
             count,
@@ -767,7 +771,16 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
           throw cause;
         }
 
-        const sleeveSolid = local({ kind: 'brep', brep: sleeveBrep });
+        // Rotate sleeve azimuth by (5/16) of a vertex step in local (e1, e2) so no tooth valley or crest
+        // ever aligns with the host/recess cylinder seam (0 deg) or cardinal/45-deg boolean ray axes (#5997).
+        const phi = (Math.PI * 5) / (8 * ringVerts);
+        const cp = Math.cos(phi), sp = Math.sin(phi);
+        const mSleeve: BrepAffine['matrix'] = [
+          m[0] * cp + m[1] * sp, -m[0] * sp + m[1] * cp, m[2],
+          m[3] * cp + m[4] * sp, -m[3] * sp + m[4] * cp, m[5],
+          m[6] * cp + m[7] * sp, -m[6] * sp + m[7] * cp, m[8],
+        ];
+        const sleeveSolid = affine({ kind: 'brep', brep: sleeveBrep }, mSleeve, o);
         const recessOuterR = mode === 'cut' ? R + Math.max(0.5, depth) : R + 0.05;
         const base = recessR > innerR + 0.02 && recessR < R
           ? boolean(source, ring(recessOuterR, recessR, r0, r1, `${at}.recess`), 'difference', at)

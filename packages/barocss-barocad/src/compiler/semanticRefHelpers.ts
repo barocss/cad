@@ -566,3 +566,165 @@ export function resolveFrameAttachmentFaceName(
     throw err;
   }
 }
+
+export interface BrepCylinderGroup {
+  readonly name: string;
+  readonly base: string;
+  readonly outward: 1 | -1;
+  readonly radius: number;
+  readonly area: number;
+}
+
+/**
+ * Groups live B-Rep analytic cylindrical faces (`analytic.kind === 'cylinder'`) by logical base
+ * name, distinguishing convex outer surfaces (`outward === 1`) from concave inner bores
+ * (`outward === -1`) and excluding chamfer cones / toroidal fillets (#5997).
+ */
+export function collectBrepCylinderGroups(brep: Brep, body: SliceBody): BrepCylinderGroup[] {
+  const meshFaces = body.mesh.faces;
+  const byBase = new Map<string, { outward: 1 | -1; radius: number }>();
+  for (const f of brep.faces) {
+    if (f.analytic?.kind !== 'cylinder' || !f.name) continue;
+    const base = f.name.replace(/#\d+$/, '');
+    if (!byBase.has(base)) {
+      byBase.set(base, { outward: f.analytic.outward, radius: f.analytic.radius });
+    }
+  }
+  const out: BrepCylinderGroup[] = [];
+  for (const [base, info] of byBase) {
+    let meshName = base;
+    let area = 0;
+    for (const mf of meshFaces) {
+      if (!mf.name) continue;
+      const mfBase = mf.name.replace(/#\d+$/, '');
+      const parts = mf.name.split('+').map((p) => p.replace(/#\d+$/, ''));
+      const nativeHit = mf.nativeFaces?.some((nf) => nf.name?.replace(/#\d+$/, '') === base) ?? false;
+      if (mfBase === base || parts.includes(base) || nativeHit) {
+        if (area === 0) meshName = mf.name;
+        area += mf.area ?? 0;
+      }
+    }
+    out.push({ name: meshName, base, outward: info.outward, radius: info.radius, area });
+  }
+  return out;
+}
+
+/** Selects the unique largest-radius convex outer cylinder (tie-broken by area > 5%), or returns null if ambiguous. */
+export function pickUnambiguousOuterCylinder(
+  outerCyls: readonly BrepCylinderGroup[],
+): { readonly winner: BrepCylinderGroup; readonly tiedCount: 1 } | { readonly winner: null; readonly tiedCount: number } {
+  if (outerCyls.length === 0) return { winner: null, tiedCount: 0 };
+  if (outerCyls.length === 1) return { winner: outerCyls[0], tiedCount: 1 };
+  const sorted = [...outerCyls].sort((a, b) => (b.radius - a.radius) || (b.area - a.area) || lexCmp(a.name, b.name));
+  const rTol = 1e-4 * Math.max(1, sorted[0].radius);
+  const topR = sorted.filter((c) => sorted[0].radius - c.radius <= rTol);
+  if (topR.length === 1) return { winner: topR[0], tiedCount: 1 };
+  if (topR[0].area > 0 && topR[0].area > topR[1].area * 1.05) return { winner: topR[0], tiedCount: 1 };
+  return { winner: null, tiedCount: topR.length };
+}
+
+/** Selects the unique dominant concave inner cylinder (area > 5% above runner-up), or returns null if ambiguous. */
+export function pickUnambiguousInnerCylinder(
+  innerCyls: readonly BrepCylinderGroup[],
+): { readonly winner: BrepCylinderGroup; readonly tiedCount: 1 } | { readonly winner: null; readonly tiedCount: number } {
+  if (innerCyls.length === 0) return { winner: null, tiedCount: 0 };
+  if (innerCyls.length === 1) return { winner: innerCyls[0], tiedCount: 1 };
+  const sorted = [...innerCyls].sort((a, b) => (b.area - a.area) || (a.radius - b.radius) || lexCmp(a.name, b.name));
+  if (sorted[0].area > 0 && sorted[0].area > sorted[1].area * 1.05) return { winner: sorted[0], tiedCount: 1 };
+  return { winner: null, tiedCount: innerCyls.length };
+}
+
+function getSliceTargetBrep(ctx?: SliceEvaluatorContext, target?: BodyRecord): Brep | null {
+  if (!ctx || !target) return null;
+  try {
+    const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
+    const key = bodyKey({ node: targetIdx, side: (target.side ?? 'solid') as Side }, subDoc.nodes);
+    const entries = partBreps(subDoc);
+    const entry = entries.find((e) => e.key === key) ?? (entries.length === 1 ? entries[0] : undefined);
+    return entry?.brep ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves `face=<name|curved|outer|inner>` on a target body using live B-Rep analytic face
+ * classification (convex outer cylinder vs concave inner bore vs chamfer cones, #5997).
+ */
+export function resolveCurvedFaceOnBody(
+  body: SliceBody,
+  rawToken: string,
+  targetId: string,
+  construct: string,
+  requireCurved: boolean,
+  resolveFallbackFace: (body: SliceBody, raw: string, targetId: string, construct: string) => string,
+  ctx?: SliceEvaluatorContext,
+  target?: BodyRecord,
+): string {
+  const cleaned = unquoteToken(rawToken);
+  const lower = cleaned.toLowerCase();
+
+  if (lower === 'outer' || lower === 'inner') {
+    const brep = getSliceTargetBrep(ctx, target);
+    const groups = brep ? collectBrepCylinderGroups(brep, body) : [];
+    if (lower === 'outer') {
+      const outerCyls = groups.filter((g) => g.outward === 1);
+      if (outerCyls.length === 0) {
+        throw new Error(`${construct} could not find an outer cylindrical face on "${targetId}"`);
+      }
+      const pick = pickUnambiguousOuterCylinder(outerCyls);
+      if (pick.winner) return pick.winner.name;
+      throw new Error(`${construct} found ${pick.tiedCount} equal outer cylindrical faces on "${targetId}"; specify an explicit face name`);
+    }
+    const innerCyls = groups.filter((g) => g.outward === -1);
+    if (innerCyls.length === 0) {
+      throw new Error(`${construct} could not find an inner cylindrical face on "${targetId}"`);
+    }
+    const pick = pickUnambiguousInnerCylinder(innerCyls);
+    if (pick.winner) return pick.winner.name;
+    throw new Error(`${construct} found ${pick.tiedCount} ambiguous inner cylindrical faces on "${targetId}"; specify an explicit face name`);
+  }
+
+  if (lower === 'curved') {
+    const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+    if (curved.length === 1) return curved[0].name!;
+    if (curved.length === 0) throw new Error(`${construct} could not find a curved face on "${targetId}"`);
+    const brep = getSliceTargetBrep(ctx, target);
+    if (brep) {
+      const groups = collectBrepCylinderGroups(brep, body);
+      if (groups.length > 0) {
+        const outerCyls = groups.filter((g) => g.outward === 1);
+        const innerCyls = groups.filter((g) => g.outward === -1);
+        if (outerCyls.length === 1) return outerCyls[0].name;
+        if (outerCyls.length > 1) {
+          throw new Error(
+            `${construct} found ${outerCyls.length} outer cylindrical faces on "${targetId}"; use face=outer for the largest outer cylinder or specify an explicit face name`,
+          );
+        }
+        if (innerCyls.length === 1) return innerCyls[0].name;
+        throw new Error(
+          `${construct} found ${innerCyls.length} inner cylindrical faces on "${targetId}"; use face=inner or specify an explicit face name`,
+        );
+      }
+    }
+    const byArea = curved.map((f) => ({ name: f.name!, area: f.area ?? 0 })).sort((a, b) => b.area - a.area);
+    const nonBevel = byArea.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name));
+    if (nonBevel.length === 1) return nonBevel[0].name;
+    if (byArea[0].area > 0 && byArea[0].area > (byArea[1]?.area ?? 0) * 1.5) return byArea[0].name;
+    throw new Error(`${construct} found ${curved.length} curved faces on "${targetId}"; specify an explicit face name`);
+  }
+
+  if (!requireCurved) return resolveFallbackFace(body, rawToken, targetId, construct);
+  const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+  const exact = curvedFaces.find((f) => f.name === cleaned) ?? curvedFaces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
+  if (exact?.name) return exact.name;
+  const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
+  const reqBase = reqSuffix.replace(/#\d+$/, '');
+  const matches = curvedFaces.filter((f) => {
+    const s = f.name!.replace(/\bn\d+\./g, '');
+    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
+  });
+  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
+  if (uniqueBases.size === 1) return matches[0].name!;
+  throw new Error(`${construct} could not find curved face "${cleaned}" on "${targetId}"`);
+}

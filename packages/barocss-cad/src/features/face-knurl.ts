@@ -9,7 +9,7 @@
 // cylindrical shaft or hollow knob/ring is fast, deterministic, and strictly manifold.
 import { KernelError } from '../core/barocss-error.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, type Brep, type BrepBuildInput, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepBuildInput, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepSolidBody } from '../brep/brep-core.js';
 import { buildPlaneSurface, createPolyhedralSolidBuilder, normalizeBrepEdgeNames } from '../brep/freeform-surface-utils.js';
 import type { Point } from '../types.js';
 import { clamp } from '../core/vec3.js';
@@ -29,7 +29,7 @@ export interface KnurlSleeveOptions {
   readonly z0: number;
   /** Axial top coordinate z1 in local cylinder coordinates (mm). */
   readonly z1: number;
-  /** Number of teeth around circumference (8..64). */
+  /** Number of teeth around circumference (8..180). */
   readonly count: number;
   /** DIN 82 knurling pattern. */
   readonly pattern: KnurlPattern;
@@ -67,8 +67,8 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
   if (!VALID_PATTERNS.has(pattern)) {
     throw new FaceKnurlError('PARAMETER', `pattern must be diamond, straight, diagonal-right, or diagonal-left`);
   }
-  if (!Number.isInteger(N) || N < 8 || N > 64) {
-    throw new FaceKnurlError('PARAMETER', 'tooth count must be an integer between 8 and 64');
+  if (!Number.isInteger(N) || N < 8 || N > 180) {
+    throw new FaceKnurlError('PARAMETER', 'tooth count must be an integer between 8 and 180');
   }
   if (!(rV > 0.5 && rIn > 0.1 && rIn < rV - 0.05)) {
     throw new FaceKnurlError('PARAMETER', 'invalid knurl sleeve radii');

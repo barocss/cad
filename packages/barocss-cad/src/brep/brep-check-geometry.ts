@@ -270,8 +270,16 @@ export function planarScaleSliver(brep: Brep): string | undefined {
       }
       rings.push(ring);
     }
-    const width = planarWidth(rings, perimeter);
-    if (perimeter > 0 && width < tolerance) return `face ${face.id} is a sliver (width ${width.toExponential(2)} mm)`;
+    let width = planarWidth(rings, perimeter);
+    if (perimeter > 0 && width < tolerance) {
+      const maps = { loops, coedges, edges };
+      for (const mult of [8, 64]) {
+        const [fineRings] = sampledRings(face, maps as Maps, mapper, mult * (SAMPLES_CURVE - 1) + 1);
+        width = planarWidth(fineRings, perimeter);
+        if (width >= tolerance) break;
+      }
+      if (width < tolerance) return `face ${face.id} is a sliver (width ${width.toExponential(2)} mm)`;
+    }
   }
   return undefined;
 }
@@ -414,8 +422,16 @@ export function strictGeometry(brep: Brep, maps: Maps, size: number, add: (kind:
       }
       if (crossing) add('geometry', `face ${face.id}: its loops cross or touch themselves or each other (${crossing})`);
       // A sliver: a planar face whose width (twice its area over its perimeter) is below its edges' tolerance.
+      // Refine curved edge chords before reporting a sliver on thin annular faces (e.g. cut knurl recess rings, #5997).
       if (mapper.planar && perimeter > 0) {
         facePlanarWidth = planarWidth(rings, perimeter);
+        if (facePlanarWidth < faceTol) {
+          for (const mult of [8, 64]) {
+            const [fineRings] = sampledRings(face, maps, mapper, mult * (SAMPLES_CURVE - 1) + 1);
+            facePlanarWidth = planarWidth(fineRings, perimeter);
+            if (facePlanarWidth >= faceTol) break;
+          }
+        }
         if (facePlanarWidth < faceTol) add('geometry', `face ${face.id} is a sliver (width ${facePlanarWidth.toExponential(2)} mm)`);
       }
     }
