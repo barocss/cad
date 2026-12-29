@@ -495,7 +495,11 @@ export type {
   HookedSpringSpec, HookedSpringDimensions, HookedSpringReport, HelicalRun, HelicalSweepSpec, HelicalSweepResult, SpringSpec, SpringDimensions, SpringReport, SpringDiagnostic, SpringDiagnosticCode,
 } from './part/part-parts-types.js';
 export type { SectionTable, SectionTableRow, SectionTableKind } from './part/part-frame-types.js';
-export { DEFAULT_REPAIR, diagnoseMesh, repairMesh, selfIntersections, type MeshDiagnosis, type MeshHole, type MeshRepairReport, type MeshRepairResult, type MeshRepairSteps } from './mesh/mesh-repair.js';
+export {
+  DEFAULT_REPAIR, MESH_DEFECT_POSITION_CAP, diagnoseMesh, repairMesh, selfIntersections,
+  type MeshDefectKind, type MeshDefectSummary, type MeshDiagnosis, type MeshHole,
+  type MeshRepairReport, type MeshRepairResult, type MeshRepairStageName, type MeshRepairSteps,
+} from './mesh/mesh-repair.js';
 export { isoThreadRadius, parseThreadToleranceClass, threadFundamentalHeight, threadSolid, type ThreadSolidRequest, type ParsedThreadToleranceClass } from './features/thread-solid.js';
 export {
   THREAD_CATALOG, listThreadCatalog, lookupThreadCatalog, parseThreadDesignation, checkCosmeticThreadDiameter, formatThreadCallout,

@@ -23,6 +23,37 @@ import { cross as crossP, unit as normalize, clamp, div3 } from '../core/vec3.js
 
 import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
+/** Maximum number of representative 3D defect positions reported per defect category. */
+export const MESH_DEFECT_POSITION_CAP = 64;
+
+export type MeshDefectKind =
+  | 'looseVertices'
+  | 'degenerateTriangles'
+  | 'duplicateTriangles'
+  | 'nonManifoldEdges'
+  | 'inconsistentEdges'
+  | 'boundaryEdges'
+  | 'holes'
+  | 'floaters'
+  | 'selfIntersections';
+
+export type MeshRepairStageName =
+  | 'removeLooseVertices'
+  | 'degenerate'
+  | 'fins'
+  | 'orient'
+  | 'fill'
+  | 'floaters';
+
+export interface MeshDefectSummary {
+  readonly kind: MeshDefectKind;
+  readonly count: number;
+  readonly repairable: boolean;
+  readonly repairStage: MeshRepairStageName | null;
+  /** Representative 3D positions for this defect category (capped at MESH_DEFECT_POSITION_CAP). */
+  readonly positions: readonly Point[];
+}
+
 export interface MeshRepairSteps {
   readonly weld?: boolean; readonly degenerate?: boolean; readonly fins?: boolean; readonly orient?: boolean;
   /**
@@ -32,21 +63,37 @@ export interface MeshRepairSteps {
   readonly fill?: boolean | { readonly skip?: readonly number[]; readonly coarseness?: number };
   /** Drop closed pieces under this share of the largest one's volume (default 0.01; false: keep them). */
   readonly floaters?: false | { readonly minFraction: number };
+  /** Drop vertices not referenced by any triangle (default true; pass false to preserve loose vertices). */
+  readonly removeLooseVertices?: boolean;
   /** Corners closer than this are one vertex (mm; default 1e-6 of the mesh's size). */
   readonly weldDistance?: number;
 }
-export const DEFAULT_REPAIR: Required<Omit<MeshRepairSteps, 'weldDistance'>> = { weld: true, degenerate: true, fins: true, orient: true, fill: true, floaters: { minFraction: 0.01 } };
+export const DEFAULT_REPAIR: Required<Omit<MeshRepairSteps, 'weldDistance'>> = {
+  weld: true, degenerate: true, fins: true, orient: true, fill: true, floaters: { minFraction: 0.01 }, removeLooseVertices: true,
+};
 
 export interface MeshHole { readonly index: number; readonly edges: number; readonly perimeter: number; readonly centre: Point }
 export interface MeshDiagnosis {
   readonly triangles: number; readonly vertices: number;
   /** Input corners merged by the weld. */
   readonly welded: number;
+  /** Input vertices not referenced by any triangle. */
+  readonly looseVertices: number;
+  /** Where (up to 64): positions of unreferenced (loose) vertices. */
+  readonly looseVertexAt: readonly Point[];
   readonly degenerate: number; readonly duplicates: number;
+  /** Edges belonging to only one triangle (open boundary edges). */
+  readonly boundaryEdges: number;
+  /** Where (up to 64): midpoint of each open boundary edge. */
+  readonly boundaryEdgeAt: readonly Point[];
   /** Edges of more than two triangles. */
   readonly nonManifoldEdges: number;
+  /** Where (up to 64): midpoint of each non-manifold edge. */
+  readonly nonManifoldEdgeAt: readonly Point[];
   /** Two-triangle edges both triangles run the same way (before orienting). */
   readonly inconsistentEdges: number;
+  /** Where (up to 64): midpoint of each inconsistently wound two-triangle edge. */
+  readonly inconsistentEdgeAt: readonly Point[];
   readonly holes: readonly MeshHole[];
   /** Edge-connected pieces (through two-triangle edges), and those that are closed with their volumes. */
   readonly pieces: number; readonly pieceVolumes: readonly number[];
@@ -55,11 +102,14 @@ export interface MeshDiagnosis {
   readonly selfIntersections: number;
   /** Where (up to 64): the midpoint of each crossing pair's centroids. */
   readonly selfIntersectionAt: readonly Point[];
+  /** Per-defect summary with exact count, repairability, responsible repair stage, and capped positions. */
+  readonly defects: readonly MeshDefectSummary[];
   /** Whether the mesh would import as a closed solid as it is (no hole, no edge of more than two, wound one way). */
   readonly closed: boolean;
 }
 export interface MeshRepairReport {
   readonly welded: number; readonly degenerateRemoved: number; readonly duplicatesRemoved: number;
+  readonly looseVerticesRemoved: number;
   readonly finsRemoved: number; readonly finTriangles: number; readonly flipped: number;
   readonly holesFilled: number; readonly fillTriangles: number; readonly largestFilledPerimeter: number; readonly filledArea: number;
   readonly holesLeft: number; readonly floatersRemoved: number; readonly floaterVolume: number;
@@ -74,7 +124,26 @@ export interface MeshRepairResult {
 }
 
 // ---- shared analysis ------------------------------------------------------------------------------------------
-interface Mesh { P: number[]; T: number[]; nv: number }
+interface Mesh { P: number[]; T: number[]; nv: number; looseIndices: number[] }
+interface PrepareCounts {
+  welded: number;
+  degenerate: number;
+  duplicates: number;
+  looseVertices: number;
+  looseVertexAt: Point[];
+  degenerateAt: Point[];
+  duplicateAt: Point[];
+}
+const emptyCounts = (): PrepareCounts => ({
+  welded: 0, degenerate: 0, duplicates: 0, looseVertices: 0, looseVertexAt: [], degenerateAt: [], duplicateAt: [],
+});
+const vertexAt = (P: ArrayLike<number>, v: number): Point => [P[3 * v], P[3 * v + 1], P[3 * v + 2]];
+const edgeMidpoint = (P: ArrayLike<number>, a: number, b: number): Point => [
+  (P[3 * a] + P[3 * b]) / 2, (P[3 * a + 1] + P[3 * b + 1]) / 2, (P[3 * a + 2] + P[3 * b + 2]) / 2,
+];
+const triCentroid = (P: ArrayLike<number>, a: number, b: number, c: number): Point => [
+  (P[3 * a] + P[3 * b] + P[3 * c]) / 3, (P[3 * a + 1] + P[3 * b + 1] + P[3 * c + 1]) / 3, (P[3 * a + 2] + P[3 * b + 2] + P[3 * c + 2]) / 3,
+];
 /**
  * Identify vertex-disjoint, already-closed 2-manifold connected components in an indexed mesh so
  * spatial welding closes open seams and intra-shell duplicates without merging separate tangent
@@ -149,27 +218,76 @@ function weldVerticesByGroup(positions: ArrayLike<number>, n: number, weld: numb
 }
 
 /** Welded (or not) positions and triangle corners, without the degenerate and duplicate triangles when asked. */
-function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null, s: MeshRepairSteps, counts: { welded: number; degenerate: number; duplicates: number }): Mesh {
+function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null, s: MeshRepairSteps, counts: PrepareCounts): Mesh {
   const n = positions.length / 3, count = indices ? indices.length / 3 : n / 3;
   if (!Number.isInteger(n) || !Number.isInteger(count)) throw meshBrepError('the mesh needs three numbers per vertex and three vertices per triangle');
+  if (s.weldDistance !== undefined && !(Number.isFinite(s.weldDistance) && s.weldDistance > 0)) {
+    throw meshBrepError('weldDistance must be a positive finite number');
+  }
   let size = 0;
-  for (let i = 0; i < positions.length; i++) { const x = positions[i]; if (!Number.isFinite(x)) throw meshBrepError('the mesh has a coordinate that is not a finite number'); if (Math.abs(x) > size) size = Math.abs(x); }
+  for (let i = 0; i < positions.length; i++) {
+    const x = positions[i];
+    if (!Number.isFinite(x)) throw meshBrepError('the mesh has a coordinate that is not a finite number');
+    if (!indices && Math.abs(x) > size) size = Math.abs(x);
+  }
+  // Detect unreferenced (loose) vertices before welding so they are never silently absorbed into triangle corners (#4896).
+  const looseIndices: number[] = [];
+  let workPos: ArrayLike<number> = positions;
+  let workIdx: ArrayLike<number> | null = indices;
+  let workN = n;
+  if (indices) {
+    const ref = new Uint8Array(n);
+    for (let i = 0; i < indices.length; i++) {
+      const v = indices[i];
+      if (!(v >= 0 && v < n && Number.isInteger(v))) throw meshBrepError('the mesh has a triangle vertex index out of range');
+      ref[v] = 1;
+    }
+    for (let v = 0; v < n; v++) {
+      if (ref[v]) {
+        const ax = Math.abs(positions[3 * v]), ay = Math.abs(positions[3 * v + 1]), az = Math.abs(positions[3 * v + 2]);
+        if (ax > size) size = ax;
+        if (ay > size) size = ay;
+        if (az > size) size = az;
+      } else {
+        looseIndices.push(v);
+        counts.looseVertices++;
+        if (counts.looseVertexAt.length < MESH_DEFECT_POSITION_CAP) counts.looseVertexAt.push(vertexAt(positions, v));
+      }
+    }
+    if (looseIndices.length > 0) {
+      workN = n - looseIndices.length;
+      if (workN === 0) return { P: [], T: [], nv: 0, looseIndices };
+      const compactPos = new Float64Array(workN * 3), origToWork = new Int32Array(n).fill(-1);
+      for (let v = 0, w = 0; v < n; v++) {
+        if (!ref[v]) continue;
+        origToWork[v] = w;
+        compactPos[3 * w] = positions[3 * v];
+        compactPos[3 * w + 1] = positions[3 * v + 1];
+        compactPos[3 * w + 2] = positions[3 * v + 2];
+        w++;
+      }
+      const compactIdx = new Uint32Array(indices.length);
+      for (let i = 0; i < indices.length; i++) compactIdx[i] = origToWork[indices[i]];
+      workPos = compactPos;
+      workIdx = compactIdx;
+    }
+  }
   const weld = s.weldDistance ?? Math.max(1e-9, size * 1e-6);
   let P: Float64Array, remap: Uint32Array;
   if (s.weld !== false) {
-    const groups = indices ? closedManifoldWeldGroups(indices, n, count) : null;
-    ({ P, remap } = groups ? weldVerticesByGroup(positions, n, weld, groups) : weldVertices(positions, n, weld));
-  } else { P = Float64Array.from(positions); remap = new Uint32Array(n); for (let v = 0; v < n; v++) remap[v] = v; }
+    const groups = workIdx ? closedManifoldWeldGroups(workIdx, workN, count) : null;
+    ({ P, remap } = groups ? weldVerticesByGroup(workPos, workN, weld, groups) : weldVertices(workPos, workN, weld));
+  } else { P = Float64Array.from(workPos); remap = new Uint32Array(workN); for (let v = 0; v < workN; v++) remap[v] = v; }
   const nv = P.length / 3;
   // Count geometrically distinct input vertices collapsed into each welded vertex (#5470).
   counts.welded = 0;
-  if (s.weld !== false && n > nv) {
+  if (s.weld !== false && workN > nv) {
     const first = new Int32Array(nv).fill(-1), extra = new Map<number, number[]>();
-    for (let v = 0; v < n; v++) {
+    for (let v = 0; v < workN; v++) {
       const out = remap[v], f = first[out];
       if (f < 0) { first[out] = v; continue; }
-      const x = positions[3 * v], y = positions[3 * v + 1], z = positions[3 * v + 2];
-      if (x === positions[3 * f] && y === positions[3 * f + 1] && z === positions[3 * f + 2]) continue;
+      const x = workPos[3 * v], y = workPos[3 * v + 1], z = workPos[3 * v + 2];
+      if (x === workPos[3 * f] && y === workPos[3 * f + 1] && z === workPos[3 * f + 2]) continue;
       let list = extra.get(out);
       if (!list) extra.set(out, list = []);
       let i = 0;
@@ -179,16 +297,24 @@ function prepare(positions: ArrayLike<number>, indices: ArrayLike<number> | null
   }
   const T: number[] = [], seen = new Map<number, number[]>();
   for (let t = 0; t < count; t++) {
-    const a = remap[indices ? indices[3 * t] : 3 * t], b = remap[indices ? indices[3 * t + 1] : 3 * t + 1], c = remap[indices ? indices[3 * t + 2] : 3 * t + 2];
+    const a = remap[workIdx ? workIdx[3 * t] : 3 * t], b = remap[workIdx ? workIdx[3 * t + 1] : 3 * t + 1], c = remap[workIdx ? workIdx[3 * t + 2] : 3 * t + 2];
     // Compare twice the area (mm²) to the squared weld length, matching facet import.
-    if (a === b || b === c || a === c || !(triangleArea2(P, a, b, c) > weld * weld)) { counts.degenerate++; if (s.degenerate !== false) continue; }
+    if (a === b || b === c || a === c || !(triangleArea2(P, a, b, c) > weld * weld)) {
+      counts.degenerate++;
+      if (counts.degenerateAt.length < MESH_DEFECT_POSITION_CAP) counts.degenerateAt.push(triCentroid(P, a, b, c));
+      if (s.degenerate !== false) continue;
+    }
     // (The same three corners, either winding: one is kept.)
     const lo = Math.min(a, b, c), hi = Math.max(a, b, c), mid = a + b + c - lo - hi, key = lo * nv + mid, list = seen.get(key);
-    if (list?.includes(hi)) { counts.duplicates++; if (s.degenerate !== false) continue; }
+    if (list?.includes(hi)) {
+      counts.duplicates++;
+      if (counts.duplicateAt.length < MESH_DEFECT_POSITION_CAP) counts.duplicateAt.push(triCentroid(P, a, b, c));
+      if (s.degenerate !== false) continue;
+    }
     if (list) list.push(hi); else seen.set(key, [hi]);
     T.push(a, b, c);
   }
-  return { P: Array.from(P), T, nv };
+  return { P: Array.from(P), T, nv, looseIndices };
 }
 /**
  * The sides of each undirected edge (half-edge ids 3t + k), in typed arrays: edge g's half-edges are
@@ -260,16 +386,76 @@ function holeLoops(T: number[], sides: Sides): number[][] {
 
 /** What is wrong with a mesh (nothing changed). */
 export function diagnoseMesh(positions: ArrayLike<number>, indices: ArrayLike<number> | null, options: { readonly weldDistance?: number } = {}): MeshDiagnosis {
-  const counts = { welded: 0, degenerate: 0, duplicates: 0 }, m = prepare(positions, indices, { weldDistance: options.weldDistance }, counts);
+  const counts = emptyCounts(), m = prepare(positions, indices, { weldDistance: options.weldDistance }, counts);
   const sides = edgeSides(m.T, m.nv), { of, count } = pieces(m.T, sides);
   let nonManifold = 0, inconsistent = 0, openEdges = 0;
-  for (let g = 0; g < sides.count; g++) { const s0 = sides.start[g], n = sides.start[g + 1] - s0; if (n === 1) openEdges++; else if (n > 2) nonManifold++; else if (n === 2 && from(m.T, sides.half[s0]) === from(m.T, sides.half[s0 + 1])) inconsistent++; }
-  const loops = holeLoops(m.T, sides), vols = volumesOf(m.P, m.T, of, count).map(Math.abs), largest = Math.max(0, ...vols);
+  const boundaryEdgeAt: Point[] = [], nonManifoldEdgeAt: Point[] = [], inconsistentEdgeAt: Point[] = [];
+  for (let g = 0; g < sides.count; g++) {
+    const s0 = sides.start[g], n = sides.start[g + 1] - s0;
+    if (n === 1) {
+      openEdges++;
+      if (boundaryEdgeAt.length < MESH_DEFECT_POSITION_CAP) {
+        const h = sides.half[s0];
+        boundaryEdgeAt.push(edgeMidpoint(m.P, from(m.T, h), to(m.T, h)));
+      }
+    } else if (n > 2) {
+      nonManifold++;
+      if (nonManifoldEdgeAt.length < MESH_DEFECT_POSITION_CAP) {
+        const h = sides.half[s0];
+        nonManifoldEdgeAt.push(edgeMidpoint(m.P, from(m.T, h), to(m.T, h)));
+      }
+    } else if (n === 2 && from(m.T, sides.half[s0]) === from(m.T, sides.half[s0 + 1])) {
+      inconsistent++;
+      if (inconsistentEdgeAt.length < MESH_DEFECT_POSITION_CAP) {
+        const h = sides.half[s0];
+        inconsistentEdgeAt.push(edgeMidpoint(m.P, from(m.T, h), to(m.T, h)));
+      }
+    }
+  }
+  const loops = holeLoops(m.T, sides), holes = loops.map((l, index) => holeOf(m.P, l, index));
+  const vols = volumesOf(m.P, m.T, of, count).map(Math.abs), largest = Math.max(0, ...vols);
+  const floaterThreshold = 0.01 * largest;
+  let floaters = 0;
+  for (let k = 0; k < vols.length; k++) if (vols[k] < floaterThreshold) floaters++;
+  const floaterAt: Point[] = [];
+  if (floaters > 0) {
+    const sum = new Float64Array(count * 3), cnt = new Uint32Array(count);
+    for (let t = 0; t < m.T.length / 3; t++) {
+      const p = of[t];
+      if (!(vols[p] < floaterThreshold)) continue;
+      cnt[p]++;
+      for (let j = 0; j < 3; j++) {
+        const v = 3 * m.T[3 * t + j];
+        sum[3 * p] += m.P[v]; sum[3 * p + 1] += m.P[v + 1]; sum[3 * p + 2] += m.P[v + 2];
+      }
+    }
+    for (let k = 0; k < count && floaterAt.length < MESH_DEFECT_POSITION_CAP; k++) {
+      if (cnt[k] > 0) floaterAt.push([sum[3 * k] / (3 * cnt[k]), sum[3 * k + 1] / (3 * cnt[k]), sum[3 * k + 2] / (3 * cnt[k])]);
+    }
+  }
   const crossing = selfIntersections(Float64Array.from(m.P), Uint32Array.from(m.T));
+  const holeAt = holes.slice(0, MESH_DEFECT_POSITION_CAP).map(h => h.centre);
+  const defects: MeshDefectSummary[] = [
+    { kind: 'looseVertices', count: counts.looseVertices, repairable: true, repairStage: 'removeLooseVertices', positions: counts.looseVertexAt },
+    { kind: 'degenerateTriangles', count: counts.degenerate, repairable: true, repairStage: 'degenerate', positions: counts.degenerateAt },
+    { kind: 'duplicateTriangles', count: counts.duplicates, repairable: true, repairStage: 'degenerate', positions: counts.duplicateAt },
+    { kind: 'nonManifoldEdges', count: nonManifold, repairable: true, repairStage: 'fins', positions: nonManifoldEdgeAt },
+    { kind: 'inconsistentEdges', count: inconsistent, repairable: true, repairStage: 'orient', positions: inconsistentEdgeAt },
+    { kind: 'boundaryEdges', count: openEdges, repairable: true, repairStage: 'fill', positions: boundaryEdgeAt },
+    { kind: 'holes', count: holes.length, repairable: true, repairStage: 'fill', positions: holeAt },
+    { kind: 'floaters', count: floaters, repairable: true, repairStage: 'floaters', positions: floaterAt },
+    { kind: 'selfIntersections', count: crossing.count, repairable: false, repairStage: null, positions: crossing.at },
+  ];
   return {
-    triangles: m.T.length / 3, vertices: m.nv, welded: counts.welded, degenerate: counts.degenerate, duplicates: counts.duplicates,
-    nonManifoldEdges: nonManifold, inconsistentEdges: inconsistent, holes: loops.map((l, index) => holeOf(m.P, l, index)), pieces: count, pieceVolumes: vols,
-    floaters: vols.filter(v => v < 0.01 * largest).length, selfIntersections: crossing.count, selfIntersectionAt: crossing.at,
+    triangles: m.T.length / 3, vertices: m.nv + counts.looseVertices, welded: counts.welded,
+    looseVertices: counts.looseVertices, looseVertexAt: counts.looseVertexAt,
+    degenerate: counts.degenerate, duplicates: counts.duplicates,
+    boundaryEdges: openEdges, boundaryEdgeAt,
+    nonManifoldEdges: nonManifold, nonManifoldEdgeAt,
+    inconsistentEdges: inconsistent, inconsistentEdgeAt,
+    holes, pieces: count, pieceVolumes: vols,
+    floaters, selfIntersections: crossing.count, selfIntersectionAt: crossing.at,
+    defects,
     closed: m.T.length > 0 && !openEdges && !loops.length && !nonManifold && !inconsistent,
   };
 }
@@ -281,7 +467,7 @@ function holeOf(P: number[], loop: number[], index: number): MeshHole {
 
 /** The mesh repaired by the steps asked (DEFAULT_REPAIR by default), with what each did. */
 export function repairMesh(positions: ArrayLike<number>, indices: ArrayLike<number> | null, steps: MeshRepairSteps = DEFAULT_REPAIR, progress?: (stage: string) => void): MeshRepairResult {
-  const s = { ...DEFAULT_REPAIR, ...steps }, counts = { welded: 0, degenerate: 0, duplicates: 0 };
+  const s = { ...DEFAULT_REPAIR, ...steps }, counts = emptyCounts();
   progress?.('weld');
   const m = prepare(positions, indices, s, counts);
   let T = m.T; const P = m.P;
@@ -360,10 +546,18 @@ export function repairMesh(positions: ArrayLike<number>, indices: ArrayLike<numb
       T = keep; fillOf.length = 0; for (const x of keepFill) fillOf.push(x);
     }
   }
-  // The used vertices, compacted.
+  // The used vertices, compacted (preserving original loose vertices only when removeLooseVertices === false).
   const used = new Int32Array(P.length / 3).fill(-1), outP: number[] = [];
   const outT = new Uint32Array(T.length);
   for (let i = 0; i < T.length; i++) { const v = T[i]; if (used[v] < 0) { used[v] = outP.length / 3; outP.push(P[3 * v], P[3 * v + 1], P[3 * v + 2]); } outT[i] = used[v]; }
+  let looseVerticesRemoved = counts.looseVertices;
+  if (s.removeLooseVertices === false) {
+    looseVerticesRemoved = 0;
+    for (let i = 0; i < m.looseIndices.length; i++) {
+      const v = m.looseIndices[i];
+      outP.push(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]);
+    }
+  }
   progress?.('check');
   const outList = Array.from(outT), finalSides = edgeSides(outList, outP.length / 3);
   let nonManifoldLeft = 0, openEdges = 0, wrong = 0;
@@ -371,9 +565,9 @@ export function repairMesh(positions: ArrayLike<number>, indices: ArrayLike<numb
   const positionsOut = Float64Array.from(outP);
   return {
     positions: positionsOut, indices: outT, fill: Int32Array.from(fillOf),
-    report: { welded: counts.welded, degenerateRemoved: s.degenerate ? counts.degenerate : 0, duplicatesRemoved: s.degenerate ? counts.duplicates : 0, finsRemoved, finTriangles, flipped,
+    report: { welded: counts.welded, degenerateRemoved: s.degenerate ? counts.degenerate : 0, duplicatesRemoved: s.degenerate ? counts.duplicates : 0, looseVerticesRemoved, finsRemoved, finTriangles, flipped,
       holesFilled, fillTriangles, largestFilledPerimeter: largestPerimeter, filledArea: filledArea, holesLeft, floatersRemoved, floaterVolume: floaterVolume,
-      nonManifoldEdgesLeft: nonManifoldLeft, selfIntersections: selfIntersections(positionsOut, outT).count, closed: !nonManifoldLeft && !openEdges && !wrong },
+      nonManifoldEdgesLeft: nonManifoldLeft, selfIntersections: selfIntersections(positionsOut, outT).count, closed: outT.length > 0 && !nonManifoldLeft && !openEdges && !wrong },
   };
 }
 
@@ -574,7 +768,7 @@ export function selfIntersections(P: Float64Array, I: Uint32Array, outTris?: Set
       if (shareCorner(I, a, b) || apart(planes, box, P, I, a, b) || apart(planes, box, P, I, b, a) || !trianglesCross(P, I, a, b)) continue;
       count++;
       if (outTris) { outTris.add(a); outTris.add(b); }
-      if (at.length < 64) { const p: Point = [0, 0, 0]; for (let j2 = 0; j2 < 3; j2++) for (let k = 0; k < 3; k++) p[k] += (P[3 * I[3 * a + j2] + k] + P[3 * I[3 * b + j2] + k]) / 6; at.push(p); }
+      if (at.length < MESH_DEFECT_POSITION_CAP) { const p: Point = [0, 0, 0]; for (let j2 = 0; j2 < 3; j2++) for (let k = 0; k < 3; k++) p[k] += (P[3 * I[3 * a + j2] + k] + P[3 * I[3 * b + j2] + k]) / 6; at.push(p); }
     }
   }
   return { count, at };

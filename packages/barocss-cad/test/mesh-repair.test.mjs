@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnoseMesh, repairMesh, selfIntersections, facetBrepFromTriangles, facetBrepsFromTriangles, checkBrep, evaluateCadPart, CadPartError, DEFAULT_REPAIR, outputOf, massPropertiesOf, tessellateBrep } from '../dist/index.js';
+import { diagnoseMesh, repairMesh, selfIntersections, facetBrepFromTriangles, facetBrepsFromTriangles, checkBrep, evaluateCadPart, CadPartError, DEFAULT_REPAIR, MESH_DEFECT_POSITION_CAP, isMeshBrepError, outputOf, massPropertiesOf, tessellateBrep } from '../dist/index.js';
+import { makeHalfCellShift, makeNonFiniteValues, makeTwoDisjointOpenCups } from './helpers/adversarial-fixtures.mjs';
 
 // M3 (R3.4): the broken set — a hole, flipped triangles, a fin, floaters, degenerate and duplicate triangles, crossing
 // shells, an open sheet — each diagnosed, repaired by explicit steps, with the report it should give.
@@ -223,4 +224,226 @@ test('#5429: Solid Box (40x40x30) intersect Mesh Cylinder (D24x40 at 30,20,0) pr
   assert.equal(diag.holes.length, 0, `expected 0 open boundary holes, got ${diag.holes.length}`);
   assert.equal(diag.closed, true, 'expected watertight closed mesh');
   assert.ok(Math.abs(massPropertiesOf(res).volume - 12960.8) < 25, `volume ${massPropertiesOf(res).volume}`);
+});
+
+// ---- #4896: mesh diagnosis completeness (loose vertices, capped edge positions, defect repairability) ----
+const dist3 = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+
+test('#4896: loose-vertex-only and empty meshes report exact counts/positions and honour removeLooseVertices true vs false', () => {
+  const emptyD = diagnoseMesh([], []);
+  assert.deepEqual([emptyD.triangles, emptyD.vertices, emptyD.looseVertices, emptyD.boundaryEdges, emptyD.closed], [0, 0, 0, 0, false]);
+  assert.deepEqual(emptyD.looseVertexAt, []);
+  const emptyR = repairMesh([], []);
+  assert.deepEqual([emptyR.positions.length, emptyR.indices.length, emptyR.report.looseVerticesRemoved, emptyR.report.closed], [0, 0, 0, false]);
+
+  const loosePts = [1, 2, 3, -4.5, 0, 7.25, 100, -20, 0.5];
+  const d = diagnoseMesh(loosePts, []);
+  assert.equal(d.triangles, 0);
+  assert.equal(d.vertices, 3);
+  assert.equal(d.looseVertices, 3);
+  assert.equal(d.closed, false);
+  assert.deepEqual(d.looseVertexAt, [[1, 2, 3], [-4.5, 0, 7.25], [100, -20, 0.5]]);
+  const looseSummary = d.defects.find(x => x.kind === 'looseVertices');
+  assert.deepEqual(looseSummary, {
+    kind: 'looseVertices',
+    count: 3,
+    repairable: true,
+    repairStage: 'removeLooseVertices',
+    positions: [[1, 2, 3], [-4.5, 0, 7.25], [100, -20, 0.5]],
+  });
+
+  // Default repairMesh removes loose vertices (removeLooseVertices: true)
+  const rDrop = repairMesh(loosePts, []);
+  assert.equal(rDrop.positions.length, 0);
+  assert.equal(rDrop.indices.length, 0);
+  assert.equal(rDrop.report.looseVerticesRemoved, 3);
+  assert.equal(rDrop.report.closed, false);
+
+  // Opt-out preserves loose vertices verbatim
+  const rKeep = repairMesh(loosePts, [], { removeLooseVertices: false });
+  assert.deepEqual(Array.from(rKeep.positions), loosePts);
+  assert.equal(rKeep.indices.length, 0);
+  assert.equal(rKeep.report.looseVerticesRemoved, 0);
+  assert.equal(rKeep.report.closed, false);
+  const dAfterKeep = diagnoseMesh(rKeep.positions, rKeep.indices);
+  assert.equal(dAfterKeep.looseVertices, 3);
+  assert.deepEqual(dAfterKeep.looseVertexAt, [[1, 2, 3], [-4.5, 0, 7.25], [100, -20, 0.5]]);
+});
+
+test('#4896: closed box + >64 loose vertices (including corner-coincident and 1e8 distant outlier) caps positions at 64 without welding absorption or weld-scale collapse', () => {
+  const { P, I } = gridBox();
+  const baseVertCount = P.length / 3;
+  const Q = P.slice();
+  // Loose vertex #0 coincides exactly with box corner 0; #1 is a 1e8 mm outlier; #2..#79 are grid points
+  Q.push(P[0], P[1], P[2]);
+  Q.push(1e8, 0, 0);
+  for (let i = 2; i < 80; i++) Q.push(50 + i, -10, 0.5 * i);
+
+  const d = diagnoseMesh(Q, I);
+  assert.equal(d.triangles, I.length / 3);
+  assert.equal(d.vertices, baseVertCount + 80);
+  assert.equal(d.welded, 0, 'loose vertex coincident with corner must not be silently absorbed by weld');
+  assert.equal(d.looseVertices, 80);
+  assert.equal(d.looseVertexAt.length, MESH_DEFECT_POSITION_CAP);
+  assert.deepEqual(d.looseVertexAt[0], [P[0], P[1], P[2]]);
+  assert.deepEqual(d.looseVertexAt[1], [1e8, 0, 0]);
+  assert.equal(d.closed, true, 'distant loose outlier must not inflate weld tolerance and collapse the box');
+
+  const rDefault = repairMesh(Q, I);
+  assert.equal(rDefault.report.looseVerticesRemoved, 80);
+  assert.equal(rDefault.report.closed, true);
+  assert.equal(rDefault.positions.length / 3, baseVertCount);
+  assert.ok(Math.abs(volumeOf(rDefault.positions, rDefault.indices) - 1000) < 1e-9);
+  assert.equal(diagnoseMesh(rDefault.positions, rDefault.indices).looseVertices, 0);
+
+  const rPreserved = repairMesh(Q, I, { removeLooseVertices: false });
+  assert.equal(rPreserved.report.looseVerticesRemoved, 0);
+  assert.equal(rPreserved.report.closed, true);
+  assert.equal(rPreserved.positions.length / 3, baseVertCount + 80);
+  assert.ok(Math.abs(volumeOf(rPreserved.positions, rPreserved.indices) - 1000) < 1e-9);
+  const dPreserved = diagnoseMesh(rPreserved.positions, rPreserved.indices);
+  assert.equal(dPreserved.looseVertices, 80);
+  assert.equal(dPreserved.looseVertexAt.length, MESH_DEFECT_POSITION_CAP);
+  assert.deepEqual(dPreserved.looseVertexAt[0], [P[0], P[1], P[2]]);
+  assert.deepEqual(dPreserved.looseVertexAt[1], [1e8, 0, 0]);
+});
+
+test('#4896: half-cell boundary loose vertex is never absorbed into adjacent triangle corner', () => {
+  const shift = makeHalfCellShift(1e-3);
+  const [pMinus, pPlus] = shift.roundBoundaryPair;
+  const P = [
+    pMinus[0], pMinus[1], pMinus[2],
+    pMinus[0] + 10, pMinus[1], pMinus[2],
+    pMinus[0], pMinus[1] + 10, pMinus[2],
+    pPlus[0], pPlus[1], pPlus[2], // loose vertex straddling (k + 0.5)*tol
+  ];
+  const I = [0, 1, 2];
+  const d = diagnoseMesh(P, I, { weldDistance: shift.tol });
+  assert.equal(d.looseVertices, 1);
+  assert.equal(d.looseVertexAt.length, 1);
+  assert.ok(dist3(d.looseVertexAt[0], pPlus) < 1e-12);
+});
+
+test('#4896: non-manifold edge midpoint, inconsistent winding edge midpoint, and >64 boundary/non-manifold caps', () => {
+  // 1. Single non-manifold edge (3 triangles sharing edge a-b) -> exact midpoint
+  const { P, I } = gridBox();
+  const a = I[0], b = I[1];
+  const expectedNmMid = [(P[3 * a] + P[3 * b]) / 2, (P[3 * a + 1] + P[3 * b + 1]) / 2, (P[3 * a + 2] + P[3 * b + 2]) / 2];
+  const apex = P.length / 3;
+  const Q = [...P, 3, 3, 12];
+  const J = [...I, a, b, apex];
+  const dNm = diagnoseMesh(Q, J);
+  assert.equal(dNm.nonManifoldEdges, 1);
+  assert.equal(dNm.nonManifoldEdgeAt.length, 1);
+  assert.ok(dist3(dNm.nonManifoldEdgeAt[0], expectedNmMid) < 1e-12, `got ${dNm.nonManifoldEdgeAt[0]} vs ${expectedNmMid}`);
+  const nmDefect = dNm.defects.find(x => x.kind === 'nonManifoldEdges');
+  assert.equal(nmDefect.count, 1);
+  assert.equal(nmDefect.repairable, true);
+  assert.equal(nmDefect.repairStage, 'fins');
+  assert.equal(nmDefect.positions.length, 1);
+
+  // 2. >64 non-manifold edges -> count is exact (70), nonManifoldEdgeAt capped at 64
+  const nmP = [], nmI = [];
+  for (let i = 0; i < 70; i++) {
+    const base = nmP.length / 3;
+    const x = i * 5;
+    nmP.push(x, 0, 0, x, 2, 0, x + 1, 1, 1, x - 1, 1, 1, x, 1, -1);
+    nmI.push(base, base + 1, base + 2, base, base + 1, base + 3, base, base + 1, base + 4);
+  }
+  const dNmCap = diagnoseMesh(nmP, nmI);
+  assert.equal(dNmCap.nonManifoldEdges, 70);
+  assert.equal(dNmCap.nonManifoldEdgeAt.length, MESH_DEFECT_POSITION_CAP);
+
+  // 3. Inconsistent winding edge on a tilted non-axis-aligned shared edge -> exact midpoint
+  const incP = [0, 0, 0, 10, 4, 2, 0, 10, 0, 0, -10, 0];
+  const incI = [0, 1, 2, 0, 1, 3]; // both triangles traverse 0 -> 1
+  const dInc = diagnoseMesh(incP, incI);
+  assert.equal(dInc.inconsistentEdges, 1);
+  assert.equal(dInc.inconsistentEdgeAt.length, 1);
+  assert.ok(dist3(dInc.inconsistentEdgeAt[0], [5, 2, 1]) < 1e-12);
+  const incDefect = dInc.defects.find(x => x.kind === 'inconsistentEdges');
+  assert.equal(incDefect.count, 1);
+  assert.equal(incDefect.repairable, true);
+  assert.equal(incDefect.repairStage, 'orient');
+
+  // 4. Open sphere cap with 80 boundary edges (>64) -> boundaryEdges=80, boundaryEdgeAt capped at 64
+  const { P: sP, I: sI } = sphere(10, 80, 16);
+  const sCut = sI.slice(0, sI.length - 3 * 80 - 6 * 80);
+  const dOpen = diagnoseMesh(sP, sCut);
+  assert.equal(dOpen.boundaryEdges, 80);
+  assert.equal(dOpen.boundaryEdgeAt.length, MESH_DEFECT_POSITION_CAP);
+  assert.ok(dOpen.boundaryEdgeAt.every(p => p.every(Number.isFinite) && Math.abs(Math.hypot(p[0], p[1], p[2]) - 10) < 0.2));
+  assert.equal(dOpen.holes.length, 1);
+  const bdDefect = dOpen.defects.find(x => x.kind === 'boundaryEdges');
+  assert.equal(bdDefect.count, 80);
+  assert.equal(bdDefect.repairable, true);
+  assert.equal(bdDefect.repairStage, 'fill');
+  assert.equal(bdDefect.positions.length, MESH_DEFECT_POSITION_CAP);
+
+  // 5. Multi-shell open cups (Pillar 1 fixture) -> 2 holes, positive boundaryEdges & exact midpoints
+  const cupsMesh = tessellateBrep(makeTwoDisjointOpenCups());
+  const dCups = diagnoseMesh(cupsMesh.positions, cupsMesh.indices);
+  assert.equal(dCups.closed, false);
+  assert.equal(dCups.holes.length, 2);
+  assert.ok(dCups.boundaryEdges >= 8);
+  assert.equal(dCups.boundaryEdgeAt.length, Math.min(dCups.boundaryEdges, MESH_DEFECT_POSITION_CAP));
+});
+
+test('#4896: selfIntersections explicitly marked repairable: false with repairStage: null while repairable defects carry their stage', () => {
+  const { P, I } = gridBox(), Q = P.slice(), J = I.slice();
+  addBox(Q, J, [10, 5, 5], 2);
+  const d = diagnoseMesh(Q, J);
+  assert.ok(d.selfIntersections > 0);
+  const si = d.defects.find(x => x.kind === 'selfIntersections');
+  assert.ok(si);
+  assert.equal(si.count, d.selfIntersections);
+  assert.equal(si.repairable, false);
+  assert.equal(si.repairStage, null);
+  assert.equal(si.positions.length, d.selfIntersectionAt.length);
+  assert.ok(si.positions.length > 0 && si.positions.length <= MESH_DEFECT_POSITION_CAP);
+
+  const expectedStages = {
+    looseVertices: 'removeLooseVertices',
+    degenerateTriangles: 'degenerate',
+    duplicateTriangles: 'degenerate',
+    nonManifoldEdges: 'fins',
+    inconsistentEdges: 'orient',
+    boundaryEdges: 'fill',
+    holes: 'fill',
+    floaters: 'floaters',
+  };
+  for (const [kind, stage] of Object.entries(expectedStages)) {
+    const entry = d.defects.find(x => x.kind === kind);
+    assert.ok(entry, `missing defect summary for ${kind}`);
+    assert.equal(entry.repairable, true, `${kind} should be repairable`);
+    assert.equal(entry.repairStage, stage, `${kind} stage`);
+  }
+});
+
+test('#4896: non-finite vertex coordinates (including loose vertices), bad indices, and invalid weldDistance are rejected cleanly', () => {
+  const { P, I } = gridBox();
+  for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    // Non-finite referenced vertex
+    const badRef = P.slice();
+    badRef[0] = bad;
+    assert.throws(() => diagnoseMesh(badRef, I), e => isMeshBrepError(e) && /finite/.test(e.message));
+    assert.throws(() => repairMesh(badRef, I), e => isMeshBrepError(e) && /finite/.test(e.message));
+
+    // Non-finite loose (unreferenced) vertex
+    const badLoose = [...P, bad, 0, 0];
+    assert.throws(() => diagnoseMesh(badLoose, I), e => isMeshBrepError(e) && /finite/.test(e.message));
+    assert.throws(() => repairMesh(badLoose, I), e => isMeshBrepError(e) && /finite/.test(e.message));
+  }
+
+  for (const badTol of makeNonFiniteValues()) {
+    assert.throws(() => diagnoseMesh(P, I, { weldDistance: badTol }), e => isMeshBrepError(e) && /weldDistance/.test(e.message));
+    assert.throws(() => repairMesh(P, I, { weldDistance: badTol }), e => isMeshBrepError(e) && /weldDistance/.test(e.message));
+  }
+
+  for (const badIdx of [-1, P.length / 3, 1.5, Number.NaN]) {
+    const badI = I.slice();
+    badI[0] = badIdx;
+    assert.throws(() => diagnoseMesh(P, badI), e => isMeshBrepError(e) && /index out of range/.test(e.message));
+    assert.throws(() => repairMesh(P, badI), e => isMeshBrepError(e) && /index out of range/.test(e.message));
+  }
 });
