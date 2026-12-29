@@ -134,8 +134,13 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     // Exact DIN 82 RGE staggered 4-faceted diamond pyramid lattice.
     const tanA = Math.tan((helixAngleDeg * Math.PI) / 180);
     const halfRowPitch = (Math.PI * rV) / (N * tanA);
-    const pairs = clamp(Math.round(L / (2 * halfRowPitch)), 1, 8);
-    const M = pairs * 2; // even number of half-rows so rings 0 and M share identical phase
+    // Allow both even and odd half-row counts up to 128 (64 pairs) to preserve DIN 82 aspect ratio
+    // on long/dense barrels and avoid single-row M=2 distortion on small collars (#6144), while
+    // capping N * M <= 1080 so tall high-count barrels stay bounded in analyticBoolean.
+    const rawHalfRows = L / halfRowPitch;
+    const maxHalfRows = clamp(Math.floor(1080 / N), 2, 128);
+    const minHalfRows = rawHalfRows >= 2.0 ? Math.min(3, maxHalfRows) : 2;
+    const M = clamp(Math.round(rawHalfRows), minHalfRows, maxHalfRows);
 
     // Create M + 1 valley rings of N vertices each
     const rings: number[][] = [];
@@ -206,10 +211,16 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
       addPolyFace(`${id}.bot_tri_${k}`, [rings[0][k], rings[0][kNext], rings[1][k]]);
     }
 
-    // Top boundary half-triangles closing ring M-1 to ring M
+    // Top boundary half-triangles closing ring M-1 to ring M (supports both even and odd M)
+    const oddM = (M & 1) === 1;
     for (let k = 0; k < N; k++) {
-      const kNext = (k + 1) % N;
-      addPolyFace(`${id}.top_tri_${k}`, [rings[M - 1][k], rings[M][kNext], rings[M][k]]);
+      if (oddM) {
+        const kPrev = (k + N - 1) % N;
+        addPolyFace(`${id}.top_tri_${k}`, [rings[M - 1][k], rings[M][k], rings[M][kPrev]]);
+      } else {
+        const kNext = (k + 1) % N;
+        addPolyFace(`${id}.top_tri_${k}`, [rings[M - 1][k], rings[M][kNext], rings[M][k]]);
+      }
     }
 
     botOuterRing = rings[0];

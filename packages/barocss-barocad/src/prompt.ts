@@ -255,7 +255,7 @@ BaroCAD v10 DSL Grammar:
     [d=|offset=|pivot=|axis=|angle=|r=] [as <id>]
   cylindrical_wrap <targetId> {face=<name> u=[u0,u1] v=[v0,v1] h=<e> | sketch=<sId> depth=<e> [r=|offset=] [axis=] [material=]} [as <id>]
   face_knurl <targetId> face=<name|curved|outer|inner> [pattern=diamond|straight|diagonal-right|diagonal-left]
-    [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [as <id>]
+    [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [len=<e> start_offset=<e> end=+|-] [as <id>]
   face_thread <targetId> face=<name|curved|outer|inner> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
   scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
@@ -269,7 +269,7 @@ BaroCAD v10 DSL Grammar:
   union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3
 
-Native Mini-Snippets (compiler-verified, 0.000 mm^3 interference):
+Native Mini-Snippets (verified, 0 mm^3 interference):
 # 1) Sheet L-bracket:
   sketch lb on xy:
     rect w=80 h=40
@@ -284,7 +284,7 @@ Native Mini-Snippets (compiler-verified, 0.000 mm^3 interference):
   sketch bt on xz:
     polygon [[12, 0], [16, 0], [13, 8], [15, 16], [10, 24], [8, 24], [11, 16], [9, 8]]
   revolve dust_boot from bt axis=z angle=360
-# 4) Hollow optical-glass tank + inner fluid (0.000 mm^3 interference):
+# 4) Hollow optical-glass tank + inner fluid:
   material tank_glass base="#dbeafe" metalness=0.04 roughness=0.06 transmission=0.88 ior=1.52 clearcoat=0.9
   material fluid base="#38bdf8" metalness=0.02 roughness=0.12 opacity=0.72
   box res_tank size=[60,40,40] at=[0,0,20] material=tank_glass

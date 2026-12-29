@@ -5369,15 +5369,18 @@ extrude b from s depth=5
   }
 });
 
-test('#5997: face_knurl count bounds (7, 181), curved/outer/inner invalid_params diagnostics, and prompt budget', () => {
+test('#5997 & #6144: face_knurl count bounds (1, 7, 181, 256), curved/outer/inner invalid_params diagnostics, and prompt budget', () => {
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_knurl <targetId> face=<name|curved|outer|inner>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[len=<e> start_offset=<e> end=+|-]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_thread <targetId> face=<name|curved|outer|inner>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   for (const [badSrc, expectedParam] of [
+    ['cylinder c r=20 h=10\nface_knurl c face=curved pattern=diamond count=1 depth=0.4', 'count'],
     ['cylinder c r=20 h=10\nface_knurl c face=curved pattern=straight count=7 depth=0.4', 'count'],
     ['cylinder c r=20 h=10\nface_knurl c face=curved pattern=straight count=181 depth=0.4', 'count'],
+    ['cylinder c r=20 h=10\nface_knurl c face=curved pattern=diamond count=256 depth=0.4', 'count'],
     ['cylinder c r=20 h=10\nface_knurl c face=inner pattern=straight count=24 depth=0.4', 'face'],
     ['box b size=[20, 20, 10]\nface_knurl b face=outer pattern=straight count=24 depth=0.4', 'face'],
   ] as const) {
