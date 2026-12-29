@@ -57,7 +57,9 @@ export type NormalizedCpuFinishKind =
   | 'bead_blasted'
   | 'carbon_weave'
   | 'cast_grain'
-  | 'wire_mesh';
+  | 'wire_mesh'
+  | 'wood_grain'
+  | 'turned';
 
 export interface ResolvedCpuFinish {
   readonly kind: NormalizedCpuFinishKind;
@@ -73,6 +75,9 @@ export interface ResolvedCpuFinish {
   readonly vx: number;
   readonly vy: number;
   readonly vz: number;
+  readonly ox: number;
+  readonly oy: number;
+  readonly oz: number;
 }
 
 export interface FinishEvalOutput {
@@ -81,6 +86,16 @@ export interface FinishEvalOutput {
   nz: number;
   albedoScale: number;
   roughness: number;
+  aniso: number;
+  alongX: number;
+  alongY: number;
+  alongZ: number;
+}
+
+export interface StudioEnvSample {
+  r: number;
+  g: number;
+  b: number;
 }
 
 export interface ThinFilmOutput {
@@ -99,6 +114,8 @@ const DEFAULT_FINISH_SCALE: Readonly<Record<NormalizedCpuFinishKind, number>> = 
   carbon_weave: 2.0,
   cast_grain: 0.9,
   wire_mesh: 1.6,
+  wood_grain: 0.8,
+  turned: 0.35,
 };
 
 const DEFAULT_FINISH_STRENGTH: Readonly<Record<NormalizedCpuFinishKind, number>> = {
@@ -110,6 +127,8 @@ const DEFAULT_FINISH_STRENGTH: Readonly<Record<NormalizedCpuFinishKind, number>>
   carbon_weave: 0.85,
   cast_grain: 0.68,
   wire_mesh: 0.8,
+  wood_grain: 0.78,
+  turned: 0.82,
 };
 
 function normalizeFinishKind(raw?: string | null): NormalizedCpuFinishKind | null {
@@ -137,6 +156,10 @@ function normalizeFinishKind(raw?: string | null): NormalizedCpuFinishKind | nul
       return 'cast_grain';
     case 'wire_mesh':
       return 'wire_mesh';
+    case 'wood_grain':
+      return 'wood_grain';
+    case 'turned':
+      return 'turned';
     default:
       return null;
   }
@@ -147,6 +170,7 @@ export function resolveCpuFinish(
   rawScale?: number,
   rawStrength?: number,
   rawAxis?: readonly [number, number, number],
+  rawOrigin?: readonly [number, number, number],
 ): ResolvedCpuFinish | null {
   const kind = normalizeFinishKind(rawKind);
   if (!kind) return null;
@@ -177,6 +201,17 @@ export function resolveCpuFinish(
     }
   }
 
+  let ox = 0;
+  let oy = 0;
+  let oz = 0;
+  if (rawOrigin && rawOrigin.length === 3) {
+    if (Number.isFinite(rawOrigin[0]) && Number.isFinite(rawOrigin[1]) && Number.isFinite(rawOrigin[2])) {
+      ox = rawOrigin[0];
+      oy = rawOrigin[1];
+      oz = rawOrigin[2];
+    }
+  }
+
   // Orthonormal (u, v) frame perpendicular to axis a (matches crossAxis in material-layer.ts).
   const refX = Math.abs(ax) > 0.7 ? 0 : 1;
   const refY = Math.abs(ax) > 0.7 ? 1 : 0;
@@ -191,7 +226,7 @@ export function resolveCpuFinish(
   const vy = az * ux - ax * uz;
   const vz = ax * uy - ay * ux;
 
-  return { kind, scale, strength, hasExplicitAxis, ax, ay, az, ux, uy, uz, vx, vy, vz };
+  return { kind, scale, strength, hasExplicitAxis, ax, ay, az, ux, uy, uz, vx, vy, vz, ox, oy, oz };
 }
 
 export function resolveOpacity(raw?: number): number {
@@ -400,8 +435,125 @@ function dominantPlaneFrame(gnX: number, gnY: number, gnZ: number): 0 | 1 | 2 {
   return 2; // XY plane
 }
 
+/** Burley anisotropic GGX NDF matching `@barocss/gpu` (`material-layer.ts`). */
+export function ggxAniso(
+  nx: number,
+  ny: number,
+  nz: number,
+  hx: number,
+  hy: number,
+  hz: number,
+  tx: number,
+  ty: number,
+  tz: number,
+  alpha: number,
+  aniso: number,
+): number {
+  const bx = ny * tz - nz * ty;
+  const by = nz * tx - nx * tz;
+  const bz = nx * ty - ny * tx;
+  const at = Math.max(alpha * (1 - aniso), 0.004);
+  const ab = Math.max(alpha * (1 + aniso), 0.004);
+  const x = (tx * hx + ty * hy + tz * hz) / at;
+  const y = (bx * hx + by * hy + bz * hz) / ab;
+  const z = nx * hx + ny * hy + nz * hz;
+  if (z <= 0) return 0;
+  const d = x * x + y * y + z * z;
+  return 1 / (Math.PI * at * ab * d * d);
+}
+
 /**
- * Evaluates lightweight world-space procedural finish relief (normal, albedo multiplier, roughness)
+ * Analytical studio softbox + dark horizon environment reflection sampler (zero allocations).
+ * Gives mirror chrome (`roughness <= 0.12`) crisp dark/bright studio reflection bands while
+ * smoothly blurring to broad satin reflections on brushed/turned metals.
+ */
+export function sampleStudioEnv(
+  rx: number,
+  ry: number,
+  rz: number,
+  roughness: number,
+  darkTheme: boolean,
+  out: StudioEnvSample,
+): void {
+  const sharp = clamp01(1 - roughness * 1.15);
+  const blur = roughness * roughness;
+
+  // Base vertical studio gradient: overhead light dome, dark negative-fill horizon band, soft sweep floor.
+  const skyBand = smoothstep(0.08 - blur * 0.25, 0.72 + blur * 0.15, rz);
+  const horizonDark = 1 - smoothstep(0.0, 0.24 + blur * 0.42, Math.abs(rz + 0.04));
+  const floorBand = smoothstep(-0.08 + blur * 0.2, -0.58, rz);
+
+  let lum = darkTheme
+    ? (0.14 + 0.42 * skyBand + 0.09 * floorBand) * (1 - 0.72 * sharp * horizonDark)
+    : (0.26 + 0.68 * skyBand + 0.22 * floorBand) * (1 - 0.78 * sharp * horizonDark);
+
+  // Overhead primary softbox panel with crisp diagonal dark studio baffle split so flat mirror-chrome tops show bold metallic contrast!
+  const diagSplit = rx * 0.62 - ry * 0.78;
+  const overBaffle = smoothstep(-0.14 - blur * 0.35, 0.16 + blur * 0.35, diagSplit);
+  const overStrip = smoothstep(0.54 - blur * 0.35, 0.82, rz);
+  const overDarkBand = overStrip * (1 - overBaffle) * sharp * 0.72;
+  const overPulse = overStrip * (0.28 + 0.72 * overBaffle) * (0.65 + 1.05 * sharp);
+
+  // Key softbox card at (-0.48, -0.62, 0.62)
+  const kDot = rx * -0.4789 + ry * -0.6186 + rz * 0.623;
+  const keyCard = smoothstep(0.70 - blur * 0.40, 0.95, kDot) * (0.45 + 1.55 * sharp);
+
+  // Cool side fill softbox at (0.68, 0.25, 0.69)
+  const fDot = rx * 0.6793 + ry * 0.2497 + rz * 0.6893;
+  const fillCard = smoothstep(0.74 - blur * 0.40, 0.95, fDot) * (0.28 + 0.90 * sharp);
+
+  // Azimuthal dark vertical studio flags (creates unmistakable crisp metallic chrome reflection contrast on vertical cylinders)
+  const az = Math.atan2(ry, rx);
+  const azMod = 0.5 + 0.5 * Math.cos(az * 2.0 + 0.7);
+  const sideMask = 1 - smoothstep(0.55, 0.92, Math.abs(rz));
+  const flagContrast = 1 - sideMask * sharp * 0.76 * (1 - azMod);
+
+  // Bright vertical accent strip opposite key light for crisp chrome highlights
+  const stripDot = rx * 0.34 + ry * -0.88 + rz * 0.32;
+  const accentStrip = smoothstep(0.80 - blur * 0.38, 0.96, stripDot) * (0.35 + 1.15 * sharp);
+
+  lum = lum * flagContrast * (1 - overDarkBand);
+  out.r = lum + overPulse * 1.02 + keyCard * 1.05 + fillCard * 0.90 + accentStrip * 0.98;
+  out.g = lum + overPulse * 1.00 + keyCard * 1.01 + fillCard * 0.97 + accentStrip * 1.00;
+  out.b = lum * (darkTheme ? 1.08 : 1.04) + overPulse * 0.98 + keyCard * 0.95 + fillCard * 1.12 + accentStrip * 1.06;
+}
+
+function fbm3(x: number, y: number, z: number): number {
+  return (
+    vnoise3(x, y, z) * 0.55 +
+    vnoise3(x * 2.03 + 7.1, y * 2.03 + 13.7, z * 2.03 + 3.9) * 0.30 +
+    vnoise3(x * 4.07 + 19.3, y * 4.07 + 5.3, z * 4.07 + 11.1) * 0.15
+  );
+}
+
+/** Domain-warped 3D growth-ring wood grain + open-pore fiber along axis (matches GPU `woodGrainEval`). */
+function evalWoodGrain(
+  wx: number,
+  wy: number,
+  wz: number,
+  gnX: number,
+  gnY: number,
+  gnZ: number,
+  cfg: ResolvedCpuFinish,
+  s: number,
+): { ring: number; pore: number } {
+  const qu = (wx * cfg.ux + wy * cfg.uy + wz * cfg.uz) / s;
+  const qv = (wx * cfg.vx + wy * cfg.vy + wz * cfg.vz) / s;
+  const qa = (wx * cfg.ax + wy * cfg.ay + wz * cfg.az) / s;
+  const warp = fbm3(qu * 0.18, qv * 0.18, qa * 0.032);
+  const radial = Math.hypot(qu * 0.42 + 2.4, qv * 0.42 - 1.5) + warp * 2.1;
+  const ringWave = Math.sin(radial * 6.2831853);
+  const ring = smoothstep(-0.48, 0.54, ringWave);
+  const fineWarp = vnoise3(qu * 0.85, qv * 0.85, qa * 0.08) * 0.65;
+  const fiber = vnoise3(qu * 2.6 + fineWarp, qv * 2.6, qa * 0.22);
+  const pore = smoothstep(0.64, 0.90, fiber);
+  const endBlend = smoothstep(0.75, 0.96, Math.abs(gnX * cfg.ax + gnY * cfg.ay + gnZ * cfg.az));
+  const effRing = ring * (1 - endBlend) + (ring * 0.82 + fiber * 0.18) * endBlend;
+  return { ring: clamp01(effRing), pore };
+}
+
+/**
+ * Evaluates lightweight world-space procedural finish relief (normal, albedo multiplier, roughness, anisotropy)
  * into `out` without allocating per-pixel objects.
  */
 export function evaluateProceduralFinish(
@@ -425,6 +577,10 @@ export function evaluateProceduralFinish(
   out.nz = wnZ;
   out.albedoScale = 1;
   out.roughness = rough0;
+  out.aniso = 0;
+  out.alongX = 1;
+  out.alongY = 0;
+  out.alongZ = 0;
 
   if (cfg.kind === 'straight_knurl') {
     const nu = wnX * cfg.ux + wnY * cfg.uy + wnZ * cfg.uz;
@@ -451,7 +607,81 @@ export function evaluateProceduralFinish(
       writePerturbedNormal(wnX, wnY, wnZ, tx * invT, ty * invT, tz * invT, out);
     }
     out.albedoScale = 1 + (0.74 + 0.40 * h - 1) * eff;
-    out.roughness = Math.min(1, Math.max(0.08, rough0 + (0.14 - 0.18 * h) * eff));
+    out.roughness = Math.min(1, Math.max(0.02, rough0 + (0.14 - 0.18 * h) * eff));
+    return;
+  }
+
+  if (cfg.kind === 'turned') {
+    const relX = wx - cfg.ox;
+    const relY = wy - cfg.oy;
+    const relZ = wz - cfg.oz;
+    const along = relX * cfg.ax + relY * cfg.ay + relZ * cfg.az;
+    const radX = relX - along * cfg.ax;
+    const radY = relY - along * cfg.ay;
+    const radZ = relZ - along * cfg.az;
+    const rDist = Math.hypot(radX, radY, radZ);
+    const effS = Math.max(cfg.scale, pixelWorldSize * 1.25);
+    const phase = 6.2831853 * (rDist / effS + along / (effS * 1.4));
+    const groove = 0.5 + 0.5 * Math.cos(phase);
+    const fineGroove = 0.5 + 0.5 * Math.cos(phase * 2.3 + 1.1);
+    const h0 = groove * 0.68 + fineGroove * 0.32;
+    const slope = -Math.sin(phase) * 0.65 - Math.sin(phase * 2.3 + 1.1) * 0.30;
+
+    if (rDist > 1e-4) {
+      const invR = 1 / rDist;
+      const rdx = radX * invR;
+      const rdy = radY * invR;
+      const rdz = radZ * invR;
+      // Project radial slope perpendicular to wn for concentric lathe groove normal relief.
+      const rDotN = rdx * wnX + rdy * wnY + rdz * wnZ;
+      const gx = rdx - rDotN * wnX;
+      const gy = rdy - rDotN * wnY;
+      const gz = rdz - rDotN * wnZ;
+      const gLen = Math.hypot(gx, gy, gz);
+      if (gLen > 1e-5) {
+        const bf = (-0.26 * k * slope) / gLen;
+        writePerturbedNormal(wnX, wnY, wnZ, gx * bf, gy * bf, gz * bf, out);
+      }
+      // Circumferential groove tangent T = cross(axis, rad) projected perpendicular to wn -> 4-quadrant butterfly sheen!
+      const rawTx = cfg.ay * rdz - cfg.az * rdy;
+      const rawTy = cfg.az * rdx - cfg.ax * rdz;
+      const rawTz = cfg.ax * rdy - cfg.ay * rdx;
+      const tDotN = rawTx * out.nx + rawTy * out.ny + rawTz * out.nz;
+      const tx = rawTx - tDotN * out.nx;
+      const ty = rawTy - tDotN * out.ny;
+      const tz = rawTz - tDotN * out.nz;
+      const tLen = Math.hypot(tx, ty, tz);
+      if (tLen > 1e-5) {
+        const centerFade = smoothstep(0, effS * 0.45, rDist);
+        out.alongX = tx / tLen;
+        out.alongY = ty / tLen;
+        out.alongZ = tz / tLen;
+        out.aniso = 0.86 * k * centerFade;
+      }
+    }
+    out.albedoScale = 1 + (0.84 + 0.28 * h0 - 1) * k;
+    out.roughness = Math.min(1, Math.max(0.03, rough0 + (0.04 - 0.08 * h0) * k));
+    return;
+  }
+
+  if (cfg.kind === 'wood_grain') {
+    const s = Math.max(cfg.scale, pixelWorldSize * 0.9);
+    const wd = evalWoodGrain(wx, wy, wz, gnX, gnY, gnZ, cfg, s);
+    const e = s * 0.35;
+    const h0 = wd.ring - wd.pore * 0.35;
+    const wdu = evalWoodGrain(wx + cfg.ux * e, wy + cfg.uy * e, wz + cfg.uz * e, gnX, gnY, gnZ, cfg, s);
+    const wdv = evalWoodGrain(wx + cfg.vx * e, wy + cfg.vy * e, wz + cfg.vz * e, gnX, gnY, gnZ, cfg, s);
+    const du = (wdu.ring - wdu.pore * 0.35 - h0);
+    const dv = (wdv.ring - wdv.pore * 0.35 - h0);
+    const gx = cfg.ux * du + cfg.vx * dv;
+    const gy = cfg.uy * du + cfg.vy * dv;
+    const gz = cfg.uz * du + cfg.vz * dv;
+    const gDotN = gx * wnX + gy * wnY + gz * wnZ;
+    const bf = -0.14 * k;
+    writePerturbedNormal(wnX, wnY, wnZ, (gx - gDotN * wnX) * bf, (gy - gDotN * wnY) * bf, (gz - gDotN * wnZ) * bf, out);
+    const woodAlb = (0.48 + 0.74 * wd.ring) * (1 - wd.pore * 0.34);
+    out.albedoScale = 1 + (woodAlb - 1) * k;
+    out.roughness = Math.min(1, Math.max(0.04, rough0 + (0.14 - 0.19 * wd.ring + wd.pore * 0.16) * k));
     return;
   }
 
@@ -481,7 +711,7 @@ export function evaluateProceduralFinish(
       const dv = (knurlHeight2D(pu, pv + e) - h0) / e;
       addPlaneBump(du, dv, 0.48);
       out.albedoScale = 1 + (0.78 + 0.34 * h0 - 1) * k;
-      out.roughness = Math.min(1, Math.max(0.08, rough0 + (0.04 + (1 - h0) * 0.14) * k));
+      out.roughness = Math.min(1, Math.max(0.02, rough0 + (0.04 + (1 - h0) * 0.14) * k));
       return;
     }
     case 'brushed_metal': {
@@ -494,8 +724,26 @@ export function evaluateProceduralFinish(
         const g1 = vnoise3((along / sa) * 0.06, (cu / sa) * 2.6, (cv / sa) * 2.6 + 1.7);
         const g2 = vnoise3((along / sa) * 0.03, (cu / sa) * 6.0, (cv / sa) * 6.0 + 4.9);
         h0 = g1 * 0.6 + g2 * 0.4;
-        const du = (vnoise3((along / sa) * 0.06, ((cu + 0.25 * sa) / sa) * 2.6, (cv / sa) * 2.6 + 1.7) - g1) * 0.9;
-        writePerturbedNormal(wnX, wnY, wnZ, -cfg.ux * du * 0.45 * k, -cfg.uy * du * 0.45 * k, -cfg.uz * du * 0.45 * k, out);
+        const du = (vnoise3((along / sa) * 0.06, ((cu + 0.22 * sa) / sa) * 2.6, (cv / sa) * 2.6 + 1.7) - g1) * 0.9;
+        const dv = (vnoise3((along / sa) * 0.06, (cu / sa) * 2.6, ((cv + 0.22 * sa) / sa) * 2.6 + 1.7) - g1) * 0.9;
+        const gx = cfg.ux * du + cfg.vx * dv;
+        const gy = cfg.uy * du + cfg.vy * dv;
+        const gz = cfg.uz * du + cfg.vz * dv;
+        const gDotN = gx * wnX + gy * wnY + gz * wnZ;
+        const bf = -0.36 * k;
+        writePerturbedNormal(wnX, wnY, wnZ, (gx - gDotN * wnX) * bf, (gy - gDotN * wnY) * bf, (gz - gDotN * wnZ) * bf, out);
+        // Set anisotropic brush tangent along finish axis projected onto tangent plane.
+        const aDotN = cfg.ax * out.nx + cfg.ay * out.ny + cfg.az * out.nz;
+        const tx = cfg.ax - aDotN * out.nx;
+        const ty = cfg.ay - aDotN * out.ny;
+        const tz = cfg.az - aDotN * out.nz;
+        const tLen = Math.hypot(tx, ty, tz);
+        if (tLen > 1e-4) {
+          out.alongX = tx / tLen;
+          out.alongY = ty / tLen;
+          out.alongZ = tz / tLen;
+          out.aniso = 0.56 * k;
+        }
       } else {
         const g1 = vnoise3(pu * 0.055, pv * 3.0, 1.3 + plane * 2.1);
         const g2 = vnoise3(pu * 0.03, pv * 6.8, 4.7 + plane * 1.9);
@@ -503,8 +751,8 @@ export function evaluateProceduralFinish(
         const dv = (vnoise3(pu * 0.055, (pv + 0.12) * 3.0, 1.3 + plane * 2.1) - g1) / 0.12;
         addPlaneBump(0, dv, 0.22);
       }
-      out.albedoScale = 1 + (0.89 + 0.20 * h0 - 1) * k;
-      out.roughness = Math.min(1, Math.max(0.08, rough0 + (-0.05 + 0.18 * (1 - h0)) * k));
+      out.albedoScale = 1 + (0.87 + 0.24 * h0 - 1) * k;
+      out.roughness = Math.min(1, Math.max(0.02, rough0 + (-0.05 + 0.18 * (1 - h0)) * k));
       return;
     }
     case 'leather_grain': {

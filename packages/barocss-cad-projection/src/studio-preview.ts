@@ -6,17 +6,18 @@ import {
   applyThinFilmTint,
   clamp01,
   evaluateProceduralFinish,
+  ggxAniso,
   isTransparentParams,
-  linearToSrgbByte,
   resolveCpuFinish,
   resolveFilm,
   resolveIor,
   resolveOpacity,
   resolveTransmission,
-  toneMapAcesLinear,
+  sampleStudioEnv,
   toneMapAcesSrgb,
   type FinishEvalOutput,
   type ResolvedCpuFinish,
+  type StudioEnvSample,
   type ThinFilmOutput,
 } from './studio-preview-materials.js';
 
@@ -41,8 +42,14 @@ export interface StudioPreviewMesh {
   readonly color?: readonly [number, number, number];
   /** Metallic factor in `[0, 1]` (default `0.35`). */
   readonly metallic?: number;
-  /** Roughness factor in `[0.08, 1]` (default `0.34`). */
+  /** Roughness factor in `[0.02, 1]` (default `0.34`). */
   readonly roughness?: number;
+  /** Optional clearcoat intensity in `[0, 1]` (default `0`). */
+  readonly clearcoat?: number;
+  /** Optional linear RGB emissive color in `[0, 1]`. */
+  readonly emissive?: readonly [number, number, number];
+  /** Optional emissive intensity multiplier (`>= 0`, default `0`). */
+  readonly emissiveStrength?: number;
   /** Opacity factor in `[0, 1]` (default `1`). Values `< 0.999` use the 2-pass transparent renderer. */
   readonly opacity?: number;
   /** Dielectric glass transmission in `[0, 1]` (default `0`). Values `> 0.01` use the 2-pass glass renderer. */
@@ -51,14 +58,16 @@ export interface StudioPreviewMesh {
   readonly ior?: number;
   /** Thin-film optical AR coating intensity in `[0, 1]` (default `0`). */
   readonly film?: number;
-  /** Procedural surface finish name (e.g. `'straight_knurl'`, `'knurled'`, `'brushed_metal'`, `'leather_grain'`, `'bead_blasted'`, `'carbon_weave'`, `'cast_grain'`, `'wire_mesh'`). */
+  /** Procedural surface finish name (e.g. `'straight_knurl'`, `'knurled'`, `'brushed_metal'`, `'turned'`, `'wood_grain'`, `'leather_grain'`, `'bead_blasted'`, `'carbon_weave'`, `'cast_grain'`, `'wire_mesh'`). */
   readonly finish?: string;
   /** Procedural finish feature scale in world mm (`> 0`). */
   readonly finishScale?: number;
   /** Procedural finish modulation strength in `[0, 1]`. */
   readonly finishStrength?: number;
-  /** Optional world-space axis for directional finishes (`straight_knurl`, `brushed_metal`). */
+  /** Optional world-space axis for directional finishes (`straight_knurl`, `brushed_metal`, `turned`, `wood_grain`). */
   readonly finishAxis?: readonly [number, number, number];
+  /** Optional world-space origin for concentric finishes (`turned`; defaults to mesh bbox center). */
+  readonly finishOrigin?: readonly [number, number, number];
   /** Optional stable integer body identifier for multi-body silhouette/crease isolation. */
   readonly bodyId?: number;
 }
@@ -277,6 +286,9 @@ export class ArenaStudioRenderer {
   private readonly nxBuf: Float32Array;
   private readonly nyBuf: Float32Array;
   private readonly nzBuf: Float32Array;
+  private readonly linR: Float32Array;
+  private readonly linG: Float32Array;
+  private readonly linB: Float32Array;
   private readonly rBuf: Uint8Array;
   private readonly gBuf: Uint8Array;
   private readonly bBuf: Uint8Array;
@@ -298,6 +310,9 @@ export class ArenaStudioRenderer {
     this.nxBuf = new Float32Array(total);
     this.nyBuf = new Float32Array(total);
     this.nzBuf = new Float32Array(total);
+    this.linR = new Float32Array(total);
+    this.linG = new Float32Array(total);
+    this.linB = new Float32Array(total);
     this.rBuf = new Uint8Array(total);
     this.gBuf = new Uint8Array(total);
     this.bBuf = new Uint8Array(total);
@@ -338,7 +353,7 @@ export class ArenaStudioRenderer {
     const outH = this.height;
     const ssaa = this.ssaa;
     const total = W * H;
-    const { depth, faceBuf, nxBuf, nyBuf, nzBuf, rBuf, gBuf, bBuf, rgbaOut } = this;
+    const { depth, faceBuf, nxBuf, nyBuf, nzBuf, linR, linG, linB, rBuf, gBuf, bBuf, rgbaOut } = this;
 
     depth.fill(1e30);
     faceBuf.fill(-1);
@@ -502,6 +517,13 @@ export class ArenaStudioRenderer {
       }
     }
 
+    // Initialize HDR linear framebuffer from backdrop (+ ground shadow) so transparent glass can sample exact linear background.
+    for (let i = 0; i < total; i++) {
+      linR[i] = SRGB_TO_LINEAR_LUT[rBuf[i]];
+      linG[i] = SRGB_TO_LINEAR_LUT[gBuf[i]];
+      linB[i] = SRGB_TO_LINEAR_LUT[bBuf[i]];
+    }
+
     // Normalized 3-point studio lighting rig (world space)
     const keyX = -0.4789;
     const keyY = -0.6186;
@@ -516,8 +538,30 @@ export class ArenaStudioRenderer {
     // Auto-smooth threshold within a face (cos 38 deg) so curved cylinders/fillets interpolate smoothly
     // while 90-degree corners remain strictly flat even on welded meshes.
     const smoothCosThreshold = 0.788;
-    const finishOut: FinishEvalOutput = { nx: 0, ny: 0, nz: 1, albedoScale: 1, roughness: 0.34 };
+    const finishOut: FinishEvalOutput = {
+      nx: 0,
+      ny: 0,
+      nz: 1,
+      albedoScale: 1,
+      roughness: 0.34,
+      aniso: 0,
+      alongX: 1,
+      alongY: 0,
+      alongZ: 0,
+    };
+    const envOut: StudioEnvSample = { r: 0, g: 0, b: 0 };
     const filmOut: ThinFilmOutput = { r: 1, g: 1, b: 1, sheen: 0 };
+
+    interface EmissiveSourceProxy {
+      readonly points: readonly (readonly [number, number, number])[];
+      readonly r: number;
+      readonly g: number;
+      readonly b: number;
+      readonly strength: number;
+      readonly falloff: number;
+    }
+    const emissiveSources: EmissiveSourceProxy[] = [];
+    let hasEmissive = false;
 
     interface TransparentMeshData {
       readonly order: number;
@@ -531,18 +575,28 @@ export class ArenaStudioRenderer {
       readonly baseB: number;
       readonly metallic: number;
       readonly roughness: number;
+      readonly clearcoat: number;
       readonly opacity: number;
       readonly transmission: number;
       readonly ior: number;
       readonly film: number;
       readonly finish: ResolvedCpuFinish | null;
       readonly bodyTagBase: number;
+      readonly minX: number;
+      readonly minY: number;
+      readonly minZ: number;
+      readonly maxX: number;
+      readonly maxY: number;
+      readonly maxZ: number;
+      nestDepth: number;
     }
     interface TransparentTriRef {
       readonly meshData: TransparentMeshData;
       readonly triIndex: number;
       readonly avgZ: number;
+      readonly isFront: boolean;
     }
+    const transMeshes: TransparentMeshData[] = [];
     const transTris: TransparentTriRef[] = [];
 
     for (let mi = 0; mi < meshes.length; mi++) {
@@ -553,12 +607,70 @@ export class ArenaStudioRenderer {
       const triCount = Math.floor(ind.length / 3);
       if (vCount === 0 || triCount === 0) continue;
 
+      let mMinX = Infinity;
+      let mMinY = Infinity;
+      let mMinZ = Infinity;
+      let mMaxX = -Infinity;
+      let mMaxY = -Infinity;
+      let mMaxZ = -Infinity;
+      for (let v = 0; v < vCount; v++) {
+        const px = pos[v * 3];
+        const py = pos[v * 3 + 1];
+        const pz = pos[v * 3 + 2];
+        if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) continue;
+        if (px < mMinX) mMinX = px;
+        if (px > mMaxX) mMaxX = px;
+        if (py < mMinY) mMinY = py;
+        if (py > mMaxY) mMaxY = py;
+        if (pz < mMinZ) mMinZ = pz;
+        if (pz > mMaxZ) mMaxZ = pz;
+      }
+      const meshCenter: readonly [number, number, number] = Number.isFinite(mMinX)
+        ? [(mMinX + mMaxX) * 0.5, (mMinY + mMaxY) * 0.5, (mMinZ + mMaxZ) * 0.5]
+        : [0, 0, 0];
+
       const opacity = resolveOpacity(mesh.opacity);
       const transmission = resolveTransmission(mesh.transmission);
       const ior = resolveIor(mesh.ior);
       const film = resolveFilm(mesh.film);
+      const clearcoat = Number.isFinite(mesh.clearcoat) ? clamp01(mesh.clearcoat!) : 0;
+      const emStr = mesh.emissive && Number.isFinite(mesh.emissiveStrength) && mesh.emissiveStrength! > 0
+        ? Math.min(20, mesh.emissiveStrength!)
+        : 0;
+      const emR = emStr > 0 && mesh.emissive ? clamp01(mesh.emissive[0]) * emStr : 0;
+      const emG = emStr > 0 && mesh.emissive ? clamp01(mesh.emissive[1]) * emStr : 0;
+      const emB = emStr > 0 && mesh.emissive ? clamp01(mesh.emissive[2]) * emStr : 0;
+      if (emStr > 0.05 && mesh.emissive) {
+        hasEmissive = true;
+        const pts: [number, number, number][] = [];
+        const step = Math.max(1, Math.floor(vCount / 16));
+        for (let v = 0; v < vCount && pts.length < 16; v += step) {
+          const px = pos[v * 3];
+          const py = pos[v * 3 + 1];
+          const pz = pos[v * 3 + 2];
+          if (Number.isFinite(px) && Number.isFinite(py) && Number.isFinite(pz)) {
+            pts.push([px, py, pz]);
+          }
+        }
+        const mDiag = Number.isFinite(mMinX) ? Math.hypot(mMaxX - mMinX, mMaxY - mMinY, mMaxZ - mMinZ) : 10;
+        emissiveSources.push({
+          points: pts.length > 0 ? pts : [meshCenter],
+          r: clamp01(mesh.emissive[0]),
+          g: clamp01(mesh.emissive[1]),
+          b: clamp01(mesh.emissive[2]),
+          strength: emStr,
+          falloff: Math.max(11, mDiag * 0.32),
+        });
+      }
+
       const isTransparent = isTransparentParams(opacity, transmission);
-      const finishCfg = resolveCpuFinish(mesh.finish, mesh.finishScale, mesh.finishStrength, mesh.finishAxis);
+      const finishCfg = resolveCpuFinish(
+        mesh.finish,
+        mesh.finishScale,
+        mesh.finishStrength,
+        mesh.finishAxis,
+        mesh.finishOrigin ?? meshCenter,
+      );
 
       this.ensureScratch(vCount, triCount);
       const scr = isTransparent ? new Float32Array(vCount * 4) : this.projScratch;
@@ -666,11 +778,10 @@ export class ArenaStudioRenderer {
       const baseG = color[1];
       const baseB = color[2];
       const metallic = Number.isFinite(mesh.metallic) ? clamp01(mesh.metallic!) : 0.35;
-      const roughness = Number.isFinite(mesh.roughness) ? Math.min(1, Math.max(0.08, mesh.roughness!)) : 0.34;
+      const roughness = Number.isFinite(mesh.roughness) ? Math.min(1, Math.max(0.02, mesh.roughness!)) : 0.34;
       const alpha = roughness * roughness;
       const alpha2 = alpha * alpha;
-      const f0Base = 0.04 * (1 - metallic) + ((baseR + baseG + baseB) / 3) * metallic;
-      const diffuseScale = 1 - metallic * 0.45;
+      const diffuseScale = 1 - metallic * 0.86;
       const bodyTagBase = ((mesh.bodyId ?? (mi + 1)) & 0x3fff) * 65536;
 
       if (isTransparent) {
@@ -687,20 +798,48 @@ export class ArenaStudioRenderer {
           baseB,
           metallic,
           roughness,
+          clearcoat,
           opacity,
           transmission,
           ior,
           film,
           finish: finishCfg,
           bodyTagBase,
+          minX: mMinX,
+          minY: mMinY,
+          minZ: mMinZ,
+          maxX: mMaxX,
+          maxY: mMaxY,
+          maxZ: mMaxZ,
+          nestDepth: 0,
         };
+        transMeshes.push(meshData);
         for (let t = 0; t < triCount; t++) {
           const base = t * 3;
-          const z0 = scr[ind[base] * 4 + 2];
-          const z1 = scr[ind[base + 1] * 4 + 2];
-          const z2 = scr[ind[base + 2] * 4 + 2];
+          const i0 = ind[base];
+          const i1 = ind[base + 1];
+          const i2 = ind[base + 2];
+          const z0 = scr[i0 * 4 + 2];
+          const z1 = scr[i1 * 4 + 2];
+          const z2 = scr[i2 * 4 + 2];
           if (z0 <= 1e-3 || z1 <= 1e-3 || z2 <= 1e-3) continue;
-          transTris.push({ meshData, triIndex: t, avgZ: (z0 + z1 + z2) / 3 });
+          const p0x = pos[i0 * 3];
+          const p0y = pos[i0 * 3 + 1];
+          const p0z = pos[i0 * 3 + 2];
+          const e1x = pos[i1 * 3] - p0x;
+          const e1y = pos[i1 * 3 + 1] - p0y;
+          const e1z = pos[i1 * 3 + 2] - p0z;
+          const e2x = pos[i2 * 3] - p0x;
+          const e2y = pos[i2 * 3 + 1] - p0y;
+          const e2z = pos[i2 * 3 + 2] - p0z;
+          const fnX = e1y * e2z - e1z * e2y;
+          const fnY = e1z * e2x - e1x * e2z;
+          const fnZ = e1x * e2y - e1y * e2x;
+          const mX = (p0x + pos[i1 * 3] + pos[i2 * 3]) / 3;
+          const mY = (p0y + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3;
+          const mZ = (p0z + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3;
+          const isFront = fnX * (eyeX - mX) + fnY * (eyeY - mY) + fnZ * (eyeZ - mZ) >= 0;
+          transTris.push({ meshData, triIndex: t, avgZ: (z0 + z1 + z2) / 3, isFront });
         }
         continue;
       }
@@ -799,14 +938,6 @@ export class ArenaStudioRenderer {
           n2z = gNz;
         }
 
-        let hx = keyX + viewX;
-        let hy = keyY + viewY;
-        let hz = keyZ + viewZ;
-        const hLen = Math.hypot(hx, hy, hz) || 1;
-        hx /= hLen;
-        hy /= hLen;
-        hz /= hLen;
-
         const faceId = bodyTagBase + (triFace[t] & 0xffff);
         const invArea = 1 / area;
         const invZ0 = scr[i0 * 4 + 3];
@@ -867,17 +998,30 @@ export class ArenaStudioRenderer {
                 nyBuf[idx] = gNy;
                 nzBuf[idx] = gNz;
 
+                // Perspective-correct world position -> per-pixel view/half vectors (eliminates diagonal seams on large planar triangles!)
+                const pb0 = b0 * invZ0 * z;
+                const pb1 = b1 * invZ1 * z;
+                const pb2 = 1 - pb0 - pb1;
+                const wx = pb0 * p0x + pb1 * p1x + pb2 * p2x;
+                const wy = pb0 * p0y + pb1 * p1y + pb2 * p2y;
+                const wz = pb0 * p0z + pb1 * p1z + pb2 * p2z;
+
+                let pvX = eyeX - wx;
+                let pvY = eyeY - wy;
+                let pvZ = eyeZ - wz;
+                const pvLen = Math.hypot(pvX, pvY, pvZ) || 1;
+                pvX /= pvLen;
+                pvY /= pvLen;
+                pvZ /= pvLen;
+
                 let effBaseR = baseR;
                 let effBaseG = baseG;
                 let effBaseB = baseB;
+                let effRough = roughness;
+                let effAlpha = alpha;
                 let effAlpha2 = alpha2;
+                let effAniso = 0;
                 if (finishCfg) {
-                  const pb0 = b0 * invZ0 * z;
-                  const pb1 = b1 * invZ1 * z;
-                  const pb2 = 1 - pb0 - pb1;
-                  const wx = pb0 * p0x + pb1 * p1x + pb2 * p2x;
-                  const wy = pb0 * p0y + pb1 * p1y + pb2 * p2y;
-                  const wz = pb0 * p0z + pb1 * p1z + pb2 * p2z;
                   evaluateProceduralFinish(
                     finishCfg,
                     wx,
@@ -899,40 +1043,113 @@ export class ArenaStudioRenderer {
                   effBaseR = baseR * finishOut.albedoScale;
                   effBaseG = baseG * finishOut.albedoScale;
                   effBaseB = baseB * finishOut.albedoScale;
-                  const effA = finishOut.roughness * finishOut.roughness;
-                  effAlpha2 = effA * effA;
+                  effRough = finishOut.roughness;
+                  effAlpha = effRough * effRough;
+                  effAlpha2 = effAlpha * effAlpha;
+                  effAniso = finishOut.aniso;
                 }
 
                 const ndotlKey = wnX * keyX + wnY * keyY + wnZ * keyZ;
                 const kDiff = ndotlKey > 0 ? ndotlKey : 0;
                 const fDot = wnX * fillX + wnY * fillY + wnZ * fillZ;
+                const fDiff = fDot > 0 ? fDot : 0;
                 const rDot = wnX * rimX + wnY * rimY + wnZ * rimZ;
-                const vDot = wnX * viewX + wnY * viewY + wnZ * viewZ;
+                const rDiff = rDot > 0 ? rDot : 0;
+                const vDot = wnX * pvX + wnY * pvY + wnZ * pvZ;
                 const ndotv = vDot > 0 ? vDot : 0;
-                const hDot = wnX * hx + wnY * hy + wnZ * hz;
-                const ndoth = hDot > 0 ? hDot : 0;
 
-                const denom = ndoth * ndoth * (effAlpha2 - 1) + 1;
-                const specD = effAlpha2 / (Math.PI * denom * denom);
+                let hx = keyX + pvX;
+                let hy = keyY + pvY;
+                let hz = keyZ + pvZ;
+                const hLen = Math.hypot(hx, hy, hz) || 1;
+                hx /= hLen;
+                hy /= hLen;
+                hz /= hLen;
+
                 const oneMinusV = 1 - ndotv;
                 const om2 = oneMinusV * oneMinusV;
-                const fresnel = f0Base + (1 - f0Base) * (om2 * om2 * oneMinusV);
-                const rawSpec = specD * fresnel * kDiff * 0.30;
-                const spec = rawSpec > 1.45 ? 1.45 : rawSpec;
+                const schlick = om2 * om2 * oneMinusV;
+                const f0R = 0.04 * (1 - metallic) + effBaseR * metallic;
+                const f0G = 0.04 * (1 - metallic) + effBaseG * metallic;
+                const f0B = 0.04 * (1 - metallic) + effBaseB * metallic;
+                const frR = f0R + (1 - f0R) * schlick;
+                const frG = f0G + (1 - f0G) * schlick;
+                const frB = f0B + (1 - f0B) * schlick;
+                const fresnelAvg = (frR + frG + frB) / 3;
+
+                let specK: number;
+                let specF = 0;
+                let specR = 0;
+                let anisoButterfly = 1;
+                if (effAniso > 0.01) {
+                  specK = ggxAniso(wnX, wnY, wnZ, hx, hy, hz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * kDiff * 0.38;
+                  let hfx = fillX + pvX;
+                  let hfy = fillY + pvY;
+                  let hfz = fillZ + pvZ;
+                  const hfLen = Math.hypot(hfx, hfy, hfz) || 1;
+                  hfx /= hfLen;
+                  hfy /= hfLen;
+                  hfz /= hfLen;
+                  specF = ggxAniso(wnX, wnY, wnZ, hfx, hfy, hfz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * fDiff * 0.26;
+                  let hrx = rimX + pvX;
+                  let hry = rimY + pvY;
+                  let hrz = rimZ + pvZ;
+                  const hrLen = Math.hypot(hrx, hry, hrz) || 1;
+                  hrx /= hrLen;
+                  hry /= hrLen;
+                  hrz /= hrLen;
+                  specR = ggxAniso(wnX, wnY, wnZ, hrx, hry, hrz, finishOut.alongX, finishOut.alongY, finishOut.alongZ, effAlpha, effAniso) * rDiff * 0.18;
+                  // Directional anisotropic studio reflection modulation (carves crisp 4-quadrant butterfly sheen on lathe-turned caps on all ±X/±Y/±Z faces!).
+                  const tDotK = finishOut.alongX * hx + finishOut.alongY * hy + finishOut.alongZ * hz;
+                  const tDotV = finishOut.alongX * pvX + finishOut.alongY * pvY + finishOut.alongZ * pvZ;
+                  const crossAlign = 1 - Math.abs(tDotK);
+                  const viewAlign = 1 - Math.abs(tDotV);
+                  const butterflyLobe = Math.pow(clamp01(crossAlign * 0.72 + viewAlign * 0.28), 2.2);
+                  anisoButterfly = (1 - effAniso * 0.42) + effAniso * 0.92 * butterflyLobe;
+                } else {
+                  const hDot = wnX * hx + wnY * hy + wnZ * hz;
+                  const ndoth = hDot > 0 ? hDot : 0;
+                  const denom = ndoth * ndoth * (effAlpha2 - 1) + 1;
+                  specK = (effAlpha2 / (Math.PI * denom * denom)) * kDiff * 0.30;
+                }
+                const specTotal = Math.min(2.4, specK + specF + specR);
+
+                // Studio environment reflection along reflected vector R = 2*(N·V)*N - V
+                const refX = 2 * ndotv * wnX - pvX;
+                const refY = 2 * ndotv * wnY - pvY;
+                const refZ = 2 * ndotv * wnZ - pvZ;
+                sampleStudioEnv(refX, refY, refZ, effRough, darkTheme, envOut);
+                const envWeight = (metallic * (0.94 - effRough * 0.42) + (1 - metallic) * (0.14 + (1 - effRough) * 0.24)) * anisoButterfly;
+                let outR = envOut.r * frR * envWeight;
+                let outG = envOut.g * frG * envWeight;
+                let outB = envOut.b * frB * envWeight;
+
+                // Optional clearcoat glossy top layer (lacquered walnut, coated metals)
+                if (clearcoat > 0.01) {
+                  const ccAlpha2 = 0.008;
+                  const hDot = wnX * hx + wnY * hy + wnZ * hz;
+                  const ndoth = hDot > 0 ? hDot : 0;
+                  const ccDenom = ndoth * ndoth * (ccAlpha2 - 1) + 1;
+                  const ccSpec = Math.min(1.4, (ccAlpha2 / (Math.PI * ccDenom * ccDenom)) * kDiff * 0.22);
+                  const ccFr = 0.04 + 0.96 * schlick;
+                  outR += (ccSpec + envOut.r * 0.18) * ccFr * clearcoat;
+                  outG += (ccSpec + envOut.g * 0.18) * ccFr * clearcoat;
+                  outB += (ccSpec + envOut.b * 0.18) * ccFr * clearcoat;
+                }
 
                 const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
-                const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * diffuseScale;
+                const diff = (hemi + kDiff * 0.78 + fDiff * 0.28 + rDiff * 0.18) * diffuseScale;
 
                 if (film > 1e-4) {
                   applyThinFilmTint(film, ndotv, filmOut);
-                  const sheen = fresnel * filmOut.sheen * 0.35;
-                  rBuf[idx] = toneMapAcesSrgb(effBaseR * diff + spec * filmOut.r + fresnel * 0.06 + sheen * 0.28);
-                  gBuf[idx] = toneMapAcesSrgb(effBaseG * diff + spec * filmOut.g + fresnel * 0.07 + sheen * 0.78);
-                  bBuf[idx] = toneMapAcesSrgb(effBaseB * diff + spec * 1.05 * filmOut.b + fresnel * 0.10 + sheen);
+                  const sheen = fresnelAvg * filmOut.sheen * 0.35;
+                  linR[idx] = effBaseR * diff + outR + specTotal * frR * filmOut.r + sheen * 0.28 + emR;
+                  linG[idx] = effBaseG * diff + outG + specTotal * frG * filmOut.g + sheen * 0.78 + emG;
+                  linB[idx] = effBaseB * diff + outB + specTotal * frB * 1.05 * filmOut.b + sheen + emB;
                 } else {
-                  rBuf[idx] = toneMapAcesSrgb(effBaseR * diff + spec + fresnel * 0.06);
-                  gBuf[idx] = toneMapAcesSrgb(effBaseG * diff + spec + fresnel * 0.07);
-                  bBuf[idx] = toneMapAcesSrgb(effBaseB * diff + spec * 1.05 + fresnel * 0.10);
+                  linR[idx] = effBaseR * diff + outR + specTotal * frR + emR;
+                  linG[idx] = effBaseG * diff + outG + specTotal * frG + emG;
+                  linB[idx] = effBaseB * diff + outB + specTotal * frB * 1.03 + emB;
                 }
               }
             }
@@ -944,26 +1161,29 @@ export class ArenaStudioRenderer {
       }
     }
 
-    // Screen-space B-Rep feature crease & silhouette pass
+    // Screen-space B-Rep feature crease, silhouette, and shallow engraved-pocket cavity pass (in linear space before Pass 2 glass!)
     if (options.edges !== false) {
       const creaseDeg = Math.min(180, Math.max(0, options.creaseAngleDeg ?? 18));
       const creaseCos = Math.cos((creaseDeg * Math.PI) / 180);
-      const er = darkTheme ? 10 : 22;
-      const eg = darkTheme ? 14 : 28;
-      const eb = darkTheme ? 22 : 38;
+      const edgeLinR = darkTheme ? 0.008 : 0.015;
+      const edgeLinG = darkTheme ? 0.012 : 0.022;
+      const edgeLinB = darkTheme ? 0.020 : 0.034;
+      const cavMinDz = radius * 0.0012;
+      const cavMaxDz = radius * 0.08;
+      const stride = ssaa === 2 ? 2 : 1;
 
-      for (let y = 1; y < H - 1; y++) {
+      for (let y = stride; y < H - stride; y++) {
         const row = y * W;
-        for (let x = 1; x < W - 1; x++) {
+        for (let x = stride; x < W - stride; x++) {
           const idx = row + x;
           const f0 = faceBuf[idx];
           if (f0 < 0) continue;
           const fR = faceBuf[idx + 1];
           const fD = faceBuf[idx + W];
           const isSilhouette = fR < 0 || fD < 0 || faceBuf[idx - 1] < 0 || faceBuf[idx - W] < 0;
+          const body0 = f0 >> 16;
           let isCrease = false;
           if (!isSilhouette && (fR !== f0 || fD !== f0)) {
-            const body0 = f0 >> 16;
             const n0x = nxBuf[idx];
             const n0y = nyBuf[idx];
             const n0z = nzBuf[idx];
@@ -978,26 +1198,103 @@ export class ArenaStudioRenderer {
               }
             }
           }
+
+          // Detect shallow engraved pocket recesses & rim transitions on the same body for dark-panel legibility (#5843).
+          const z0 = depth[idx];
+          let deeperCount = 0;
+          let shallowerCount = 0;
+          const nOffs = [idx - stride, idx + stride, idx - stride * W, idx + stride * W];
+          for (let k = 0; k < 4; k++) {
+            const ni = nOffs[k];
+            const fn = faceBuf[ni];
+            if (fn < 0 || (fn >> 16) !== body0) continue;
+            const dz = z0 - depth[ni];
+            if (dz > cavMinDz && dz < cavMaxDz) deeperCount++;
+            else if (-dz > cavMinDz && -dz < cavMaxDz) shallowerCount++;
+          }
+          if (deeperCount > 0) {
+            const cavKeep = 1 - deeperCount * 0.14;
+            linR[idx] *= cavKeep;
+            linG[idx] *= cavKeep;
+            linB[idx] *= cavKeep;
+          } else if (
+            shallowerCount > 0 &&
+            (isCrease || fR !== f0 || fD !== f0 || faceBuf[idx - 1] !== f0 || faceBuf[idx - W] !== f0)
+          ) {
+            const luma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
+            if (luma < 0.16) {
+              // Subtle machined bevel catchlight around engraved lettering on dark anodized panels (#5843)!
+              const rimLift = 0.085 + shallowerCount * 0.025;
+              linR[idx] += rimLift;
+              linG[idx] += rimLift * 1.03;
+              linB[idx] += rimLift * 1.08;
+              continue;
+            }
+          }
+
           if (isSilhouette || isCrease) {
-            const k = isSilhouette ? 0.82 : 0.58;
+            const luma = 0.2126 * linR[idx] + 0.7152 * linG[idx] + 0.0722 * linB[idx];
+            // Never crush bright emissive filaments or engraved pocket catchlights with heavy dark crease outlines.
+            if (luma > 1.25) continue;
+            const k = isSilhouette ? 0.74 : 0.46;
             const keep = 1 - k;
-            rBuf[idx] = (rBuf[idx] * keep + er * k + 0.5) | 0;
-            gBuf[idx] = (gBuf[idx] * keep + eg * k + 0.5) | 0;
-            bBuf[idx] = (bBuf[idx] * keep + eb * k + 0.5) | 0;
+            linR[idx] = linR[idx] * keep + edgeLinR * k;
+            linG[idx] = linG[idx] * keep + edgeLinG * k;
+            linB[idx] = linB[idx] * keep + edgeLinB * k;
           }
         }
       }
     }
 
-    // Pass 2: Back-to-front depth-sorted glass / translucent alpha + Fresnel + thin-film pass.
-    // Runs after the opaque edge pass so inner opaque components keep crisp silhouettes through glass
-    // and never writes opaque Z depth so layered glass panes blend cleanly.
+    // Pass 2: Optical glass / frosted translucent acrylic / nested bubble compositing in linear HDR space.
     if (transTris.length > 0) {
-      transTris.sort((a, b) => (b.avgZ - a.avgZ) || (a.meshData.order - b.meshData.order) || (a.triIndex - b.triIndex));
+      // Compute nesting depth among transparent shells (handles both fully enclosed and slightly overlapping nested shells like spirit vial bubbles!).
+      for (let i = 0; i < transMeshes.length; i++) {
+        const a = transMeshes[i];
+        const volA = Math.max(1e-6, (a.maxX - a.minX) * (a.maxY - a.minY) * (a.maxZ - a.minZ));
+        const aCx = (a.minX + a.maxX) * 0.5;
+        const aCy = (a.minY + a.maxY) * 0.5;
+        const aCz = (a.minZ + a.maxZ) * 0.5;
+        let depthNest = 0;
+        for (let j = 0; j < transMeshes.length; j++) {
+          if (i === j) continue;
+          const b = transMeshes[j];
+          const volB = Math.max(1e-6, (b.maxX - b.minX) * (b.maxY - b.minY) * (b.maxZ - b.minZ));
+          if (volB <= volA * 1.15) continue;
+          const pad = Math.max(0.35, Math.cbrt(volB) * 0.12);
+          const centerInside =
+            aCx >= b.minX - pad && aCx <= b.maxX + pad &&
+            aCy >= b.minY - pad && aCy <= b.maxY + pad &&
+            aCz >= b.minZ - pad && aCz <= b.maxZ + pad;
+          const overlaps =
+            a.maxX >= b.minX && a.minX <= b.maxX &&
+            a.maxY >= b.minY && a.minY <= b.maxY &&
+            a.maxZ >= b.minZ && a.minZ <= b.maxZ;
+          if (centerInside && overlaps) {
+            depthNest++;
+          }
+        }
+        a.nestDepth = depthNest;
+      }
+
+      const layerRank = (ref: TransparentTriRef): number => {
+        const nd = ref.meshData.nestDepth;
+        // Back walls render outermost->innermost (-100, -99, -98); front walls render innermost->outermost (+98, +99, +100).
+        return ref.isFront ? (100 - nd) : (-100 + nd);
+      };
+      transTris.sort(
+        (a, b) =>
+          (layerRank(a) - layerRank(b)) ||
+          (b.avgZ - a.avgZ) ||
+          (a.meshData.order - b.meshData.order) ||
+          (a.triIndex - b.triIndex),
+      );
+
       for (let ti = 0; ti < transTris.length; ti++) {
         const ref = transTris[ti];
         const m = ref.meshData;
         const t = ref.triIndex;
+        const isFront = ref.isFront;
         const pos = m.pos;
         const ind = m.ind;
         const scr = m.proj;
@@ -1047,18 +1344,7 @@ export class ArenaStudioRenderer {
         fnY *= invFn;
         fnZ *= invFn;
 
-        const midX = (p0x + p1x + p2x) / 3;
-        const midY = (p0y + p1y + p2y) / 3;
-        const midZ = (p0z + p1z + p2z) / 3;
-        let viewX = eyeX - midX;
-        let viewY = eyeY - midY;
-        let viewZ = eyeZ - midZ;
-        const vLen = Math.hypot(viewX, viewY, viewZ) || 1;
-        viewX /= vLen;
-        viewY /= vLen;
-        viewZ /= vLen;
-
-        const flip = fnX * viewX + fnY * viewY + fnZ * viewZ < 0 ? -1 : 1;
+        const flip = isFront ? 1 : -1;
         const gNx = fnX * flip;
         const gNy = fnY * flip;
         const gNz = fnZ * flip;
@@ -1076,18 +1362,12 @@ export class ArenaStudioRenderer {
         let n2z = vNorm[i2 * 3 + 2] * flip;
         if (n2x * gNx + n2y * gNy + n2z * gNz < smoothCosThreshold) { n2x = gNx; n2y = gNy; n2z = gNz; }
 
-        let hx = keyX + viewX;
-        let hy = keyY + viewY;
-        let hz = keyZ + viewZ;
-        const hLen = Math.hypot(hx, hy, hz) || 1;
-        hx /= hLen;
-        hy /= hLen;
-        hz /= hLen;
-
-        const f0Ior = Math.pow((m.ior - 1) / (m.ior + 1), 2);
+        const isBubble = m.ior <= 1.02 && m.transmission > 0.3 && m.opacity > 0.05 && m.nestDepth > 0;
+        const effIor = isBubble ? 1.38 : m.ior;
+        const f0Ior = Math.pow((effIor - 1) / (effIor + 1), 2);
         const f0 = f0Ior * (1 - m.metallic) + ((m.baseR + m.baseG + m.baseB) / 3) * m.metallic;
-        const diffuseScale = 1 - m.metallic * 0.45;
-        const baseAlpha = m.transmission > 0.01 ? Math.min(m.opacity, 1 - m.transmission * 0.85) : m.opacity;
+        const isGlass = m.transmission > 0.01;
+        const isFrosted = isGlass && m.roughness >= 0.20;
         const alpha = m.roughness * m.roughness;
         const alpha2 = alpha * alpha;
         const faceId = m.bodyTagBase + (m.triFace[t] & 0xffff);
@@ -1139,19 +1419,32 @@ export class ArenaStudioRenderer {
                   wnZ = gNz;
                 }
 
+                const pb0 = b0 * invZ0 * z;
+                const pb1 = b1 * invZ1 * z;
+                const pb2 = 1 - pb0 - pb1;
+                const wx = pb0 * p0x + pb1 * p1x + pb2 * p2x;
+                const wy = pb0 * p0y + pb1 * p1y + pb2 * p2y;
+                const wz = pb0 * p0z + pb1 * p1z + pb2 * p2z;
+
+                let pvX = eyeX - wx;
+                let pvY = eyeY - wy;
+                let pvZ = eyeZ - wz;
+                const pvLen = Math.hypot(pvX, pvY, pvZ) || 1;
+                pvX /= pvLen;
+                pvY /= pvLen;
+                pvZ /= pvLen;
+
                 let effBaseR = m.baseR;
                 let effBaseG = m.baseG;
                 let effBaseB = m.baseB;
+                let effRough = m.roughness;
                 let effAlpha2 = alpha2;
                 if (m.finish) {
-                  const pb0 = b0 * invZ0 * z;
-                  const pb1 = b1 * invZ1 * z;
-                  const pb2 = 1 - pb0 - pb1;
                   evaluateProceduralFinish(
                     m.finish,
-                    pb0 * p0x + pb1 * p1x + pb2 * p2x,
-                    pb0 * p0y + pb1 * p1y + pb2 * p2y,
-                    pb0 * p0z + pb1 * p1z + pb2 * p2z,
+                    wx,
+                    wy,
+                    wz,
                     gNx,
                     gNy,
                     gNz,
@@ -1168,7 +1461,8 @@ export class ArenaStudioRenderer {
                   effBaseR = m.baseR * finishOut.albedoScale;
                   effBaseG = m.baseG * finishOut.albedoScale;
                   effBaseB = m.baseB * finishOut.albedoScale;
-                  const effA = finishOut.roughness * finishOut.roughness;
+                  effRough = finishOut.roughness;
+                  const effA = effRough * effRough;
                   effAlpha2 = effA * effA;
                 }
 
@@ -1176,8 +1470,16 @@ export class ArenaStudioRenderer {
                 const kDiff = ndotlKey > 0 ? ndotlKey : 0;
                 const fDot = wnX * fillX + wnY * fillY + wnZ * fillZ;
                 const rDot = wnX * rimX + wnY * rimY + wnZ * rimZ;
-                const vDot = wnX * viewX + wnY * viewY + wnZ * viewZ;
+                const vDot = wnX * pvX + wnY * pvY + wnZ * pvZ;
                 const ndotv = vDot > 0 ? vDot : 0;
+
+                let hx = keyX + pvX;
+                let hy = keyY + pvY;
+                let hz = keyZ + pvZ;
+                const hLen = Math.hypot(hx, hy, hz) || 1;
+                hx /= hLen;
+                hy /= hLen;
+                hz /= hLen;
                 const hDot = wnX * hx + wnY * hy + wnZ * hz;
                 const ndoth = hDot > 0 ? hDot : 0;
 
@@ -1185,28 +1487,116 @@ export class ArenaStudioRenderer {
                 const specD = effAlpha2 / (Math.PI * denom * denom);
                 const oneMinusV = 1 - ndotv;
                 const om2 = oneMinusV * oneMinusV;
-                const fresnel = f0 + (1 - f0) * (om2 * om2 * oneMinusV);
-                const rawSpec = specD * fresnel * (0.28 + kDiff * 0.55);
-                const spec = rawSpec > 1.6 ? 1.6 : rawSpec;
-                const effAlpha = clamp01(baseAlpha + fresnel * (0.22 + m.transmission * 0.35));
-                if (effAlpha > 1e-4 || spec > 1e-4) {
-                  const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
-                  const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * diffuseScale;
-                  const srcR = toneMapAcesLinear(effBaseR * diff);
-                  const srcG = toneMapAcesLinear(effBaseG * diff);
-                  const srcB = toneMapAcesLinear(effBaseB * diff);
-                  const specLin = toneMapAcesLinear(spec);
-                  applyThinFilmTint(m.film, ndotv, filmOut);
-                  const arSheen = (fresnel * 0.65 + 0.05) * filmOut.sheen;
-                  const keep = 1 - effAlpha;
-                  const dstR = SRGB_TO_LINEAR_LUT[rBuf[idx]];
-                  const dstG = SRGB_TO_LINEAR_LUT[gBuf[idx]];
-                  const dstB = SRGB_TO_LINEAR_LUT[bBuf[idx]];
+                const schlick = om2 * om2 * oneMinusV;
+                const fresnel = f0 + (1 - f0) * schlick;
+                const rawSpec = specD * Math.max(fresnel, 0.04) * (0.26 + kDiff * 0.58);
+                const spec = rawSpec > 1.8 ? 1.8 : rawSpec;
 
-                  rBuf[idx] = linearToSrgbByte(dstR * keep + srcR * effAlpha + specLin * filmOut.r + arSheen * 0.18);
-                  gBuf[idx] = linearToSrgbByte(dstG * keep + srcG * effAlpha + specLin * filmOut.g + arSheen * 0.72);
-                  bBuf[idx] = linearToSrgbByte(dstB * keep + srcB * effAlpha + specLin * 1.05 * filmOut.b + arSheen);
+                const refX = 2 * ndotv * wnX - pvX;
+                const refY = 2 * ndotv * wnY - pvY;
+                const refZ = 2 * ndotv * wnZ - pvZ;
+                sampleStudioEnv(refX, refY, refZ, effRough, darkTheme, envOut);
+                applyThinFilmTint(m.film, ndotv, filmOut);
+
+                const dstR = linR[idx];
+                const dstG = linG[idx];
+                const dstB = linB[idx];
+
+                if (isBubble) {
+                  // Submerged air bubble inside spirit liquid: clear bright air cavity + dark optical meniscus ring + crisp silver specular rim!
+                  if (!isFront) {
+                    const backTint = 0.22;
+                    linR[idx] = dstR * (1 - backTint) + (effBaseR * 0.94 + 0.16) * backTint;
+                    linG[idx] = dstG * (1 - backTint) + (effBaseG * 0.96 + 0.16) * backTint;
+                    linB[idx] = dstB * (1 - backTint) + (effBaseB * 0.99 + 0.18) * backTint;
+                  } else {
+                    const meniscus = Math.pow(oneMinusV, 2.0);
+                    const cavityClear = 0.62 * (1 - meniscus * 0.45);
+                    const rimBright = meniscus * 1.15 + spec * 1.1;
+                    // Distinct optical refraction dark band just inside the outer meniscus rim (real spirit level bubble look!)
+                    const darkBand = Math.exp(-Math.pow((ndotv - 0.38) / 0.14, 2)) * 0.68;
+                    const bodyKeep = 1 - cavityClear;
+                    const airR = dstR * bodyKeep + (effBaseR * 0.95 + 0.24) * cavityClear;
+                    const airG = dstG * bodyKeep + (effBaseG * 0.97 + 0.24) * cavityClear;
+                    const airB = dstB * bodyKeep + (effBaseB * 1.0 + 0.26) * cavityClear;
+                    linR[idx] = airR * (1 - darkBand) + rimBright * (0.90 + envOut.r * 0.16);
+                    linG[idx] = airG * (1 - darkBand) + rimBright * (0.94 + envOut.g * 0.16);
+                    linB[idx] = airB * (1 - darkBand) + rimBright * (1.00 + envOut.b * 0.18);
+                  }
                   faceBuf[idx] = faceId;
+                } else if (isGlass) {
+                  // True Beer-Lambert optical transmission + AR-controlled Fresnel studio reflection (zero chalky diffuse veil over dark dials!)
+                  const wallScale = isFront ? 1.0 : 0.20;
+                  const chroma = Math.max(effBaseR, effBaseG, effBaseB) - Math.min(effBaseR, effBaseG, effBaseB);
+                  const isClearOptical = m.transmission >= 0.80 && effRough <= 0.15;
+                  const absStrength = isClearOptical
+                    ? ((1 - m.transmission) * 0.55 + 0.04) * wallScale
+                    : ((1 - m.transmission) * (0.72 + chroma * 0.95) + (isFrosted ? 0.18 : 0.12 + chroma * 0.35)) * wallScale;
+                  const transR = clamp01(1 - absStrength * (1 - effBaseR));
+                  const transG = clamp01(1 - absStrength * (1 - effBaseG));
+                  const transB = clamp01(1 - absStrength * (1 - effBaseB));
+
+                  // Soft subsurface diffuse scattering ONLY for frosted/rough transmissive surfaces (never clear sapphire!).
+                  const scatterAlpha = isFrosted
+                    ? clamp01((1 - m.transmission * 0.72) * (0.26 + effRough * 0.44) * wallScale)
+                    : isClearOptical
+                      ? 0
+                      : clamp01((1 - m.transmission) * (0.14 + chroma * 0.22) * wallScale);
+                  const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
+                  const diff = hemi + kDiff * 0.68 + (fDot > 0 ? fDot : 0) * 0.24 + (rDot > 0 ? rDot : 0) * 0.16;
+
+                  // Distance-attenuated internal emissive light scatter through frosted translucent acrylic walls (#5824).
+                  let scatterEmR = 0;
+                  let scatterEmG = 0;
+                  let scatterEmB = 0;
+                  if (isFrosted && emissiveSources.length > 0 && isFront) {
+                    const frostFactor = clamp01(m.transmission * (0.55 + effRough * 1.05));
+                    for (let ei = 0; ei < emissiveSources.length; ei++) {
+                      const src = emissiveSources[ei];
+                      let minD2 = Infinity;
+                      for (let pi = 0; pi < src.points.length; pi++) {
+                        const pt = src.points[pi];
+                        const dx = wx - pt[0];
+                        const dy = wy - pt[1];
+                        const dz = wz - pt[2];
+                        const d2 = dx * dx + dy * dy + dz * dz;
+                        if (d2 < minD2) minD2 = d2;
+                      }
+                      const att = 1 / (1 + minD2 / (src.falloff * src.falloff));
+                      const contrib = src.strength * att * frostFactor * 0.62;
+                      scatterEmR += src.r * contrib;
+                      scatterEmG += src.g * contrib;
+                      scatterEmB += src.b * contrib;
+                    }
+                  }
+
+                  // Grazing rim Fresnel reflection: AR-damped on center of clear watch sapphire so dark dials stay crisp, rising cleanly at curved rim!
+                  const reflWeight = isFront
+                    ? isClearOptical
+                      ? clamp01((fresnel * 0.16 + schlick * 0.42) * (0.72 + m.clearcoat * 0.28))
+                      : clamp01((fresnel * 0.48 + schlick * (isFrosted ? 0.16 : 0.28)) * (0.68 + m.clearcoat * 0.32))
+                    : fresnel * 0.06;
+                  const arSheen = isFront ? (fresnel * 0.60 + 0.08) * filmOut.sheen : 0;
+                  const keep = 1 - scatterAlpha;
+                  const specScale = isFront ? (isFrosted ? 0.24 : 0.78) : 0.10;
+
+                  linR[idx] = dstR * transR * keep + effBaseR * diff * scatterAlpha + envOut.r * reflWeight * filmOut.r + spec * specScale * filmOut.r + arSheen * 0.18 + scatterEmR;
+                  linG[idx] = dstG * transG * keep + effBaseG * diff * scatterAlpha + envOut.g * reflWeight * filmOut.g + spec * specScale * filmOut.g + arSheen * 0.72 + scatterEmG;
+                  linB[idx] = dstB * transB * keep + effBaseB * diff * scatterAlpha + envOut.b * reflWeight * 1.04 * filmOut.b + spec * specScale * 1.05 * filmOut.b + arSheen + scatterEmB;
+                  faceBuf[idx] = faceId;
+                } else {
+                  // Non-transmissive alpha-blended translucent material (opacity < 1, transmission <= 0.01)
+                  const effAlpha = clamp01(m.opacity + fresnel * 0.22);
+                  if (effAlpha > 1e-4 || spec > 1e-4) {
+                    const hemi = 0.24 + 0.14 * (wnZ * 0.5 + 0.5);
+                    const diff = (hemi + kDiff * 0.78 + (fDot > 0 ? fDot : 0) * 0.28 + (rDot > 0 ? rDot : 0) * 0.18) * (1 - m.metallic * 0.80);
+                    const keep = 1 - effAlpha;
+                    const arSheen = (fresnel * 0.55 + 0.05) * filmOut.sheen;
+                    linR[idx] = dstR * keep + (effBaseR * diff) * effAlpha + spec * 0.65 * filmOut.r + arSheen * 0.18;
+                    linG[idx] = dstG * keep + (effBaseG * diff) * effAlpha + spec * 0.65 * filmOut.g + arSheen * 0.72;
+                    linB[idx] = dstB * keep + (effBaseB * diff) * effAlpha + spec * 0.70 * filmOut.b + arSheen;
+                    faceBuf[idx] = faceId;
+                  }
                 }
               }
             }
@@ -1218,9 +1608,112 @@ export class ArenaStudioRenderer {
       }
     }
 
+    // Optional soft HDR bloom for emissive filaments / backlit displays / LED rings (zero cost when no emissive bodies exist!)
+    if (hasEmissive) {
+      const bw = Math.max(1, W >> 1);
+      const bh = Math.max(1, H >> 1);
+      const bLen = bw * bh;
+      const bR = new Float32Array(bLen);
+      const bG = new Float32Array(bLen);
+      const bB = new Float32Array(bLen);
+      const tR = new Float32Array(bLen);
+      const tG = new Float32Array(bLen);
+      const tB = new Float32Array(bLen);
+      const thresh = 1.15;
+      for (let by = 0; by < bh; by++) {
+        const sy = by << 1;
+        const r0 = sy * W;
+        const r1 = Math.min(H - 1, sy + 1) * W;
+        const dstRow = by * bw;
+        for (let bx = 0; bx < bw; bx++) {
+          const sx = bx << 1;
+          const sx1 = Math.min(W - 1, sx + 1);
+          const ar = 0.25 * (linR[r0 + sx] + linR[r0 + sx1] + linR[r1 + sx] + linR[r1 + sx1]);
+          const ag = 0.25 * (linG[r0 + sx] + linG[r0 + sx1] + linG[r1 + sx] + linG[r1 + sx1]);
+          const ab = 0.25 * (linB[r0 + sx] + linB[r0 + sx1] + linB[r1 + sx] + linB[r1 + sx1]);
+          const peak = Math.max(ar, ag, ab);
+          if (peak > thresh) {
+            const gain = Math.min(4.0, peak - thresh) / peak;
+            bR[dstRow + bx] = ar * gain;
+            bG[dstRow + bx] = ag * gain;
+            bB[dstRow + bx] = ab * gain;
+          }
+        }
+      }
+      const rad = ssaa === 2 ? 6 : 3;
+      const invSpan = 1 / (rad * 2 + 1);
+      // 2-pass separable box blur -> smooth Gaussian-like emissive halo
+      for (let pass = 0; pass < 2; pass++) {
+        for (let by = 0; by < bh; by++) {
+          const row = by * bw;
+          for (let bx = 0; bx < bw; bx++) {
+            let sr = 0;
+            let sg = 0;
+            let sb = 0;
+            for (let k = -rad; k <= rad; k++) {
+              const cxB = bx + k < 0 ? 0 : bx + k >= bw ? bw - 1 : bx + k;
+              sr += bR[row + cxB];
+              sg += bG[row + cxB];
+              sb += bB[row + cxB];
+            }
+            tR[row + bx] = sr * invSpan;
+            tG[row + bx] = sg * invSpan;
+            tB[row + bx] = sb * invSpan;
+          }
+        }
+        for (let bx = 0; bx < bw; bx++) {
+          for (let by = 0; by < bh; by++) {
+            let sr = 0;
+            let sg = 0;
+            let sb = 0;
+            for (let k = -rad; k <= rad; k++) {
+              const cyB = by + k < 0 ? 0 : by + k >= bh ? bh - 1 : by + k;
+              const o = cyB * bw + bx;
+              sr += tR[o];
+              sg += tG[o];
+              sb += tB[o];
+            }
+            const o = by * bw + bx;
+            bR[o] = sr * invSpan;
+            bG[o] = sg * invSpan;
+            bB[o] = sb * invSpan;
+          }
+        }
+      }
+      for (let y = 0; y < H; y++) {
+        const by = Math.min(bh - 1, y >> 1);
+        const bRow = by * bw;
+        const row = y * W;
+        for (let x = 0; x < W; x++) {
+          const bo = bRow + Math.min(bw - 1, x >> 1);
+          const gr = bR[bo];
+          const gg = bG[bo];
+          const gb = bB[bo];
+          if (gr > 1e-4 || gg > 1e-4 || gb > 1e-4) {
+            const idx = row + x;
+            linR[idx] += gr * 0.42;
+            linG[idx] += gg * 0.42;
+            linB[idx] += gb * 0.42;
+            if (faceBuf[idx] < 0) {
+              // Add soft bloom onto adjacent backdrop pixels without tone-mapping clean background corners.
+              rBuf[idx] = Math.min(255, rBuf[idx] + Math.round(Math.pow(clamp01(gr * 0.42), 1 / 2.2) * 140));
+              gBuf[idx] = Math.min(255, gBuf[idx] + Math.round(Math.pow(clamp01(gg * 0.42), 1 / 2.2) * 140));
+              bBuf[idx] = Math.min(255, bBuf[idx] + Math.round(Math.pow(clamp01(gb * 0.42), 1 / 2.2) * 140));
+            }
+          }
+        }
+      }
+    }
+
+    // ACES filmic tone-map all geometry & glass pixels from HDR linear into sRGB framebuffer (preserving exact backdrop sRGB!).
     let visibleInternal = 0;
     for (let i = 0; i < total; i++) {
-      if (faceBuf[i] >= 0) visibleInternal++;
+      if (faceBuf[i] >= 0) {
+        visibleInternal++;
+        rBuf[i] = toneMapAcesSrgb(linR[i]);
+        gBuf[i] = toneMapAcesSrgb(linG[i]);
+        bBuf[i] = toneMapAcesSrgb(linB[i]);
+      }
     }
     const visiblePixels = ssaa === 2 ? Math.round(visibleInternal / 4) : visibleInternal;
 

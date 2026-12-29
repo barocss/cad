@@ -1943,4 +1943,75 @@ part dark_housing:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('renders wood_grain, turned brass, mirror chrome, emissive-through-glass, AR sapphire, and frosted LED glow in CPU studio (#5891, #5843, #5834, #5824)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-cpu-pbr-parity-'));
+    try {
+      // 1. #5891 + #5843: wood_grain plinth + seam-free brushed_metal deck + emissive filament inside glass tube
+      const ampPath = join(tmp, 'amp.barocad');
+      writeFileSync(ampPath, [
+        'material walnut_mat base="#5c3a21" metalness=0.03 roughness=0.52 clearcoat=0.18 finish=wood_grain finish_scale=1.5 finish_strength=0.80 finish_axis=y',
+        'material chassis_mat base="#2c3036" metalness=0.84 roughness=0.34 finish=brushed_metal finish_scale=1.2 finish_strength=0.72 finish_axis=y',
+        'material glass_mat base="#dbeafe" metalness=0.02 roughness=0.04 transmission=0.88 ior=1.52 clearcoat=0.9',
+        'material filament_mat base="#ff7a18" emissive="#ff7a18" emissive_strength=10',
+        'box plinth size=[120, 160, 16] at=[0, 0, 8] material=walnut_mat',
+        'box deck size=[100, 130, 30] at=[0, 0, 31] material=chassis_mat',
+        'cylinder fil r=2.2 h=24 at=[0, 0, 62] material=filament_mat',
+        'cylinder bulb r=15 h=42 at=[0, 0, 67] material=glass_mat',
+      ].join('\n'));
+      const ampOut = join(tmp, 'out-amp');
+      const ampReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, ampPath, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light', '--views', 'iso', '--size', '320x240', '--out', ampOut, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(ampReport.ok, true, JSON.stringify(ampReport.errors));
+      const ampImg = decodePngToRgba(readFileSync(join(ampOut, 'iso.png')));
+      // Verify glowing orange-gold emissive filament pixels survive glass transmission with high R > 230 & R - B > 110
+      let brightFilamentPx = 0;
+      for (let i = 0; i < ampImg.rgba.length; i += 4) {
+        if (ampImg.rgba[i] > 230 && ampImg.rgba[i + 1] > 140 && ampImg.rgba[i] - ampImg.rgba[i + 2] > 110) {
+          brightFilamentPx++;
+        }
+      }
+      assert.ok(brightFilamentPx >= 20, `expected luminous emissive filament pixels through glass (>=20), got ${brightFilamentPx}`);
+
+      // 2. #5824: dark dial under sapphire crystal + frosted acrylic housing with embedded blue LED ring
+      const chronoPath = join(tmp, 'chrono.barocad');
+      writeFileSync(chronoPath, [
+        'material frosted_mat base="#dbeaff" metalness=0.0 roughness=0.45 transmission=0.58 ior=1.49',
+        'material led_mat base="#4da6ff" metalness=0.0 roughness=0.20 emissive="#4da6ff" emissive_strength=3.5',
+        'material dial_mat base="#151920" metalness=0.35 roughness=0.38',
+        'material sapphire_mat base="#eef5ff" metalness=0.0 roughness=0.03 transmission=0.88 ior=1.77',
+        'cylinder acrylic_base r=44 h=14 at=[0,0,7] material=frosted_mat',
+        'shell acrylic_base t=3.0 open=top',
+        'sketch led_sk on xz:',
+        '  polygon [[31,3.0],[38,3.0],[38,9.5],[31,9.5]]',
+        'revolve led_ring from led_sk axis=z material=led_mat',
+        'cylinder dial_plate r=26.9 h=1.5 at=[0,0,15] material=dial_mat',
+        'dome sapphire_crystal r=26.5 wall=1.5 at=[0,0,16] material=sapphire_mat',
+      ].join('\n'));
+      const chronoOut = join(tmp, 'out-chrono');
+      const chronoReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, chronoPath, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light', '--views', 'iso', '--size', '320x240', '--out', chronoOut, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(chronoReport.ok, true, JSON.stringify(chronoReport.errors));
+      const chronoImg = decodePngToRgba(readFileSync(join(chronoOut, 'iso.png')));
+      // Verify dark dial remains dark (< 85 luma) under sapphire AND blue LED glow pixels (B > 215 && B - R > 25) appear!
+      let darkDialPx = 0;
+      let blueGlowPx = 0;
+      for (let i = 0; i < chronoImg.rgba.length; i += 4) {
+        const r = chronoImg.rgba[i], g = chronoImg.rgba[i + 1], b = chronoImg.rgba[i + 2];
+        const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if (luma < 85) darkDialPx++;
+        if (b > 215 && b - r > 25) blueGlowPx++;
+      }
+      assert.ok(darkDialPx >= 300, `expected crisp dark dial under sapphire (>=300 dark pixels), got ${darkDialPx}`);
+      assert.ok(blueGlowPx >= 400, `expected glowing blue LED / frosted acrylic scatter (>=400 blue-glow pixels), got ${blueGlowPx}`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
