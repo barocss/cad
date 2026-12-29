@@ -12,7 +12,8 @@ import {
   rotateEulerXYZ,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { ParsedPathSpec, SketchRecord } from './types.js';
+import type { BuiltSplineSpec, ParsedPathSpec, SketchRecord } from './types.js';
+import { buildSplineFromPoints2D } from './sketchBuilders.js';
 import { assertClosedPolylineSweepClearance2D, buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
@@ -169,6 +170,27 @@ export interface FilletedPolylinePathOptions {
  * degree-elevated linear cubic straight legs joined by exact degree-elevated rational quadratic
  * circular corner arcs (split into 2 sub-arcs whenever turn angle `θ > π / 2`).
  */
+/**
+ * When a `spline [...]` sketch omits `closed=true|false` and its endpoints are not coincident,
+ * rail/path consumers (`sweep`, `surface_sweep`, `loft guide`, `bellows`) treat it as an open
+ * spline rail instead of closing back from end to start (#6198).
+ */
+export function resolveImplicitOpenSpline(sk: SketchRecord): BuiltSplineSpec | null {
+  if (sk.isPath || sk.splineClosedExplicit || sk.splineEndpointsCoincident) return null;
+  if (!sk.splinePoints || sk.splinePoints.length < 2) return null;
+  const prof = sk.profileNode;
+  if (
+    prof.profile !== 'loop' ||
+    prof.holes?.length ||
+    prof.regions?.length ||
+    prof.segments.length !== sk.splinePoints.length ||
+    !prof.segments.every((s) => s.kind === 'nurbs')
+  ) {
+    return null;
+  }
+  return buildSplineFromPoints2D(sk.splinePoints, false, sk.plane, false, false);
+}
+
 export function buildSweepCurvePathFromSketch(
   pathSk: SketchRecord,
   pathId: string,
@@ -212,6 +234,11 @@ export function buildSweepCurvePathFromSketch(
   // #6097: Closed planar sketch paths (move/bezier/arc/line/close, circle, rect, slot, ellipse, spline closed=true, polygon, ngon).
   if (prof.holes?.length) {
     throw new Error(`sweep path "${pathId}" cannot contain inner holes; use a single closed or open path loop`);
+  }
+  // #6198: Spline paths without explicit `closed=true` or coincident endpoints default to an open rail in sweep.
+  const implicitOpen = resolveImplicitOpenSpline(pathSk);
+  if (implicitOpen?.openSweepPath) {
+    return implicitOpen.openSweepPath;
   }
   if (prof.profile === 'loop') {
     if (prof.regions?.length) {

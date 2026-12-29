@@ -13,7 +13,7 @@ import {
   parseStrictBool,
   parseVec3,
 } from './parseHelpers.js';
-import { parsePipePathPoints3D } from './pathAndSweepBuilders.js';
+import { parsePipePathPoints3D, resolveImplicitOpenSpline } from './pathAndSweepBuilders.js';
 import { parseLoftGuideOption, parseLoftGuidesOption } from './sculptingHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
@@ -415,8 +415,14 @@ export function tryEmitSurfaceOrSubdStatement(
         if (failedSketches.has(pathId)) return true;
         throw new Error(`Unknown path sketch "${pathId}" in surface_sweep`);
       }
-      if (pathSk.splineSweepPath && pathSk.profileNode.profile === 'loop') {
-        const curves = pathSk.profileNode.segments.map((seg) => {
+      const implicitOpen = pathSk.splineSweepPath ? null : resolveImplicitOpenSpline(pathSk);
+      const openSplineLoop = pathSk.splineSweepPath && pathSk.profileNode.profile === 'loop'
+        ? pathSk.profileNode
+        : implicitOpen?.profileNode.profile === 'loop'
+          ? implicitOpen.profileNode
+          : null;
+      if (openSplineLoop) {
+        const curves = openSplineLoop.segments.map((seg) => {
           if (seg.kind !== 'nurbs') {
             throw new Error(`surface_sweep open spline "${pathId}" contains non-NURBS segment "${seg.kind}"`);
           }

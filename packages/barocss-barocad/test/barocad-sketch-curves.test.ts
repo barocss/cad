@@ -2503,3 +2503,102 @@ test('#6155: multi-line spline/polygon/path bracket arrays inside sketch blocks 
     }
   }
 });
+
+test('#6198: sweep/guide spline paths without explicit closed=true default to open rails while preserving closed=true, coincident loops, and closed self-intersect diagnostics', () => {
+  // 1. Exact #6198 5-line spout repro (monotonically increasing rail without closed=false)
+  const repro6198 = [
+    'sketch spout_path on xz at=[0, 0, 0]:',
+    '  spline [[48.0, 44.0], [64.0, 52.0], [72.0, 74.0], [82.0, 98.0], [94.0, 112.0]]',
+    'sketch spout_prof on xy at=[0, 0, 0]:',
+    '  circle r=7.4',
+    'sweep glass_spout profile=spout_prof path=spout_path',
+  ].join('\n');
+  const explicitOpen = repro6198.replace(
+    'spline [[48.0, 44.0], [64.0, 52.0], [72.0, 74.0], [82.0, 98.0], [94.0, 112.0]]',
+    'spline [[48.0, 44.0], [64.0, 52.0], [72.0, 74.0], [82.0, 98.0], [94.0, 112.0]] closed=false',
+  );
+
+  const vImplicit = verifyBarocadScript(repro6198, { strictBrep: true, checkRoundTrip: true });
+  const vExplicit = verifyBarocadScript(explicitOpen, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vImplicit.ok, true, `repro6198 failed: ${vImplicit.errors.join('; ')}`);
+  assert.equal(vExplicit.ok, true, `explicitOpen failed: ${vExplicit.errors.join('; ')}`);
+  assert.equal(vImplicit.bodyCount, 1);
+  assert.equal(vImplicit.roundTripVolRelErr, 0, `expected exact rtErr=0, got ${vImplicit.roundTripVolRelErr}`);
+  assert.ok(
+    Math.abs((vImplicit.totalVolumeMm3 ?? 0) - (vExplicit.totalVolumeMm3 ?? 0)) / Math.max(1e-9, vExplicit.totalVolumeMm3 ?? 1) <= 1e-12,
+    `implicit open volume (${vImplicit.totalVolumeMm3}) must match explicit closed=false (${vExplicit.totalVolumeMm3})`,
+  );
+  const c1 = compileBarocad(repro6198);
+  assert.equal(c1.ok, true);
+  if (c1.ok) {
+    const d1 = decompileStudioDocToBarocad(c1.doc);
+    assert.match(d1, /spline\s+\[.*\]\s+closed=false/);
+    const c2 = compileBarocad(d1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1, 'double RT must be byte-identical');
+  }
+
+  // 2. Implicit open spline with section law (scale=0.6) and 2-point straight spline rail
+  const taperedSpout = `${repro6198} scale=0.6`;
+  const vTaper = verifyBarocadScript(taperedSpout, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vTaper.ok, true, `taperedSpout failed: ${vTaper.errors.join('; ')}`);
+  assert.ok((vTaper.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  const straightSplineSweep = [
+    'sketch rail on xz:',
+    '  spline [[0, 0], [40, 30]]',
+    'sketch prof on xy:',
+    '  circle r=3',
+    'sweep strut_bar profile=prof path=rail',
+  ].join('\n');
+  const vStraight = verifyBarocadScript(straightSplineSweep, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vStraight.ok, true, `straightSplineSweep failed: ${vStraight.errors.join('; ')}`);
+  assert.ok((vStraight.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 3. loft guide= referencing a spline sketch without closed=false works seamlessly
+  const loftGuideSrc = [
+    'sketch g0 on xz:',
+    '  spline [[10, 0], [18, 20], [12, 40]]',
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  circle r=10',
+    'sketch s1 on xy at=[0, 0, 40]:',
+    '  circle r=12',
+    'loft vessel from [s0, s1] smooth=true guide=g0',
+  ].join('\n');
+  const vLoft = verifyBarocadScript(loftGuideSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vLoft.ok, true, `loftGuideSrc failed: ${vLoft.errors.join('; ')}`);
+  assert.ok((vLoft.roundTripVolRelErr ?? 1) <= 1e-6);
+
+  // 4. Coincident-endpoint spline (first === last) without closed= STILL sweeps as a closed loop matching closed=true
+  const closedExplicitRing = [
+    'sketch sp_path on xy:',
+    '  spline [[0, 35], [28, 12], [22, -28], [-22, -28], [-28, 12]] closed=true',
+    'sketch prof on xz:',
+    '  circle r=4',
+    'sweep sp_ring profile=prof path=sp_path',
+  ].join('\n');
+  const closedCoincidentRing = closedExplicitRing.replace(
+    'spline [[0, 35], [28, 12], [22, -28], [-22, -28], [-28, 12]] closed=true',
+    'spline [[0, 35], [28, 12], [22, -28], [-22, -28], [-28, 12], [0, 35]]',
+  );
+  const vClosedExp = verifyBarocadScript(closedExplicitRing, { strictBrep: true, checkRoundTrip: true });
+  const vClosedCoinc = verifyBarocadScript(closedCoincidentRing, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vClosedExp.ok, true, vClosedExp.errors.join('; '));
+  assert.equal(vClosedCoinc.ok, true, vClosedCoinc.errors.join('; '));
+  assert.ok(
+    Math.abs((vClosedCoinc.totalVolumeMm3 ?? 0) - (vClosedExp.totalVolumeMm3 ?? 0)) / Math.max(1e-9, vClosedExp.totalVolumeMm3 ?? 1) <= 1e-9,
+  );
+
+  // 5. Explicit closed=true on monotonic self-intersecting spout refuses cleanly with closed=false diagnostic guidance
+  const forcedClosedBad = repro6198.replace(
+    'spline [[48.0, 44.0], [64.0, 52.0], [72.0, 74.0], [82.0, 98.0], [94.0, 112.0]]',
+    'spline [[48.0, 44.0], [64.0, 52.0], [72.0, 74.0], [82.0, 98.0], [94.0, 112.0]] closed=true',
+  );
+  const badRes = compileBarocad(forcedClosedBad);
+  assert.equal(badRes.ok, false, 'explicit closed=true self-intersecting spout must fail');
+  if (!badRes.ok) {
+    assert.equal(badRes.diagnostic?.kind, 'geometry_refused');
+    assert.equal(badRes.diagnostic?.remediation?.parameter, 'path');
+    assert.match(badRes.diagnostic?.remediation?.hint ?? '', /closed=false/);
+  }
+});

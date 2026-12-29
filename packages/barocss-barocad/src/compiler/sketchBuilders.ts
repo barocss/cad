@@ -311,56 +311,38 @@ export function buildSplineSketchSpec(
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'spline');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
   assertAllowedKvKeys(kv, new Set(['closed']), 'spline');
-  const closed = parseStrictBool(kv.closed, 'closed', true);
-
+  const closedExplicit = kv.closed !== undefined;
+  let closed = parseStrictBool(kv.closed, 'closed', true);
   const items = splitTopLevelCommas(arrRaw.slice(1, -1));
-  if (items.length < 2) {
-    throw new Error('spline requires at least 2 points');
-  }
+  if (items.length < 2) throw new Error('spline requires at least 2 points');
   const points: [number, number][] = items.map((item) => {
     const t = item.trim();
-    if (!t.startsWith('[') || !t.endsWith(']')) {
-      throw new Error(`Expected [x,y] point in spline, got "${item}"`);
-    }
+    if (!t.startsWith('[') || !t.endsWith(']')) throw new Error(`Expected [x,y] point in spline, got "${item}"`);
     const coords = splitTopLevelCommas(t.slice(1, -1));
-    if (coords.length !== 2) {
-      throw new Error(`Expected 2 coordinates in spline point "${item}"`);
-    }
+    if (coords.length !== 2) throw new Error(`Expected 2 coordinates in spline point "${item}"`);
     const x = evalLengthExpr(coords[0], env, 'spline point');
     const y = evalLengthExpr(coords[1], env, 'spline point');
-    if (!Number.isFinite(x) || !Number.isFinite(y)) {
-      throw new Error('spline coordinates must be finite');
-    }
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('spline coordinates must be finite');
     return [x, y];
   });
-
-  if (
-    closed &&
-    points.length >= 4 &&
-    Math.hypot(points[points.length - 1][0] - points[0][0], points[points.length - 1][1] - points[0][1]) <= 1e-7
-  ) {
-    points.pop();
-  }
-  if (points.length > 256) {
-    throw new Error(`spline supports at most 256 points, got ${points.length}`);
-  }
+  const endpointsCoincident = points.length >= 4 && Math.hypot(points[points.length - 1][0] - points[0][0], points[points.length - 1][1] - points[0][1]) <= 1e-7;
+  if (closed && endpointsCoincident) points.pop();
+  if (points.length > 256) throw new Error(`spline supports at most 256 points, got ${points.length}`);
   if (closed && points.length < 3) {
-    throw new Error('closed spline requires at least 3 distinct points');
+    if (closedExplicit) throw new Error('closed spline requires at least 3 distinct points');
+    closed = false;
   }
+  return buildSplineFromPoints2D(points, closed, plane, closedExplicit, endpointsCoincident);
+}
 
+export function buildSplineFromPoints2D(
+  points: [number, number][],
+  closed: boolean,
+  plane: DocPlane,
+  closedExplicit = true,
+  endpointsCoincident = false,
+): BuiltSplineSpec {
   const n = points.length;
-  const spanCount = closed ? n : n - 1;
-  const dt: number[] = new Array(spanCount);
-  for (let i = 0; i < spanCount; i++) {
-    const p0 = points[i];
-    const p1 = points[(i + 1) % n];
-    const d = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
-    if (!(d > 1e-6)) {
-      throw new Error(`spline requires distinct consecutive points (degenerate span ${i})`);
-    }
-    dt[i] = Math.sqrt(d);
-  }
-
   if (closed) {
     let twiceArea = 0;
     let maxCross = 0;
@@ -375,8 +357,20 @@ export function buildSplineSketchSpec(
       if (c > maxCross) maxCross = c;
     }
     if (!(maxCross > 1e-6 && Math.abs(twiceArea) > 1e-6)) {
-      throw new Error('closed spline must enclose non-zero area (points cannot be collinear)');
+      if (closedExplicit) throw new Error('closed spline must enclose non-zero area (points cannot be collinear)');
+      closed = false;
     }
+  }
+  const spanCount = closed ? n : n - 1;
+  const dt: number[] = new Array(spanCount);
+  for (let i = 0; i < spanCount; i++) {
+    const p0 = points[i];
+    const p1 = points[(i + 1) % n];
+    const d = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    if (!(d > 1e-6)) {
+      throw new Error(`spline requires distinct consecutive points (degenerate span ${i})`);
+    }
+    dt[i] = Math.sqrt(d);
   }
 
   const vel: [number, number][] = new Array(n);
@@ -444,6 +438,8 @@ export function buildSplineSketchSpec(
   if (closed) {
     return {
       closed: true,
+      closedExplicit,
+      endpointsCoincident,
       points,
       profileNode: { kind: 'sketch', profile: 'loop', segments, plane },
     };
@@ -474,6 +470,8 @@ export function buildSplineSketchSpec(
 
   return {
     closed: false,
+    closedExplicit,
+    endpointsCoincident,
     points,
     profileNode: {
       kind: 'sketch',

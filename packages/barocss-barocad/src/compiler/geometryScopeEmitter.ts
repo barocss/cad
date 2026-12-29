@@ -339,6 +339,8 @@ export function emitGeometryLines(
               plane,
               profileNode: built.profileNode,
               splinePoints: built.points,
+              splineClosedExplicit: built.closedExplicit,
+              splineEndpointsCoincident: built.endpointsCoincident,
               ...(!built.closed
                 ? {
                     isPath: true,

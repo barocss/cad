@@ -370,6 +370,12 @@ export function matchSpecificGeometryRefusal(
   if (/\bcannot combine smooth=true with\b/i.test(msg)) {
     return invalidParam('Remove smooth=true when using an analytic open curve chain, corner_r, or bend_r path.', 'smooth');
   }
+  if (/\bsweep\s+path\s+self-intersects\b/i.test(msg)) {
+    return geomRefused(
+      'Sweep path crosses itself. For an open rail spline, set closed=false on the spline (or split/reshape the rail so it does not cross itself).',
+      'path',
+    );
+  }
   if (/\[(?:OPEN_SWEEP_(?:RAIL|CLEARANCE|PROFILE|BREP)|SWEEP_(?:SECTION_LAW|SELF_INTERSECTS|GUIDE|FRENET|BINORMAL|FIXED_FRAME)|APPROX_TOLERANCE_NOT_MET)\]/i.test(msg)) {
     return geomRefused('Ensure the sweep rail is C1-continuous with bend radius greater than the scaled profile radius, or adjust arc/bezier control points, scale=, or twist=.');
   }
