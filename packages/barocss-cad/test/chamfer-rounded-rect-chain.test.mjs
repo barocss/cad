@@ -528,3 +528,212 @@ test('#6078: multi-bezier closed extrusion (walnut_handle) fillets all 24 sharp 
     );
   }
 });
+
+test('#5839: smooth loft + shell open=top rim fillet succeeds across outer and inner loops, SE(3) frames, and 2-station lofts while refusing competing overlaps', () => {
+  const rrLoop = (w, h, r) => {
+    const hw = w / 2, hh = h / 2;
+    return [
+      { kind: 'line', start: [-hw + r, -hh] },
+      { kind: 'arc', start: [hw - r, -hh], center: [hw - r, -hh + r], direction: 'ccw' },
+      { kind: 'line', start: [hw, -hh + r] },
+      { kind: 'arc', start: [hw, hh - r], center: [hw - r, hh - r], direction: 'ccw' },
+      { kind: 'line', start: [hw - r, hh] },
+      { kind: 'arc', start: [-hw + r, hh], center: [-hw + r, hh - r], direction: 'ccw' },
+      { kind: 'line', start: [-hw, hh - r] },
+      { kind: 'arc', start: [-hw, -hh + r], center: [-hw + r, -hh + r], direction: 'ccw' },
+    ];
+  };
+  const makeFlacon = (plane, twoStation = false) => twoStation
+    ? [
+      { id: 's0', kind: 'sketch', plane, profile: 'loop', segments: rrLoop(48, 30, 10) },
+      { id: 's1', kind: 'sketch', plane, profile: 'circle', center: [0, 0], radius: 14 },
+      { id: 'loft', kind: 'loft', sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 50 }], smooth: true },
+      { id: 'sh', kind: 'shell', target: 'loft', thickness: 2.5, open: ['loft.top'] },
+    ]
+    : [
+      { id: 's0', kind: 'sketch', plane, profile: 'loop', segments: rrLoop(52, 32, 10) },
+      { id: 's1', kind: 'sketch', plane, profile: 'loop', segments: rrLoop(60, 38, 14) },
+      { id: 's2', kind: 'sketch', plane, profile: 'circle', center: [0, 0], radius: 14 },
+      { id: 'loft', kind: 'loft', sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 45 }, { sketch: 's2', z: 85 }], smooth: true },
+      { id: 'sh', kind: 'shell', target: 'loft', thickness: 2.5, open: ['loft.top'] },
+    ];
+  const xyPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  const baseF = makeFlacon(xyPlane);
+  const shBrep = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: baseF }).outputs[0].brep;
+  const shVol = brepMassProperties(shBrep, 1).volume;
+  const topEdges = shBrep.edges.filter(e => e.name?.includes('sh.open.top')).map(e => e.name);
+  assert.equal(topEdges.length, 16);
+
+  const removed = new Map();
+  let vol08 = 0;
+  for (const r of [0.5, 0.8, 1.0]) {
+    const out = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [...baseF, { id: 'fl', kind: 'fillet', target: 'sh', edges: topEdges, radius: r }],
+    }).outputs[0].brep;
+    const chk = checkBrep(out, { strict: true });
+    assert.equal(chk.valid, true, `flacon r=${r} strict failed: ${chk.issues.join('; ')}`);
+    assert.equal(out.shells.length, 1);
+    assert.equal(out.shells[0].closed, true);
+    const vol = brepMassProperties(out, 1).volume;
+    const dVol = shVol - vol;
+    assert.ok(dVol > 5 && dVol < 80, `flacon r=${r} unexpected removed volume ${dVol}`);
+    removed.set(r, dVol);
+    if (r === 0.8) vol08 = vol;
+    const rtVol = brepMassProperties(importStep(exportStep(out)), 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `flacon r=${r} STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+  }
+  const ratio = removed.get(1.0) / removed.get(0.5);
+  assert.ok(ratio > 3.7 && ratio < 4.3, `expected ~4x O(r^2) removal ratio from r=0.5 to r=1.0, got ${ratio.toFixed(3)}`);
+
+  // Pillar 2: SE(3) tilted off-origin frame invariance
+  const tiltedPlane = { origin: [37.5, -24.25, 19.75], normal: [0.6, 0, 0.8], xAxis: [0.8, 0, -0.6] };
+  const tiltBase = makeFlacon(tiltedPlane);
+  const tiltOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...tiltBase, { id: 'fl', kind: 'fillet', target: 'sh', edges: topEdges, radius: 0.8 }],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(tiltOut, { strict: true }).valid, true);
+  const tiltVol = brepMassProperties(tiltOut, 1).volume;
+  assert.ok(Math.abs(tiltVol - vol08) / vol08 < 1e-6, `SE(3) flacon vol mismatch: ${tiltVol} vs ${vol08}`);
+  const tiltRtVol = brepMassProperties(importStep(exportStep(tiltOut)), 1).volume;
+  assert.ok(Math.abs(tiltRtVol - tiltVol) / tiltVol < 1e-6);
+
+  // 2-station rounded-rect -> circle smooth loft + shell + top rim fillet
+  const twoBase = makeFlacon(xyPlane, true);
+  const twoOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [...twoBase, { id: 'fl', kind: 'fillet', target: 'sh', edges: topEdges, radius: 0.8 }],
+  }).outputs[0].brep;
+  assert.equal(checkBrep(twoOut, { strict: true }).valid, true);
+  const twoVol = brepMassProperties(twoOut, 1).volume;
+  const twoRtVol = brepMassProperties(importStep(exportStep(twoOut)), 1).volume;
+  assert.ok(Math.abs(twoRtVol - twoVol) / twoVol < 1e-6);
+
+  // Oversized radii (>= t/2 = 1.25 mm) refuse immediately with [RADIUS_EXCEEDS_FACE] (circle vs NURBS curve branch)
+  for (const overR of [1.25, 1.5]) {
+    assert.throws(
+      () => evaluateCadPart({
+        format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+        features: [...baseF, { id: 'fl', kind: 'fillet', target: 'sh', edges: topEdges, radius: overR }],
+      }),
+      err => {
+        const diag = kernelDiagnosticOf(err);
+        assert.equal(diag?.diagnosticCode, 'RADIUS_EXCEEDS_FACE', `expected RADIUS_EXCEEDS_FACE, got ${err?.message}`);
+        assert.ok(diag.limit > 1.0 && diag.limit < 1.25, `unexpected limit ${diag.limit}`);
+        return true;
+      },
+    );
+  }
+
+  // Pillar 4: Competing non-circular NURBS vs NURBS and NURBS vs line loops on one planar face refuse with [RADIUS_EXCEEDS_FACE]
+  const ovalSegs = (rx, ry) => {
+    const k = 0.5522847498;
+    const mkB = (p0, p1, p2, p3) => ({ kind: 'nurbs', start: p0, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [p0, p1, p2, p3] });
+    return [
+      mkB([rx, 0], [rx, ry * k], [rx * k, ry], [0, ry]),
+      mkB([0, ry], [-rx * k, ry], [-rx, ry * k], [-rx, 0]),
+      mkB([-rx, 0], [-rx, -ry * k], [-rx * k, -ry], [0, -ry]),
+      mkB([0, -ry], [rx * k, -ry], [rx, -ry * k], [rx, 0]),
+    ];
+  };
+  const ovalOuter = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'os1', kind: 'sketch', plane: xyPlane, profile: 'loop', segments: ovalSegs(24, 15) },
+      { id: 'oe1', kind: 'extrude', sketch: 'os1', height: 20 },
+    ],
+  }).outputs[0].brep;
+  const ovalInner = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'os2', kind: 'sketch', plane: { ...xyPlane, origin: [0, 0, -2] }, profile: 'loop', segments: ovalSegs(22, 13) },
+      { id: 'oe2', kind: 'extrude', sketch: 'os2', height: 24 },
+    ],
+  }).outputs[0].brep;
+  const ovalTube = booleanAnalytic(ovalOuter, ovalInner, 'difference');
+  const ovalTubeTop = ovalTube.edges.filter(e => e.name?.includes('oe1.top')).map(e => e.name);
+  assert.equal(ovalTubeTop.length, 8);
+  assert.throws(
+    () => finishBrepEdges(ovalTube, ovalTubeTop, 1.3, 'fillet', 'oval_tube_over'),
+    err => {
+      const diag = kernelDiagnosticOf(err);
+      assert.equal(diag?.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+      assert.ok(diag.limit > 0.9 && diag.limit < 1.1, `unexpected oval tube limit ${diag.limit}`);
+      return true;
+    },
+  );
+  const ovalShell = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'os', kind: 'sketch', plane: xyPlane, profile: 'loop', segments: ovalSegs(24, 15) },
+      { id: 'oe', kind: 'extrude', sketch: 'os', height: 20 },
+      { id: 'osh', kind: 'shell', target: 'oe', thickness: 2.0, open: ['oe.top'] },
+    ],
+  }).outputs[0].brep;
+  const ovalTopEdges = ovalShell.edges.filter(e => e.name?.includes('oe.top')).map(e => e.name);
+  assert.ok(ovalTopEdges.length >= 8);
+  assert.throws(
+    () => finishBrepEdges(ovalShell, ovalTopEdges, 1.3, 'fillet', 'oval_over'),
+    err => kernelDiagnosticOf(err)?.diagnosticCode === 'RADIUS_EXCEEDS_FACE',
+  );
+
+  // Pillar 2/3 (Critic R1 counterexample): symmetric golden-section curve-to-curve distance check eliminates
+  // chord-sagitta bias and order dependence on large-radius phase-shifted cubic-Bezier rings (R=40/38, R=200/198).
+  const cubicCircleSegs = (rad, phase = 0) => {
+    const k = (4 * (Math.SQRT2 - 1)) / 3;
+    const segs = [];
+    for (let i = 0; i < 4; i++) {
+      const a0 = phase + (i * Math.PI) / 2, a1 = phase + ((i + 1) * Math.PI) / 2;
+      const p0 = [rad * Math.cos(a0), rad * Math.sin(a0)];
+      const p3 = [rad * Math.cos(a1), rad * Math.sin(a1)];
+      const p1 = [p0[0] - k * rad * Math.sin(a0), p0[1] + k * rad * Math.cos(a0)];
+      const p2 = [p3[0] + k * rad * Math.sin(a1), p3[1] - k * rad * Math.cos(a1)];
+      segs.push({ kind: 'nurbs', start: p0, degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [p0, p1, p2, p3] });
+    }
+    return segs;
+  };
+  for (const [rOut, rIn, okR, expLim] of [[40, 38, 0.95, 0.997813], [200, 198, 0.8, 0.988305]]) {
+    const cOut = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'cs1', kind: 'sketch', plane: xyPlane, profile: 'loop', segments: cubicCircleSegs(rOut, 0) },
+        { id: 'ce1', kind: 'extrude', sketch: 'cs1', height: 20 },
+      ],
+    }).outputs[0].brep;
+    const cIn = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'cs2', kind: 'sketch', plane: { ...xyPlane, origin: [0, 0, -2] }, profile: 'loop', segments: cubicCircleSegs(rIn, Math.PI / 32) },
+        { id: 'ce2', kind: 'extrude', sketch: 'cs2', height: 24 },
+      ],
+    }).outputs[0].brep;
+    const cTube = booleanAnalytic(cOut, cIn, 'difference');
+    const outerTop = cTube.edges.filter(e => e.name?.includes('ce1.side') && e.name?.includes('ce1.top')).map(e => e.name);
+    const innerTop = cTube.edges.filter(e => e.name?.includes('ce2.side') && e.name?.includes('ce1.top')).map(e => e.name);
+    const lims = [];
+    for (const ordered of [[...outerTop, ...innerTop], [...innerTop, ...outerTop]]) {
+      const okOut = finishBrepEdges(cTube, ordered, okR, 'fillet', `ring_${rOut}_ok`);
+      assert.equal(checkBrep(okOut, { strict: true }).valid, true);
+      if (okR < 0.95) {
+        // r=0.95 must also NOT be falsely refused by validateCompetingCurvedPlanarFillets on R=200/198 in either order
+        const out95 = finishBrepEdges(cTube, ordered, 0.95, 'fillet', `ring_${rOut}_95`);
+        assert.equal(out95.shells.length, 1);
+        assert.equal(out95.shells[0].closed, true);
+      }
+      let seenLimit = NaN;
+      assert.throws(
+        () => finishBrepEdges(cTube, ordered, 1.02, 'fillet', `ring_${rOut}_over`),
+        err => {
+          const diag = kernelDiagnosticOf(err);
+          assert.equal(diag?.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+          seenLimit = diag.limit;
+          return true;
+        },
+      );
+      assert.ok(Math.abs(seenLimit - expLim) < 1e-4, `R=${rOut}/${rIn} expected limit≈${expLim}, got ${seenLimit}`);
+      lims.push(seenLimit);
+    }
+    assert.equal(lims[0], lims[1], `R=${rOut}/${rIn} outerFirst vs innerFirst limits must match exactly`);
+  }
+});

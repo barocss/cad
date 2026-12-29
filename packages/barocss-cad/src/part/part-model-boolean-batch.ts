@@ -294,7 +294,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       const u = rectangle!.u, v = rectangle!.v;
       if (!Array.isArray(u) || !Array.isArray(v) || u.length !== 2 || v.length !== 2 || ![...u, ...v].every(x => isFiniteNum(x))) fail('INPUT', 'cylindrical wrap intervals must each contain two finite Numbers');
       const U = u as [number, number], V = v as [number, number];
-      if (!(0 < U[0] && U[0] < U[1] && U[1] < 0.5 && 0 < V[0] && V[0] < V[1] && V[1] < 1)) fail('PARAMETER', 'cylindrical wrap needs 0 < u0 < u1 < 0.5 and 0 < v0 < v1 < 1');
+      if (!(0 < U[0] && U[0] < U[1] && U[1] < 1 && 0 < V[0] && V[0] < V[1] && V[1] < 1)) fail('PARAMETER', 'cylindrical wrap needs 0 < u0 < u1 < 1 and 0 < v0 < v1 < 1');
       const height = dim(f.height as CadPartDim, 'height', true), source = target[0], brep = brepOf(source, at);
       if (!brep.faces.some(face => face.name === selected[0])) fail('REFERENCE', 'cylindrical wrap selected wall name is missing from its target');
       const owned = { solid: source.solid, brep }, bounds = { u: [...U] as [number, number], v: [...V] as [number, number] }, face = selected[0] as string;

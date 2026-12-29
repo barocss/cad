@@ -41,8 +41,8 @@ test('cylindrical wrap facade, hand recipe and HUD use the same immutable docume
   assert.equal(commandById('cylindrical-wrap'), cylindricalWrapCommand);
   assert.equal(cylindricalWrapCommand.available(ctx).ok, true);
   const steps = cylindricalWrapCommand.steps!(ctx, OPTIONS);
-  assert.equal(steps[0].label, 'Region'); assert.equal(steps[0].text, 'Original +Y half, first native quarter');
-  assert.match(steps[1].text, /0 < U start < U end < 0\.5/); assert.match(steps[1].text, /0 < V start < V end < 1/);
+  assert.equal(steps[0].label, 'Region'); assert.equal(steps[0].text, 'Original +Y half native UV span');
+  assert.match(steps[1].text, /0 < U start < U end < 1/); assert.match(steps[1].text, /0 < V start < V end < 1/);
   assert.match(steps[1].text, /Positive height within modeling range/); assert.match(steps[1].text, /no text or holes/);
   assert.ok(steps.every(step => step.done));
   assert.deepEqual(cylindricalWrapCommand.defaults!(ctx), OPTIONS);
@@ -79,13 +79,13 @@ test('cylindrical wrap uses the current package and JSON readers with no schema 
   assert.ok('doc' in opened, JSON.stringify(opened)); assert.deepEqual(opened.doc, doc); assert.equal(opened.doc.schema, 3);
   const json = readStudioDoc(JSON.stringify(doc)); assert.ok('doc' in json); assert.deepEqual(json.doc, doc);
   const fresh = evaluateDoc(opened.doc, 5); assert.ok(fresh.ok); assert.ok(fresh.bodies[0].volume! > Math.PI * 100 * 30);
-  const invalid = structuredClone(doc); (invalid.nodes[2] as Wrap).rectangle.u[1] = 0.5;
+  const invalid = structuredClone(doc); (invalid.nodes[2] as Wrap).rectangle.u[1] = 1;
   assert.ok('error' in readStudioDoc(JSON.stringify(invalid)));
 });
 
 test('cylindrical wrap rejects unsupported UV, height, missing signatures and exact-face changes without mutation', () => {
   const base = seed(), before = base.doc;
-  for (const patch of [{ u0: 0 }, { u1: 0.5 }, { u1: 0.1 }, { v0: 0 }, { v1: 1 }, { height: 0 }, { height: -2 }, { u0: NaN }, { depth: 10 }]) {
+  for (const patch of [{ u0: 0 }, { u1: 1 }, { u1: 0.1 }, { v0: 0 }, { v1: 1 }, { height: 0 }, { height: -2 }, { u0: NaN }, { depth: 10 }]) {
     assert.throws(() => base.cylindricalWrap(positiveWall, { ...OPTIONS, ...patch }), e => e instanceof BarocssError);
   }
   assert.throws(() => base.cylindricalWrap(b => b.faces().where(f => f.name === 'n1.side1'), OPTIONS), e => e instanceof BarocssError);
@@ -245,4 +245,20 @@ test('cylindricalWrapCommand supports arbitrary-axis (+X) cylinder and mounting 
   assert.ok(Math.abs(evalX.bodies[0].volume! - (Math.PI * 100 * 30 + sector)) < 1e-6, `${evalX.bodies[0].volume} vs ${Math.PI * 100 * 30 + sector}`);
   const snapX = evaluateCadPart(toPartDocument(builtX));
   assert.equal(checkBrep(snapX.outputs[0].brep, { strict: true }).valid, true);
+});
+
+test('cylindrical wrap supports wide-angle UV spans crossing u=0.5 through studio doc, command, and serialization (#6049)', async () => {
+  const base = part('wide wrap').cylinder({ r: 25, h: 20 });
+  const made = base.cylindricalWrap(positiveWall, { u0: 0.1, u1: 0.9, v0: 0.2, v1: 0.8, height: 0.8 });
+  const evaluated = evaluateDoc(made.doc, 9);
+  assert.ok(evaluated.ok, evaluated.ok ? '' : evaluated.error.detail);
+  const snap = evaluateCadPart(toPartDocument(made.doc));
+  assert.equal(checkBrep(snap.outputs[0].brep, { strict: true }).valid, true);
+  const quarterAngle = (u: number) => { const t = 2 * u, s = 1 - t, w = Math.SQRT1_2; return Math.atan2(2 * w * s * t + t * t, s * s + 2 * w * s * t); };
+  const dTheta = Math.PI - 2 * quarterAngle(0.1);
+  const expectedAdded = 0.5 * dTheta * 0.8 * (2 * 25 + 0.8) * (0.6 * 20);
+  assert.ok(Math.abs(evaluated.bodies[0].volume! - (Math.PI * 625 * 20 + expectedAdded)) < 1e-6);
+  const opened = await readStudioFile(encodeStudioFile(made.doc));
+  assert.ok('doc' in opened, JSON.stringify(opened));
+  assert.deepEqual(opened.doc, made.doc);
 });
