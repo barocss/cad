@@ -108,6 +108,11 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
         failures.push(`Skill ${evalCase.skill} omits required MCP tool guidance for "${toolName}"`);
       }
     }
+    for (const kw of evalCase.requiredSkillKeywords ?? []) {
+      if (!md.includes(kw)) {
+        failures.push(`Skill ${evalCase.skill} missing required guidance keyword "${kw}"`);
+      }
+    }
     for (const topic of evalCase.domainTopics ?? []) {
       if (!md.includes(topic)) {
         failures.push(`Skill ${evalCase.skill} does not reference domain module "${topic}"`);
@@ -125,10 +130,26 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
   let lastSnapshot = null;
   let lastDfm = null;
   let lastFea = null;
+  let lastThermal = null;
+  let lastPcbFit = null;
+  let lastDesignRules = null;
+  let lastBomSourcing = null;
   const toolTrace = [];
 
   try {
-    const dispatcher = await harness.mcpMod.createMcpDispatcher({ workspaceDir: wsDir });
+    // Seed optional workspace fixtures declared by the eval case (strictly contained inside wsDir)
+    for (const [relPath, content] of Object.entries(evalCase.fixtures ?? {})) {
+      if (typeof relPath !== 'string' || relPath.startsWith('/') || relPath.split(/[\\/]+/).includes('..')) {
+        failures.push(`Invalid fixture path "${String(relPath)}"`);
+        continue;
+      }
+      const absFixture = resolve(wsDir, relPath);
+      mkdirSync(dirname(absFixture), { recursive: true });
+      const text = typeof content === 'string' ? content : `${JSON.stringify(content, null, 2)}\n`;
+      writeFileSync(absFixture, text, 'utf8');
+    }
+
+    const dispatcher = await harness.mcpMod.createMcpDispatcher({ workspaceDir: wsDir, toolExposure: 'full' });
 
     // Verify @barocss/cad-cli readWorkflowSkill loads this workflow skill cleanly
     const wfRes = harness.cliMod.readWorkflowSkill(evalCase.skill);
@@ -158,6 +179,10 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
       if (step.tool === 'export_snapshot') lastSnapshot = sc;
       if (step.tool === 'analyze_dfm') lastDfm = sc;
       if (step.tool === 'analyze_fea') lastFea = sc;
+      if (step.tool === 'analyze_thermal') lastThermal = sc;
+      if (step.tool === 'pcb_fit_check') lastPcbFit = sc;
+      if (step.tool === 'check_design_rules') lastDesignRules = sc;
+      if (step.tool === 'bom_sourcing') lastBomSourcing = sc;
     }
 
     // 3. Verify expected outcomes (check ok, CAE/DFM gates, volume range, output deliverables)
@@ -175,6 +200,53 @@ export async function evaluateSingleCase(evalCase, harness, options = {}) {
     if (exp.feaPassed) {
       if (!lastFea || lastFea.ok !== true || lastFea.passed !== true) {
         failures.push(`Expected analyze_fea passed === true, got ${JSON.stringify(lastFea)}`);
+      }
+    }
+    if (exp.feaConverged) {
+      if (!lastFea || lastFea.meshConverged !== true) {
+        failures.push(`Expected analyze_fea meshConverged === true, got ${JSON.stringify(lastFea?.meshConverged)}`);
+      }
+    }
+    if (exp.thermalPassed) {
+      if (!lastThermal || lastThermal.ok !== true || lastThermal.passed !== true) {
+        failures.push(`Expected analyze_thermal passed === true, got ${JSON.stringify(lastThermal)}`);
+      }
+    }
+    if (exp.thermalConverged) {
+      if (!lastThermal || lastThermal.meshConverged !== true) {
+        failures.push(`Expected analyze_thermal meshConverged === true, got ${JSON.stringify(lastThermal?.meshConverged)}`);
+      }
+    }
+    if (typeof exp.pcbThermalDeclaredMin === 'number') {
+      const comps = lastThermal?.pcbThermal?.components;
+      if (!Array.isArray(comps) || comps.length < exp.pcbThermalDeclaredMin) {
+        failures.push(`Expected >= ${exp.pcbThermalDeclaredMin} declared PCB thermal components, got ${JSON.stringify(comps?.length ?? 0)}`);
+      }
+    }
+    if (exp.pcbThermalHasUninspected) {
+      const uninsp = lastThermal?.pcbThermal?.uninspected;
+      if (!Array.isArray(uninsp) || uninsp.length === 0) {
+        failures.push(`Expected non-empty pcbThermal.uninspected list, got ${JSON.stringify(uninsp)}`);
+      }
+    }
+    if (exp.pcbThermalHasEstimatedProvenance) {
+      if (lastThermal?.pcbThermal?.provenanceSummary?.hasEstimatedValues !== true) {
+        failures.push(`Expected pcbThermal.provenanceSummary.hasEstimatedValues === true`);
+      }
+    }
+    if (exp.pcbFitChecked) {
+      if (!lastPcbFit || typeof lastPcbFit.status !== 'string' || !lastPcbFit.counts || !lastPcbFit.untested) {
+        failures.push(`Expected structured pcb_fit_check report, got ${JSON.stringify(lastPcbFit)}`);
+      }
+    }
+    if (exp.designRulesChecked) {
+      if (!lastDesignRules || typeof lastDesignRules.overallVerdict !== 'string') {
+        failures.push(`Expected structured check_design_rules report, got ${JSON.stringify(lastDesignRules)}`);
+      }
+    }
+    if (exp.bomSourcingChecked) {
+      if (!lastBomSourcing || lastBomSourcing.approvalPolicy !== 'user_only') {
+        failures.push(`Expected structured bom_sourcing report, got ${JSON.stringify(lastBomSourcing)}`);
       }
     }
     if (exp.assemblyZeroInterference) {

@@ -1,0 +1,179 @@
+{
+  "id": "wf-07-simulation-signoff",
+  "skill": "barocss-simulation-signoff",
+  "domainTopics": [
+    "assemblies",
+    "fea-cae",
+    "dfm-printing",
+    "checking",
+    "mechanical-verification"
+  ],
+  "prompt": "Execute the full fail-fast multi-physics simulation sign-off workflow on a 60x24x12 mm aluminum-6061 structural bar: verify geometry & interference via check, run mesh-converged structural FEA (checkConvergence: true), run grid-converged thermal conduction (checkConvergence: true), pass DFM manufacturability (minWallMM: 1.5), verify tolerance stack-up, and export revision-pinned STEP.",
+  "requiredSkillSections": [
+    "## Domain Module References",
+    "## Execution Sequence",
+    "## Sign-Off Report Format",
+    "## Completion Gate & Deliverables",
+    "## Failure Recovery Paths"
+  ],
+  "requiredToolMentions": [
+    "check",
+    "check_design_rules",
+    "analyze_fea",
+    "analyze_thermal",
+    "analyze_dfm",
+    "analyze_tolerance",
+    "export_snapshot",
+    "export_step"
+  ],
+  "requiredSkillKeywords": [
+    "checkConvergence: true",
+    "meshConverged === true",
+    "uninspected",
+    "document.revision"
+  ],
+  "steps": [
+    {
+      "tool": "doc_create",
+      "args": {
+        "path": "$WORKSPACE/signoff-bar.bcad",
+        "units": "mm"
+      }
+    },
+    {
+      "tool": "parameter_set",
+      "args": {
+        "add": {
+          "len": 60,
+          "wid": 24,
+          "thk": 12
+        }
+      }
+    },
+    {
+      "tool": "feature_add",
+      "args": {
+        "command": "box",
+        "values": {
+          "w": 60,
+          "d": 24,
+          "h": 12,
+          "x": 0,
+          "y": 0,
+          "z": 0
+        }
+      }
+    },
+    {
+      "tool": "export_snapshot",
+      "args": {}
+    },
+    {
+      "tool": "check",
+      "args": {}
+    },
+    {
+      "tool": "analyze_fea",
+      "args": {
+        "material": "aluminum-6061",
+        "voxelSizeMM": 6,
+        "fixedFace": "-x",
+        "loadFace": "+x",
+        "loadForceN": [
+          0,
+          0,
+          -100
+        ],
+        "targetSafetyFactor": 1.5,
+        "checkConvergence": true,
+        "convergenceThresholdPct": 15,
+        "levels": 2
+      }
+    },
+    {
+      "tool": "analyze_thermal",
+      "args": {
+        "material": "aluminum-6061",
+        "resolution": [
+          8,
+          6,
+          4
+        ],
+        "mode": "steady",
+        "maxAllowedTempC": 100,
+        "checkConvergence": true,
+        "convergenceThresholdPct": 10,
+        "levels": 2
+      }
+    },
+    {
+      "tool": "analyze_dfm",
+      "args": {
+        "minWallMM": 1.5
+      }
+    },
+    {
+      "tool": "analyze_tolerance",
+      "args": {
+        "contributors": [
+          {
+            "id": "slot",
+            "name": "Mating pocket width",
+            "nominal": 24.5,
+            "plusTol": 0.05,
+            "minusTol": 0.05,
+            "sensitivity": 1
+          },
+          {
+            "id": "bar",
+            "name": "Signoff bar width",
+            "nominal": 24.0,
+            "plusTol": 0.04,
+            "minusTol": 0.04,
+            "sensitivity": -1
+          }
+        ],
+        "spec": {
+          "lsl": 0.2,
+          "usl": 0.8,
+          "target": 0.5
+        },
+        "targetCpk": 1.33
+      }
+    },
+    {
+      "tool": "export_step",
+      "args": {
+        "out": "$WORKSPACE/signoff-bar.step",
+        "name": "SignoffBar"
+      }
+    },
+    {
+      "tool": "doc_save",
+      "args": {}
+    }
+  ],
+  "expectations": {
+    "checkOk": true,
+    "feaPassed": true,
+    "feaConverged": true,
+    "thermalPassed": true,
+    "thermalConverged": true,
+    "dfmPassed": true,
+    "volumeRangeMm3": [
+      17000,
+      17500
+    ],
+    "files": [
+      {
+        "path": "$WORKSPACE/signoff-bar.bcad",
+        "minBytes": 50
+      },
+      {
+        "path": "$WORKSPACE/signoff-bar.step",
+        "minBytes": 100,
+        "magicPrefix": "ISO-10303-21;"
+      }
+    ]
+  }
+}

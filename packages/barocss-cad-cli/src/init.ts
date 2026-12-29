@@ -75,6 +75,8 @@ const WORKFLOW_INSTALL_SLUGS = [
   'barocss-assembly-clearance-bom',
   'barocss-sheet-metal-to-dxf',
   'barocss-step-import-edit-export',
+  'barocss-mcad-ecad-verification',
+  'barocss-simulation-signoff',
 ] as const;
 
 /** Loads all bundled skill packages (core `barocss-cad` + outcome workflow skills) available on disk. */

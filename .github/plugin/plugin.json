@@ -9,7 +9,9 @@
     "skills/barocss-bracket-to-drawing-pdf/SKILL.md",
     "skills/barocss-assembly-clearance-bom/SKILL.md",
     "skills/barocss-sheet-metal-to-dxf/SKILL.md",
-    "skills/barocss-step-import-edit-export/SKILL.md"
+    "skills/barocss-step-import-edit-export/SKILL.md",
+    "skills/barocss-mcad-ecad-verification/SKILL.md",
+    "skills/barocss-simulation-signoff/SKILL.md"
   ],
   "mcpServers": {
     "barocss-cad": {

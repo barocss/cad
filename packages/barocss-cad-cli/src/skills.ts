@@ -170,7 +170,9 @@ export type WorkflowSkillSlug =
   | 'barocss-bracket-to-drawing-pdf'
   | 'barocss-assembly-clearance-bom'
   | 'barocss-sheet-metal-to-dxf'
-  | 'barocss-step-import-edit-export';
+  | 'barocss-step-import-edit-export'
+  | 'barocss-mcad-ecad-verification'
+  | 'barocss-simulation-signoff';
 
 export interface WorkflowSkillMeta {
   readonly slug: WorkflowSkillSlug;
@@ -227,6 +229,24 @@ export const WORKFLOW_SKILL_CATALOG: readonly WorkflowSkillMeta[] = Object.freez
     relativePath: 'skills/barocss-step-import-edit-export/SKILL.md',
     domainTopics: Object.freeze(['exchange', 'modeling', 'checking'] as const),
     evalCaseId: 'wf-05-step-import-edit-export',
+    deliverables: Object.freeze(['.bcad', '.step']),
+  }),
+  Object.freeze({
+    slug: 'barocss-mcad-ecad-verification',
+    title: 'Workflow: MCAD-ECAD Integrated Verification',
+    summary: 'KiCad PCB import -> fit & connection tracing -> load handoff & PCB thermal junction margins with provenance -> clearance & BOM budget check.',
+    relativePath: 'skills/barocss-mcad-ecad-verification/SKILL.md',
+    domainTopics: Object.freeze(['assemblies', 'fea-cae', 'tolerances', 'checking', 'exchange'] as const),
+    evalCaseId: 'wf-06-mcad-ecad-verification',
+    deliverables: Object.freeze(['.bcad', 'pcb-fit-report.json', '.step']),
+  }),
+  Object.freeze({
+    slug: 'barocss-simulation-signoff',
+    title: 'Workflow: Multi-Physics Simulation Sign-Off',
+    summary: 'Fail-fast interference -> converged FEA -> converged thermal -> DFM -> tolerance stack-up with revision-pinned pass/fail/uninspected report.',
+    relativePath: 'skills/barocss-simulation-signoff/SKILL.md',
+    domainTopics: Object.freeze(['assemblies', 'fea-cae', 'dfm-printing', 'checking', 'mechanical-verification'] as const),
+    evalCaseId: 'wf-07-simulation-signoff',
     deliverables: Object.freeze(['.bcad', '.step']),
   }),
 ]);
