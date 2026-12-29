@@ -1,4 +1,6 @@
 import { bodyKey, prefixDoc, type DocPlane, type ModelNode, type PlanarFaceOrPlaneSource, type StudioDoc } from '@barocss/cad-model/doc';
+import { partBreps } from '@barocss/cad-model/engine';
+import { collectBrepCylinderGroups, pickUnambiguousInnerCylinder, pickUnambiguousOuterCylinder } from '../compiler/semanticRefHelpers.js';
 import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim } from './transformFolding.js';
@@ -83,14 +85,29 @@ function semanticCurvedFaceToken(
     const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
     if (parentBody) {
       const curved = parentBody.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+      const reqBase = faceName.replace(/#\d+$/, '');
+      const reqSuffix = faceName.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
       if (curved.length === 1) {
         const cf = curved[0];
-        const reqSuffix = faceName.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
         const cfSuffix = cf.name!.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
         const nativeMatch = cf.nativeFaces?.some(
           (nf) => nf.name === faceName || nf.name?.replace(/\bn\d+\./g, '').replace(/#\d+$/, '') === reqSuffix,
         );
         if (cf.name === faceName || cfSuffix === reqSuffix || nativeMatch) return 'curved';
+      } else if (curved.length > 1) {
+        const brepEntry = partBreps(probeDoc).find((e) => e.key === parentKey);
+        if (brepEntry) {
+          const groups = collectBrepCylinderGroups(brepEntry.brep, parentBody);
+          const matchesGroup = (g: { readonly name: string; readonly base: string }) =>
+            g.name === faceName || g.base === reqBase || g.name.replace(/#\d+$/, '') === reqBase;
+          const outerCyls = groups.filter((g) => g.outward === 1);
+          const innerCyls = groups.filter((g) => g.outward === -1);
+          if (outerCyls.length === 1 && matchesGroup(outerCyls[0])) return 'curved';
+          const outerPick = pickUnambiguousOuterCylinder(outerCyls);
+          if (outerPick.winner && matchesGroup(outerPick.winner)) return 'outer';
+          const innerPick = pickUnambiguousInnerCylinder(innerCyls);
+          if (innerPick.winner && matchesGroup(innerPick.winner)) return 'inner';
+        }
       }
     }
   }

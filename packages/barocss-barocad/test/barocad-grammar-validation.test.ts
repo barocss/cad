@@ -5064,7 +5064,6 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_decimals=<0..3>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('front|back|left|right'));
-
   // 20. #6126: emboss/engrave invalid rot= validation classifies as invalid_params, prompt covers [rot=<deg>] and 0-deg reference within budget
   for (const badSrc of [
     'cylinder c r=20 h=10\nemboss c text="A" face=curved rot=90 mode=decal',
@@ -5079,7 +5078,6 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[rot=<deg>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('0°:+Z(x|y),-Y(z)'));
-
   // 21. #6121: scale_ticks label_up & label_r validation classifies as invalid_params
   for (const badSrc of [
     'cylinder d r=22 h=4\nscale_ticks d face=planar count=8 labels=deg label_up=[0, 0, 1]',
@@ -5308,5 +5306,26 @@ extrude b from s depth=5
   assert.equal(badPattern.ok, false);
   if (!badPattern.ok) {
     assert.match(badPattern.errors[0], /requested 600.*limit 512/i);
+  }
+});
+
+test('#5997: face_knurl count bounds (7, 181), curved/outer/inner invalid_params diagnostics, and prompt budget', () => {
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_knurl <targetId> face=<name|curved|outer|inner>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_thread <targetId> face=<name|curved|outer|inner>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  for (const [badSrc, expectedParam] of [
+    ['cylinder c r=20 h=10\nface_knurl c face=curved pattern=straight count=7 depth=0.4', 'count'],
+    ['cylinder c r=20 h=10\nface_knurl c face=curved pattern=straight count=181 depth=0.4', 'count'],
+    ['cylinder c r=20 h=10\nface_knurl c face=inner pattern=straight count=24 depth=0.4', 'face'],
+    ['box b size=[20, 20, 10]\nface_knurl b face=outer pattern=straight count=24 depth=0.4', 'face'],
+  ] as const) {
+    const r = compileBarocad(badSrc);
+    assert.equal(r.ok, false, `expected refusal for: ${badSrc}`);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(r.diagnostic)} for: ${badSrc}`);
+      assert.equal(r.diagnostic?.remediation?.parameter, expectedParam);
+    }
   }
 });

@@ -18,7 +18,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { evaluateConstructionPlaneNode, partBreps } from '@barocss/cad-model/engine';
 import { buildFaceSigMap, resolveAlias, resolveFaceNameOnBody, splitTargetAndAlias, unquote } from './directShapingBuilders.js';
-import { resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
+import { resolveCurvedFaceOnBody as resolveCurvedFaceImpl, resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
 import {
   assertAllowedKvKeys,
   cross3,
@@ -223,31 +223,16 @@ function resolveEdgeNameOnBody(body: SliceBody, rawToken: string, targetId: stri
   return resolveSingleSemanticEdgeOnBody(body, rawToken, targetId, construct);
 }
 
-function resolveCurvedFaceOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string, requireCurved = true): string {
-  const cleaned = unquote(rawToken);
-  if (cleaned.toLowerCase() === 'curved') {
-    const curved = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
-    if (curved.length === 1) return curved[0].name!;
-    if (curved.length === 0) throw new Error(`${construct} could not find a curved face on "${targetId}"`);
-    const byArea = curved.map((f) => ({ name: f.name!, area: f.area ?? 0 })).sort((a, b) => b.area - a.area);
-    const nonBevel = byArea.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name));
-    if (nonBevel.length === 1) return nonBevel[0].name;
-    if (byArea[0].area > 0 && byArea[0].area > (byArea[1]?.area ?? 0) * 1.5) return byArea[0].name;
-    throw new Error(`${construct} found ${curved.length} curved faces on "${targetId}"; specify an explicit face name`);
-  }
-  if (!requireCurved) return resolveFaceNameOnBody(body, rawToken, targetId, construct);
-  const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
-  const exact = curvedFaces.find((f) => f.name === cleaned) ?? curvedFaces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
-  if (exact?.name) return exact.name;
-  const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
-  const reqBase = reqSuffix.replace(/#\d+$/, '');
-  const matches = curvedFaces.filter((f) => {
-    const s = f.name!.replace(/\bn\d+\./g, '');
-    return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
-  });
-  const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
-  if (uniqueBases.size === 1) return matches[0].name!;
-  throw new Error(`${construct} could not find curved face "${cleaned}" on "${targetId}"`);
+function resolveCurvedFaceOnBody(
+  body: SliceBody,
+  rawToken: string,
+  targetId: string,
+  construct: string,
+  requireCurved = true,
+  ctx?: SliceEvaluatorContext,
+  target?: BodyRecord,
+): string {
+  return resolveCurvedFaceImpl(body, rawToken, targetId, construct, requireCurved, resolveFaceNameOnBody, ctx, target);
 }
 
 function resolvePlanarSource(
@@ -735,7 +720,7 @@ function emitTangentPlane(
   const onRec = requireBody(localBodies, onId, 'tangent_plane', true);
   const slice = ctx.evaluateTargetSlice(onRec.nodeIdx);
   if (!slice.ok) throw new Error(`tangent_plane cannot inspect "${onId}": ${slice.errorMessage}`);
-  const faceName = resolveCurvedFaceOnBody(slice.body, kv.face, onId, 'tangent_plane');
+  const faceName = resolveCurvedFaceOnBody(slice.body, kv.face, onId, 'tangent_plane', true, ctx, onRec);
   const hasAng = kv.angle !== undefined || kv.elevation !== undefined;
   if (hasAng && kv.parallel !== undefined) throw new Error('tangent_plane cannot combine angle=/elevation= with parallel=');
   const angleDeg = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'tangent_plane angle') : undefined;
@@ -761,15 +746,15 @@ function emitFaceKnurl(raw: string, env: Readonly<Record<string, number>>, ctx: 
   assertAllowedKvKeys(kv, VALID_FACE_KNURL_KEYS, 'face_knurl');
   const targetRec = requireBody(localBodies, targetId, 'face_knurl');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'face_knurl', localBodies);
-  if (!kv.face) throw new Error('face_knurl requires face=<name|curved>');
+  if (!kv.face) throw new Error('face_knurl requires face=<name|curved|outer|inner>');
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
   if (!slice.ok) throw new Error(`face_knurl cannot inspect "${targetId}": ${slice.errorMessage}`);
-  const face = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'face_knurl');
+  const face = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'face_knurl', true, ctx, targetRec);
   const pattern = kv.pattern !== undefined ? unquote(kv.pattern).toLowerCase() : undefined;
   if (pattern !== undefined && !VALID_KNURL_PATTERNS.has(pattern)) throw new Error(`Invalid face_knurl pattern "${kv.pattern}"`);
   const mode = kv.mode !== undefined ? unquote(kv.mode).toLowerCase() : undefined;
   if (mode !== undefined && !VALID_KNURL_MODES.has(mode)) throw new Error(`Invalid face_knurl mode "${kv.mode}"`);
-  const count = kv.count !== undefined ? parseIntInRange(kv.count, env, 'face_knurl count', 1, 256) : undefined;
+  const count = kv.count !== undefined ? parseIntInRange(kv.count, env, 'face_knurl count', 8, 180) : undefined;
   const depth = parseOptPosLen(kv.depth, env, 'face_knurl depth');
   const helixAngle = kv.helix_angle !== undefined ? evalAngleExpr(kv.helix_angle, env, 'face_knurl helix_angle') : undefined;
   if (helixAngle !== undefined && (!Number.isFinite(helixAngle) || helixAngle <= 0 || helixAngle >= 85)) {
@@ -801,10 +786,10 @@ function emitFaceThread(raw: string, env: Readonly<Record<string, number>>, ctx:
   assertAllowedKvKeys(kv, VALID_FACE_THREAD_KEYS, 'face_thread');
   const targetRec = requireBody(localBodies, targetId, 'face_thread');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'face_thread', localBodies);
-  if (!kv.face) throw new Error('face_thread requires face=<name|curved>');
+  if (!kv.face) throw new Error('face_thread requires face=<name|curved|outer|inner>');
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
   if (!slice.ok) throw new Error(`face_thread cannot inspect "${targetId}": ${slice.errorMessage}`);
-  const face = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'face_thread');
+  const face = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'face_thread', true, ctx, targetRec);
   const mode = kv.mode !== undefined ? unquote(kv.mode).toLowerCase() : undefined;
   if (mode !== undefined && !VALID_THREAD_MODES.has(mode)) throw new Error(`Invalid face_thread mode "${kv.mode}"`);
   const pitch = parseOptPosLen(kv.pitch, env, 'face_thread pitch');
@@ -911,7 +896,7 @@ function emitSurfaceEmboss(
     else if (fTok === 'curved') {
       for (const p of resolveSurfaceEmbossCurvedFaces(slice.body, targetId, projection, primarySketchOrigin)) if (!faces.includes(p)) faces.push(p);
     } else {
-      for (const piece of resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'surface_emboss', false).split('+')) {
+      for (const piece of resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'surface_emboss', false, ctx, targetRec).split('+')) {
         if (piece && !faces.includes(piece)) faces.push(piece);
       }
     }
@@ -921,7 +906,7 @@ function emitSurfaceEmboss(
     for (const rawItem of parseStringOrIdentList(kv.faces, 'surface_emboss faces')) {
       const resolved = unquote(rawItem).toLowerCase() === 'curved'
         ? resolveSurfaceEmbossCurvedFaces(slice.body, targetId, projection, primarySketchOrigin)
-        : resolveCurvedFaceOnBody(slice.body, rawItem, targetId, 'surface_emboss', false).split('+');
+        : resolveCurvedFaceOnBody(slice.body, rawItem, targetId, 'surface_emboss', false, ctx, targetRec).split('+');
       for (const piece of resolved) if (piece && !faces.includes(piece)) faces.push(piece);
     }
   }

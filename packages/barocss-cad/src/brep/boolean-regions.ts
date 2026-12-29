@@ -235,6 +235,11 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
   const invDx = hasDx ? 1 / dx : 0, invDy = hasDy ? 1 / dy : 0, invDz = hasDz ? 1 / dz : 0;
   const uMin = s.U[0], uMax = s.U[1], vMin = s.V[0], vMax = s.V[1];
   const dU = 1e-7 * (uMax - uMin), dV = 1e-7 * (vMax - vMin);
+  // High-aspect-ratio curved patches (e.g. narrow chamfers/fillets on large cylinders) bow away from their
+  // flat 24x24 grid boundary chords by sagitta ~ 0.016 * longSpan, which can exceed 0.1 of a short-axis cell (#5997).
+  const lu = Math.abs(s.ku) * (uMax - uMin), lv = s.kv * (vMax - vMin);
+  const bPadU = Math.min(6, Math.max(0.1, 0.05 * lv / (lu || 1)));
+  const bPadV = Math.min(6, Math.max(0.1, 0.05 * lu / (lv || 1)));
   const evInto = s.evInto;
   let d1Into: Nurbs['d1Into'] | null = null;
 
@@ -242,6 +247,9 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
     a: { readonly p: readonly [number, number]; readonly x: P3 },
     b: { readonly p: readonly [number, number]; readonly x: P3 },
     c: { readonly p: readonly [number, number]; readonly x: P3 },
+    pU: number,
+    pV: number,
+    isT2: boolean,
   ): boolean => {
     const ax = a.x[0], ay = a.x[1], az = a.x[2];
     const e1x = b.x[0] - ax, e1y = b.x[1] - ay, e1z = b.x[2] - az;
@@ -252,10 +260,19 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
     const invA = 1 / detA;
     const q0x = x0 - ax, q0y = x1 - ay, q0z = x2 - az;
     const u = invA * (q0x * hx + q0y * hy + q0z * hz);
-    if (u < -0.1) return true;
+    const stdPad = pU === 0.1 && pV === 0.1;
+    if (stdPad && u < -0.1) return true;
     const q1x = q0y * e1z - q0z * e1y, q1y = q0z * e1x - q0x * e1z, q1z = q0x * e1y - q0y * e1x;
     const v = invA * (dx * q1x + dy * q1y + dz * q1z);
-    if (v < -0.1 || u + v > 1.1) return true;
+    if (stdPad) {
+      if (v < -0.1 || u + v > 1.1) return true;
+    } else if (isT2) {
+      const dv = u + v;
+      if (u < -pU || u > 1.1 || dv < -0.1 || dv > 1 + pV) return true;
+    } else {
+      const du = u + v;
+      if (du < -0.1 || du > 1 + pU || v < -pV || v > 1.1) return true;
+    }
 
     let pu = a.p[0] + (b.p[0] - a.p[0]) * u + (c.p[0] - a.p[0]) * v;
     let pv = a.p[1] + (b.p[1] - a.p[1]) * u + (c.p[1] - a.p[1]) * v;
@@ -311,10 +328,13 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
         if (atExcludedPole(p0, p1, p2, f0, f1, f2, pu, pv) || atSkippedPole(p0, p1, p2)) break;
         return false;
       }
-      pu = Math.min(uMax, Math.max(uMin, pu - du));
-      pv = Math.min(vMax, Math.max(vMin, pv - dv));
+      const npu = Math.min(uMax, Math.max(uMin, pu - du));
+      const npv = Math.min(vMax, Math.max(vMin, pv - dv));
       t -= dt;
       if (Math.hypot(f0, f1, f2) < solveTolerance) { ok = true; break; }
+      if (it >= 2 && (npu === uMin || npu === uMax || npv === vMin || npv === vMax) && Math.abs(npu - pu) <= 1e-12 && Math.abs(npv - pv) <= 1e-12) break;
+      pu = npu;
+      pv = npv;
     }
     if (!ok || pu < uMin - 1e-9 || pu > uMax + 1e-9 || pv < vMin - 1e-9 || pv > vMax + 1e-9) return true;
     for (let k = 0; k < out.length; k++) if (Math.abs(out[k].t - t) <= curveSnapTol) return true;
@@ -351,8 +371,8 @@ function rayHits(s: Nurbs, region: CurveRegion2, x: P3, dir: P3, tols: BooleanTo
         const row0 = i * 25, row1 = row0 + 25;
         for (let j = bj * 4; j < jEnd; j++) {
           const g00 = grid[row0 + j], g10 = grid[row1 + j], g11 = grid[row1 + j + 1], g01 = grid[row0 + j + 1];
-          if (!refineTri(g00, g10, g11)) return null;
-          if (!refineTri(g00, g11, g01)) return null;
+          if (!refineTri(g00, g10, g11, i === 23 ? bPadU : 0.1, j === 0 ? bPadV : 0.1, false)) return null;
+          if (!refineTri(g00, g11, g01, i === 0 ? bPadU : 0.1, j === 23 ? bPadV : 0.1, true)) return null;
         }
       }
     }

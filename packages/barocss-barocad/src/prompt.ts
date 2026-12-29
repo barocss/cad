@@ -254,9 +254,9 @@ BaroCAD v10 DSL Grammar:
   transform_face <targetId> {face=<sel>|faces=[...]} mode=translate|rotate|normal-offset|resize-cylinder
     [d=|offset=|pivot=|axis=|angle=|r=] [as <id>]
   cylindrical_wrap <targetId> {face=<name> u=[u0,u1] v=[v0,v1] h=<e> | sketch=<sId> depth=<e> [r=|offset=] [axis=] [material=]} [as <id>]
-  face_knurl <targetId> face=<name|curved> [pattern=diamond|straight|diagonal-right|diagonal-left]
+  face_knurl <targetId> face=<name|curved|outer|inner> [pattern=diamond|straight|diagonal-right|diagonal-left]
     [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [as <id>]
-  face_thread <targetId> face=<name|curved> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
+  face_thread <targetId> face=<name|curved|outer|inner> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
   scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
     [h=<e>] [width=<e>] [depth=<e>] [start=<deg>] [span=<deg>] [clockwise=true] [mode=decal|engrave] [axis=x|y|z]

@@ -2677,3 +2677,122 @@ test('#6121: planar scale_ticks upright aligns with VIEW_SPECS.top (+X up), clea
   assert.equal(vEngOv.ok, true, vEngOv.errors.join('; '));
   assert.ok((vEngOv.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('#5997: face_knurl & face_thread resolve face=curved/outer/inner on hollow chamfered rings across axes/SE(3), support count=120/180, and guard multi-OD ambiguity', () => {
+  const bboxDiff = (src: string): number => {
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+    if (!c1.ok) return Infinity;
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, c2.ok ? '' : c2.errors.join('; '));
+    if (!c2.ok) return Infinity;
+    const b1 = c1.evalResult.bodies[0].mesh.bounds;
+    const b2 = c2.evalResult.bodies[0].mesh.bounds;
+    return Math.max(
+      ...b1.min.map((v, k) => Math.abs(v - b2.min[k])),
+      ...b1.max.map((v, k) => Math.abs(v - b2.max[k])),
+    );
+  };
+
+  // 1. Exact #5997 Ø92 mm hollow chamfered ring (axis=x) with face=curved, face=outer, count=64/120/180 (raised & cut, straight & diamond)
+  const makeLensRing = (extra: string, axisSpec = 'axis=x at=[31.3, 0, 45]') => [
+    'part lens_ring:',
+    `  cylinder brass_o r=46.2 h=10.2 ${axisSpec}`,
+    `  cylinder brass_i r=41.6 h=12.0 ${axisSpec}`,
+    '  subtract brass_o brass_i',
+    '  chamfer brass_o d=1.0 edges=all',
+    `  ${extra}`,
+  ].join('\n');
+
+  for (const [label, line, axisSpec] of [
+    ['64T straight raised curved (axis=x)', 'face_knurl brass_o face=curved pattern=straight mode=raised count=64 depth=0.45', 'axis=x at=[31.3, 0, 45]'],
+    ['64T straight cut outer (axis=x)', 'face_knurl brass_o face=outer pattern=straight mode=cut count=64 depth=0.45', 'axis=x at=[31.3, 0, 45]'],
+    ['120T straight raised curved (axis=x)', 'face_knurl brass_o face=curved pattern=straight mode=raised count=120 depth=0.45', 'axis=x at=[31.3, 0, 45]'],
+    ['120T diamond cut outer (axis=x)', 'face_knurl brass_o face=outer pattern=diamond mode=cut count=120 depth=0.45', 'axis=x at=[31.3, 0, 45]'],
+    ['180T straight raised curved (axis=x)', 'face_knurl brass_o face=curved pattern=straight mode=raised count=180 depth=0.45', 'axis=x at=[31.3, 0, 45]'],
+    ['64T straight raised curved (axis=y)', 'face_knurl brass_o face=curved pattern=straight mode=raised count=64 depth=0.45', 'axis=y at=[-12, 18, 22]'],
+    ['64T straight raised outer (SE(3) tilted)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=64 depth=0.45', 'at=[15, -10, 25] rot=[20, -30, 15]'],
+    ['80T straight raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=80 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['88T straight raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=88 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['92T straight raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=92 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['96T straight raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=96 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['120T straight raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=120 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['160T straight raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=raised count=160 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['96T straight cut outer (axis=z)', 'face_knurl brass_o face=outer pattern=straight mode=cut count=96 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['96T diamond raised outer (axis=z)', 'face_knurl brass_o face=outer pattern=diamond mode=raised count=96 depth=0.45', 'axis=z at=[0, 0, 5]'],
+    ['inner bore face_thread cosmetic (axis=x)', 'face_thread brass_o face=inner mode=cosmetic pitch=1.0 d=84.2 len=6', 'axis=x at=[31.3, 0, 45]'],
+  ] as const) {
+    const src = makeLensRing(line, axisSpec);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#5997 [${label}] failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5997 [${label}] rtErr=${v.roundTripVolRelErr}`);
+    if (label.startsWith('64T') || label === '96T straight raised outer (axis=z)' || label === '120T straight raised curved (axis=x)') {
+      assert.ok(bboxDiff(src) <= 1e-5, `#5997 [${label}] bbox round-trip drift`);
+    }
+  }
+
+  // 2. face=inner on face_knurl genuinely resolves the concave inner bore (which kernel refuses with [FACE_KNURL_FACE], never silently knurling the outer face)
+  const innerKnurl = compileBarocad(makeLensRing('face_knurl brass_o face=inner pattern=straight mode=raised count=64 depth=0.45'));
+  assert.equal(innerKnurl.ok, false);
+  if (!innerKnurl.ok) {
+    assert.match(innerKnurl.errors[0]!, /\[FACE_KNURL_FACE\].*external cylindrical face, not an internal bore/i);
+    assert.equal(innerKnurl.diagnostic?.kind, 'geometry_refused');
+  }
+
+  // 3. Multi-OD stepped shaft: face=curved refuses as ambiguous, while face=outer unambiguously targets the largest outer cylinder (r=15) and round-trips
+  const steppedBase = [
+    'cylinder s1 r=15 h=15 at=[0, 0, 7.5]',
+    'cylinder s2 r=10 h=15 at=[0, 0, 22.5]',
+    'union s1 s2',
+  ].join('\n');
+  const steppedCurved = compileBarocad(`${steppedBase}\nface_knurl s1 face=curved pattern=straight count=32 depth=0.4`);
+  assert.equal(steppedCurved.ok, false);
+  if (!steppedCurved.ok) {
+    assert.match(steppedCurved.errors[0]!, /found 2 outer cylindrical faces/i);
+    assert.equal(steppedCurved.diagnostic?.kind, 'invalid_params');
+    assert.equal(steppedCurved.diagnostic?.remediation?.parameter, 'face');
+  }
+  const steppedOuterSrc = `${steppedBase}\nface_knurl s1 face=outer pattern=straight count=32 depth=0.4`;
+  const vSteppedOuter = verifyBarocadScript(steppedOuterSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vSteppedOuter.ok, true, vSteppedOuter.errors.join('; '));
+  assert.ok((vSteppedOuter.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  const cStepped = compileBarocad(steppedOuterSrc);
+  assert.equal(cStepped.ok, true);
+  if (cStepped.ok) {
+    const dsl = decompileStudioDocToBarocad(cStepped.doc);
+    assert.match(dsl, /\bface_knurl\b[^\n]*\bface=outer\b/);
+    const maxR = Math.max(Math.abs(cStepped.evalResult.bodies[0].mesh.bounds.max[0]), Math.abs(cStepped.evalResult.bodies[0].mesh.bounds.max[1]));
+    assert.ok(maxR > 15.3 && maxR < 15.5, `expected outer r=15 cylinder knurled to R~15.4, got ${maxR}`);
+  }
+
+  // 4. Symmetric equal-OD dual cylinder refuses BOTH face=curved and face=outer; dual equal bores refuse face=inner
+  const equalDualOuter = [
+    'cylinder c1 r=10 h=10 at=[0, 0, 5]',
+    'cylinder neck r=6 h=6 at=[0, 0, 11.5]',
+    'cylinder c2 r=10 h=10 at=[0, 0, 18]',
+    'union c1 neck',
+    'union c1 c2',
+    'face_knurl c1 face=outer pattern=straight count=16 depth=0.4',
+  ].join('\n');
+  const rDualOuter = compileBarocad(equalDualOuter);
+  assert.equal(rDualOuter.ok, false);
+  if (!rDualOuter.ok) {
+    assert.match(rDualOuter.errors[0]!, /equal outer cylindrical faces/i);
+    assert.equal(rDualOuter.diagnostic?.kind, 'invalid_params');
+  }
+  const dualEqualBores = [
+    'box blk size=[40, 20, 12] at=[0, 0, 6]',
+    'cylinder b1 r=4 h=16 at=[-8, 0, 6]',
+    'cylinder b2 r=4 h=16 at=[8, 0, 6]',
+    'subtract blk b1',
+    'subtract blk b2',
+    'face_thread blk face=inner mode=cosmetic pitch=1 d=8 len=8',
+  ].join('\n');
+  const rDualBores = compileBarocad(dualEqualBores);
+  assert.equal(rDualBores.ok, false);
+  if (!rDualBores.ok) {
+    assert.match(rDualBores.errors[0]!, /ambiguous inner cylindrical faces/i);
+    assert.equal(rDualBores.diagnostic?.kind, 'invalid_params');
+  }
+});
