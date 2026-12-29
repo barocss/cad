@@ -215,6 +215,17 @@ test('#4792 guards non-finite math, missing query refs, and assembly-scope restr
     ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst p = feature_props("n999")', 'script_refused', 2],
     ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst f = face_props(b.face("nonexistent"))', 'script_refused', 2],
     ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nadd_part({ name: "Sub" })', 'script_refused', 2],
+    // CE1: sandbox prototype-chain escape & native JS function leak vectors
+    ['const x = { a: 1 }\nconst p = x.__proto__', 'script_type', 2],
+    ['const x = { a: 1 }\nconst p = x["__proto__"]', 'script_type', 2],
+    ['const x = { a: 1 }\nconst p = x["__pro" + "to__"]', 'script_type', 2],
+    ['const x = { a: 1 }\nconst c = x.constructor', 'script_type', 2],
+    ['const x = { "__proto__": { polluted: 1 } }\nconst p = x.polluted', 'script_type', 1],
+    ['const x = { a: 1 }\nconst fn = x["toString"]', 'script_type', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst c = bbox(b).constructor', 'script_type', 2],
+    ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst s = bbox(b)["toString"]', 'script_type', 2],
+    ['const f = constructor', 'script_unknown_name', 1],
+    ['const f = toString', 'script_unknown_name', 1],
   ] as const) {
     const res = await executeModelScript(dispatchTool, s0, source, evaluate, { allowAssembly: false });
     assert.equal(res.ok, false, source);

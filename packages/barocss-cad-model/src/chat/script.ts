@@ -263,6 +263,10 @@ export interface ScriptRun {
   queriesUsed: ScriptQueryName[];
 }
 
+/** Prototype-chain property names strictly forbidden in script objects and property lookups (#4792). */
+const FORBIDDEN_PROPS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+
 const PURE: Record<string, (args: number[]) => number> = {
   min: a => Math.min(...a), max: a => Math.max(...a), abs: a => Math.abs(a[0]), sqrt: a => Math.sqrt(a[0]), round: a => Math.round(a[0]),
   floor: a => Math.floor(a[0]), ceil: a => Math.ceil(a[0]), sin: a => Math.sin(a[0] * Math.PI / 180), cos: a => Math.cos(a[0] * Math.PI / 180), tan: a => Math.tan(a[0] * Math.PI / 180),
@@ -303,9 +307,8 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
   const lookup = (name: string, at: Pos): Value => {
     for (let s = scopes.length - 1; s >= 0; s--) if (scopes[s].has(name)) return scopes[s].get(name)!;
     if (name === 'PI') return Math.PI;
-    if (name in PURE || SPECIAL.has(name) || commandOf.has(name)) return made({ fn: name });
-    const hint = COMMON_MISTAKE_HINTS[name];
-    if (hint) return fail('UNKNOWN_NAME', `"${name}" is not defined (hint: ${hint})`, at);
+    if (hasOwn(PURE, name) || SPECIAL.has(name) || commandOf.has(name)) return made({ fn: name });
+    if (hasOwn(COMMON_MISTAKE_HINTS, name)) return fail('UNKNOWN_NAME', `"${name}" is not defined (hint: ${COMMON_MISTAKE_HINTS[name]})`, at);
     return fail('UNKNOWN_NAME', `"${name}" is not defined${similar(name, [...commandOf.keys(), ...SPECIAL, ...Object.keys(PURE)])}`, at);
   };
   const num = (v: Value, at: Pos, what: string): number => typeof v === 'number' && Number.isFinite(v) ? v : fail('TYPE', `${what} must be a number`, at);
@@ -341,7 +344,14 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       case 'null': return null;
       case 'name': return lookup(e.name, e);
       case 'array': { const out: Value[] = []; for (const x of e.items) out.push(await evaluate(x)); if (out.length > SCRIPT_LIMITS.arrayItems) fail('LIMIT', `a list of more than ${SCRIPT_LIMITS.arrayItems}`, e); return out; }
-      case 'object': { const out: Record<string, Value> = {}; for (const [k, x] of e.props) out[k] = await evaluate(x); return out; }
+      case 'object': {
+        const out = Object.create(null) as Record<string, Value>;
+        for (const [k, x] of e.props) {
+          if (FORBIDDEN_PROPS.has(k)) fail('TYPE', `property "${k}" is not allowed`, x);
+          out[k] = await evaluate(x);
+        }
+        return out;
+      }
       case 'unary': {
         const v = await evaluate(e.arg);
         if (e.op === '!') return !truthy(v);
@@ -353,7 +363,7 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
         const l = await evaluate(e.left), r = await evaluate(e.right);
         if (e.op === '==' || e.op === '===') return same(l, r);
         if (e.op === '!=' || e.op === '!==') return !same(l, r);
-        if (e.op === '+' && (typeof l === 'string' || typeof r === 'string')) { if (isHandle(l) || isHandle(r) || typeof l === 'object' || typeof r === 'object') fail('TYPE', '+ joins numbers or strings', e); return `${l as string}${r as string}`; }
+        if (e.op === '+' && (typeof l === 'string' || typeof r === 'string')) { if (isHandle(l) || isHandle(r) || typeof l === 'object' || typeof r === 'object' || typeof l === 'function' || typeof r === 'function') fail('TYPE', '+ joins numbers or strings', e); return `${l as string}${r as string}`; }
         const a = num(l, e.left, `the left of ${e.op}`), b = num(r, e.right, `the right of ${e.op}`);
         switch (e.op) {
           case '+': return finite(a + b, e, 'the result of +'); case '-': return finite(a - b, e, 'the result of -'); case '*': return finite(a * b, e, 'the result of *');
@@ -367,7 +377,10 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       case 'index': {
         const o = await evaluate(e.obj), i = await evaluate(e.index);
         if (Array.isArray(o)) { const n = num(i, e.index, 'an index'); if (!Number.isInteger(n) || n < 0 || n >= o.length) fail('TYPE', `index ${n} is outside the list (0–${o.length - 1})`, e.index); return o[n]; }
-        if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && typeof i === 'string') { if (!(i in o)) fail('TYPE', `no property "${i}"`, e); return (o as Record<string, Value>)[i]; }
+        if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && typeof i === 'string') {
+          if (FORBIDDEN_PROPS.has(i) || !hasOwn(o, i)) fail('TYPE', `no property "${i}"`, e);
+          return (o as Record<string, Value>)[i];
+        }
         return fail('TYPE', 'only lists and objects can be indexed', e);
       }
       case 'member': {
@@ -379,7 +392,10 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
           return made({ h: 'face', sel: { feature: o.id, role: e.prop } });
         }
         if (Array.isArray(o) && e.prop === 'length') return o.length;
-        if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && !Array.isArray(o)) { if (!(e.prop in o)) fail('TYPE', `no property "${e.prop}"`, e); return (o as Record<string, Value>)[e.prop]; }
+        if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && !Array.isArray(o)) {
+          if (FORBIDDEN_PROPS.has(e.prop) || !hasOwn(o, e.prop)) fail('TYPE', `no property "${e.prop}"`, e);
+          return (o as Record<string, Value>)[e.prop];
+        }
         return fail('TYPE', `"${e.prop}" of something that has none`, e);
       }
       case 'call': {
@@ -400,7 +416,7 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       if (typeof v !== 'string') return fail('TYPE', '.face takes a role ("top", "cut", "side2", …)', at);
       return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: v } });
     }
-    if (name in PURE) {
+    if (hasOwn(PURE, name)) {
       if (!args.length) fail('TYPE', `${name} takes a number`, at);
       return finite(PURE[name](args.map((a, i) => num(a, at.args[i], `${name}'s argument`))), at, `${name}()`);
     }
@@ -515,12 +531,19 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
 
   function indexOf(id: string, at: Pos): number { const i = host.indexOf(id); return i >= 0 ? i : fail('TYPE', `feature ${id} is no longer in the part`, at); }
   function faceSel(v: Value, at: Pos): unknown { if (typeof v === 'string') return v; if (isHandle(v) && v.h === 'face') return v.sel; return fail('TYPE', 'a face: a feature\'s role (plate.top), face({…}) or a name', at); }
-  /** A value as tool JSON: handles in feature JSON become node indices; functions refused. */
+  /** A value as tool JSON: handles in feature JSON become node indices; functions and prototype keys refused. */
   function plain(v: Value, at: Pos): unknown {
     if (Array.isArray(v)) return v.map(x => plain(x, at));
-    if (isFn(v)) return fail('TYPE', 'a function cannot be passed as a value', at);
+    if (isFn(v) || typeof v === 'function') return fail('TYPE', 'a function cannot be passed as a value', at);
     if (isHandle(v)) { if (v.h === 'feature') return indexOf(v.id, at); if (v.h === 'body') return v.key; return v.sel; }
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x, at)]));
+    if (v && typeof v === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(v)) {
+        if (FORBIDDEN_PROPS.has(k)) return fail('TYPE', `property "${k}" is not allowed`, at);
+        out[k] = plain(x, at);
+      }
+      return out;
+    }
     if (typeof v === 'number' && !Number.isFinite(v)) return fail('TYPE', 'a value is not a finite number', at);
     return v;
   }
