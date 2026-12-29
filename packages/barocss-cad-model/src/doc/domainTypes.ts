@@ -402,3 +402,118 @@ export interface BaselineLog {
   version: 1;
   baselines: Baseline[];
 }
+
+// --- Standalone Module Interface Spec File (#4920) ---
+export const MODULE_INTERFACE_SPEC_SCHEMA = 'barocss.module-interface-spec/v1' as const;
+
+/** Right-handed orthonormal 3D coordinate frame (`|normal| = |xAxis| = 1`, `normal · xAxis = 0`, `yAxis = normal × xAxis`). */
+export interface SpecFrame {
+  readonly origin: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly xAxis: readonly [number, number, number];
+}
+
+export interface ModuleMountingPatternSpec {
+  readonly id: string;
+  readonly name?: string;
+  readonly positions: readonly (readonly [number, number, number])[];
+  readonly diameterMm: number;
+  readonly axis: readonly [number, number, number];
+  readonly positionToleranceMm: number;
+  readonly diameterToleranceMm: number;
+  readonly axisToleranceDeg: number;
+  readonly parts?: readonly string[];
+}
+
+export type ModuleConnectorClearanceZone =
+  | { readonly kind: 'box'; readonly size: readonly [number, number, number] }
+  | { readonly kind: 'cylinder'; readonly radius: number; readonly height: number };
+
+export interface ModuleConnectorSpec {
+  readonly id: string;
+  readonly name?: string;
+  readonly connectorType: string;
+  readonly position: readonly [number, number, number];
+  /** Signed unit vector pointing along the connector mating / plug-insertion direction. */
+  readonly direction: readonly [number, number, number];
+  /** Optional signed unit keying / roll-reference vector orthogonal to `direction`. */
+  readonly up?: readonly [number, number, number];
+  readonly positionToleranceMm: number;
+  readonly angleToleranceDeg: number;
+  readonly clearanceZone?: ModuleConnectorClearanceZone;
+}
+
+export type ModuleEnvelopeShape =
+  | { readonly kind: 'aabb'; readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] }
+  | { readonly kind: 'box'; readonly frame: SpecFrame; readonly size: readonly [number, number, number] }
+  | { readonly kind: 'cylinder'; readonly frame: SpecFrame; readonly radius: number; readonly height: number };
+
+export interface ModuleEnvelopeSpec {
+  readonly id: string;
+  readonly name?: string;
+  readonly part?: string;
+  readonly shape: ModuleEnvelopeShape;
+  readonly toleranceMm: number;
+}
+
+export interface ModuleKeepoutSpec {
+  readonly id: string;
+  readonly name?: string;
+  readonly frame: SpecFrame;
+  readonly shape:
+    | { readonly kind: 'box'; readonly size: readonly [number, number, number] }
+    | { readonly kind: 'cylinder'; readonly radius: number; readonly height: number };
+  readonly clearanceMm: number;
+}
+
+export interface ModuleMatingFaceSpec {
+  readonly id: string;
+  readonly name?: string;
+  readonly origin: readonly [number, number, number];
+  /** Signed unit outward plane normal. */
+  readonly normal: readonly [number, number, number];
+  /** Unit tangent axis orthogonal to `normal`. */
+  readonly xAxis: readonly [number, number, number];
+  /** `'coplanar'` expects the replacement face normal aligned with `normal`; `'opposing'` expects `-normal`. */
+  readonly contactMode: 'coplanar' | 'opposing';
+  /** Target signed clearance offset along `normal` in mm (`0` = flush contact). */
+  readonly clearanceMm: number;
+  readonly planeOffsetToleranceMm: number;
+  readonly angleToleranceDeg: number;
+  readonly minAreaMm2?: number;
+  readonly maxOriginDistanceMm?: number;
+}
+
+export interface ModuleInterfaceBudgetsSpec {
+  readonly maxMassG?: number;
+}
+
+export interface ModuleInterfaceSpecBody {
+  readonly schema: typeof MODULE_INTERFACE_SPEC_SCHEMA;
+  readonly specVersion: string;
+  readonly moduleId: string;
+  readonly name: string;
+  readonly units: 'mm';
+  readonly frame: SpecFrame;
+  readonly mountingPatterns: readonly ModuleMountingPatternSpec[];
+  readonly connectors: readonly ModuleConnectorSpec[];
+  readonly envelopes: readonly ModuleEnvelopeSpec[];
+  readonly keepouts: readonly ModuleKeepoutSpec[];
+  readonly matingFaces: readonly ModuleMatingFaceSpec[];
+  readonly budgets?: ModuleInterfaceBudgetsSpec;
+  readonly exportedAt?: string;
+  readonly sourceRevision?: string;
+}
+
+export interface ModuleInterfaceSpec extends ModuleInterfaceSpecBody {
+  /** 64-char lowercase hex SHA-256 of canonical `ModuleInterfaceSpecBody`. */
+  readonly digest: string;
+}
+
+export interface PinnedModuleInterfaceSpec {
+  readonly id: string;
+  readonly targetPart?: string;
+  readonly pinnedAt: string;
+  readonly spec: ModuleInterfaceSpec;
+}
+

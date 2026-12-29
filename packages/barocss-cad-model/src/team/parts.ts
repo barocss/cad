@@ -19,7 +19,19 @@ import { beadAccounting, incompleteBeadReason } from '../frames/beadAccounting';
 
 // (The interfaces' reader and revision live in team/interfaces.ts — no runner imports — so the bundle, baseline, ECR and
 // freshness read them without importing the chat tools; re-exported here unchanged.)
-export { readInterfaces, interfacesRevision, type HolePattern, type Envelope, type Interfaces } from './interfaces';
+export {
+  readInterfaces,
+  interfacesRevision,
+  validateInterfacesContract,
+  validateDocInterfaces,
+  type HolePattern,
+  type Envelope,
+  type Interfaces,
+  type InterfaceContractErrorCode,
+  type InterfaceContractError,
+  type ValidateInterfacesOptions,
+  type InterfaceContractValidationResult,
+} from './interfaces';
 export { holesOff, placedBodies } from './placed';
 
 export interface Lease { part: string; holder: string; contract: string; until: number; /** The ECR whose approval left it on the old contract (A8.3): renewed by the Architect. */ expiredBy?: string }

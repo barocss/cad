@@ -45,12 +45,22 @@ test('the whole-assembly gate: clean passes with its mass; a part moved off the 
   const want = 2.7e-3 * (60 * 40 * 10 - 2 * Math.PI * 4 * 10 + 60 * 40 * 2 - 2 * Math.PI * 4 * 2);
   // (massProperties gives grams to 3 decimals: each part to ±0.0005 g.)
   assert.ok(Math.abs(ok.mass - want) <= 2 * 0.0005 + 1e-9, `${ok.mass} vs ${want}`);
-  // (The board moved 2 mm along X — an assembly change after its acceptance: off the pattern.)
+  // (The board moved 2 mm along X — an assembly change after its acceptance: off both the pattern and its envelope.)
   const moved: StudioDoc = { ...doc, instances: doc.instances!.map(i => (i.id === 'p2' ? { ...i, position: [2, 0, 20] as [number, number, number] } : i)) };
   const m = await checkAssembly(moved, evaluate);
-  assert.equal(m.verdict, 'fail'); assert.deepEqual(m.findings.map(f => [f.code, f.entities]), [['PATTERN_MISALIGNED', ['p2']]]);
-  // (The board set down on the bracket, face to face at z 10: they share the pattern H1 — expected contact, named, passed.)
-  const resting: StudioDoc = { ...doc, instances: doc.instances!.map(i => (i.id === 'p2' ? { ...i, position: [0, 0, 10] as [number, number, number] } : i)) };
+  assert.equal(m.verdict, 'fail');
+  assert.deepEqual(m.findings.map(f => [f.code, f.entities]), [['PATTERN_MISALIGNED', ['p2']], ['OUT_OF_ENVELOPE', ['p2']]]);
+  // (#4920: moving the board purely along Z keeps its vertical holes on H1, but leaves envelope E2 without any feature patch.)
+  const liftedOut: StudioDoc = { ...doc, instances: doc.instances!.map(i => (i.id === 'p2' ? { ...i, position: [0, 0, 35] as [number, number, number] } : i)) };
+  const liftRes = await checkAssembly(liftedOut, evaluate);
+  assert.equal(liftRes.verdict, 'fail');
+  assert.deepEqual(liftRes.findings.map(f => [f.code, f.entities]), [['OUT_OF_ENVELOPE', ['p2']]]);
+  // (The board set down on the bracket, face to face at z 10 with E2 extended to cover z=10: they share the pattern H1 — expected contact, named, passed.)
+  const resting: StudioDoc = {
+    ...doc,
+    interfaces: doc.interfaces ? { ...doc.interfaces, envelopes: doc.interfaces.envelopes.map(e => (e.id === 'E2' ? { ...e, min: [0, 0, 10] as [number, number, number] } : e)) } : doc.interfaces,
+    instances: doc.instances!.map(i => (i.id === 'p2' ? { ...i, position: [0, 0, 10] as [number, number, number] } : i)),
+  };
   const r = await checkAssembly(resting, evaluate);
   assert.equal(r.verdict, 'pass', JSON.stringify(r.findings)); assert.deepEqual(r.findings.map(f => [f.code, f.message]), [['EXPECTED_CONTACT', 'p1 and p2 touch, as the hole pattern H1 puts them together']]);
   // (A third part resting on the bracket with nothing declared: undecided, held — PARTS_TOUCH.)
