@@ -311,6 +311,25 @@ export {
   type RunScriptValidationResult,
 } from './runScriptContract.ts';
 export {
+  createTransactionPreview,
+  discardTransactionPreview,
+  evaluateTransactionCommit,
+  type CreateTransactionPreviewOptions,
+  type McpTransactionPreview,
+  type TransactionCommitDecision,
+  type TransactionDecisionReason,
+  type TransactionDiffSummary,
+  type TransactionStatus,
+} from './mcpTransactionLifecycle.ts';
+export {
+  createMcpCheckpoint,
+  diffMcpCheckpoints,
+  evaluateMcpRestore,
+  type McpCheckpointDiff,
+  type McpCheckpointEntry,
+  type McpRestoreDecision,
+} from './mcpCheckpointDiff.ts';
+export {
   DOMAIN_SKILL_CATALOG,
   WORKFLOW_SKILL_CATALOG,
   WORKFLOW_SKILL_SLUGS,

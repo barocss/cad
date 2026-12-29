@@ -215,6 +215,7 @@ test('#4792 guards non-finite math, missing query refs, and assembly-scope restr
     ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst p = feature_props("n999")', 'script_refused', 2],
     ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nconst f = face_props(b.face("nonexistent"))', 'script_refused', 2],
     ['const b = box({ w: 20, d: 20, h: 10, x: 100 })\nadd_part({ name: "Sub" })', 'script_refused', 2],
+    ['const fn = add_part\nfn({ name: "Sub" })', 'script_refused', 2],
     // CE1: sandbox prototype-chain escape & native JS function leak vectors
     ['const x = { a: 1 }\nconst p = x.__proto__', 'script_type', 2],
     ['const x = { a: 1 }\nconst p = x["__proto__"]', 'script_type', 2],
@@ -234,4 +235,15 @@ test('#4792 guards non-finite math, missing query refs, and assembly-scope restr
     assert.equal(res.line, expectedLine, `${source}: ${res.message}`);
     assert.equal(res.state, s0, 'state must remain untouched on rollback');
   }
+
+  // Defense in depth: dispatchTool('run_script', { allowAssembly: false }) refuses aliased assembly calls directly
+  const directDispatched = await dispatchTool(
+    s0,
+    'run_script',
+    { source: 'const fn = add_part\nfn({ name: "Sub" })', allowAssembly: false },
+    evaluate,
+  );
+  assert.equal(directDispatched.isError, true);
+  assert.match(directDispatched.content, /assembly scope commands/i);
+  assert.equal(directDispatched.state, s0);
 });

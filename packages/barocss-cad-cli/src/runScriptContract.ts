@@ -79,7 +79,7 @@ const FORBIDDEN_PATTERNS: readonly { readonly pattern: RegExp; readonly label: s
 ];
 
 const ASSEMBLY_CALL_PATTERN =
-  /(?:\bassembly\s*\.|\b(?:add_part|place_part|add_mate|lock_part|pattern_part|cut_parts|add_assembly_step)\s*\()/;
+  /(?:\bassembly\s*\.|\b(?:add_part|place_part|add_mate|lock_part|pattern_part|cut_parts|add_assembly_step)\b)/;
 
 function reject(
   code: RunScriptRejectionCode,
@@ -89,27 +89,38 @@ function reject(
   return { code, message, line, atomic: true, applied: false };
 }
 
-function stripLineComment(line: string): string {
+function stripLineCommentAndStrings(line: string): string {
   let inSingle = false;
   let inDouble = false;
+  let out = '';
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
     if (ch === '\\' && (inSingle || inDouble)) {
+      out += '  ';
       i += 1;
       continue;
     }
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle) inDouble = !inDouble;
-    else if (ch === '/' && line[i + 1] === '/' && !inSingle && !inDouble) {
-      return line.slice(0, i);
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      out += ch;
+      continue;
     }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      out += ch;
+      continue;
+    }
+    if (ch === '/' && line[i + 1] === '/' && !inSingle && !inDouble) {
+      return out;
+    }
+    out += inSingle || inDouble ? ' ' : ch;
   }
-  return line;
+  return out;
 }
 
 function findPatternLine(lines: readonly string[], pattern: RegExp): number | null {
   for (let i = 0; i < lines.length; i += 1) {
-    if (pattern.test(stripLineComment(lines[i]))) return i + 1;
+    if (pattern.test(stripLineCommentAndStrings(lines[i]))) return i + 1;
   }
   return null;
 }

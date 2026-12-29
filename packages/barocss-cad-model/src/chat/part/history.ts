@@ -437,9 +437,13 @@ async function applyOpsTool(state: ChatState, args: Record<string, unknown>, eva
   // The feature diff is for display; approval and saving must cover the whole document.
   return { state: { ...cur, tx: { ...tx, applied } }, content: json({ ...body, facts: factsOf(cur.doc, cur.bodies) }), isError: false, changed: canonical(state.doc) !== canonical(cur.doc), summary: `${results.length} ops applied` };
 }
+const FORBIDDEN_CHECKPOINT_KEYS = new Set(['__proto__', 'constructor', 'prototype', 'current', 'best']);
+
 async function runScriptTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions, dispatch: PartRun): Promise<ToolOutcome> {
   // (A5.2, O10: a script's commands and features as one change, all or nothing, as apply_ops.)
-  const dry = args.dryRun === true, run = await runScriptOn(dispatch, state, args.source, evaluate, options.because);
+  const dry = args.dryRun === true;
+  const allowAssembly = args.allowAssembly === undefined ? true : args.allowAssembly === true;
+  const run = await runScriptOn(dispatch, state, args.source, evaluate, options.because, allowAssembly);
   if ('fail' in run) return run.fail;
   const { cur, calls, names, queriesUsed, diff, change, broken } = run;
   const body = { ...(dry ? { dryRun: true } : { ok: true }), script: SCRIPT_VERSION, calls, names, ...(queriesUsed.length ? { queries_used: queriesUsed } : {}), diff, change, ...(broken.length ? { broken_references: broken } : {}) };
@@ -447,20 +451,33 @@ async function runScriptTool(state: ChatState, args: Record<string, unknown>, ev
   return { state: cur, content: json({ ...body, facts: factsOf(cur.doc, cur.bodies) }), isError: false, changed: canonical(state.doc) !== canonical(cur.doc), summary: `a script of ${calls.length} calls` };
 }
 async function checkpointTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
-  const label = String(args.name ?? ''); if (!label) return fail(state, 'A checkpoint takes a name.');
+  const label = String(args.name ?? '');
+  if (!label || FORBIDDEN_CHECKPOINT_KEYS.has(label)) {
+    return fail(state, 'A checkpoint takes a valid non-reserved name.');
+  }
   const tx = state.tx ?? newTransactions(), names = Object.keys(tx.checkpoints).filter(n => n !== label);
-  const checkpoints = Object.fromEntries([...names.slice(-(CHECKPOINTS - 1)).map(n => [n, tx.checkpoints[n]] as const), [label, state.doc] as const]);
+  const checkpoints = Object.create(null) as Record<string, typeof state.doc>;
+  for (const n of names.slice(-(CHECKPOINTS - 1))) checkpoints[n] = tx.checkpoints[n];
+  checkpoints[label] = state.doc;
   return { state: { ...state, tx: { ...tx, checkpoints } }, content: json({ ok: true, checkpoint: label, model_hash: modelHash(state.doc), checkpoints: Object.keys(checkpoints) }), isError: false, changed: false, summary: `checkpoint ${label}` };
 }
 async function restoreTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
-  const doc = state.tx?.checkpoints[String(args.name ?? '')];
-  if (!doc) return fail(state, `No checkpoint "${String(args.name)}"; checkpoints: ${Object.keys(state.tx?.checkpoints ?? {}).join(', ') || 'none'}.`);
-  return accept(state, doc, evaluate, options, `restored checkpoint ${String(args.name)}`, { diff: treeDiff(state.doc, doc) });
+  const label = String(args.name ?? '');
+  const cps = state.tx?.checkpoints;
+  const doc = cps && Object.prototype.hasOwnProperty.call(cps, label) ? cps[label] : undefined;
+  if (!doc) return fail(state, `No checkpoint "${label}"; checkpoints: ${Object.keys(cps ?? {}).join(', ') || 'none'}.`);
+  return accept(state, doc, evaluate, options, `restored checkpoint ${label}`, { diff: treeDiff(state.doc, doc) });
 }
 async function diffTool(state: ChatState, args: Record<string, unknown>): Promise<ToolOutcome> {
-  const pick = (n: unknown) => n === undefined || n === 'current' ? state.doc : n === 'best' ? state.policy?.best?.doc : state.tx?.checkpoints[String(n)];
+  const cps = state.tx?.checkpoints;
+  const pick = (n: unknown) => {
+    if (n === undefined || n === 'current') return state.doc;
+    if (n === 'best') return state.policy?.best?.doc;
+    const key = String(n);
+    return cps && Object.prototype.hasOwnProperty.call(cps, key) ? cps[key] : undefined;
+  };
   const a = pick(args.from), b = pick(args.to);
-  if (!a || !b) return fail(state, `from and to are checkpoint names, "best" or "current" (checkpoints: ${Object.keys(state.tx?.checkpoints ?? {}).join(', ') || 'none'}).`);
+  if (!a || !b) return fail(state, `from and to are checkpoint names, "best" or "current" (checkpoints: ${Object.keys(cps ?? {}).join(', ') || 'none'}).`);
   return { state, content: json({ from: args.from ?? 'current', to: args.to ?? 'current', diff: treeDiff(a, b) }), isError: false, changed: false, summary: 'diff' };
 }
 async function restoreBestTool(state: ChatState, args: Record<string, unknown>, evaluate: Evaluate, options: CallOptions): Promise<ToolOutcome> {
