@@ -453,6 +453,24 @@ export function materialFinishOption(finish, proceduralFinishes = []) {
   return {};
 }
 
+export function buildSectionClipPlane(renderSpec, doc) {
+  const raw = renderSpec?.section ?? doc?.sectionViews?.find((s) => s?.active)?.planes?.[0];
+  if (!raw || typeof raw !== 'object') return null;
+  const axis = typeof raw.axis === 'string' ? raw.axis.toLowerCase() : null;
+  const offset = Number(raw.offset);
+  if ((axis !== 'x' && axis !== 'y' && axis !== 'z') || !Number.isFinite(offset)) return null;
+  const sign = raw.flip === true ? 1 : -1;
+  const normal = axis === 'x' ? [sign, 0, 0] : axis === 'y' ? [0, sign, 0] : [0, 0, sign];
+  return {
+    axis,
+    rawOffset: offset,
+    flip: raw.flip === true,
+    normal,
+    offset: offset * sign,
+    cap: typeof raw.cap === 'string' && raw.cap.trim() ? raw.cap.trim() : '#f5b938',
+  };
+}
+
 export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
@@ -514,9 +532,11 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       ...(finish ? { finish } : {}),
     };
   });
+  const section = buildSectionClipPlane(compiled.render, compiled.doc);
   return {
     bodies: sceneBodies,
     studio: resolveStudioStyle(compiled.render, renderStyle, bg),
+    ...(section ? { section } : {}),
   };
 }
 

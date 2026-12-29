@@ -8,6 +8,15 @@ import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 import { buildViewerRigConfig } from './barocad-gpu-style.mjs';
+import {
+  EMPTY_MOTION_SWEEP_WARNING,
+  applyRigidMateSweepsToSource,
+  collectMateTargetPlaceParams,
+  extractLimitedMates,
+  resolveMateDrivenSweepSpecs,
+} from './barocad-motion-mates.mjs';
+
+export { EMPTY_MOTION_SWEEP_WARNING, extractLimitedMates };
 
 export const DEFAULT_MOTION_FRAMES = 4;
 export const MIN_MOTION_FRAMES = 2;
@@ -195,49 +204,12 @@ export function parseBarocadParamDefs(source) {
   return defs;
 }
 
-function collectMateTargetPlaceParams(source, compiled, rangedDefs) {
-  const targetNames = new Set();
-  const mates = compiled?.doc?.mates ?? [];
-  for (const mate of mates) {
-    if (mate?.kind === 'fixed' || mate?.kind === 'fastened') continue;
-    for (const field of ['bodyA', 'partA', 'a', 'bodyB', 'partB', 'b']) {
-      if (typeof mate?.[field] === 'string') targetNames.add(mate[field]);
-    }
-  }
-  for (const line of source.split(/\r?\n/)) {
-    const code = splitCommentOutsideQuotes(line)[0].trim();
-    const m = /^mate\s+\S+\s+(?!fastened\b|fixed\b)\S+\s+(\S+)\s+(\S+)/.exec(code);
-    if (m) {
-      targetNames.add(m[1]);
-      targetNames.add(m[2]);
-    }
-  }
-  if (targetNames.size === 0) return [];
-
-  const matched = new Set();
-  for (const line of source.split(/\r?\n/)) {
-    const code = splitCommentOutsideQuotes(line)[0].trim();
-    const pm = /^place\s+(\S+)(?:\s+as\s+(\S+))?\s+(.*)$/.exec(code);
-    if (!pm) continue;
-    const alias = pm[2] || pm[1];
-    if (!alias || !targetNames.has(alias)) continue;
-    const rest = pm[3];
-    const transformPart = /\b(?:at|rot)\s*=\s*\[[^\]]*\]/g;
-    const segments = rest.match(transformPart) ?? [];
-    const exprText = segments.join(' ');
-    for (const def of rangedDefs) {
-      if (new RegExp(`\\b${def.name}\\b`).test(exprText)) {
-        matched.add(def.name);
-      }
-    }
-  }
-  return rangedDefs.filter((def) => matched.has(def.name));
-}
-
 export function detectMotionSweepParams(source, compiled) {
   const defs = parseBarocadParamDefs(source);
   const ranged = defs.filter((d) => d.min !== null && d.max !== null && d.max > d.min);
-  if (ranged.length === 0) return [];
+  if (ranged.length === 0) {
+    return resolveMateDrivenSweepSpecs(source, compiled, defs);
+  }
 
   // Tier A: explicit kinematic/articulation param names or labels.
   const tierA = ranged.filter((d) => MOTION_NAME_RE.test(d.name) || (d.label && MOTION_LABEL_RE.test(d.label)));
@@ -389,12 +361,15 @@ function detectNoOpSweepParams(core, source, filename, sweepParams, preparedFram
       noOpParams.push(p.name);
       continue;
     }
-    const baseSnap = snapshotPreparedFrame(core, rewriteBarocadParamValues(source, { [p.name]: p.min }), filename);
+    const buildProbeSource = (val) => (p.kind === 'mate-rigid'
+      ? applyRigidMateSweepsToSource(source, [p], { [p.name]: val })
+      : rewriteBarocadParamValues(source, { [p.name]: val }));
+    const baseSnap = snapshotPreparedFrame(core, buildProbeSource(p.min), filename);
     if (!baseSnap) continue;
     let maxDelta = 0;
     for (const frac of [0.37, 1]) {
       const val = Number((p.min + frac * (p.max - p.min)).toFixed(6));
-      const testSnap = snapshotPreparedFrame(core, rewriteBarocadParamValues(source, { [p.name]: val }), filename);
+      const testSnap = snapshotPreparedFrame(core, buildProbeSource(val), filename);
       if (!testSnap) {
         maxDelta = Infinity;
         break;
@@ -419,7 +394,9 @@ export function evaluateMotionFrames(core, source, filename, sweepParams, frameC
     for (const p of sweepParams) {
       params[p.name] = Number((p.min + t * (p.max - p.min)).toFixed(6));
     }
-    const frameSource = sweepParams.length > 0 ? rewriteBarocadParamValues(source, params) : source;
+    const frameSource = sweepParams.length > 0
+      ? applyRigidMateSweepsToSource(rewriteBarocadParamValues(source, params), sweepParams, params)
+      : source;
     const compiled = core.compileBarocad(frameSource, filename);
     if (!compiled.ok) {
       preparedFrames.push({ index, t, params, compiled: null, bodies: [], byName: new Map(), errors: [...compiled.errors] });
@@ -742,6 +719,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
               indices: new Uint32Array(body.indices),
             },
             {
+              ...(sceneData.section ? { cap: true } : {}),
               material: {
                 color: body.color,
                 metallic: body.metallic,
@@ -758,6 +736,7 @@ async function renderMotionWithWebGpu(scenePayloads, labels, viewSpec, width, he
             );
           }
         }
+        if (sceneData.section) viewer.clipPlane = sceneData.section;
         const bounds = opts.unionBounds ?? viewer.sceneBounds();
         if (!bounds) {
           viewer.dispose();
@@ -940,6 +919,9 @@ export async function runMotionVerification({
     frameCount,
     { skipClearance },
   );
+  if (sweepParams.length === 0) {
+    warnings.push(EMPTY_MOTION_SWEEP_WARNING);
+  }
   const labels = frames.map((f) => `T=${Math.round(f.t * 100)}%`);
   const viewSpec = deps.viewSpecs[motionView];
   let renderOut;

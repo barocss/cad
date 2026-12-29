@@ -92,7 +92,7 @@ struct Object {
 // split sum's BRDF table (n·v across, roughness down: the scale and bias to f0).
 @group(0) @binding(7) var envIrradiance: texture_2d<f32>;
 @group(0) @binding(8) var brdfLut: texture_2d<f32>;
-fn envUv(d: vec3f) -> vec2f { return vec2f(atan2(d.y, d.x) / 6.2831853 + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265); }
+fn envUv(d: vec3f) -> vec2f { let az = select(0.0, atan2(d.y, d.x), abs(d.x) + abs(d.y) > 1e-7); return vec2f(az / 6.2831853 + 0.5, acos(clamp(d.z, -1.0, 1.0)) / 3.14159265); }
 /** The environment's reflection in a direction at a roughness (its prefiltered levels, 0 – 1 across them). */
 fn envReflect(d: vec3f, rough: f32) -> vec3f { return textureSampleLevel(envMap, envSampler, envUv(d), rough * f32(textureNumLevels(envMap) - 1u)).rgb; }
 fn envDiffuse(n: vec3f) -> vec3f { return textureSampleLevel(envIrradiance, envSampler, envUv(n), 0.0).rgb; }
