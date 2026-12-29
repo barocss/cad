@@ -56,6 +56,7 @@ import {
   USAGE,
   VIEW_SPECS,
   buildScenePayload,
+  buildSectionClipPlane,
   createWorkspaceSourcePlugin,
   findChromeBinary,
   formatErrorMessage,
@@ -79,6 +80,7 @@ export {
   MIN_NON_BACKGROUND_RATIO,
   VIEW_SPECS,
   buildScenePayload,
+  buildSectionClipPlane,
   computeNonBackgroundRatio,
   hexToRgb,
   loadWorkspaceSourceMap,
@@ -268,6 +270,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         solidHandles.push(viewer.add(
           { positions, ...(normals ? { normals } : {}), indices },
           {
+            ...(sceneData.section ? { cap: true } : {}),
             material: {
               color: body.color,
               metallic: body.metallic,
@@ -299,7 +302,9 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         }
       }
 
-      const bounds = viewer.sceneBounds();
+      const unclippedBounds = viewer.sceneBounds();
+      if (sceneData.section) viewer.clipPlane = sceneData.section;
+      const bounds = viewer.sceneBounds() ?? unclippedBounds;
       if (!bounds) {
         viewer.dispose();
         throw new Error('Scene has empty bounds.');
@@ -314,7 +319,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const span = diag * 18, z = bounds.min[2] - 0.02;
         overlayHandles.push(viewer.add(
           { positions: new Float64Array([cx - span, cy - span, z, cx + span, cy - span, z, cx + span, cy + span, z, cx - span, cy + span, z]), normals: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]), indices: new Uint32Array([0, 1, 2, 0, 2, 3]) },
-          { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false },
+          { material: { color: '#EAEDF1', metallic: 0, roughness: 0.92 }, castShadow: false, clipped: false },
         ));
       } else if (!usePathTrace && sceneData.rig.shadowCatcher) {
         const catcher = productGroundShadow(bounds, sceneData.rig.shadowCatcher);

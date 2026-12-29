@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   buildScenePayload,
+  buildSectionClipPlane,
   computeNonBackgroundRatio,
   decodePngToRgba,
   hexToRgb,
@@ -25,6 +26,8 @@ import {
   parseMotionFrames,
   rewriteBarocadParamValues,
 } from './barocad-motion-verify.mjs';
+import { applyRigidMateSweepsToSource } from './barocad-motion-mates.mjs';
+import { clipMeshByPlane } from './barocad-cpu-render.mjs';
 import {
   KEYFRAME_FRACTIONS,
   buildAssemblyTimelinePayload,
@@ -1562,6 +1565,333 @@ box bar size=[30, 8, 6] at=[0, 0, 3] rot=[0, 0, rot_angle]
       assert.ok(existsSync(join(outJson, 'concept_side.png')));
       assert.equal(jsonReport.views[0].fovY, 34);
       assert.equal(jsonReport.views[0].fill, 0.82);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('wires render: section <x|y|z> offset=<mm> into clipPlane payload and clips CPU/GPU views (#5873)', () => {
+    const secZ = buildSectionClipPlane({ section: { axis: 'z', offset: 15 } }, null);
+    assert.deepEqual(secZ?.normal, [0, 0, -1]);
+    assert.equal(secZ?.offset, -15);
+    assert.equal(secZ?.axis, 'z');
+    assert.equal(secZ?.rawOffset, 15);
+    const secX = buildSectionClipPlane({ section: { axis: 'x', offset: 10 } }, null);
+    assert.deepEqual(secX?.normal, [-1, 0, 0]);
+    assert.equal(secX?.offset, -10);
+    const secYFlip = buildSectionClipPlane({ section: { axis: 'y', offset: -5, flip: true } }, null);
+    assert.deepEqual(secYFlip?.normal, [0, 1, 0]);
+    assert.equal(secYFlip?.offset, -5);
+    const secFromDoc = buildSectionClipPlane({}, { sectionViews: [{ active: true, planes: [{ axis: 'z', offset: 12 }] }] });
+    assert.deepEqual(secFromDoc?.normal, [0, 0, -1]);
+    assert.equal(secFromDoc?.offset, -12);
+    const secZero = buildSectionClipPlane({ section: { axis: 'x', offset: 0 } }, null);
+    assert.ok(Object.is(secZero?.offset, 0), `expected +0 offset, got ${Object.is(secZero?.offset, -0) ? '-0' : secZero?.offset}`);
+    assert.ok(Object.is(secZero?.rawOffset, 0), `expected +0 rawOffset, got ${secZero?.rawOffset}`);
+    assert.equal(buildSectionClipPlane({}, {}), null);
+
+    const payload = buildScenePayload(
+      { render: { section: { axis: 'z', offset: 15 }, look: 'dark-rim', background: '#0f172a' }, doc: { bodies: {} } },
+      [{ key: 'b0', mesh: { positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), indices: new Uint32Array([0, 1, 2]) } }],
+    );
+    assert.deepEqual(payload.section?.normal, [0, 0, -1]);
+    assert.equal(payload.section?.offset, -15);
+
+    const baseSrc = `
+render:
+  look dark-rim
+  exposure 1.1
+  background "#0f172a"
+  ground_shadow true
+part cut_check:
+  box outer size=[50, 50, 30] at=[0, 0, 15]
+  shell outer t=4 open=top
+  cylinder inner_post r=8 h=26 axis=z at=[0, 0, 17]
+`.trim();
+    const cutSrc = baseSrc.replace('ground_shadow true', 'section z offset=15\n  ground_shadow true');
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-section-5873-'));
+    try {
+      const fullPath = join(tmp, 'full.barocad');
+      const cutPath = join(tmp, 'cut.barocad');
+      writeFileSync(fullPath, baseSrc, 'utf8');
+      writeFileSync(cutPath, cutSrc, 'utf8');
+      const fullReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, fullPath, '--out', join(tmp, 'full'), '--views', 'front', '--size', '256x192', '--backend', 'cpu', '--cpu-mode', 'studio', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      const cutReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, cutPath, '--out', join(tmp, 'cut'), '--views', 'front', '--size', '256x192', '--backend', 'cpu', '--cpu-mode', 'studio', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(fullReport.ok, true, JSON.stringify(fullReport.errors));
+      assert.equal(cutReport.ok, true, JSON.stringify(cutReport.errors));
+      const fullRgba = decodePngToRgba(readFileSync(fullReport.views[0].path)).rgba;
+      const cutRgba = decodePngToRgba(readFileSync(cutReport.views[0].path)).rgba;
+      let diffPx = 0;
+      for (let i = 0; i < fullRgba.length; i += 4) {
+        if (Math.abs(fullRgba[i] - cutRgba[i]) + Math.abs(fullRgba[i + 1] - cutRgba[i + 1]) + Math.abs(fullRgba[i + 2] - cutRgba[i + 2]) > 20) diffPx++;
+      }
+      assert.ok(diffPx > 500, `expected section z offset=15 render to differ substantially from uncut render (diffPx=${diffPx})`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('sweeps mate revolute|slider limits under --motion and warns when sweptParams is empty (#5853)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-motion-5853-'));
+    try {
+      // 1. Exact #5853 repro: unranged `param arm_tilt = 20` bound to `mate tilt_joint revolute ... limits=[-35, 35]`
+      const mateParamSrc = `
+param arm_tilt = 20
+cylinder base d=40 h=10 at=[0,0,0]
+box arm size=[40,12,12] at=[16,0,16] rot=[0,arm_tilt,0]
+mate tilt_joint revolute base arm axis=y at=[0,0,10] limits=[-35, 35]
+`.trim();
+      const mateParamPath = join(tmp, 'mate-param.barocad');
+      writeFileSync(mateParamPath, mateParamSrc, 'utf8');
+      const mateParamReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, mateParamPath, '--out', join(tmp, 'out-mp'), '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '240x180', '--views', 'iso', '--motion', '--motion-frames', '4', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(mateParamReport.ok, true, JSON.stringify(mateParamReport.errors));
+      assert.deepEqual(mateParamReport.motion.sweptParams, ['arm_tilt']);
+      assert.deepEqual(mateParamReport.motion.noOpParams, []);
+      assert.equal(mateParamReport.motion.frames[0].params.arm_tilt, -35);
+      assert.equal(mateParamReport.motion.frames[3].params.arm_tilt, 35);
+      assert.ok(
+        mateParamReport.motion.frames[0].nonBackgroundRatio !== mateParamReport.motion.frames[3].nonBackgroundRatio,
+        'expected distinct motion renders across swept mate limits',
+      );
+      assert.ok(mateParamReport.motion.frames[0].interferenceCount >= 1, 'expected frame 0 (-35 deg) interference with base');
+      assert.equal(mateParamReport.motion.frames[3].interferenceCount, 0);
+
+      // 2. Pure rigid mate limits (no param declared at all): sweeps `mate:tilt_joint` directly!
+      const rigidMateSrc = `
+cylinder base d=40 h=10 at=[0,0,0]
+box arm size=[40,12,12] at=[16,0,16]
+mate tilt_joint revolute base arm axis=y at=[0,0,10] limits=[-35, 35]
+`.trim();
+      const rigidPath = join(tmp, 'mate-rigid.barocad');
+      writeFileSync(rigidPath, rigidMateSrc, 'utf8');
+      const rigidReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, rigidPath, '--out', join(tmp, 'out-rigid'), '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '240x180', '--views', 'iso', '--motion', '--motion-frames', '3', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(rigidReport.ok, true, JSON.stringify(rigidReport.errors));
+      assert.deepEqual(rigidReport.motion.sweptParams, ['mate:tilt_joint']);
+      assert.deepEqual(rigidReport.motion.noOpParams, []);
+      assert.equal(rigidReport.motion.frames[0].params['mate:tilt_joint'], -35);
+      assert.equal(rigidReport.motion.frames[2].params['mate:tilt_joint'], 35);
+
+      // 3. Static script with zero ranged params and zero limited mates MUST emit non-empty motion.warnings & motion_no_op diagnostic
+      const staticSrc = `
+box base size=[30, 30, 10] at=[0, 0, 5]
+`.trim();
+      const staticPath = join(tmp, 'static.barocad');
+      writeFileSync(staticPath, staticSrc, 'utf8');
+      const staticReport = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, staticPath, '--out', join(tmp, 'out-static'), '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '192x144', '--views', 'iso', '--motion', '--motion-frames', '2', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(staticReport.ok, true, JSON.stringify(staticReport.errors));
+      assert.deepEqual(staticReport.motion.sweptParams, []);
+      assert.ok(staticReport.motion.warnings.length >= 1, `expected non-empty motion.warnings for empty sweep, got ${JSON.stringify(staticReport.motion)}`);
+      assert.match(staticReport.motion.warnings[0], /0 sweepable parameters or limited mates/i);
+      const emptyDiag = staticReport.diagnostics?.find((d) => d.kind === 'motion_no_op');
+      assert.ok(emptyDiag && emptyDiag.severity === 'warning', `expected motion_no_op diagnostic, got ${JSON.stringify(staticReport.diagnostics)}`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('uses key-anchored spans in rewriteHeaderTransformOpts and scopes qualified part.body transforms inside part blocks (#5912)', () => {
+    // 1. Key-anchored bracket span replacement: identical `[0, 0, 0]` literals must never collide across `at=` and `rot=`.
+    const revSrc = 'place arm_p as arm at=[0, 0, 0] rot=[0, 0, 0]\n';
+    const revSpec = {
+      name: 'mate:hinge',
+      kind: 'mate-rigid',
+      mateKind: 'revolute',
+      partA: 'base',
+      partB: 'arm',
+      axis: 'y',
+      at: [0, 0, 0],
+      min: -30,
+      max: 30,
+    };
+    const revOut = applyRigidMateSweepsToSource(revSrc, [revSpec], { 'mate:hinge': -30 });
+    assert.equal(revOut.trim(), 'place arm_p as arm at=[0, 0, 0] rot=[0, -30, 0]');
+
+    const slideSrc = 'place slide_p as slider_part rot=[0, 0, 0] at=[0, 0, 0]\n';
+    const slideSpec = {
+      name: 'mate:rail',
+      kind: 'mate-rigid',
+      mateKind: 'slider',
+      partA: 'base',
+      partB: 'slider_part',
+      axis: 'x',
+      at: [0, 0, 0],
+      min: 0,
+      max: 25,
+    };
+    const slideOut = applyRigidMateSweepsToSource(slideSrc, [slideSpec], { 'mate:rail': 25 });
+    assert.equal(slideOut.trim(), 'place slide_p as slider_part rot=[0, 0, 0] at=[25, 0, 0]');
+
+    // 2. Qualified `<partName>.<bodyName>` inserts indented `transform <bodyName>` inside `part <partName>:` and compiles cleanly.
+    const qualSrc = [
+      'part mech:',
+      '  cylinder base d=40 h=10 at=[0,0,0]',
+      '  box arm size=[40,12,12] at=[16,0,16]',
+      'mate tilt_joint revolute mech.base mech.arm axis=y at=[0,0,10] limits=[-35, 35]',
+    ].join('\n');
+    const qualSpec = {
+      name: 'mate:tilt_joint',
+      kind: 'mate-rigid',
+      mateKind: 'revolute',
+      partA: 'mech.base',
+      partB: 'mech.arm',
+      axis: 'y',
+      at: [0, 0, 10],
+      min: -35,
+      max: 35,
+    };
+    const qualRewritten = applyRigidMateSweepsToSource(qualSrc, [qualSpec], { 'mate:tilt_joint': -35 });
+    assert.doesNotMatch(qualRewritten, /transform\s+mech\.arm/);
+    assert.ok(
+      qualRewritten.includes('\n  transform arm at=[0, 0, -10]\n  transform arm rot=[0, -35, 0]\n  transform arm at=[0, 0, 10]\nmate tilt_joint'),
+      `expected indented transform statements inside part mech, got:\n${qualRewritten}`,
+    );
+
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-motion-qual-5912-'));
+    try {
+      const qualPath = join(tmp, 'qual-mech.barocad');
+      writeFileSync(qualPath, qualSrc, 'utf8');
+      const report = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, qualPath, '--out', join(tmp, 'out'), '--backend', 'cpu', '--cpu-mode', 'flat', '--size', '240x180', '--views', 'iso', '--motion', '--motion-frames', '3', '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(report.ok, true, JSON.stringify(report.errors));
+      assert.deepEqual(report.motion.sweptParams, ['mate:tilt_joint']);
+      assert.deepEqual(report.motion.noOpParams, []);
+      assert.equal(report.motion.frames.length, 3);
+      for (const frame of report.motion.frames) {
+        assert.equal(frame.manifoldOk, true, `frame ${frame.index} errors=${JSON.stringify(frame.errors)}`);
+        assert.deepEqual(frame.errors, []);
+      }
+      // Around +Y pivot [0,0,10], -35 deg lifts the +X arm upward (clear), while +35 deg swings it down into base (interference).
+      assert.equal(report.motion.frames[0].interferenceCount, 0);
+      assert.ok(report.motion.frames[2].interferenceCount >= 1);
+      assert.notEqual(report.motion.frames[0].nonBackgroundRatio, report.motion.frames[2].nonBackgroundRatio);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates clipMeshByPlane vertices, drops degenerate triangles, renormalizes normals, and clips CPU flat/shaded motion frames (#5912)', () => {
+    const sec = { normal: [0, 0, -1], offset: 0 }; // Keeps z <= 0
+
+    // Triangle A: v0 strictly on plane (z=0), v1 outside (z=10), v2 inside (z=-10) -> exactly 1 valid triangle, zero degenerates.
+    // Triangle B: edge (v3, v4) on plane (z=0), v5 outside (z=10) -> 0 triangles (fully pruned).
+    const mesh = {
+      positions: new Float32Array([
+        0, 0, 0,      // 0: on plane
+        10, 0, 10,    // 1: outside
+        0, 10, -10,   // 2: inside
+        20, 0, 0,     // 3: on plane
+        30, 0, 0,     // 4: on plane
+        25, 10, 10,   // 5: outside
+      ]),
+      normals: new Float32Array([
+        1, 0, 0,
+        0, 1, 0,
+        0, 0, 1,
+        0, 0, 1,
+        0, 0, 1,
+        0, 0, -1,
+      ]),
+      indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+    };
+    const clipped = clipMeshByPlane(mesh, sec);
+    assert.equal(clipped.indices.length, 3, `expected exactly 1 clipped triangle (3 indices), got ${clipped.indices.length}`);
+    for (let t = 0; t + 2 < clipped.indices.length; t += 3) {
+      const i0 = clipped.indices[t] * 3, i1 = clipped.indices[t + 1] * 3, i2 = clipped.indices[t + 2] * 3;
+      const e1x = clipped.positions[i1] - clipped.positions[i0];
+      const e1y = clipped.positions[i1 + 1] - clipped.positions[i0 + 1];
+      const e1z = clipped.positions[i1 + 2] - clipped.positions[i0 + 2];
+      const e2x = clipped.positions[i2] - clipped.positions[i0];
+      const e2y = clipped.positions[i2 + 1] - clipped.positions[i0 + 1];
+      const e2z = clipped.positions[i2 + 2] - clipped.positions[i0 + 2];
+      const cx = e1y * e2z - e1z * e2y;
+      const cy = e1z * e2x - e1x * e2z;
+      const cz = e1x * e2y - e1y * e2x;
+      assert.ok(cx * cx + cy * cy + cz * cz > 1e-12, 'clipped mesh must not contain degenerate triangles');
+    }
+    for (let i = 0; i + 2 < clipped.normals.length; i += 3) {
+      const len = Math.hypot(clipped.normals[i], clipped.normals[i + 1], clipped.normals[i + 2]);
+      assert.ok(Math.abs(len - 1) < 1e-5, `expected unit-length interpolated normal, got ${len}`);
+    }
+
+    // Opposing normals [0, 0, 1] and [0, 0, -1] at midpoint t=0.5 must fall back to normalized a.n (unit length, no NaN/zero).
+    const opposingMesh = {
+      positions: new Float32Array([
+        0, 0, -10,
+        10, 0, -10,
+        0, 10, 10,
+      ]),
+      normals: new Float32Array([
+        0, 0, 1,
+        0, 0, 1,
+        0, 0, -1,
+      ]),
+      indices: new Uint32Array([0, 1, 2]),
+    };
+    const opposingClipped = clipMeshByPlane(opposingMesh, sec);
+    assert.equal(opposingClipped.indices.length, 6); // clipped quad -> 2 triangles
+    for (let i = 0; i + 2 < opposingClipped.normals.length; i += 3) {
+      const nx = opposingClipped.normals[i], ny = opposingClipped.normals[i + 1], nz = opposingClipped.normals[i + 2];
+      assert.ok(Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz));
+      assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-5, `expected unit normal after opposing-normal lerp, got [${nx},${ny},${nz}]`);
+    }
+
+    // Motion CPU flat & shaded modes must apply `render: section` clipping identically to static views.
+    const uncutMotionSrc = `
+param slide_x = 0 [0..20]
+part cut_motion:
+  box outer size=[50, 50, 30] at=[slide_x, 0, 15]
+`.trim();
+    const cutMotionSrc = `render:\n  section z offset=15\n${uncutMotionSrc}`;
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-motion-section-cpu-5912-'));
+    try {
+      const uncutPath = join(tmp, 'uncut.barocad');
+      const cutPath = join(tmp, 'cut.barocad');
+      writeFileSync(uncutPath, uncutMotionSrc, 'utf8');
+      writeFileSync(cutPath, cutMotionSrc, 'utf8');
+      for (const mode of ['flat', 'shaded']) {
+        const uncutRep = JSON.parse(execFileSync(
+          process.execPath,
+          [SCRIPT_PATH, uncutPath, '--out', join(tmp, `uncut-${mode}`), '--views', 'front', '--motion', '--motion-frames', '2', '--motion-view', 'front', '--size', '200x150', '--backend', 'cpu', '--cpu-mode', mode, '--json'],
+          { encoding: 'utf8', timeout: 120_000 },
+        ).trim());
+        const cutRep = JSON.parse(execFileSync(
+          process.execPath,
+          [SCRIPT_PATH, cutPath, '--out', join(tmp, `cut-${mode}`), '--views', 'front', '--motion', '--motion-frames', '2', '--motion-view', 'front', '--size', '200x150', '--backend', 'cpu', '--cpu-mode', mode, '--json'],
+          { encoding: 'utf8', timeout: 120_000 },
+        ).trim());
+        assert.equal(uncutRep.ok, true, JSON.stringify(uncutRep.errors));
+        assert.equal(cutRep.ok, true, JSON.stringify(cutRep.errors));
+        const uncutPx = decodePngToRgba(readFileSync(uncutRep.motion.frames[0].imagePath)).rgba;
+        const cutPx = decodePngToRgba(readFileSync(cutRep.motion.frames[0].imagePath)).rgba;
+        let diffPx = 0;
+        for (let i = 0; i < uncutPx.length; i += 4) {
+          if (Math.abs(uncutPx[i] - cutPx[i]) + Math.abs(uncutPx[i + 1] - cutPx[i + 1]) + Math.abs(uncutPx[i + 2] - cutPx[i + 2]) > 20) diffPx++;
+        }
+        assert.ok(diffPx > 300, `expected --motion --backend cpu --cpu-mode ${mode} to honor render: section (diffPx=${diffPx})`);
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

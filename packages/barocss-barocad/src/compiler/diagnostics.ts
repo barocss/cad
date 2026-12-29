@@ -372,7 +372,7 @@ export function classifyBarocadWarning(
     };
   }
 
-  // 2b. Unbound / no-op motion sweep parameters.
+  // 2b. Unbound / no-op motion sweep parameters or empty motion sweep.
   const noOpMatch = msg.match(/^Motion sweep for param "([^"]+)" produced zero geometric change/i);
   if (noOpMatch) {
     const param = noOpMatch[1];
@@ -385,6 +385,18 @@ export function classifyBarocadWarning(
         action: 'adjust_value',
         parameter: param,
         hint: `Bind param "${param}" to geometry or a mate, or remove it from the motion sweep.`,
+      },
+    };
+  }
+  if (/^Motion sweep found 0 sweepable parameters\b/i.test(msg)) {
+    return {
+      kind: 'motion_no_op',
+      severity: 'warning',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        hint: 'Add a [min..max] range to a kinematic param or declare mate revolute|slider limits=[min, max].',
       },
     };
   }

@@ -2961,6 +2961,13 @@ test('#5774 classifyBarocadWarning and classifyBarocadError classify motion_no_o
   assert.equal(errDiag.severity, 'warning');
   assert.equal(errDiag.remediation?.action, 'adjust_value');
   assert.equal(errDiag.remediation?.parameter, 'dial_angle');
+
+  const emptySweepDiag = classifyBarocadWarning(
+    'Motion sweep found 0 sweepable parameters or limited mates (all frames are identical).',
+  );
+  assert.equal(emptySweepDiag.kind, 'motion_no_op');
+  assert.equal(emptySweepDiag.severity, 'warning');
+  assert.equal(emptySweepDiag.remediation?.action, 'adjust_value');
 });
 
 test('#5791 coplanar_overlap detects same-facing z-fighting planes, ignores flush opposing mates, and handles offset & oblique faces', () => {

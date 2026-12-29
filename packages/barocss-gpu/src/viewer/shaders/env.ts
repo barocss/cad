@@ -28,7 +28,9 @@ fn dirOf(uv: vec2f) -> vec3f {
   return vec3f(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
 }
 fn sampleEnv(d: vec3f, lod: f32) -> vec3f {
-  let u = atan2(d.y, d.x) / (2.0 * PI) + 0.5;
+  let hasAz = abs(d.x) + abs(d.y) > 1e-7;
+  let az = select(0.0, atan2(d.y, select(1.0, d.x, hasAz)), hasAz);
+  let u = az / (2.0 * PI) + 0.5;
   let v = acos(clamp(d.z, -1.0, 1.0)) / PI;
   return textureSampleLevel(src, samp, vec2f(u, v), lod).rgb;
 }

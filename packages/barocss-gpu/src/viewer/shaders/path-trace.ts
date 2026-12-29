@@ -300,7 +300,9 @@ fn envImportancePdf(d: vec3f) -> f32 {
   let w = params.clipMeta.z;
   let h = params.clipMeta.w;
   if (w == 0u || h == 0u || abs(params.env.x) <= 0.5) { return 0.0; }
-  let u = atan2(d.y, d.x) / (2.0 * PI) + 0.5;
+  let hasAz = abs(d.x) + abs(d.y) > 1e-7;
+  let az = select(0.0, atan2(d.y, select(1.0, d.x, hasAz)), hasAz);
+  let u = az / (2.0 * PI) + 0.5;
   let v = acos(clamp(d.z, -1.0, 1.0)) / PI;
   let x = min(w - 1u, u32(max(0.0, u * f32(w))));
   let y = min(h - 1u, u32(max(0.0, v * f32(h))));
@@ -311,7 +313,12 @@ fn envImportancePdf(d: vec3f) -> f32 {
   return max(0.0, pRow * pCol * f32(w * h) / (2.0 * PI * PI * sinT));
 }
 fn environment(d: vec3f) -> vec3f {
-  if (abs(params.env.x) > 0.5) { let uv = vec2f(atan2(d.y, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI); return sampleEnvTex(uv); }
+  if (abs(params.env.x) > 0.5) {
+    let hasAz = abs(d.x) + abs(d.y) > 1e-7;
+    let az = select(0.0, atan2(d.y, select(1.0, d.x, hasAz)), hasAz);
+    let uv = vec2f(az / (2.0 * PI) + 0.5, acos(clamp(d.z, -1.0, 1.0)) / PI);
+    return sampleEnvTex(uv);
+  }
   return mix(params.ground.rgb, params.sky.rgb, clamp(dot(d, params.upAxis.xyz) * 0.5 + 0.5, 0.0, 1.0)) * params.sky.w;
 }
 fn basis(n: vec3f) -> mat3x3f { let t = normalize(select(cross(n, vec3f(1, 0, 0)), cross(n, vec3f(0, 1, 0)), abs(n.x) > 0.7)); return mat3x3f(t, cross(n, t), n); }

@@ -5,7 +5,128 @@
  */
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { buildSectionClipPlane } from './barocad-gpu-verify-helpers.mjs';
 import { stitchMotionContactSheetPng } from './barocad-motion-verify.mjs';
+
+/** Clips triangle meshes of evaluated bodies to half-space `dot(normal, p) >= offset` for CPU section rendering. */
+export function clipMeshByPlane(mesh, section) {
+  const pos = mesh.positions;
+  const idx = mesh.indices;
+  const nrm = mesh.normals && mesh.normals.length === pos.length ? mesh.normals : null;
+  if (!pos || !idx || idx.length < 3) return mesh;
+  const [nx, ny, nz] = section.normal;
+  const off = section.offset;
+  const outPos = [];
+  const outNrm = nrm ? [] : null;
+  const outIdx = [];
+  const distOf = (vi) => pos[vi * 3] * nx + pos[vi * 3 + 1] * ny + pos[vi * 3 + 2] * nz - off;
+  const readV = (vi) => ({
+    p: [pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]],
+    n: nrm ? [nrm[vi * 3], nrm[vi * 3 + 1], nrm[vi * 3 + 2]] : null,
+  });
+  const norm3 = (v, fallback) => {
+    const len = Math.hypot(v[0], v[1], v[2]);
+    if (len > 1e-9) return [v[0] / len, v[1] / len, v[2] / len];
+    if (fallback) {
+      const fl = Math.hypot(fallback[0], fallback[1], fallback[2]);
+      if (fl > 1e-9) return [fallback[0] / fl, fallback[1] / fl, fallback[2] / fl];
+    }
+    return [0, 0, 1];
+  };
+  const lerpV = (a, b, t) => ({
+    p: [a.p[0] + (b.p[0] - a.p[0]) * t, a.p[1] + (b.p[1] - a.p[1]) * t, a.p[2] + (b.p[2] - a.p[2]) * t],
+    n: a.n && b.n
+      ? norm3(
+          [a.n[0] + (b.n[0] - a.n[0]) * t, a.n[1] + (b.n[1] - a.n[1]) * t, a.n[2] + (b.n[2] - a.n[2]) * t],
+          a.n,
+        )
+      : null,
+  });
+  const samePos = (u, v) => {
+    const dx = u.p[0] - v.p[0];
+    const dy = u.p[1] - v.p[1];
+    const dz = u.p[2] - v.p[2];
+    return dx * dx + dy * dy + dz * dz <= 1e-14;
+  };
+  const pushV = (v) => {
+    const k = outPos.length / 3;
+    outPos.push(v.p[0], v.p[1], v.p[2]);
+    if (outNrm && v.n) outNrm.push(v.n[0], v.n[1], v.n[2]);
+    return k;
+  };
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+    const verts = [
+      { v: readV(i0), d: distOf(i0) },
+      { v: readV(i1), d: distOf(i1) },
+      { v: readV(i2), d: distOf(i2) },
+    ];
+    const poly = [];
+    const pushPoly = (v) => {
+      if (poly.length === 0 || !samePos(poly[poly.length - 1], v)) poly.push(v);
+    };
+    for (let e = 0; e < 3; e++) {
+      const a = verts[e];
+      const b = verts[(e + 1) % 3];
+      const aIn = a.d >= -1e-6;
+      const bIn = b.d >= -1e-6;
+      if (aIn) pushPoly(a.v);
+      if (aIn !== bIn) {
+        const denom = a.d - b.d;
+        const frac = Math.abs(denom) > 1e-12 ? a.d / denom : 0.5;
+        pushPoly(lerpV(a.v, b.v, Math.max(0, Math.min(1, frac))));
+      }
+    }
+    while (poly.length > 1 && samePos(poly[0], poly[poly.length - 1])) {
+      poly.pop();
+    }
+    if (poly.length >= 3) {
+      let k0 = -1;
+      const p0 = poly[0].p;
+      for (let k = 1; k + 1 < poly.length; k++) {
+        const p1 = poly[k].p;
+        const p2 = poly[k + 1].p;
+        const e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+        const e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        if (cx * cx + cy * cy + cz * cz <= 1e-12) continue;
+        if (k0 < 0) k0 = pushV(poly[0]);
+        outIdx.push(k0, pushV(poly[k]), pushV(poly[k + 1]));
+      }
+    }
+  }
+  const clippedLines = [];
+  if (mesh.edgeLines && mesh.edgeLines.length >= 6) {
+    for (let e = 0; e + 5 < mesh.edgeLines.length; e += 6) {
+      const ax = mesh.edgeLines[e], ay = mesh.edgeLines[e + 1], az = mesh.edgeLines[e + 2];
+      const bx = mesh.edgeLines[e + 3], by = mesh.edgeLines[e + 4], bz = mesh.edgeLines[e + 5];
+      const da = ax * nx + ay * ny + az * nz - off;
+      const db = bx * nx + by * ny + bz * nz - off;
+      if (da < -1e-6 && db < -1e-6) continue;
+      if (da >= -1e-6 && db >= -1e-6) { clippedLines.push(ax, ay, az, bx, by, bz); continue; }
+      const frac = Math.max(0, Math.min(1, da / (da - db)));
+      const mx = ax + (bx - ax) * frac, my = ay + (by - ay) * frac, mz = az + (bz - az) * frac;
+      if (da >= -1e-6) clippedLines.push(ax, ay, az, mx, my, mz);
+      else clippedLines.push(mx, my, mz, bx, by, bz);
+    }
+  }
+  return {
+    ...mesh,
+    positions: new Float32Array(outPos),
+    indices: new Uint32Array(outIdx),
+    ...(outNrm ? { normals: new Float32Array(outNrm) } : {}),
+    faceOfVertex: new Int32Array(outPos.length / 3).fill(0),
+    ...(mesh.edgeLines ? { edgeLines: new Float32Array(clippedLines) } : {}),
+  };
+}
+
+export function clipBodiesForSection(compiled, bodies) {
+  const section = buildSectionClipPlane(compiled?.render, compiled?.doc);
+  if (!section) return bodies;
+  return bodies.map((b) => ({ ...b, mesh: clipMeshByPlane(b.mesh, section) }));
+}
 
 export const ALLOWED_CPU_MODES = Object.freeze(['flat', 'shaded', 'studio']);
 export const DEFAULT_CPU_MODE = 'flat';
@@ -224,8 +345,9 @@ export async function renderWithCpuMode({
   mask = false,
   deps,
 }) {
+  const renderBodies = clipBodiesForSection(compiled, bodies);
   if (cpuMode === 'studio') {
-    const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb);
+    const meshes = buildStudioPreviewMeshes(compiled, renderBodies, deps.defaultPalette, deps.hexToRgb);
     const { theme, bgRgb } = resolveStudioPreviewTheme(compiled.render, cpuTheme);
     const viewReports = [];
     const decodedTiles = [];
@@ -290,14 +412,14 @@ export async function renderWithCpuMode({
 
   const shading = cpuMode === 'shaded' ? 'shaded' : 'flat';
   const cellSize = Math.max(64, Math.min(1000, Math.min(width, height)));
-  const anchor = computeBodiesCameraAnchor(bodies);
+  const anchor = computeBodiesCameraAnchor(renderBodies);
   const viewReports = [];
   const decodedTiles = [];
   const labels = [];
   for (const name of views) {
     const spec = deps.viewSpecs[name];
     const camera = buildUnifiedCameraForViewSpec(spec, anchor);
-    const res = await core.renderPictureView(compiled.doc, bodies, {
+    const res = await core.renderPictureView(compiled.doc, renderBodies, {
       camera,
       size: cellSize,
       hiddenLines: false,
@@ -377,7 +499,7 @@ export async function renderMotionWithCpuStudio({
       decodedTiles.push(null);
       continue;
     }
-    const meshes = buildStudioPreviewMeshes(entry.compiled, entry.bodies, deps.defaultPalette, deps.hexToRgb);
+    const meshes = buildStudioPreviewMeshes(entry.compiled, clipBodiesForSection(entry.compiled, entry.bodies), deps.defaultPalette, deps.hexToRgb);
     const style = resolveStudioPreviewTheme(entry.compiled.render, deps.cpuTheme);
     bgRgb = style.bgRgb;
     const rendered = core.renderStudioPreviewRgba(meshes, {
