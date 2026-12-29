@@ -26,6 +26,18 @@ export {
   type DocDesignRulesReport,
 } from './designRules.ts';
 export {
+  auditAssemblyStructure,
+  parseAuditAllowlistJson,
+  type AssemblyAuditFinding,
+  type AssemblyStructureAuditOptions,
+  type AssemblyStructureAuditReport,
+  type AssemblyStructureAuditSummary,
+  type AuditAllowlistEntry,
+  type AuditNotCheckedItem,
+  type AuditRuleCode,
+  type AuditSeverity,
+} from '@barocss/cad-model/analysis/assemblyStructureAudit';
+export {
   loadBodyFromFile,
   resolveBodyFromDoc,
   runBodyComparison,
