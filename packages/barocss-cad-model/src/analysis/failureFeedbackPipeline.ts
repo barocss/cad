@@ -7,7 +7,7 @@
  *
  * Pure TypeScript, zero Node-only APIs, zero external runtime dependencies beyond `../util/digest`.
  */
-import { digestOf } from '../util/digest';
+import { sha256Text } from '../util/digest';
 
 export const FAILURE_FEEDBACK_SCHEMA = 'barocss.failure-feedback/v1' as const;
 
@@ -53,7 +53,11 @@ export interface FailureTaxonomyRegistry {
   readonly categories: ReadonlyMap<string, FailureTaxonomyCategorySpec>;
   has(category: string): boolean;
   list(): readonly FailureTaxonomyCategorySpec[];
-  register(category: string, description: string): FailureTaxonomyRegistry;
+  register(
+    category: string,
+    description: string,
+    options?: { readonly allowOverwrite?: boolean },
+  ): FailureTaxonomyRegistry;
 }
 
 export interface FailureReproInput {
@@ -313,11 +317,117 @@ export interface FailureFeedbackSuiteReport {
   readonly summary: TaxonomySummaryReport;
 }
 
-// ---- Validation & Taxonomy Helpers ----
+// ---- Type-Tagged Cycle-Safe Canonical Serialization & Validation Helpers ----
 
 const CANONICAL_SET: ReadonlySet<string> = new Set(CANONICAL_FAILURE_CATEGORIES);
 const SOURCE_SET: ReadonlySet<string> = new Set(FAILURE_SOURCES);
+const NUMERIC_OP_SET: ReadonlySet<string> = new Set(['>=', '<=', '>', '<', '==', 'abs_diff_le']);
 const CATEGORY_SLUG_RE = /^[a-z][a-z0-9_:-]{1,63}$/;
+const RESERVED_CATEGORY_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'tostring',
+  'valueof',
+  'hasownproperty',
+  'isprototypeof',
+  'propertyisenumerable',
+  'tolocalestring',
+  '__definegetter__',
+  '__definesetter__',
+  '__lookupgetter__',
+  '__lookupsetter__',
+]);
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+/**
+ * Deterministic, type-tagged, cycle-safe canonical serializer that distinguishes
+ * `null`, `undefined`, `NaN`, `+Infinity`, `-Infinity`, `-0` vs `0`, `BigInt`,
+ * typed arrays, Maps/Sets, and circular object references without throwing.
+ */
+function canonicalizeValue(value: unknown, ancestors: Map<object, number> = new Map()): string {
+  if (value === null) return 'null';
+  if (value === undefined) return 'undef';
+  const kind = typeof value;
+  if (kind === 'boolean') return value ? 'bool:true' : 'bool:false';
+  if (kind === 'number') {
+    const n = value as number;
+    if (Number.isNaN(n)) return 'num:NaN';
+    if (n === Infinity) return 'num:+Infinity';
+    if (n === -Infinity) return 'num:-Infinity';
+    if (Object.is(n, -0)) return 'num:-0';
+    return `num:${String(n)}`;
+  }
+  if (kind === 'bigint') return `bigint:${(value as bigint).toString()}`;
+  if (kind === 'string') return `str:${JSON.stringify(value)}`;
+  if (kind === 'symbol') return `sym:${String(value)}`;
+  if (kind === 'function') {
+    return `fn:${(value as { name?: string }).name || 'anonymous'}`;
+  }
+
+  const obj = value as object;
+  const existingDepth = ancestors.get(obj);
+  if (existingDepth !== undefined) {
+    return `[Circular:${existingDepth}]`;
+  }
+  ancestors.set(obj, ancestors.size);
+  try {
+    if (obj instanceof Date) {
+      return `date:${Number.isNaN(obj.getTime()) ? 'Invalid' : obj.toISOString()}`;
+    }
+    if (obj instanceof RegExp) {
+      return `regexp:${obj.toString()}`;
+    }
+    if (ArrayBuffer.isView(obj)) {
+      if (obj instanceof DataView) {
+        const bytes: number[] = [];
+        for (let i = 0; i < obj.byteLength; i++) bytes.push(obj.getUint8(i));
+        return `typed:DataView[${bytes.join(',')}]`;
+      }
+      const arr = obj as unknown as ArrayLike<number | bigint>;
+      const parts: string[] = [];
+      for (let i = 0; i < arr.length; i++) {
+        parts.push(canonicalizeValue(arr[i], ancestors));
+      }
+      return `typed:${obj.constructor?.name ?? 'TypedArray'}[${parts.join(',')}]`;
+    }
+    if (Array.isArray(obj)) {
+      const parts: string[] = [];
+      for (let i = 0; i < obj.length; i++) {
+        parts.push(canonicalizeValue(obj[i], ancestors));
+      }
+      return `arr:[${parts.join(',')}]`;
+    }
+    if (obj instanceof Map) {
+      const entries = [...obj.entries()]
+        .map(([k, v]) => `${canonicalizeValue(k, ancestors)}=>${canonicalizeValue(v, ancestors)}`)
+        .sort();
+      return `map:{${entries.join(',')}}`;
+    }
+    if (obj instanceof Set) {
+      const items = [...obj.values()].map((v) => canonicalizeValue(v, ancestors)).sort();
+      return `set:[${items.join(',')}]`;
+    }
+    const rec = obj as Record<string, unknown>;
+    const keys = Object.keys(rec).sort();
+    const parts = keys.map((k) => `${JSON.stringify(k)}:${canonicalizeValue(rec[k], ancestors)}`);
+    return `obj:{${parts.join(',')}}`;
+  } finally {
+    ancestors.delete(obj);
+  }
+}
+
+function stableDigest(value: unknown): string {
+  return sha256Text(canonicalizeValue(value));
+}
+
+function safeFormatValue(value: unknown): string {
+  const s = canonicalizeValue(value);
+  return s.length > 200 ? `${s.slice(0, 197)}...` : s;
+}
 
 export function isCanonicalFailureCategory(category: string): category is CanonicalFailureCategory {
   return CANONICAL_SET.has(category);
@@ -328,6 +438,11 @@ function normalizeCategorySlug(raw: unknown): FailureCategory {
     throw new RangeError('failure feedback: category must be a non-empty string');
   }
   const normalized = raw.trim();
+  if (RESERVED_CATEGORY_KEYS.has(normalized.toLowerCase())) {
+    throw new RangeError(
+      `failure feedback: category "${normalized}" is a reserved JavaScript prototype key`,
+    );
+  }
   if (!CATEGORY_SLUG_RE.test(normalized)) {
     throw new RangeError(
       `failure feedback: category "${normalized}" must match /^[a-z][a-z0-9_:-]{1,63}$/`,
@@ -356,6 +471,11 @@ function validateDeterministicCheck(spec: DeterministicCheckSpec): Deterministic
     case 'numeric_threshold': {
       if (typeof spec.metric !== 'string' || spec.metric.trim().length === 0) {
         throw new RangeError('failure feedback: numeric_threshold.metric must be a non-empty string');
+      }
+      if (!NUMERIC_OP_SET.has(spec.op)) {
+        throw new RangeError(
+          `failure feedback: numeric_threshold.op "${String(spec.op)}" must be one of >=, <=, >, <, ==, abs_diff_le`,
+        );
       }
       if (!Number.isFinite(spec.target)) {
         throw new RangeError('failure feedback: numeric_threshold.target must be a finite number');
@@ -438,13 +558,18 @@ export function createFailureTaxonomyRegistry(
   if (customCategories) {
     for (const [rawKey, desc] of Object.entries(customCategories)) {
       const key = normalizeCategorySlug(rawKey);
+      if (map.has(key)) {
+        throw new RangeError(
+          `failure feedback: category "${key}" is already registered in taxonomy registry`,
+        );
+      }
       if (typeof desc !== 'string' || desc.trim().length === 0) {
         throw new RangeError(`failure feedback: description for category "${key}" must be non-empty`);
       }
       map.set(key, {
         category: key,
         description: desc.trim(),
-        isCanonical: isCanonicalFailureCategory(key),
+        isCanonical: false,
       });
     }
   }
@@ -463,8 +588,17 @@ export function createFailureTaxonomyRegistry(
         .sort((a, b) => a.category.localeCompare(b.category));
       return [...canonical, ...custom];
     },
-    register(category: string, description: string): FailureTaxonomyRegistry {
+    register(
+      category: string,
+      description: string,
+      options?: { readonly allowOverwrite?: boolean },
+    ): FailureTaxonomyRegistry {
       const key = normalizeCategorySlug(category);
+      if (entries.has(key) && options?.allowOverwrite !== true) {
+        throw new RangeError(
+          `failure feedback: category "${key}" is already registered in taxonomy registry`,
+        );
+      }
       if (typeof description !== 'string' || description.trim().length === 0) {
         throw new RangeError(`failure feedback: description for category "${key}" must be non-empty`);
       }
@@ -538,7 +672,7 @@ export function createFailureRecord(
   const id =
     typeof input.id === 'string' && input.id.trim().length > 0
       ? input.id.trim()
-      : `fr_${digestOf({
+      : `fr_${stableDigest({
           category,
           source: input.source,
           reproInput,
@@ -638,7 +772,7 @@ export function computeFailureFingerprint(
       : createFailureRecord(record, options.registry);
   const check = inferDeterministicCheck(normalized);
   const procedure = inferProcedure(normalized, options.defaultProcedure);
-  return digestOf({
+  return stableDigest({
     category: normalized.category,
     reproInput: normalized.reproInput,
     procedure,
@@ -663,7 +797,7 @@ export function ingestFailureToCase(
       : createFailureRecord(input, options.registry);
   const deterministicCheck = inferDeterministicCheck(record);
   const procedure = inferProcedure(record, options.defaultProcedure);
-  const fingerprint = digestOf({
+  const fingerprint = stableDigest({
     category: record.category,
     reproInput: record.reproInput,
     procedure,
@@ -819,7 +953,7 @@ export function mergeFailureCases(
 
 function extractMetricValue(observed: unknown, metric: string): number | null {
   if (typeof observed === 'number' && Number.isFinite(observed)) return observed;
-  if (observed && typeof observed === 'object' && !Array.isArray(observed)) {
+  if (observed && typeof observed === 'object' && !Array.isArray(observed) && hasOwn(observed, metric)) {
     const val = (observed as Record<string, unknown>)[metric];
     if (typeof val === 'number' && Number.isFinite(val)) return val;
   }
@@ -831,8 +965,26 @@ export function evaluateDeterministicCheck(
   spec: DeterministicCheckSpec,
   observed: unknown,
 ): DeterministicCheckEvaluation {
+  if (!spec || typeof spec !== 'object') {
+    return { passed: false, detail: 'Invalid deterministicCheck specification (must be an object).' };
+  }
   switch (spec.kind) {
     case 'numeric_threshold': {
+      if (typeof spec.metric !== 'string' || spec.metric.trim().length === 0) {
+        return { passed: false, detail: 'Invalid numeric_threshold spec: metric must be non-empty.' };
+      }
+      if (!NUMERIC_OP_SET.has(spec.op)) {
+        return { passed: false, detail: `Invalid numeric_threshold operator "${String(spec.op)}".` };
+      }
+      if (!Number.isFinite(spec.target)) {
+        return { passed: false, detail: `Invalid numeric_threshold target (${String(spec.target)}): must be finite.` };
+      }
+      if (spec.tolerance !== undefined && (!Number.isFinite(spec.tolerance) || spec.tolerance < 0)) {
+        return { passed: false, detail: `Invalid numeric_threshold tolerance (${String(spec.tolerance)}): must be a non-negative finite number.` };
+      }
+      if (spec.op === 'abs_diff_le' && spec.tolerance === undefined) {
+        return { passed: false, detail: 'Invalid numeric_threshold spec: op="abs_diff_le" requires finite tolerance.' };
+      }
       const value = extractMetricValue(observed, spec.metric);
       if (value === null) {
         return {
@@ -856,16 +1008,27 @@ export function evaluateDeterministicCheck(
       };
     }
     case 'verifier_rule': {
+      if (typeof spec.ruleId !== 'string' || spec.ruleId.trim().length === 0) {
+        return { passed: false, detail: 'Invalid verifier_rule spec: ruleId must be non-empty.' };
+      }
+      if (spec.expectedVerdict !== 'PASS' && spec.expectedVerdict !== 'FAIL') {
+        return { passed: false, detail: `Invalid verifier_rule expectedVerdict "${String(spec.expectedVerdict)}".` };
+      }
       let actualVerdict: unknown = observed;
       if (observed && typeof observed === 'object' && !Array.isArray(observed)) {
         const obj = observed as Record<string, unknown>;
-        if (typeof obj.verdict === 'string') actualVerdict = obj.verdict;
-        else if (typeof obj.status === 'string') actualVerdict = obj.status;
-        else if (Array.isArray(obj.checks)) {
+        if (hasOwn(obj, 'verdict') && typeof obj.verdict === 'string') actualVerdict = obj.verdict;
+        else if (hasOwn(obj, 'status') && typeof obj.status === 'string') actualVerdict = obj.status;
+        else if (hasOwn(obj, 'checks') && Array.isArray(obj.checks)) {
           const matched = (obj.checks as Array<Record<string, unknown>>).find(
-            (c) => c.ruleId === spec.ruleId,
+            (c) => c && typeof c === 'object' && hasOwn(c, 'ruleId') && c.ruleId === spec.ruleId,
           );
-          actualVerdict = matched?.verdict ?? matched?.status;
+          actualVerdict =
+            matched && hasOwn(matched, 'verdict')
+              ? matched.verdict
+              : matched && hasOwn(matched, 'status')
+                ? matched.status
+                : undefined;
         }
       }
       const passed = actualVerdict === spec.expectedVerdict;
@@ -876,19 +1039,24 @@ export function evaluateDeterministicCheck(
     }
     case 'exact_match': {
       const candidate =
-        spec.field && observed && typeof observed === 'object' && !Array.isArray(observed)
-          ? (observed as Record<string, unknown>)[spec.field]
+        spec.field
+          ? (observed && typeof observed === 'object' && !Array.isArray(observed) && hasOwn(observed, spec.field)
+              ? (observed as Record<string, unknown>)[spec.field]
+              : undefined)
           : observed;
-      const passed = digestOf(candidate) === digestOf(spec.expected);
+      const passed = stableDigest(candidate) === stableDigest(spec.expected);
       return {
         passed,
         detail: passed
           ? `Exact match passed${spec.field ? ` on "${spec.field}"` : ''}.`
-          : `Exact match mismatch${spec.field ? ` on "${spec.field}"` : ''}: observed=${JSON.stringify(candidate)}, expected=${JSON.stringify(spec.expected)}.`,
+          : `Exact match mismatch${spec.field ? ` on "${spec.field}"` : ''}: observed=${safeFormatValue(candidate)}, expected=${safeFormatValue(spec.expected)}.`,
       };
     }
     case 'no_silent_empty': {
       const minCount = spec.minCount ?? 1;
+      if (!Number.isInteger(minCount) || minCount < 1) {
+        return { passed: false, detail: `Invalid no_silent_empty minCount (${String(spec.minCount)}): must be a positive integer.` };
+      }
       if (Array.isArray(observed)) {
         const passed = observed.length >= minCount;
         return {
@@ -898,13 +1066,17 @@ export function evaluateDeterministicCheck(
       }
       if (observed && typeof observed === 'object') {
         const obj = observed as Record<string, unknown>;
-        const hasError = Boolean(obj.error || obj.refusal || obj.isError === true);
+        const hasError = Boolean(
+          (hasOwn(obj, 'error') && obj.error)
+          || (hasOwn(obj, 'refusal') && obj.refusal)
+          || (hasOwn(obj, 'isError') && obj.isError === true),
+        );
         const count =
-          typeof obj.count === 'number'
-            ? obj.count
-            : Array.isArray(obj.items)
+          hasOwn(obj, 'count') && typeof obj.count === 'number'
+            ? (Number.isFinite(obj.count) ? obj.count : null)
+            : hasOwn(obj, 'items') && Array.isArray(obj.items)
               ? obj.items.length
-              : Array.isArray(obj.bodies)
+              : hasOwn(obj, 'bodies') && Array.isArray(obj.bodies)
                 ? obj.bodies.length
                 : null;
         if (count !== null && count >= minCount) {
@@ -927,8 +1099,10 @@ export function evaluateDeterministicCheck(
     case 'custom_predicate':
       return {
         passed: Boolean(observed),
-        detail: `Custom predicate "${spec.name}" observed=${String(observed)}`,
+        detail: `Custom predicate "${spec.name}" observed=${safeFormatValue(observed)}`,
       };
+    default:
+      return { passed: false, detail: 'Unsupported deterministicCheck kind.' };
   }
 }
 
@@ -954,7 +1128,7 @@ export async function runFailureFeedbackSuite(
   const runId =
     options.runId && options.runId.trim().length > 0
       ? options.runId.trim()
-      : `run_${digestOf({ target, evaluatedAt, caseIds: cases.map((c) => c.caseId) }).slice(0, 12)}`;
+      : `run_${stableDigest({ target, evaluatedAt, caseIds: cases.map((c) => c.caseId) }).slice(0, 12)}`;
   const categoryFilter = options.categories ? new Set(options.categories) : null;
   const statusFilter = options.statuses ? new Set(options.statuses) : null;
 
@@ -975,8 +1149,18 @@ export async function runFailureFeedbackSuite(
     }
 
     let rawOutput: CaseEvaluatorOutput;
+    let passed: boolean;
+    let detail: string;
     try {
       rawOutput = await evaluator(evalCase, { target, runId });
+      if (typeof rawOutput.passed === 'boolean') {
+        passed = rawOutput.passed;
+        detail = rawOutput.detail ?? (passed ? 'Evaluator reported PASS.' : 'Evaluator reported FAIL.');
+      } else {
+        const checkEval = evaluateDeterministicCheck(evalCase.deterministicCheck, rawOutput.observed);
+        passed = checkEval.passed;
+        detail = rawOutput.detail ? `${rawOutput.detail} (${checkEval.detail})` : checkEval.detail;
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       rawOutput = {
@@ -984,17 +1168,8 @@ export async function runFailureFeedbackSuite(
         observed: { error: msg },
         detail: `Evaluator threw error: ${msg}`,
       };
-    }
-
-    let passed: boolean;
-    let detail: string;
-    if (typeof rawOutput.passed === 'boolean') {
-      passed = rawOutput.passed;
-      detail = rawOutput.detail ?? (passed ? 'Evaluator reported PASS.' : 'Evaluator reported FAIL.');
-    } else {
-      const checkEval = evaluateDeterministicCheck(evalCase.deterministicCheck, rawOutput.observed);
-      passed = checkEval.passed;
-      detail = rawOutput.detail ? `${rawOutput.detail} (${checkEval.detail})` : checkEval.detail;
+      passed = false;
+      detail = rawOutput.detail!;
     }
 
     const previousStatus = evalCase.status;

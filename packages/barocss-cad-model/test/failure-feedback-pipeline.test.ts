@@ -382,4 +382,164 @@ describe('Failure Feedback Pipeline (#4929)', () => {
     assert.equal(filteredRun.cases.find((c) => c.caseId === refLostCase.caseId)?.status, 'failing');
     assert.equal(filteredRun.cases.find((c) => c.caseId === physCase.caseId)?.status, 'passing');
   });
+
+  it('prevents canonical serialization collisions, handles BigInt/circular objects safely, and guards non-finite/prototype/duplicate-registry inputs', async () => {
+    // 1. exact_match MUST distinguish null, undefined, NaN, +Infinity, -Infinity, -0 vs 0, BigInt
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: null }, Number.NaN).passed, false);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: null }, undefined).passed, false);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: null }, Infinity).passed, false);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: Infinity }, -Infinity).passed, false);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: Number.NaN }, Number.NaN).passed, true);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: 0 }, -0).passed, false);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: 123n }, 123n).passed, true);
+    assert.equal(evaluateDeterministicCheck({ kind: 'exact_match', expected: 123n }, 124n).passed, false);
+
+    // 2. Fingerprints must NOT collide across null / NaN / +Infinity / -Infinity / BigInt / circular inputs
+    const fpNull = computeFailureFingerprint({
+      category: 'measurement_misread',
+      source: 'qa',
+      reproInput: { params: { x: null } },
+      expected: 1,
+      actual: 0,
+    });
+    const fpNan = computeFailureFingerprint({
+      category: 'measurement_misread',
+      source: 'qa',
+      reproInput: { params: { x: Number.NaN } },
+      expected: 1,
+      actual: 0,
+    });
+    const fpPosInf = computeFailureFingerprint({
+      category: 'measurement_misread',
+      source: 'qa',
+      reproInput: { params: { x: Infinity } },
+      expected: 1,
+      actual: 0,
+    });
+    const fpNegInf = computeFailureFingerprint({
+      category: 'measurement_misread',
+      source: 'qa',
+      reproInput: { params: { x: -Infinity } },
+      expected: 1,
+      actual: 0,
+    });
+    const fpSet = new Set([fpNull, fpNan, fpPosInf, fpNegInf]);
+    assert.equal(fpSet.size, 4, 'null, NaN, +Infinity, -Infinity must produce distinct fingerprints');
+
+    const circularA: Record<string, unknown> = { label: 'loop' };
+    circularA.self = circularA;
+    const fpCirc = computeFailureFingerprint({
+      category: 'reference_lost',
+      source: 'qa',
+      reproInput: { doc: circularA, params: { big: 9007199254740993n } },
+      expected: 'ok',
+      actual: 'err',
+    });
+    assert.match(fpCirc, /^[a-f0-9]{64}$/);
+
+    // Suite runner must NOT crash when evaluator returns circular object or BigInt for exact_match
+    const exactCase = ingestFailureToCase({
+      id: 'qa-exact-circ',
+      category: 'measurement_misread',
+      source: 'qa',
+      reproInput: { task: 'return scalar' },
+      expected: { code: 'OK' },
+      actual: 'bad',
+      deterministicCheck: { kind: 'exact_match', expected: { code: 'OK' } },
+      recordedAt: '2026-12-20T12:00:00Z',
+    });
+    const circSuite = await runFailureFeedbackSuite(
+      [exactCase],
+      () => ({ observed: { ref: circularA, count: 42n } }),
+      { target: 'regression_gate', evaluatedAt: '2026-12-20T12:05:00Z' },
+    );
+    assert.equal(circSuite.gatePassed, false);
+    assert.equal(circSuite.results[0].passed, false);
+    assert.ok(circSuite.results[0].detail.includes('Circular'));
+
+    // 3. Direct evaluateDeterministicCheck guards: non-finite target/tolerance, invalid op, Infinity count, prototype keys
+    assert.equal(
+      evaluateDeterministicCheck(
+        { kind: 'numeric_threshold', metric: 'gap', op: '<=', target: Infinity },
+        { gap: 99999 },
+      ).passed,
+      false,
+    );
+    assert.equal(
+      evaluateDeterministicCheck(
+        { kind: 'numeric_threshold', metric: 'gap', op: 'abs_diff_le', target: 1, tolerance: Number.NaN },
+        { gap: 1 },
+      ).passed,
+      false,
+    );
+    assert.equal(
+      evaluateDeterministicCheck(
+        { kind: 'numeric_threshold', metric: 'gap', op: 'invalid_op' as unknown as '>=', target: 1 },
+        { gap: 5 },
+      ).passed,
+      false,
+    );
+    assert.throws(
+      () =>
+        createFailureRecord({
+          category: 'measurement_misread',
+          source: 'qa',
+          reproInput: { task: 'op check' },
+          expected: 1,
+          actual: 0,
+          deterministicCheck: {
+            kind: 'numeric_threshold',
+            metric: 'gap',
+            op: 'bogus' as unknown as '>=',
+            target: 1,
+          },
+        }),
+      RangeError,
+    );
+    assert.equal(
+      evaluateDeterministicCheck({ kind: 'no_silent_empty', minCount: 1 }, { count: Infinity }).passed,
+      false,
+    );
+    assert.equal(
+      evaluateDeterministicCheck({ kind: 'no_silent_empty', minCount: 1 }, { count: Number.NaN }).passed,
+      false,
+    );
+    // Own-property check: inherited prototype properties must never match
+    assert.equal(
+      evaluateDeterministicCheck(
+        { kind: 'exact_match', field: 'toString', expected: Object.prototype.toString },
+        {},
+      ).passed,
+      false,
+    );
+    const protoNum = Object.create({ gap: 5.0 }) as Record<string, unknown>;
+    assert.equal(
+      evaluateDeterministicCheck(
+        { kind: 'numeric_threshold', metric: 'gap', op: '>=', target: 1 },
+        protoNum,
+      ).passed,
+      false,
+    );
+
+    // 4. Registry boundary: reject duplicate registrations & Object.prototype reserved keys
+    const reg = createFailureTaxonomyRegistry().register('custom:mesh_gap', 'Open mesh boundary');
+    assert.throws(() => reg.register('custom:mesh_gap', 'Duplicate overwrite'), RangeError);
+    assert.throws(() => reg.register('state_carryover_ignored', 'Overwrite canonical'), RangeError);
+    assert.throws(() => createFailureTaxonomyRegistry({ state_carryover_ignored: 'dup' }), RangeError);
+    for (const reserved of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty']) {
+      assert.throws(() => reg.register(reserved, 'reserved key'), RangeError, `expected ${reserved} to be rejected`);
+      assert.throws(
+        () =>
+          createFailureRecord({
+            category: reserved,
+            source: 'qa',
+            reproInput: { task: 'reserved' },
+            expected: 1,
+            actual: 0,
+          }),
+        RangeError,
+        `expected ${reserved} to be rejected in createFailureRecord`,
+      );
+    }
+  });
 });
