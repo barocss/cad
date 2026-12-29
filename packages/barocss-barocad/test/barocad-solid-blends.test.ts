@@ -2965,3 +2965,207 @@ test('#6118: fillet and chamfer edges=front|back|left|right resolve directional 
     assert.equal(v.roundTripVolRelErr, 0, `#6118 [${label}] rtErr=${v.roundTripVolRelErr}`);
   }
 });
+
+test('#6082: precision edge selectors (near, overrun recovery, pair/between, pocket_rim, horizontal, let edge sets) and asymmetric chamfer (d1/d2/angle/along) with strict B-Rep & lossless RT', () => {
+  // 1. edges=near(...) multi-point exact match + parametric expressions
+  const nearExactSrc = [
+    'param w = 40',
+    'param h = 20',
+    'box housing size=[w, w, h] at=[0, 0, h / 2]',
+    'fillet housing r=2.0 edges=near([w / 2, 0, h], [-w / 2, 0, h])',
+  ].join('\n');
+  const nearExactV = verifyBarocadScript(nearExactSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(nearExactV.ok, true, `near exact verify failed: ${nearExactV.errors.join('; ')}`);
+  const expectedTwoFilletVol = 40 * 40 * 20 - 2 * (4 - Math.PI) * 40;
+  assert.ok(
+    Math.abs((nearExactV.totalVolumeMm3 ?? 0) - expectedTwoFilletVol) < 1e-2,
+    `near exact vol=${nearExactV.totalVolumeMm3} expected=${expectedTwoFilletVol}`,
+  );
+  assert.equal(nearExactV.roundTripVolRelErr, 0);
+
+  // 2. edges=near(...) exact analytic NURBS curved-edge match on large R=50 cylinder (beats 0.098 mm mesh chord sag)
+  const cx = 50 * Math.cos(0.37);
+  const cy = 50 * Math.sin(0.37);
+  const nearCurvedSrc = [
+    'cylinder drum r=50 h=20 at=[0, 0, 10]',
+    `chamfer drum d=1.5 edges=near([${cx.toFixed(6)}, ${cy.toFixed(6)}, 20])`,
+  ].join('\n');
+  const nearCurvedV = verifyBarocadScript(nearCurvedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(nearCurvedV.ok, true, `near curved verify failed: ${nearCurvedV.errors.join('; ')}`);
+  assert.equal(nearCurvedV.roundTripVolRelErr, 0);
+
+  // 3. edges=near(...) 1.0 mm linear sharp-edge overrun recovery (axis-aligned & rotated SE(3))
+  const overrunSrc = [
+    'box housing size=[40, 40, 20] at=[0, 0, 10]',
+    'fillet housing r=2.0 edges=near([20, 20.5, 20])',
+  ].join('\n');
+  const overrunC = compileBarocad(overrunSrc);
+  assert.equal(overrunC.ok, true, overrunC.ok ? '' : overrunC.errors.join('; '));
+  if (overrunC.ok) {
+    assert.equal(overrunC.warnings.length, 1);
+    assert.match(overrunC.warnings[0], /Line 2, Col \d+ \(2:\d+\):.*0\.500 mm <= 1\.0 mm; recommended midpoint \[20, 0, 20\]/);
+    assert.equal(overrunC.warningDiagnostics?.[0]?.kind, 'geometry_clamped');
+  }
+  const overrunV = verifyBarocadScript(overrunSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(overrunV.ok, true, `overrun verify failed: ${overrunV.errors.join('; ')}`);
+  assert.equal(overrunV.roundTripVolRelErr, 0);
+
+  // SE(3) rotated box 0.6 mm linear overrun along rotated +X/+Z edge
+  const rad = (30 * Math.PI) / 180;
+  const rx = 20 * Math.cos(rad) - 20.6 * Math.sin(rad);
+  const ry = 20 * Math.sin(rad) + 20.6 * Math.cos(rad);
+  const rotOverrunSrc = [
+    'box housing size=[40, 40, 20] rot=[0, 0, 30] at=[0, 0, 10]',
+    `fillet housing r=1.5 edges=near([${rx.toFixed(6)}, ${ry.toFixed(6)}, 20])`,
+  ].join('\n');
+  const rotOverrunC = compileBarocad(rotOverrunSrc);
+  assert.equal(rotOverrunC.ok, true, rotOverrunC.ok ? '' : rotOverrunC.errors.join('; '));
+  if (rotOverrunC.ok) {
+    assert.equal(rotOverrunC.warnings.length, 1);
+    assert.match(rotOverrunC.warnings[0], /0\.600 mm <= 1\.0 mm/);
+  }
+
+  // 4. edges=pair(featureA, featureB) & edges=between(faceA, faceB)
+  const pairBossSrc = [
+    'box body_main size=[40, 40, 10] at=[0, 0, 5]',
+    'cylinder boss_a r=8 h=12 at=[0, 0, 10]',
+    'union body_main boss_a as housing',
+    'fillet housing r=1.5 edges=pair(body_main, boss_a)',
+  ].join('\n');
+  const pairBossV = verifyBarocadScript(pairBossSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(pairBossV.ok, true, `pair(body_main, boss_a) failed: ${pairBossV.errors.join('; ')}`);
+  assert.ok((pairBossV.totalVolumeMm3 ?? 0) > 40 * 40 * 10 + Math.PI * 64 * 6, 'concave junction fillet must add material');
+  assert.equal(pairBossV.roundTripVolRelErr, 0);
+
+  const betweenSrc = [
+    'box housing size=[40, 40, 20] at=[0, 0, 10]',
+    'chamfer housing d=2.0 edges=between(top, front)',
+  ].join('\n');
+  const betweenV = verifyBarocadScript(betweenSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(betweenV.ok, true, `between(top, front) failed: ${betweenV.errors.join('; ')}`);
+  assert.ok(Math.abs((betweenV.totalVolumeMm3 ?? 0) - (32000 - 0.5 * 2 * 2 * 40)) < 1e-4);
+  assert.equal(betweenV.roundTripVolRelErr, 0);
+
+  // 5. edges=pocket_rim(cut_1) on blind pocket & through-bore (excludes pocket floor)
+  const blindPocketSrc = [
+    'box housing size=[60, 40, 20] at=[0, 0, 10]',
+    'box cut_1 size=[24, 16, 10] at=[0, 0, 15]',
+    'subtract housing cut_1',
+    'fillet housing r=1.5 edges=pocket_rim(cut_1)',
+  ].join('\n');
+  const blindPocketV = verifyBarocadScript(blindPocketSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(blindPocketV.ok, true, `pocket_rim blind failed: ${blindPocketV.errors.join('; ')}`);
+  const basePocketVol = 60 * 40 * 20 - 24 * 16 * 10; // 44160
+  // Filleting convex rim removes material (< basePocketVol); floor edges would have added material.
+  assert.ok((blindPocketV.totalVolumeMm3 ?? 0) < basePocketVol - 30, `expected rim fillet removal, got ${blindPocketV.totalVolumeMm3}`);
+  assert.equal(blindPocketV.roundTripVolRelErr, 0);
+
+  const throughBoreSrc = [
+    'box housing size=[60, 40, 20] at=[0, 0, 10]',
+    'cylinder bore_cut r=6 h=30 at=[0, 0, -5]',
+    'subtract housing bore_cut',
+    'chamfer housing d=1.0 edges=pocket_rim(bore_cut)',
+  ].join('\n');
+  const throughBoreV = verifyBarocadScript(throughBoreSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(throughBoreV.ok, true, `pocket_rim through-bore failed: ${throughBoreV.errors.join('; ')}`);
+  assert.equal(throughBoreV.roundTripVolRelErr, 0);
+
+  // 6. edges=horizontal & edges=horizontal(flange)
+  const horizAllSrc = [
+    'box housing size=[40, 30, 20] at=[0, 0, 10]',
+    'chamfer housing d=1.0 edges=horizontal',
+  ].join('\n');
+  const horizAllC = compileBarocad(horizAllSrc);
+  assert.equal(horizAllC.ok, true);
+  if (horizAllC.ok) {
+    assert.match(decompileStudioDocToBarocad(horizAllC.doc), /\bchamfer housing d=1 edges=horizontal\b/);
+  }
+  const horizAllV = verifyBarocadScript(horizAllSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(horizAllV.ok, true, `horizontal failed: ${horizAllV.errors.join('; ')}`);
+  const expectedHorizBoxVol = 24000 - 2 * (0.5 * 1 * 1 * 140 - 4 / 3);
+  assert.ok(Math.abs((horizAllV.totalVolumeMm3 ?? 0) - expectedHorizBoxVol) < 1e-3);
+  assert.equal(horizAllV.roundTripVolRelErr, 0);
+
+  const horizFlangeSrc = [
+    'box body_main size=[40, 40, 10] at=[0, 0, 5]',
+    'box flange size=[20, 20, 10] at=[0, 0, 15]',
+    'union body_main flange',
+    'chamfer body_main d=1.0 edges=horizontal(flange)',
+  ].join('\n');
+  const horizFlangeV = verifyBarocadScript(horizFlangeSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(horizFlangeV.ok, true, `horizontal(flange) failed: ${horizFlangeV.errors.join('; ')}`);
+  assert.ok(Math.abs((horizFlangeV.totalVolumeMm3 ?? 0) - (20000 + 8 / 3)) < 1e-3);
+  assert.equal(horizFlangeV.roundTripVolRelErr, 0);
+
+  // 7. Reusable let edge-set bindings (+ union, - set difference, top-level & inside part:)
+  const letEdgeSetSrc = [
+    'let top_set = edges(top)',
+    'let partial_top = top_set - edges(near([20, 0, 10]))',
+    'let combo = partial_top + edges(near([20, 15, 5]))',
+    'part bracket:',
+    '  box base size=[40, 30, 10] at=[0, 0, 5]',
+    '  fillet base r=1.5 edges=combo',
+    'place bracket as b1',
+  ].join('\n');
+  const letEdgeSetV = verifyBarocadScript(letEdgeSetSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(letEdgeSetV.ok, true, `let edge-set binding failed: ${letEdgeSetV.errors.join('; ')}`);
+  assert.equal(letEdgeSetV.roundTripVolRelErr, 0);
+
+  // 8. Asymmetric 2-distance (d1, d2, along) & distance-angle (d, angle, along) chamfer with exact leg orientation & byte-identical RT
+  const asymTopSrc = [
+    'box plate size=[40, 30, 10] at=[0, 0, 5]',
+    'chamfer plate d1=1.0 d2=3.0 along=top edges=top',
+  ].join('\n');
+  const asymTopC = compileBarocad(asymTopSrc);
+  assert.equal(asymTopC.ok, true, asymTopC.ok ? '' : asymTopC.errors.join('; '));
+  if (asymTopC.ok) {
+    const d1Txt = decompileStudioDocToBarocad(asymTopC.doc);
+    assert.match(d1Txt, /\bchamfer plate d1=1 d2=3 flip=true edges=top\b/);
+    const c2 = compileBarocad(d1Txt);
+    assert.equal(c2.ok, true);
+    if (c2.ok) assert.equal(decompileStudioDocToBarocad(c2.doc), d1Txt, 'asymmetric chamfer double RT must be byte-identical');
+  }
+  const asymTopV = verifyBarocadScript(asymTopSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(asymTopV.ok, true, `asym chamfer along=top failed: ${asymTopV.errors.join('; ')}`);
+  // Closed-form: V = 12000 - 0.5*d1*d2*140 + 4*(d1^2*d2/3) = 11794.0 (flipped would be 11802.0)
+  assert.ok(Math.abs((asymTopV.totalVolumeMm3 ?? 0) - 11794.0) < 1e-3, `vol=${asymTopV.totalVolumeMm3} expected=11794`);
+  assert.equal(asymTopV.roundTripVolRelErr, 0);
+
+  // Verify along=top vs along=front swap actual bevel leg lengths on vertices
+  const cAlongTop = compileBarocad('box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d1=1.0 d2=3.0 along=top edges=between(top, front)');
+  const cAlongFront = compileBarocad('box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d1=1.0 d2=3.0 along=front edges=between(top, front)');
+  assert.equal(cAlongTop.ok, true);
+  assert.equal(cAlongFront.ok, true);
+  if (cAlongTop.ok && cAlongFront.ok) {
+    const bTop = partBreps(cAlongTop.doc)[0].brep;
+    const bFront = partBreps(cAlongFront.doc)[0].brep;
+    assert.equal(checkBrep(bTop, { strict: true }).valid, true);
+    assert.equal(checkBrep(bFront, { strict: true }).valid, true);
+    const maxXTop = Math.max(...bTop.vertices.filter((v) => Math.abs(v.point[2] - 10) < 1e-4).map((v) => v.point[0]));
+    const maxZFront = Math.max(...bTop.vertices.filter((v) => Math.abs(v.point[0] - 20) < 1e-4).map((v) => v.point[2]));
+    assert.ok(Math.abs(maxXTop - 19) < 1e-4 && Math.abs(maxZFront - 7) < 1e-4, `along=top got (${maxXTop}, ${maxZFront})`);
+    const maxXTop2 = Math.max(...bFront.vertices.filter((v) => Math.abs(v.point[2] - 10) < 1e-4).map((v) => v.point[0]));
+    const maxZFront2 = Math.max(...bFront.vertices.filter((v) => Math.abs(v.point[0] - 20) < 1e-4).map((v) => v.point[2]));
+    assert.ok(Math.abs(maxXTop2 - 17) < 1e-4 && Math.abs(maxZFront2 - 9) < 1e-4, `along=front got (${maxXTop2}, ${maxZFront2})`);
+  }
+
+  // Distance + angle chamfer
+  const angleChamferSrc = [
+    'box plate size=[40, 30, 10] at=[0, 0, 5]',
+    'chamfer plate d=2.0 angle=30 along=top edges=top',
+  ].join('\n');
+  const angleChamferV = verifyBarocadScript(angleChamferSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(angleChamferV.ok, true, `angle chamfer failed: ${angleChamferV.errors.join('; ')}`);
+  const dB = 2 / Math.sqrt(3);
+  const expectedAngleVol = 12000 - 0.5 * 2 * dB * 140 + 4 * ((4 * dB) / 3);
+  assert.ok(Math.abs((angleChamferV.totalVolumeMm3 ?? 0) - expectedAngleVol) < 1e-3);
+  assert.equal(angleChamferV.roundTripVolRelErr, 0);
+
+  // Issue #6082 outer asymmetric chamfer syntax
+  const asymOuterV = verifyBarocadScript(
+    'box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d1=1.0 d2=2.0 along=top edges=outer',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(asymOuterV.ok, true, `asym outer failed: ${asymOuterV.errors.join('; ')}`);
+  assert.equal(asymOuterV.roundTripVolRelErr, 0);
+});

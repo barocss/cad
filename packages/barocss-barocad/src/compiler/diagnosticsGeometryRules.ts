@@ -404,6 +404,30 @@ export function matchSpecificGeometryRefusal(
   if (/\bcould not determine local wall thickness\b.*\bspecify an explicit cut depth\b/i.test(msg)) {
     return geomRefused('Specify an explicit depth=<mm> option because local wall thickness could not be probed automatically.', 'depth');
   }
+  if (/\b(?:fillet|chamfer)\s+edges=(?:near|pair|between|pocket_rim|horizontal)\b|\b(?:fillet|chamfer)\s+edges=[^\s]+\s+evaluated to 0 edges\b|\bInvalid\s+(?:edges\s+(?:selector|list|filter)|edge-set\s+expression)\b|\bUnknown\s+edge-set\s+binding\b|\bedges=(?:near|pair|between|pocket_rim|horizontal)\([^)]*\)\s+requires\b|\bedges\(\.\.\.\)\s+requires\b/i.test(msg)) {
+    const cands = [...msg.matchAll(/\d+\)\s+([^\s]+)\s+start=/g)].map((m) => m[1]);
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        parameter: 'edges',
+        ...(cands.length > 0 ? { candidates: cands } : {}),
+        hint: cands.length > 0
+          ? `Adjust edges= coordinates or selector using one of the nearest candidate edge midpoints reported above (${cands.join(', ')}).`
+          : 'Adjust the edges= selector (near([x,y,z]), pair(a,b), between(f1,f2), pocket_rim(id), horizontal([target]), or a semantic filter).',
+      },
+    };
+  }
+  if (/\bchamfer\s+(?:cannot combine|asymmetric 2-distance requires|angle must be|along="[^"]*"\s+is not adjacent|along=\s+requires)\b/i.test(msg)) {
+    const param = /\balong\b/i.test(msg) ? 'along' : /\bangle\b/i.test(msg) ? 'angle' : /\bd[12]\b/i.test(msg) ? 'd1' : 'd';
+    return invalidParam(
+      'Use d=<mm>, d=<mm> angle=<deg> (0 < angle < 90), or d1=<mm> d2=<mm>, and ensure along=<face> touches the selected edges.',
+      param,
+    );
+  }
   if (/\bframe_splice\s+failed:.*\b(?:bolt array exceeds plate length|bolt rows exceed plate width)\b/i.test(msg)) {
     return invalidParam(
       'Increase frame_splice len=/w= or reduce bolts_per_side=/rows=/pitch=/seam_span=/row_gauge=/bolt_d= so the bolt pattern fits inside the splice plate.',

@@ -22,6 +22,7 @@ export const EDGE_FILTER_CANDIDATES: readonly BarocadEdgeFilter[] = [
   'junction',
   'concave',
   'convex',
+  'horizontal',
 ];
 
 const DIR_FILTER_AXIS: Readonly<Partial<Record<BarocadEdgeFilter, readonly [0 | 1 | 2, 1 | -1]>>> = {
@@ -344,6 +345,37 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
       const name = e.names?.[0];
       if (!name) continue;
       if (e.names.some(isJunctionEdgeName) && !out.includes(name)) out.push(name);
+    }
+    return out;
+  }
+  if (filter === 'horizontal') {
+    const { min, max } = mesh.bounds;
+    const diag = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+    const dihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+    const trisByFace = buildFaceTriangles(mesh);
+    const segsByEdge = collectEdgeSegments(mesh);
+    const out: string[] = [];
+    for (const e of edges) {
+      const name = e.names?.[0];
+      if (!name) continue;
+      const rawSegs = segsByEdge.get(e.index);
+      const segs: readonly [Vec3, Vec3][] = rawSegs && rawSegs.length > 0 ? rawSegs : [[e.a, e.b]];
+      let hasLen = false;
+      let allHoriz = true;
+      for (const [p0, p1] of segs) {
+        const len = Math.hypot(p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]);
+        if (len <= 1e-9) continue;
+        hasLen = true;
+        if (Math.abs(p1[2] - p0[2]) / len > 1e-3) {
+          allHoriz = false;
+          break;
+        }
+      }
+      if (!hasLen || !allHoriz) continue;
+      if (e.faces && e.faces.length >= 2 && classifyEdgeDihedral(mesh, e, trisByFace, segsByEdge, dihedralTol) === 'smooth') {
+        continue;
+      }
+      if (!out.includes(name)) out.push(name);
     }
     return out;
   }

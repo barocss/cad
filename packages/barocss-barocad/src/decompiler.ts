@@ -801,8 +801,9 @@ export function decompileStudioDocToBarocad(
       const parentId = refId(node.parent);
       if (!parentId) continue;
       const d = numDim(node.distance, params, 1);
-      const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
-      lines.push(`chamfer ${parentId} d=${fmtNum(d)}${edgesArg}`);
+      const d2 = node.distance2 !== undefined ? numDim(node.distance2, params) : undefined;
+      const prof = d2 !== undefined ? `d1=${fmtNum(d)} d2=${fmtNum(d2)}${node.flip ? ' flip=true' : ''}` : node.angle !== undefined ? `d=${fmtNum(d)} angle=${fmtNum(node.angle)}${node.flip ? ' flip=true' : ''}` : `d=${fmtNum(d)}`;
+      lines.push(`chamfer ${parentId} ${prof}${inferDecompiledEdgeFilterArg(doc, node)}`);
       bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;

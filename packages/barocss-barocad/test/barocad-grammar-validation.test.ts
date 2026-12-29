@@ -5100,4 +5100,70 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+
+  // 21. #6082: precision edge selector failure diagnostics (near miss/overrun/tie, pair/between, pocket_rim, horizontal, empty let, asymmetric chamfer validation)
+  const nearMiss = compileBarocad('box housing size=[40, 40, 20] at=[0, 0, 10]\nfillet housing r=2.0 edges=near([20, 22, 20])');
+  assert.equal(nearMiss.ok, false);
+  if (!nearMiss.ok) {
+    assert.equal(nearMiss.diagnostic?.kind, 'invalid_params', JSON.stringify(nearMiss.diagnostic));
+    assert.equal(nearMiss.diagnostic?.remediation?.parameter, 'edges');
+    assert.equal(nearMiss.diagnostic?.remediation?.candidates?.length, 3);
+    assert.match(nearMiss.errors[0]!, /Line 2: Col \d+ \(2:\d+\):.*nearest candidates: 1\).*start=\[.*end=\[.*mid=\[.*dist=2\.000 mm/);
+  }
+
+  // Perpendicular 0.5 mm miss (NOT along straight edge line extension) must NOT recover via linear overrun
+  const nearPerpMiss = compileBarocad('box housing size=[40, 40, 20] at=[0, 0, 10]\nfillet housing r=2.0 edges=near([20.5, 0, 20])');
+  assert.equal(nearPerpMiss.ok, false);
+  if (!nearPerpMiss.ok) {
+    assert.equal(nearPerpMiss.diagnostic?.kind, 'invalid_params');
+    assert.match(nearPerpMiss.errors[0]!, /dist=0\.500 mm/);
+  }
+
+  // Curved analytic cylinder 0.005 mm miss reports exact 0.005 mm distance (not tessellation chord sag)
+  const xOff = 50.005 * Math.cos(0.37);
+  const yOff = 50.005 * Math.sin(0.37);
+  const nearCurvedMiss = compileBarocad(`cylinder drum r=50 h=20 at=[0, 0, 10]\nchamfer drum d=1.5 edges=near([${xOff.toFixed(6)}, ${yOff.toFixed(6)}, 20])`);
+  assert.equal(nearCurvedMiss.ok, false);
+  if (!nearCurvedMiss.ok) {
+    assert.equal(nearCurvedMiss.diagnostic?.kind, 'invalid_params');
+    assert.match(nearCurvedMiss.errors[0]!, /nearest distance 0\.005 mm > 0\.001 mm/);
+  }
+
+  // Corner vertex ambiguous tie reports all 3 tied edges with midpoints & line:col
+  const nearTie = compileBarocad('box housing size=[40, 40, 20] at=[0, 0, 10]\nfillet housing r=2.0 edges=near([20, 20, 20])');
+  assert.equal(nearTie.ok, false);
+  if (!nearTie.ok) {
+    assert.equal(nearTie.diagnostic?.kind, 'invalid_params');
+    assert.equal(nearTie.diagnostic?.remediation?.candidates?.length, 3);
+    assert.match(nearTie.errors[0]!, /is ambiguous on "housing" \(3 edges tied at 0\.000 mm\)/);
+  }
+
+  // Other precision selector & asymmetric chamfer invalid_params errors
+  for (const badSrc of [
+    'box housing size=[40, 40, 20] at=[0, 0, 10]\nfillet housing r=1.0 edges=between(top, bottom)',
+    'box housing size=[40, 40, 20] at=[0, 0, 10]\nfillet housing r=1.0 edges=pair(housing, missing_feat)',
+    'box housing size=[40, 40, 20] at=[0, 0, 10]\nfillet housing r=1.0 edges=pocket_rim(missing_cut)',
+    'box housing size=[40, 40, 20] at=[0, 0, 10]\nchamfer housing d=1.0 edges=horizontal(missing_face)',
+    'box housing size=[40, 40, 20] at=[0, 0, 10]\nlet empty_e = edges(top) - edges(top)\nfillet housing r=1.0 edges=empty_e',
+    'box plate size=[40, 30, 10]\nchamfer plate d=1 d1=1 d2=2 edges=top',
+    'box plate size=[40, 30, 10]\nchamfer plate d1=1 edges=top',
+    'box plate size=[40, 30, 10]\nchamfer plate d1=1 d2=2 angle=30 edges=top',
+    'box plate size=[40, 30, 10]\nchamfer plate d=1 angle=90 edges=top',
+    'box plate size=[40, 30, 10]\nchamfer plate d1=1 d2=2 along=top flip=true edges=top',
+    'box plate size=[40, 30, 10]\nchamfer plate d1=1 d2=2 along=bottom edges=top',
+    'box housing size=[40, 40, 20]\nfillet housing r=1.0 edges=near([1/0, 0, 0])',
+  ]) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${JSON.stringify(res.diagnostic)} for: ${badSrc}`);
+    }
+  }
+
+  // Unknown face in chamfer along= classifies as unknown_reference with face candidates
+  const badAlongFace = compileBarocad('box plate size=[40, 30, 10]\nchamfer plate d1=1 d2=2 along=nope edges=top');
+  assert.equal(badAlongFace.ok, false);
+  if (!badAlongFace.ok) {
+    assert.equal(badAlongFace.diagnostic?.kind, 'unknown_reference', JSON.stringify(badAlongFace.diagnostic));
+  }
 });

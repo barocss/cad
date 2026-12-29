@@ -12,14 +12,17 @@ import {
   parseKvArgs,
   parseShellOpenTokens,
   parseVec3,
-  splitTopLevelCommas,
 } from './parseHelpers.js';
-import {
-  formatRefCandidatesSuffix,
-  resolvePersistentEdgeToken,
-  type PersistentRefMatchResult,
-} from './edgeKeyMatching.js';
+import { formatRefCandidatesSuffix } from './edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './edgeFilterClassification.js';
+import {
+  buildChamferNode,
+  parseChamferProfileOptions,
+  resolveChamferAlongBatches,
+  resolveFilletChamferEdges,
+  type ChamferProfileSpec,
+  type EdgeSetBinding,
+} from './precisionEdgeSelectors.js';
 import { applySelectiveEdgeFinishFallback } from './selectiveEdgeFinish.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
@@ -33,14 +36,12 @@ import {
   VALID_CHAMFER_KEYS,
   VALID_CIRCULAR_PATTERN_KEYS,
   VALID_DRAFT_KEYS,
-  VALID_EDGE_FILTERS,
   VALID_FILLET_KEYS,
   VALID_HOLE_KEYS,
   VALID_LINEAR_PATTERN_KEYS,
   VALID_MIRROR_KEYS,
   VALID_SHELL_KEYS,
   VALID_TRANSFORM_KEYS,
-  type BarocadEdgeFilter,
   type BodyRecord,
   type GeometryScopeSpec,
   type SliceEvaluatorContext,
@@ -94,6 +95,8 @@ export function tryEmitBodyModifierStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  indent = 0,
+  edgeSetBindings: ReadonlyMap<string, EdgeSetBinding> = new Map(),
 ): boolean {
   const draftMatch = text.match(/^draft\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (draftMatch) {
@@ -741,59 +744,33 @@ export function tryEmitBodyModifierStatement(
   const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (edgeOpMatch) {
     const [, opRaw, targetId, rest] = edgeOpMatch;
-    const op = opRaw.toLowerCase();
+    const op = opRaw.toLowerCase() as 'fillet' | 'chamfer';
     const target = requireActiveBody(localBodies, targetId, op);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, op === 'fillet' ? VALID_FILLET_KEYS : VALID_CHAMFER_KEYS, op);
-    const val = evalLengthExpr(
-      op === 'fillet' ? (kv.r ?? kv.radius ?? '') : (kv.d ?? kv.distance ?? ''),
-      env,
-      `${op} ${op === 'fillet' ? 'r' : 'd'}`,
-    );
-    if (!Number.isFinite(val) || val <= 0) throw new Error(`${op} requires positive ${op === 'fillet' ? 'r' : 'd'}`);
-    let edgeFilter: BarocadEdgeFilter = 'all';
-    let explicitEdgeKeys: string[] | undefined;
-    if (kv.edges !== undefined) {
-      const trimmed = kv.edges.trim();
-      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-        const items = splitTopLevelCommas(trimmed.slice(1, -1))
-          .map((raw) => raw.trim().replace(/^["']|["']$/g, '').trim())
-          .filter(Boolean);
-        if (items.length === 0) {
-          throw new Error(`Invalid ${op} edges list "${kv.edges}" (must contain at least one edge key)`);
-        }
-        explicitEdgeKeys = items;
-      } else {
-        const rawFilter = trimmed.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadEdgeFilter;
-        if (!VALID_EDGE_FILTERS.has(rawFilter)) {
-          throw new Error(
-            `Invalid ${op} edges filter "${kv.edges}" (expected all | top | bottom | front | back | left | right | vertical | outer | junction | concave | convex)`,
-          );
-        }
-        edgeFilter = rawFilter;
-      }
+    let val = 0;
+    let chamferProfile: ChamferProfileSpec | undefined;
+    if (op === 'fillet') {
+      val = evalLengthExpr(kv.r ?? kv.radius ?? '', env, 'fillet r');
+      if (!Number.isFinite(val) || val <= 0) throw new Error('fillet requires positive r');
+    } else {
+      chamferProfile = parseChamferProfileOptions(kv, env);
+      val = chamferProfile.distance;
     }
+    const edgesColIdx = text.search(/\bedges\s*=/i);
+    const colNo = indent + (edgesColIdx >= 0 ? edgesColIdx + 1 : 1);
     const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
     if (!slice.ok) {
       ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${slice.errorMessage})`);
       return true;
     }
-    let edgeNames: string[];
-    const unresolvedEdges: { req: string; res: PersistentRefMatchResult }[] = [];
-    if (explicitEdgeKeys) {
-      edgeNames = [];
-      const allMeshNames = slice.body.mesh.edges.flatMap((e) => e.names ?? []);
-      for (const req of explicitEdgeKeys) {
-        const res = resolvePersistentEdgeToken(req, allMeshNames, explicitEdgeKeys);
-        if (res.match) {
-          if (!edgeNames.includes(res.match)) edgeNames.push(res.match);
-        } else {
-          unresolvedEdges.push({ req, res });
-        }
-      }
-    } else {
-      edgeNames = filterTargetEdges(slice.body.mesh, edgeFilter);
-    }
+    const resolved = resolveFilletChamferEdges(
+      kv.edges, op, targetId, lineNo, colNo, slice.body, env, localBodies, ctx, scope, edgeSetBindings,
+    );
+    const edgeNames = resolved.edges;
+    const edgeFilter = resolved.edgeFilter;
+    const explicitEdgeKeys = resolved.isExplicitKeys;
+    const unresolvedEdges = resolved.unresolvedEdges;
     let continuity: 'tangent' | 'g1' | 'curvature' | 'g2' | undefined;
     let corner: 'ball' | 'g2' | undefined;
     let cornerSolution: 'hollow' | 'raised' | undefined;
@@ -862,73 +839,86 @@ export function tryEmitBodyModifierStatement(
         }
       }
     } else {
-      const makeEdgeNode = (parentNodeIdx: number, parentSide: Side, edges: string[]): ModelNode => (
-        op === 'fillet'
-          ? {
-              kind: 'fillet',
-              parent: { node: parentNodeIdx, side: parentSide },
-              edges,
-              radius: val,
-              ...(continuity ? { continuity } : {}),
-              ...(corner ? { corner } : {}),
-              ...(cornerSolution ? { cornerSolution } : {}),
-              ...(setback !== undefined ? { setback } : {}),
-            }
-          : { kind: 'chamfer', parent: { node: parentNodeIdx, side: parentSide }, edges, distance: val }
-      );
-      let activeEdges = edgeNames;
-      let edgeNode = makeEdgeNode(target.nodeIdx, target.side ?? 'solid', activeEdges);
-      let tryRes = ctx.tryExtraNodeSlice(edgeNode);
-      // #6053: When semantic edges=all|outer|vertical includes a smooth tangent seam on a curved spline/extrusion
-      // whose display-mesh chord normals exceed 2°, strip exact [TANGENT_FACES] edges reported by the kernel and retry.
-      if (!tryRes.ok && !explicitEdgeKeys && (edgeFilter === 'all' || edgeFilter === 'outer' || edgeFilter === 'vertical')) {
-        let stripped = 0;
-        while (!tryRes.ok && /\[TANGENT_FACES\]/i.test(tryRes.errorMessage) && activeEdges.length > 0 && stripped < edgeNames.length) {
-          const tm = tryRes.errorMessage.match(/\[TANGENT_FACES\]\s+edge\s+([^\s:]+):/i);
-          if (!tm) break;
-          const badKey = tm[1].trim();
-          const nextEdges = activeEdges.filter((e) => e !== badKey);
-          if (nextEdges.length === activeEdges.length) break;
-          activeEdges = nextEdges;
-          stripped++;
-          if (activeEdges.length === 0) break;
-          edgeNode = makeEdgeNode(target.nodeIdx, target.side ?? 'solid', activeEdges);
-          tryRes = ctx.tryExtraNodeSlice(edgeNode);
-        }
-      }
-      if (activeEdges.length === 0) {
-        ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched only tangent seam edges)`);
-      } else if (tryRes.ok) {
-        localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(edgeNode), side: 'solid', loftMeta: undefined });
-      } else if (isStrictG2) {
-        throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
-      } else if (
-        !explicitEdgeKeys
-        && activeEdges.length > 1
-        && !(op === 'fillet' && edgeFilter === 'all' && /\[RADIUS_EXCEEDS_FACE\]/.test(tryRes.errorMessage))
-      ) {
-        const fallback = applySelectiveEdgeFinishFallback(
-          ctx,
-          target.nodeIdx,
-          target.side ?? 'solid',
-          slice.body.mesh,
-          activeEdges,
-          edgeFilter,
-          makeEdgeNode,
+      const batches = op === 'chamfer' && chamferProfile?.along
+        ? resolveChamferAlongBatches(chamferProfile, edgeNames, targetId, slice.body, localBodies, ctx, scope)
+        : [{ edges: edgeNames, flip: chamferProfile?.flip }];
+      let curNodeIdx = target.nodeIdx;
+      let curSide: Side = target.side ?? 'solid';
+      let anyCommitted = false;
+      for (const batch of batches) {
+        const makeEdgeNode = (parentNodeIdx: number, parentSide: Side, edges: string[]): ModelNode => (
+          op === 'fillet'
+            ? {
+                kind: 'fillet',
+                parent: { node: parentNodeIdx, side: parentSide },
+                edges,
+                radius: val,
+                ...(continuity ? { continuity } : {}),
+                ...(corner ? { corner } : {}),
+                ...(cornerSolution ? { cornerSolution } : {}),
+                ...(setback !== undefined ? { setback } : {}),
+              }
+            : buildChamferNode(parentNodeIdx, parentSide, edges, chamferProfile!, batch.flip)
         );
-        if (fallback.committed) {
-          localBodies.set(targetId, { ...target, nodeIdx: fallback.nodeIdx, side: 'solid', loftMeta: undefined });
-          if (fallback.skippedCount > 0) {
-            const detail = fallback.firstSkipError ?? tryRes.errorMessage;
-            ctx.warnings.push(
-              `Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${activeEdges.length} edges; skipped ${fallback.skippedCount}: ${detail})`,
-            );
+        let activeEdges = batch.edges;
+        let edgeNode = makeEdgeNode(curNodeIdx, curSide, activeEdges);
+        let tryRes = ctx.tryExtraNodeSlice(edgeNode);
+        if (!tryRes.ok && !explicitEdgeKeys && !resolved.isPrecision && (edgeFilter === 'all' || edgeFilter === 'outer' || edgeFilter === 'vertical')) {
+          let stripped = 0;
+          while (!tryRes.ok && /\[TANGENT_FACES\]/i.test(tryRes.errorMessage) && activeEdges.length > 0 && stripped < batch.edges.length) {
+            const tm = tryRes.errorMessage.match(/\[TANGENT_FACES\]\s+edge\s+([^\s:]+):/i);
+            if (!tm) break;
+            const badKey = tm[1].trim();
+            const nextEdges = activeEdges.filter((e) => e !== badKey);
+            if (nextEdges.length === activeEdges.length) break;
+            activeEdges = nextEdges;
+            stripped++;
+            if (activeEdges.length === 0) break;
+            edgeNode = makeEdgeNode(curNodeIdx, curSide, activeEdges);
+            tryRes = ctx.tryExtraNodeSlice(edgeNode);
+          }
+        }
+        if (activeEdges.length === 0) {
+          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (edges=${edgeFilter} matched only tangent seam edges)`);
+        } else if (tryRes.ok) {
+          curNodeIdx = ctx.pushNode(edgeNode);
+          curSide = 'solid';
+          anyCommitted = true;
+        } else if (isStrictG2) {
+          throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
+        } else if (
+          !explicitEdgeKeys
+          && activeEdges.length > 1
+          && !(op === 'fillet' && edgeFilter === 'all' && /\[RADIUS_EXCEEDS_FACE\]/.test(tryRes.errorMessage))
+        ) {
+          const fallback = applySelectiveEdgeFinishFallback(
+            ctx,
+            curNodeIdx,
+            curSide,
+            slice.body.mesh,
+            activeEdges,
+            edgeFilter,
+            makeEdgeNode,
+          );
+          if (fallback.committed) {
+            curNodeIdx = fallback.nodeIdx;
+            curSide = 'solid';
+            anyCommitted = true;
+            if (fallback.skippedCount > 0) {
+              const detail = fallback.firstSkipError ?? tryRes.errorMessage;
+              ctx.warnings.push(
+                `Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${activeEdges.length} edges; skipped ${fallback.skippedCount}: ${detail})`,
+              );
+            }
+          } else {
+            ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
           }
         } else {
           ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
         }
-      } else {
-        ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage})`);
+      }
+      if (anyCommitted) {
+        localBodies.set(targetId, { ...target, nodeIdx: curNodeIdx, side: 'solid', loftMeta: undefined });
       }
     }
     return true;
