@@ -1,7 +1,7 @@
 import { fillPatternDocumentProblem } from './fillFeaturePattern';
 import { curvePatternDocumentProblem } from './curveFeaturePattern';
 import { curveBodyPatternDocumentProblem } from './curveBodyPattern';
-import { refusal } from './refusal';
+import { coded } from './refusal';
 import { provenanceOfTree, registerShopRowProvenance, resolveShopTree, type ShopTreeProvenance } from './shopRows';
 // The document as the engine worker sees it: what evaluation reads (parameters, nodes, outputs and the
 // placed instances, and the section library and weld records (FRc/FRk2) — not render, drawing, direct geometry, looks, mates or pending revisions), with its
@@ -34,11 +34,11 @@ const PRUNE_EVERY = 64, KEEP_FOR = 256;
 /** What evaluation reads of a document. Assembly projections also need the saved cuts at each level. */
 export function evaluatedPart(doc: StudioDoc, includeAssemblyCuts = false): StudioDoc {
   const fillProblem = fillPatternDocumentProblem(doc);
-  if (fillProblem) throw refusal('VALUE', fillProblem);
+  if (fillProblem) throw coded(fillProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', fillProblem);
   const pathProblem = curvePatternDocumentProblem(doc);
-  if (pathProblem) throw refusal('VALUE', pathProblem);
+  if (pathProblem) throw coded(pathProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', pathProblem);
   const curveBodyProblem = curveBodyPatternDocumentProblem(doc);
-  if (curveBodyProblem) throw refusal('VALUE', curveBodyProblem);
+  if (curveBodyProblem) throw coded(curveBodyProblem.startsWith('[BAD_REFERENCE]') ? 'BAD_REFERENCE' : 'VALUE', curveBodyProblem);
   return projectEvaluationTree(resolveShopTree(doc), includeAssemblyCuts, new WeakMap());
 }
 

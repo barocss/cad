@@ -1,7 +1,7 @@
 // CG1 loft analytic fixtures. One bounded conic guide only; no general/multiple rails or smooth claim.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loftSolid, BrepError, checkBrep, evaluateCurve, evaluateSurface, evaluateCadPart, outputOf, massPropertiesOf, CadPartError, saveCadPart, loadCadPart } from '../dist/index.js';
+import { loftSolid, skinLoftSolid, BrepError, checkBrep, evaluateCurve, evaluateSurface, evaluateCadPart, outputOf, massPropertiesOf, CadPartError, saveCadPart, loadCadPart } from '../dist/index.js';
 
 const polygon = points => points.map(start => ({ kind: 'line', start }));
 const square = polygon([[0, 0], [2, 0], [2, 2], [0, 2]]);
@@ -813,4 +813,70 @@ test('three conic sections: existing two-section IDs, names and cap contracts re
     assert.equal(brep.edges.find(e => e.id === `r1_${i}`).name, `L.side${i}|L.top`);
     assert.equal(brep.edges.find(e => e.id === `l0_${i}`).name, [`L.side${(i + 3) % 4}`, `L.side${i}`].sort().join('|'));
   }
+});
+
+test('#5917: non-parallel & rotated-plane 3D sketch-plane loft (open, closed genus-1 torus, non-convex L, and refusals)', () => {
+  const xzAt = (x, y, z) => ({ origin: [x, y, z], normal: [0, -1, 0], xAxis: [1, 0, 0] });
+  const yzAt = (x, y, z) => ({ origin: [x, y, z], normal: [1, 0, 0], xAxis: [0, 1, 0] });
+  const ringFeatures = (closed) => [
+    { id: 's0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: xzAt(20, 0, 0) },
+    { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7, plane: yzAt(0, 20, 0) },
+    { id: 's2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: xzAt(-20, 0, 0) },
+    { id: 's3', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7, plane: yzAt(0, -20, 0) },
+    { id: 'L', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }, { sketch: 's2' }, { sketch: 's3' }], smooth: true, ...(closed ? { closed: true } : {}) },
+  ];
+
+  // 1. Open 270-deg curved loft with 2 planar end caps (chi = 2)
+  const openSnap = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: ringFeatures(false) });
+  const openOut = outputOf(openSnap, 'L');
+  assert.equal(checkBrep(openOut.brep, { strict: true }).valid, true);
+  assert.equal(openOut.brep.bodies[0].kind, 'solid');
+  assert.equal(openOut.brep.vertices.length - openOut.brep.edges.length + openOut.brep.faces.length, 2);
+  const openVol = massPropertiesOf(openOut).volume;
+  assert.ok(openVol > 10000 && openVol < 16000, `open curved ring vol=${openVol}`);
+
+  // 2. Closed 360-deg genus-1 torus ring (chi = 0, centered at origin)
+  const closedSnap = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: ringFeatures(true) });
+  const closedOut = outputOf(closedSnap, 'L');
+  assert.equal(checkBrep(closedOut.brep, { strict: true }).valid, true);
+  assert.equal(closedOut.brep.bodies[0].kind, 'solid');
+  assert.equal(closedOut.brep.shells[0].closed, true);
+  assert.equal(closedOut.brep.vertices.length - closedOut.brep.edges.length + closedOut.brep.faces.length, 0);
+  const closedMass = massPropertiesOf(closedOut);
+  assert.ok(closedMass.volume > 12000 && closedMass.volume < 20000, `closed ring vol=${closedMass.volume}`);
+  for (let a = 0; a < 3; a++) assert.ok(Math.abs(closedMass.centroid[a]) < 1e-4, `centroid[${a}]=${closedMass.centroid[a]}`);
+
+  // 3. Non-convex L-shape elbow on orthogonal xz -> yz planes (Pillar 2)
+  const lPts = [[0, 0], [10, 0], [10, 3], [3, 3], [3, 10], [0, 10]];
+  const lSnap = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'polygon', points: lPts, plane: xzAt(25, 0, 0) },
+      { id: 's1', kind: 'sketch', profile: 'polygon', points: lPts, plane: yzAt(0, 25, 0) },
+      { id: 'L', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: false },
+    ],
+  });
+  const lOut = outputOf(lSnap, 'L');
+  assert.equal(checkBrep(lOut.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(lOut).volume > 1200 && massPropertiesOf(lOut).volume < 2200);
+
+  // 4. Adversarial refusals: crossing adjacent planes, 180-deg foldback, coplanar, <3 sections closed
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: xzAt(2, 0, 0) },
+      { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: yzAt(0, 2, 0) },
+      { id: 'L', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: true },
+    ],
+  }), e => e instanceof CadPartError && /cross or fold/.test(e.message));
+  assert.throws(() => evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 's0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 20], normal: [0, -0.2588190451, 0.9659258263], xAxis: [1, 0, 0] } },
+      { id: 's2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: { origin: [0, 0, 5], normal: [0, -0.5, 0.8660254038], xAxis: [1, 0, 0] } },
+      { id: 'L', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }, { sketch: 's2' }], smooth: true },
+    ],
+  }), e => e instanceof CadPartError && /folds back/.test(e.message));
+  assert.throws(() => skinLoftSolid({ id: 'bad', sections: [], closed: false }), e => e instanceof BrepError && e.code === 'INPUT');
 });

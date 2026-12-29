@@ -498,7 +498,7 @@ export function editFieldsCore(
       out.push(...loftSectionSourceFields(nodes, i, node, parameters));
       if (!node.guides && !angle) node.sections.forEach((sec, k) => {
         out.push(...sketchFields(nodes, sec.sketch, `Section ${k + 1} · `, parameters));
-        if (!Object.hasOwn(sec, 'frame')) number('z' + k, `Section ${k + 1} · height`, 'mm', (n, ctx) => ctx.num((n as typeof node).sections[k].z), (n, v) => ({ ...(n as typeof node), sections: (n as typeof node).sections.map((x, j) => j === k && !Object.hasOwn(x, 'frame') && x.frame === undefined ? { ...x, z: v } : x) }));
+        if (!Object.hasOwn(sec, 'frame') && sec.z !== undefined) number('z' + k, `Section ${k + 1} · height`, 'mm', (n, ctx) => ctx.num((n as typeof node).sections[k].z!), (n, v) => ({ ...(n as typeof node), sections: (n as typeof node).sections.map((x, j) => j === k && !Object.hasOwn(x, 'frame') && x.frame === undefined && x.z !== undefined ? { ...x, z: v } : x) }));
       });
       if (node.guides) {
         const frame = node.sections[0].frame, second = node.sections[1]?.frame;

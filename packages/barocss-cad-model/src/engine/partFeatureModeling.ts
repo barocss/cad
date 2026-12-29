@@ -908,9 +908,10 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
     case 'loft': {
       const guidedOrFramed = Object.hasOwn(node, 'guide') || Object.hasOwn(node, 'guides') || node.sections.some(s => Object.hasOwn(s, 'frame'));
       return { ...at, kind: 'loft',
-        // Preserve authored values for guided and framed kernel admission.
+        // Preserve authored values for guided, framed, and sketch-plane 3D kernel admission.
         sections: node.sections.map(s => ({ ...structuredClone(s), sketch: id(s.sketch) })),
         ...(guidedOrFramed ? (Object.hasOwn(node, 'smooth') ? { smooth: structuredClone(node.smooth) } : {}) : (node.smooth ? { smooth: true } : {})),
+        ...(node.closed ? { closed: true } : {}),
         ...(Object.hasOwn(node, 'guide') ? { guide: structuredClone(node.guide) } : {}),
         ...(Object.hasOwn(node, 'guides') ? { guides: structuredClone(node.guides) } : {}),
       };

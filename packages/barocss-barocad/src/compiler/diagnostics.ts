@@ -876,14 +876,14 @@ export function classifyBarocadError(
       ? 'Reorder or adjust sketch curve control points so the closed loop does not self-intersect.'
       : 'Simplify the sketch loop to between 1 and 64 analytic curve segments.');
   }
-  if (/\bextrude requires a closed sketch loop\b/i.test(msg)) {
-    return geomRefused('Add close at the end of the sketch curve chain for extrude, or use thin_extrude / sweep for open paths.');
+  if (/\b(?:extrude requires a closed sketch loop|Cannot (?:extrude|revolve|loft) open path sketch)\b/i.test(msg)) {
+    return geomRefused('Add close at the end of the sketch curve chain for extrude/revolve/loft, or use thin_extrude / sweep / surface_revolve for open paths.');
   }
   if (/\ba section with curves other than lines and arcs\b/i.test(msg)) {
     return geomRefused('Shell this curved revolved profile with an open face (e.g. open=top) or replace non-circular curves with tangent lines/arcs.');
   }
-  if (/\bsweep path "[^"]+" must be a sketch containing\b/i.test(msg)) {
-    return invalidParam('Provide a sketch containing a path [[x1,y1], ...] or an open move/line/arc/bezier curve chain.', 'path');
+  if (/\b(?:sweep|curve_feature_pattern)\s+path\s+"[^"]+"\s+must be\b/i.test(msg)) {
+    return invalidParam('Provide an open path sketch (path [...], spline [...] closed=false, or open move/line/arc/bezier chain).', 'path');
   }
   if (/\bsegment \d+ must be a line or an arc with direction\b/i.test(msg)) {
     return invalidParam('Ensure each open loop segment is a valid line, arc (with direction ccw/cw), or cubic/quadratic nurbs curve.');
@@ -893,6 +893,12 @@ export function classifyBarocadError(
   }
   if (/\bsegment\s+\d+\s+must be a line, an arc/i.test(msg)) {
     return geomRefused('Use valid line, arc (ccw/cw), or spline/nurbs segments in the sketch (or use path corner_r= / network_surface).');
+  }
+  if (/\bPath cut pattern:|(?:curve_feature_pattern|curve_body_pattern|rail_revolve|surface_revolve|surface_sweep)\s+failed\b/i.test(msg)) {
+    return geomRefused('Check that the open curve/profile is continuous, non-degenerate, and long enough for the requested spacing, count, or sweep.');
+  }
+  if (/\bloft\b.*(?:must share the same (?:plane|orientation)|distinct offsets along the loft axis|require parallel section planes|sections with holes|cross or fold|folds back|coincident centroids|coplanar with zero separation|closed=true requires at least 3)/i.test(msg)) {
+    return geomRefused('Place loft sections on separated non-crossing planes in progressive order along the loft path (or align planes when using guides/holes).');
   }
   if (
     /\[(?:SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)

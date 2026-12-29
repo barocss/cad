@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { part, param, BarocssError, curveFeaturePatternSpec } from '../dist/api/index.js';
 import { evaluateCadPart, reevaluate, saveCadPart, loadCadPart, massPropertiesOf, checkBrep, CadPartError } from '../dist/index.js';
-import { curveCutOffsets } from '../dist/features/curve-cut-pattern.js';
+import { curveCutOffsets, priorCurveCutPlan } from '../dist/features/curve-cut-pattern.js';
 
 test('an admitted accumulated endpoint uses the authored point without extrapolation', () => {
   const raw = { degree: 1, knots: [0, 0, 1, 2, 2], controlPoints: [[0, 0, 0], [1, 0, 0], [1, 0.1, 0]], weights: [1, 1, 1] };
@@ -121,7 +121,7 @@ test('path cut: count one is an identity that still validates the path; copy and
   const cap = document({ path: { degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [504, 0, 0]], weights: [1, 1] }, count: 64 });
   cap.features[0].max = [520, 40];
   geometry(evaluateCadPart(cap), { expectedOffsets: Array.from({ length: 64 }, (_, k) => [8 * k, 0]), stockVolume: 208000 });
-  refused(document({ count: 65 }), 'INPUT');
+  refused(document({ count: 513 }), 'INPUT');
   const widened65 = structuredClone(many); widened65.controlPoints.push([512, 0, 0]); widened65.weights.push(1); widened65.knots = [0, ...Array.from({ length: 65 }, (_, k) => k), 64];
   geometry(evaluateCadPart(document({ path: widened65, count: 1 })), { expectedOffsets: [[0, 0]] });
   const over = path();
@@ -139,7 +139,7 @@ test('path cut: exact unsupported curves are refused without projection, endpoin
     [{ ...quadratic(), controlPoints: [[0, 0, 0], [8, 1e-12, 0], [16, 0, 0], [16, 8, 0], [16, 16, 0]] }, 'CAPABILITY'],
     [{ degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[1, 0, 0], [1, 0, 0], [1 + Number.EPSILON, 0, 0]], weights: [1, 1, 1] }, 'CAPABILITY'],
     [{ degree: 2, knots: [0, 0, 0, 1, 2, 2, 2], controlPoints: [[0, 0, 0], [8, 0, 0], [16, 0, 0], [24, 0, 0]], weights: [1, 1, 1, 1] }, 'CAPABILITY'],
-    [{ degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[0, 0, 0], [8, 0, 0], [16, 0, 0], [24, 0, 0]], weights: [1, 1, 1, 1] }, 'CAPABILITY'],
+    [{ degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[0, 0, 0], [8, 10, 0], [16, -10, 0], [0, 0, 0]], weights: [1, 1, 1, 1] }, 'CAPABILITY'],
     [{ ...path(), extra: 0 }, 'INPUT'], [{ ...path(), controlPoints: [[0, 0, 0], [10001, 0, 0], [16, 16, 0]] }, 'PARAMETER'],
     [{ ...path(), knots: [0, 0, 1, 1, 2] }, 'INPUT'], [{ objectId: 'obj_1' }, 'CAPABILITY'], [null, 'INPUT'],
   ];
@@ -147,7 +147,7 @@ test('path cut: exact unsupported curves are refused without projection, endpoin
     const doc = document({ path: raw, count: 1 }), before = structuredClone(doc);
     refused(doc, code); assert.deepEqual(doc, before);
   }
-  for (const count of [0, 1.5, 65]) refused(document({ count }), 'INPUT');
+  for (const count of [0, 1.5, 513]) refused(document({ count }), 'INPUT');
   for (const spacing of [0, -1, 10001]) refused(document({ spacing }), 'PARAMETER');
   const over = document({ count: 6 }), before = structuredClone(over); refused(over, 'PARAMETER', /exceeds/); assert.deepEqual(over, before);
   refused(document({ spacing: 8 + Number.EPSILON * 8 }), 'PARAMETER', /exceeds/);
@@ -168,4 +168,51 @@ test('path cut: raw admission, facade refusals and active difference ownership s
   const sparse = document(); delete sparse.features.at(-1).path.weights[1]; refused(sparse, 'INPUT');
   assert.throws(() => loadCadPart(JSON.stringify(document({ path: { objectId: 'obj_1' } }))), e => e instanceof CadPartError && e.code === 'CAPABILITY');
   geometry(evaluateCadPart(source.curveFeaturePattern({ path: path(), spacing: 8, count: 5 }).doc));
+});
+
+test('#5946: open cubic Bezier and multi-span spline paths compute exact arc-length offsets and strict cut geometry', () => {
+  const fail = (code, message) => { throw new Error(`${code}: ${message}`); };
+  // 1. Straight cubic Bezier [0..36] along X: exact spacing 9 mm -> offsets [0, 9, 18, 27, 36]
+  const straightCubic = {
+    degree: 3,
+    knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    controlPoints: [[0, 0, 0], [12, 0, 0], [24, 0, 0], [36, 0, 0]],
+    weights: [1, 1, 1, 1],
+  };
+  const straightOffsets = curveCutOffsets(straightCubic, 9, 5, 10000, fail);
+  for (let i = 0; i < 5; i++) {
+    close(straightOffsets[i][0], 9 * i);
+    close(straightOffsets[i][1], 0);
+    close(straightOffsets[i][2], 0);
+  }
+  assert.equal(priorCurveCutPlan(straightCubic, 9, 5, 10000, fail).kind, 'nurbs');
+
+  // 2. Curved S-spline (2 connected C0 cubic Bezier spans) driving a real 3D cut pattern
+  const sSpline = {
+    degree: 3,
+    knots: [0, 0, 0, 0, 0.5, 0.5, 0.5, 1, 1, 1, 1],
+    controlPoints: [
+      [0, 0, 0], [8, 6, 0], [16, 6, 0], [22, 0, 0],
+      [28, -6, 0], [36, -6, 0], [42, 0, 0],
+    ],
+    weights: [1, 1, 1, 1, 1, 1, 1],
+  };
+  const sOffsets = curveCutOffsets(sSpline, 10, 4, 10000, fail);
+  assert.equal(sOffsets.length, 4);
+  assert.deepEqual(sOffsets[0], [0, 0, 0]);
+  for (let i = 1; i < sOffsets.length; i++) {
+    const chord = Math.hypot(sOffsets[i][0] - sOffsets[i - 1][0], sOffsets[i][1] - sOffsets[i - 1][1]);
+    assert.ok(chord > 8.5 && chord <= 10 + 1e-9, `unexpected chord ${chord} at station ${i}`);
+  }
+  const snap = evaluateCadPart(document({ path: sSpline, spacing: 10, count: 4 }));
+  const out = snap.outputs[0];
+  assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+  close(massPropertiesOf(out).volume, 24000 - 4 * 4 * 2 * 10);
+
+  // 3. Refusals: closed cubic, exceeding length, non-constant Z in priorCurveCutPlan, unclamped knots
+  const closedCubic = { ...straightCubic, controlPoints: [[0, 0, 0], [10, 15, 0], [20, -15, 0], [0, 0, 0]] };
+  assert.throws(() => curveCutOffsets(closedCubic, 5, 2, 10000, fail), /CAPABILITY:.*open path/);
+  assert.throws(() => curveCutOffsets(straightCubic, 10, 5, 10000, fail), /PARAMETER:.*exceeds/);
+  const nonConstZ = { ...straightCubic, controlPoints: [[0, 0, 0], [12, 0, 2], [24, 0, 0], [36, 0, 0]] };
+  assert.throws(() => priorCurveCutPlan(nonConstZ, 9, 3, 10000, fail), /CAPABILITY:.*constant authored Z/);
 });

@@ -1,11 +1,13 @@
 // CUT placement on authored paths. The legacy straight leaf retains its original Number arithmetic.
-import { validateCurve } from '../core/math.js';
+import { curveDomain, evaluateCurve, validateCurve } from '../core/math.js';
+import { curveD1Evaluator } from '../core/derivatives.js';
+import { gauss } from '../core/quadrature.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Curve, Point } from '../types.js';
 import { QuadraticCutWork } from './quadratic-cut-arithmetic.js';
 import { planQuarterCircleCut } from './quarter-circle-cut-plan.js';
 import { cutNormBounds, cutLengthNumbers, planQuadraticCut, type CurveCutPathPlan } from './quadratic-cut-plan.js';
-import { dist, clamp, div3, dot, cross2, sub } from '../core/vec3.js';
+import { dist, clamp, div3, dot, cross2, len, sub } from '../core/vec3.js';
 
 /** The same raw NURBS fields accepted by the part model's sweep-curve feature. */
 export type RawNurbsPath = {
@@ -230,11 +232,125 @@ function quadratic(path: RawNurbsPath, spacing: number, count: number, limit: nu
   const plan = planQuadraticCut(path.controlPoints, spacing, count, limit, fail, work);
   return { offsets: plan.offsets, length: plan.length };
 }
+function isHigherDegreeNurbs(path: RawNurbsPath): boolean {
+  return path.degree >= 3 && path.degree <= 5;
+}
+
+/** Exact adaptive Gauss-Legendre arc-length planner for open clamped degree 3..5 NURBS paths (splines, cubic Beziers, mixed lifted chains). */
+function planGeneralNurbsPath(path: RawNurbsPath, spacing: number, count: number, limit: number, fail: Refuse): CurveCutPathPlan {
+  const { degree, knots, controlPoints: poles, weights } = path;
+  for (const point of poles) for (const value of point) if (Math.abs(value) > limit) return fail('PARAMETER', 'path coordinates must be within ±10000 mm');
+  const n = poles.length;
+  const uStart = knots[degree], uEnd = knots[n];
+  const knotTol = 1e-12 * Math.max(1, Math.abs(uStart), Math.abs(uEnd));
+  const curve: Curve = { kind: 'curve', id: 'path', degree, knots: [...knots], controlPoints: poles.map(p => [p[0], p[1], p[2]] as Point), weights: [...weights] };
+  const [domLo, domHi] = curveDomain(curve);
+  const pStart = evaluateCurve(curve, domLo);
+  const pEnd = evaluateCurve(curve, domHi);
+  if (dist(pStart, pEnd) <= 1e-9) return fail('CAPABILITY', 'path cut patterns require an open path');
+
+  const d1Eval = curveD1Evaluator(curve);
+  const speedAt = (u: number): number => {
+    const uc = clamp(u, domLo, domHi);
+    try {
+      const s = len(d1Eval(uc).derivative);
+      if (Number.isFinite(s)) return s;
+    } catch { /* C0 knot fallback below */ }
+    const eps = Math.max((domHi - domLo) * 1e-7, 1e-10);
+    const a = Math.max(domLo, uc - eps), b = Math.min(domHi, uc + eps);
+    return b > a ? dist(evaluateCurve(curve, b), evaluateCurve(curve, a)) / (b - a) : 0;
+  };
+  const G = gauss(8);
+  const integrateSpeed = (a: number, b: number): number => {
+    const h = b - a;
+    if (!(h > 0)) return 0;
+    let sum = 0;
+    for (let i = 0; i < G.x.length; i++) sum += G.w[i] * speedAt(a + h * G.x[i]);
+    return sum * h;
+  };
+
+  // Build knot-aligned adaptive sub-intervals so C0/C2 transitions and high-curvature bends integrate to < 1e-11 relative error.
+  const breaks: number[] = [domLo];
+  for (let i = degree + 1; i < n; i++) {
+    const kv = knots[i];
+    if (kv > breaks[breaks.length - 1] + knotTol && kv < domHi - knotTol) breaks.push(kv);
+  }
+  breaks.push(domHi);
+
+  type SubSpan = { a: number; b: number; s0: number; s1: number };
+  const rawSpans: { a: number; b: number; len: number }[] = [];
+  const pushAdaptive = (a: number, b: number, whole: number, depth: number): void => {
+    const m = 0.5 * (a + b);
+    const left = integrateSpeed(a, m), right = integrateSpeed(m, b);
+    if (depth < 4 && Math.abs((left + right) - whole) > 1e-11 * Math.max(1, whole)) {
+      pushAdaptive(a, m, left, depth + 1);
+      pushAdaptive(m, b, right, depth + 1);
+    } else {
+      rawSpans.push({ a, b, len: left + right });
+    }
+  };
+  for (let i = 0; i < breaks.length - 1; i++) {
+    const a = breaks[i], b = breaks[i + 1];
+    const subCount = 4;
+    for (let j = 0; j < subCount; j++) {
+      const sa = a + ((b - a) * j) / subCount;
+      const sb = a + ((b - a) * (j + 1)) / subCount;
+      pushAdaptive(sa, sb, integrateSpeed(sa, sb), 0);
+    }
+  }
+  let total = 0;
+  const spans: SubSpan[] = [];
+  for (const sp of rawSpans) {
+    const s0 = total;
+    total += sp.len;
+    spans.push({ a: sp.a, b: sp.b, s0, s1: total });
+  }
+  if (!Number.isFinite(total) || !(total > 1e-9)) return fail('INPUT', 'path cut pattern segments must have positive length');
+  if ((count - 1) * spacing > total + 1e-10 * Math.max(1, total)) {
+    return fail('PARAMETER', 'last cut placement exceeds the open path length');
+  }
+
+  const offsets: Point[] = [[0, 0, 0]];
+  let segIdx = 0;
+  for (let k = 1; k < count; k++) {
+    const target = Math.min(k * spacing, total);
+    while (segIdx + 1 < spans.length && target > spans[segIdx].s1) segIdx++;
+    const sp = spans[segIdx];
+    const localTarget = Math.max(0, target - sp.s0);
+    const spanLen = sp.s1 - sp.s0;
+    let lo = sp.a, hi = sp.b;
+    let u = spanLen > 1e-15 ? lo + (hi - lo) * clamp(localTarget / spanLen, 0, 1) : lo;
+    const tol = 1e-11 * Math.max(1, total);
+    for (let iter = 0; iter < 32; iter++) {
+      const f = integrateSpeed(sp.a, u) - localTarget;
+      if (Math.abs(f) <= tol || (hi - lo) <= 1e-14 * Math.max(1, domHi - domLo)) break;
+      if (f < 0) lo = u; else hi = u;
+      const df = speedAt(u);
+      const next = df > 1e-12 ? u - f / df : 0.5 * (lo + hi);
+      u = (next > lo && next < hi) ? next : 0.5 * (lo + hi);
+    }
+    const pt = evaluateCurve(curve, u);
+    const offset: Point = [pt[0] - pStart[0], pt[1] - pStart[1], pt[2] - pStart[2]];
+    for (let a = 0; a < 3; a++) {
+      if (!Number.isFinite(offset[a]) || Math.abs(offset[a]) > limit) {
+        return fail('PARAMETER', 'path cut pattern offsets must be within ±10000 mm');
+      }
+    }
+    offsets.push(offset);
+  }
+  const eps = total * 1e-10;
+  return { offsets, length: { lower: Math.max(0, total - eps), upper: total + eps, estimate: total } };
+}
+
 /** One owned earlier-source plan preserves the existing curved and exact straight leaves. */
-export function priorCurveCutPlan(path: unknown, spacing: number, count: number, lengthLimit: number, fail: Refuse): { offsets: Point[]; kind: 'straight' | 'quadratic' | 'quarter-arc' | 'circular-arc' } {
+export function priorCurveCutPlan(path: unknown, spacing: number, count: number, lengthLimit: number, fail: Refuse): { offsets: Point[]; kind: 'straight' | 'quadratic' | 'quarter-arc' | 'circular-arc' | 'nurbs' } {
   const owned = snapshot(path, fail), level = owned.controlPoints[0][2];
   if (owned.controlPoints.some(point => point[2] !== level))
     return fail('CAPABILITY', 'earlier-source path cut patterns require one exact constant authored Z');
+  if (isHigherDegreeNurbs(owned)) {
+    const { offsets } = planGeneralNurbsPath(owned, spacing, count, lengthLimit, fail);
+    return { offsets, kind: 'nurbs' };
+  }
   if (hasCircularArcWeight(owned)) {
     const work = new QuadraticCutWork(fail); work.take(16384);
     const canon = isCanonicalQuarterArc(owned);
@@ -251,12 +367,16 @@ export function priorCurveCutPlan(path: unknown, spacing: number, count: number,
   return { offsets: legacyCurveCutOffsets(owned, spacing, count, lengthLimit, fail), kind: 'straight' };
 }
 
-/** Preserve the legacy offset leaf; curved three-pole spans and rational circular arcs use analytic/certified planning. */
+/** Preserve the legacy offset leaf; curved three-pole spans, rational circular arcs, and degree 3..5 NURBS use analytic/certified planning. */
 export function curveCutOffsets(path: unknown, spacing: number, count: number, lengthLimit: number, fail: Refuse, scope?: 'prior-xy-linear'): Point[] {
   if (scope === 'prior-xy-linear') return priorCurveCutPlan(path, spacing, count, lengthLimit, fail).offsets;
   const degree = record(path) ? Object.getOwnPropertyDescriptor(path, 'degree') : undefined;
   const poles = record(path) ? Object.getOwnPropertyDescriptor(path, 'controlPoints') : undefined;
   if (degree && !('value' in degree) || poles && !('value' in poles)) return fail('INPUT', 'path must contain only owned data properties');
+  if (degree && 'value' in degree && typeof degree.value === 'number' && degree.value >= 3 && degree.value <= 5) {
+    const owned = snapshot(path, fail);
+    return planGeneralNurbsPath(owned, spacing, count, lengthLimit, fail).offsets;
+  }
   if (degree && 'value' in degree && degree.value === 2 && poles && 'value' in poles && Array.isArray(poles.value) && poles.value.length >= 3) {
     const work = new QuadraticCutWork(fail); work.take(16384);
     const owned = snapshot(path, fail);
@@ -294,6 +414,7 @@ export function planCurveCutPath(raw: unknown, spacing: number, count: number, l
   if (!Number.isFinite(spacing) || !(spacing > 0) || spacing > limit) return fail('PARAMETER', 'path cut pattern needs a positive spacing within 10000');
   if (!Number.isInteger(count) || count < 1 || count > 64) return fail('PARAMETER', 'path cut pattern count must be an integer from 1 to 64');
   const owned = snapshot(raw, fail);
+  if (isHigherDegreeNurbs(owned)) return planGeneralNurbsPath(owned, spacing, count, limit, fail);
   if (hasCircularArcWeight(owned) || curved(owned, w)) return quadratic(owned, spacing, count, limit, fail, w);
   const linear = legacyQueryPath(owned, limit, fail, w);
   const offsets = legacyCurveCutOffsets(linear, spacing, count, limit, fail);

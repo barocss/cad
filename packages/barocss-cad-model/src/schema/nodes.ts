@@ -388,12 +388,14 @@ export const SweepNodeSchema = NodeExtrasSchema.extend({
 export const LoftSectionSchema = z.union([
   z.object({ sketch: NonNegativeIntSchema, z: DimSchema }).strict(),
   z.object({ sketch: NonNegativeIntSchema, frame: DocPlaneSchema }).strict(),
+  z.object({ sketch: NonNegativeIntSchema }).strict(),
 ]);
 
 export const LoftNodeSchema = NodeExtrasSchema.extend({
   kind: z.literal('loft'),
   sections: z.array(LoftSectionSchema).min(2),
   smooth: z.boolean().optional(),
+  closed: z.boolean().optional(),
 });
 
 export const TranslateNodeSchema = NodeExtrasSchema.extend({

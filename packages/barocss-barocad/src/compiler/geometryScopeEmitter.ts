@@ -102,7 +102,7 @@ const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set([
   'axis', 'angle', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_LOFT_KEYS: ReadonlySet<string> = new Set([
-  'smooth', 'guide', 'guides', 'at', 'rot', 'color', 'material',
+  'smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set([
   'profile', 'path', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material',
@@ -552,6 +552,7 @@ export function emitGeometryLines(
         }
         const hasGuide = kv.guide !== undefined || kv.guides !== undefined;
         const smooth = parseStrictBool(kv.smooth, 'smooth', !hasGuide);
+        const closed = parseStrictBool(kv.closed, 'closed', false);
         if (kv.guides !== undefined && smooth) {
           throw new Error('loft: guides cannot be combined with smooth=true');
         }
@@ -560,6 +561,7 @@ export function emitGeometryLines(
           .map((s) => s.trim())
           .filter(Boolean);
         if (sketchIds.length < 2) throw new Error('loft requires at least 2 sketch IDs');
+        if (closed && sketchIds.length < 3) throw new Error('loft closed=true requires at least 3 sketch IDs');
         for (const sid of sketchIds) {
           if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(sid)) {
             throw new Error(`Invalid identifier "${sid}" in loft (expected [A-Za-z_][A-Za-z0-9_]*)`);
@@ -577,29 +579,54 @@ export function emitGeometryLines(
         const planeName = records[0].planeName;
         const baseRot = records[0].rot;
         const baseTilt = records[0].tilt;
+        const refPlane = records[0].plane;
         const isTilted =
           Math.abs(baseTilt) > 1e-6 ||
           Math.abs(baseRot[0]) > 1e-6 ||
           Math.abs(baseRot[1]) > 1e-6 ||
           Math.abs(baseRot[2]) > 1e-6;
-        for (const rec of records) {
-          if (rec.planeName !== planeName) {
-            throw new Error(`loft sketches must share the same plane (${planeName})`);
+        const samePlanesAndOrientation = records.every((rec) =>
+          rec.planeName === planeName &&
+          Math.abs(rec.tilt - baseTilt) <= 1e-5 &&
+          Math.abs(rec.rot[0] - baseRot[0]) <= 1e-5 &&
+          Math.abs(rec.rot[1] - baseRot[1]) <= 1e-5 &&
+          Math.abs(rec.rot[2] - baseRot[2]) <= 1e-5 &&
+          dot3(rec.plane.normal, refPlane.normal) >= 1 - 1e-5 &&
+          dot3(rec.plane.xAxis, refPlane.xAxis) >= 1 - 1e-5 &&
+          rec.planeRef === records[0].planeRef,
+        );
+        if (!samePlanesAndOrientation || closed) {
+          if (hasGuide) {
+            throw new Error('loft: guide/guides require parallel section planes on the same orientation');
           }
-          if (
-            Math.abs(rec.tilt - baseTilt) > 1e-5 ||
-            Math.abs(rec.rot[0] - baseRot[0]) > 1e-5 ||
-            Math.abs(rec.rot[1] - baseRot[1]) > 1e-5 ||
-            Math.abs(rec.rot[2] - baseRot[2]) > 1e-5
-          ) {
-            throw new Error('loft sketches must share the same orientation (rot/tilt)');
+          if (records.some((rec) => Array.isArray(rec.profileNode.holes) && rec.profileNode.holes.length > 0)) {
+            throw new Error('loft: sections with holes require parallel section planes on the same orientation');
           }
+          const loftSections: LoftSection[] = records.map((rec) => ({
+            sketch: pushSketchNodeForRef(sliceCtx, rec),
+          }));
+          const loftIdx = sliceCtx.pushNode({
+            kind: 'loft',
+            sections: loftSections,
+            ...(smooth ? { smooth: true } : {}),
+            ...(closed ? { closed: true } : {}),
+          });
+          const loftRot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'loft rot');
+          const loftAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'loft at', anchorScope);
+          const finalIdx = sliceCtx.applyTransforms(loftIdx, loftRot, loftAt);
+          const look = sliceCtx.resolveAppearance(kv, scope);
+          localBodies.set(id, {
+            nodeIdx: finalIdx,
+            rootIdx: loftIdx,
+            color: look.color,
+            material: look.material,
+          });
+          continue;
         }
         const sections: LoftSection[] = [];
         const analyticSections: (AnalyticSectionSpec & { readonly z: number })[] = [];
         let allAnalytic = !isTilted;
         const seenZ: number[] = [];
-        const refPlane = records[0].plane;
         const refYAxis = cross3(refPlane.normal, refPlane.xAxis);
         for (const rec of records) {
           let dx = 0;

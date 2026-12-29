@@ -451,9 +451,13 @@ export function decompileStudioDocToBarocad(
         if (!skNode || skNode.kind !== 'sketch') continue;
         const skId = `sk_${sketchSeq++}`;
         sectionIds.push(skId);
-        const z = sec.frame ? sec.frame.origin[2] : numDim(sec.z, params, 0);
-        const atArg = Math.abs(z) > 1e-6 ? ` at=[0, 0, ${fmtNum(z)}]` : '';
-        lines.push(`sketch ${skId} on xy${atArg}:`);
+        if (!sec.frame && sec.z === undefined) {
+          lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode));
+        } else {
+          const z = sec.frame ? sec.frame.origin[2] : numDim(sec.z, params, 0);
+          const atArg = Math.abs(z) > 1e-6 ? ` at=[0, 0, ${fmtNum(z)}]` : '';
+          lines.push(`sketch ${skId} on xy${atArg}:`);
+        }
         lines.push(...emitSketchPrimitiveLines(skNode, params));
       }
       if (sectionIds.length >= 2) {
@@ -502,7 +506,8 @@ export function decompileStudioDocToBarocad(
           const rails = node.guides.map(formatLoftGuideSpec).join(', ');
           guideArg = ` guides=[${rails}]`;
         }
-        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${guideArg}${transformSuffix(rot, at)}${suffix}`);
+        const closedArg = node.closed ? ' closed=true' : '';
+        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${closedArg}${guideArg}${transformSuffix(rot, at)}${suffix}`);
       }
       continue;
     }

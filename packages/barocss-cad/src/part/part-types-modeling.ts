@@ -520,8 +520,8 @@ export type CadPartModelingFeature = Base & (
    * `${id}.bottom`, `.top`, `.side${i}` (two sections) or `.s${k}.side${i}`. `smooth` (three or more
    * sections): one smooth side per edge through them all (C1), named `.side${i}`.
    */
-  /** Two world frames: admitted convex polygon or circle/ellipse conic correspondence. */
-  | { readonly kind: 'loft'; readonly sections: readonly CadPartLoftSection[]; readonly smooth?: boolean; readonly guide?: LoftInput['guide']; readonly guides?: LoftInput['guides'] }
+  /** Two world frames: admitted convex polygon or circle/ellipse conic correspondence; or 3D sketch-plane skin loft (#5917). */
+  | { readonly kind: 'loft'; readonly sections: readonly CadPartLoftSection[]; readonly smooth?: boolean; readonly closed?: boolean; readonly guide?: LoftInput['guide']; readonly guides?: LoftInput['guides'] }
   /**
    * A body read from a STEP file (its text); its faces keep their names, prefixed `${id}.`. `each`: every
    * solid of the file is its own part (`id/k`, in file order) instead of one body holding them all.

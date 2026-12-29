@@ -27,6 +27,8 @@ import {
 import { validateCurve, makeCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
+import { skinLoftSolid } from '../features/skin-loft-solid.js';
+import { sketchToWorldCurves } from '../features/surface-extrude.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
 import type { MassProperties } from '../brep/solid-mass.js';
@@ -549,10 +551,40 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
     case 'loft': {
       const list = f.sections as unknown;
       if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.copies) fail('INPUT', `sections must list 2 to ${CadPartLimits.copies} sections`);
+      const closedLoft = f.closed === true;
+      if (f.closed !== undefined && typeof f.closed !== 'boolean') fail('INPUT', 'closed must be true or false');
       const twoGuides = Object.hasOwn(f, 'guides');
       const multiGuides = twoGuides && Array.isArray(f.guides) && f.guides.length >= 3;
       const framedSections = (list as unknown[]).some(sec => isRecord(sec)
         && (sec.frame !== undefined || Object.hasOwn(sec, 'profile') || (twoGuides && Object.hasOwn(sec, 'frame'))));
+      const sketchPlaneSections = !framedSections && (list as unknown[]).every(sec =>
+        isRecord(sec) && typeof sec.sketch === 'string' && sec.z === undefined && sec.frame === undefined && !Object.hasOwn(sec, 'profile'),
+      );
+      if (closedLoft || sketchPlaneSections) {
+        if (f.guide !== undefined || twoGuides) fail('INPUT', 'loft: non-parallel or closed 3D skin loft cannot be combined with guide curves');
+        if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
+        if (closedLoft && (list as unknown[]).length < 3) fail('PARAMETER', 'loft: closed loft requires at least 3 sections');
+        const resolvedSketches = (list as unknown[]).map((sec, i) => {
+          if (!isRecord(sec) || typeof sec.sketch !== 'string') return fail('INPUT', `sections[${i}] must name a sketch`);
+          const sketch = ref(sec.sketch, 'sketch').result;
+          if (sketch.kind !== 'sketch') return fail('REFERENCE', `${sec.sketch} is not a sketch`);
+          const s = sketch as Extract<Result, { kind: 'sketch' }>;
+          assertClosedSketch(s, 'loft', fail);
+          if (s.regions?.length || s.holes?.length) fail('CAPABILITY', 'loft: non-parallel or closed 3D skin loft sections need one closed loop without holes');
+          return s;
+        });
+        return () => {
+          const worldSections = resolvedSketches.map((sk, idx) => sketchToWorldCurves(`${at}_s${idx}`, sk));
+          const { brep, mass } = skinLoftSolid({
+            id: at,
+            name: at,
+            sections: worldSections,
+            smooth: f.smooth === true,
+            closed: closedLoft,
+          });
+          return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass }] };
+        };
+      }
       if (twoGuides && !multiGuides) {
         if (Object.hasOwn(f, 'guide')) fail('INPUT', 'loft: two guides cannot be combined with the single guide');
         if (f.smooth !== undefined && f.smooth !== false) fail('INPUT', 'loft: two guides require ruled sections');

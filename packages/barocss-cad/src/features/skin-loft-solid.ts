@@ -1,0 +1,187 @@
+// Non-parallel / rotated-plane 3D solid skin loft (#5917):
+// Skins 2+ closed planar 3D section loops placed on arbitrary planes (xy, xz, yz, rotated or
+// construction planes) into a strict watertight solid B-rep via Piegl & Tiller global NURBS
+// skinning (`loftSurfaceSheet`) and exact planar end capping (`capSurfaceSheet`), supporting both
+// open curved-axis lofts and closed torus-like ring lofts (`closed: true`, >= 3 sections).
+import { brepGeometry, brepInput, checkBrepStrict, type Brep } from '../brep/brep-core.js';
+import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
+import { curveDomain, evaluateCurve } from '../core/math.js';
+import { cross, dist, div3, dot, len, lenSq, sub } from '../core/vec3.js';
+import type { Curve, Point } from '../types.js';
+import { ExtrudedProfileLimits } from './extruded-profile-solid.js';
+import { capSurfaceSheet, CapSurfaceError } from './cap-surface.js';
+import { loftSurfaceSheet, SurfaceLoftError } from './surface-loft.js';
+
+export interface SkinLoftInput {
+  readonly id: string;
+  readonly name?: string;
+  readonly sections: readonly (readonly Curve[])[];
+  readonly smooth?: boolean;
+  readonly closed?: boolean;
+}
+
+interface SectionPlaneSummary {
+  readonly samples: readonly Point[];
+  readonly centroid: Point;
+  readonly normal: Point;
+  readonly radius: number;
+}
+
+function summarizeClosedPlanarSection(curves: readonly Curve[], index: number): SectionPlaneSummary {
+  if (!curves.length) brepInput(`loft: section ${index} has no curves`);
+  const samples: Point[] = [];
+  const perCurve = 16;
+  for (const c of curves) {
+    for (const p of c.controlPoints) {
+      if (!p.every(x => Number.isFinite(x) && Math.abs(x) <= ExtrudedProfileLimits.coordinateMM)) {
+        brepInput(`loft: section ${index} leaves the modeling coordinate range`);
+      }
+    }
+    const [u0, u1] = curveDomain(c);
+    for (let k = 0; k < perCurve; k++) {
+      samples.push(evaluateCurve(c, u0 + ((u1 - u0) * k) / perCurve));
+    }
+  }
+  const n = samples.length;
+  if (n < 3) brepInput(`loft: section ${index} requires a closed profile`);
+  let cx = 0, cy = 0, cz = 0;
+  for (const p of samples) { cx += p[0]; cy += p[1]; cz += p[2]; }
+  const centroid: Point = [cx / n, cy / n, cz / n];
+  let nx = 0, ny = 0, nz = 0;
+  let maxR2 = 0;
+  for (let i = 0; i < n; i++) {
+    const a = sub(samples[i], centroid);
+    const b = sub(samples[(i + 1) % n], centroid);
+    maxR2 = Math.max(maxR2, lenSq(a));
+    const cr = cross(a, b);
+    nx += cr[0]; ny += cr[1]; nz += cr[2];
+  }
+  const nLen = Math.hypot(nx, ny, nz);
+  if (!(nLen > 1e-8 * Math.max(1e-12, maxR2))) {
+    brepGeometry(`loft: section ${index} is degenerate or has zero enclosed area`);
+  }
+  const normal: Point = [nx / nLen, ny / nLen, nz / nLen];
+  const radius = Math.sqrt(maxR2);
+  const planeTol = Math.max(1e-3, 1e-4 * radius);
+  for (const p of samples) {
+    if (Math.abs(dot(sub(p, centroid), normal)) > planeTol) {
+      brepInput(`loft: section ${index} must lie in a single plane`);
+    }
+  }
+  return { samples, centroid, normal, radius };
+}
+
+function assertSectionsDoNotCross(
+  a: SectionPlaneSummary,
+  b: SectionPlaneSummary,
+  idxA: number,
+  idxB: number,
+): void {
+  const sep = dist(a.centroid, b.centroid);
+  if (!(sep > 1e-4)) {
+    brepGeometry(`loft: sections ${idxA} and ${idxB} have coincident centroids`);
+  }
+  const checkOneSide = (pts: readonly Point[], origin: Point, normal: Point, scale: number): void => {
+    const tol = 1e-5 * Math.max(1, scale);
+    let minD = Infinity, maxD = -Infinity;
+    for (const p of pts) {
+      const d = dot(sub(p, origin), normal);
+      if (d < minD) minD = d;
+      if (d > maxD) maxD = d;
+    }
+    if (minD < -tol && maxD > tol) {
+      brepGeometry(
+        `loft: adjacent sections ${idxA} and ${idxB} cross or fold through each other's plane (increase bend radius or reduce section size)`,
+      );
+    }
+    if (Math.abs(minD) <= tol && Math.abs(maxD) <= tol) {
+      brepGeometry(`loft: sections ${idxA} and ${idxB} are coplanar with zero separation`);
+    }
+  };
+  checkOneSide(b.samples, a.centroid, a.normal, Math.max(sep, a.radius, b.radius));
+  checkOneSide(a.samples, b.centroid, b.normal, Math.max(sep, a.radius, b.radius));
+}
+
+export function skinLoftSolid(input: SkinLoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
+  const closed = input.closed === true;
+  const smooth = input.smooth === true;
+  const count = input.sections.length;
+  if (count < 2) brepInput('loft: needs at least two sections');
+  if (closed && count < 3) brepInput('loft: closed loft requires at least three sections');
+
+  const summaries = input.sections.map((sec, i) => summarizeClosedPlanarSection(sec, i));
+  const pairCount = closed ? count : count - 1;
+  const chordDirs: Point[] = [];
+  for (let i = 0; i < pairCount; i++) {
+    const next = (i + 1) % count;
+    assertSectionsDoNotCross(summaries[i], summaries[next], i, next);
+    const delta = sub(summaries[next].centroid, summaries[i].centroid);
+    chordDirs.push(div3(delta, len(delta)));
+  }
+  for (let i = 1; i < chordDirs.length; i++) {
+    if (dot(chordDirs[i - 1], chordDirs[i]) < -0.95) {
+      brepGeometry(`loft: section ${i} folds back onto the preceding loft path`);
+    }
+  }
+  if (closed && chordDirs.length >= 3 && dot(chordDirs[chordDirs.length - 1], chordDirs[0]) < -0.95) {
+    brepGeometry('loft: closed section loop folds back onto itself');
+  }
+
+  let sheetBrep: Brep;
+  try {
+    const res = loftSurfaceSheet({
+      id: input.id,
+      sections: input.sections,
+      smooth,
+      closed,
+    });
+    if (!res.report.closedSections) {
+      brepInput('loft: all sections must be closed profiles');
+    }
+    sheetBrep = res.brep;
+  } catch (cause) {
+    if (cause instanceof SurfaceLoftError) {
+      if (cause.refusal === 'INPUT' || cause.refusal === 'PARAMETER') brepInput(`loft: ${cause.message}`);
+      brepGeometry(`loft: ${cause.message}`);
+    }
+    throw cause;
+  }
+
+  let solidBrep: Brep;
+  if (closed) {
+    solidBrep = {
+      ...sheetBrep,
+      source: { family: 'loft', id: input.id },
+      bodies: sheetBrep.bodies.map(b => ({ ...b, kind: 'solid' as const })),
+    };
+  } else {
+    try {
+      const capped = capSurfaceSheet({ id: input.id, brep: sheetBrep, mode: 'solid' });
+      if (!capped.report.closed || !capped.report.solid || capped.report.cappedLoops < 2) {
+        brepGeometry('loft: failed to cap both planar section ends into a watertight solid');
+      }
+      solidBrep = {
+        ...capped.brep,
+        source: { family: 'loft', id: input.id },
+      };
+    } catch (cause) {
+      if (cause instanceof CapSurfaceError) {
+        brepGeometry(`loft: ${cause.message}`);
+      }
+      throw cause;
+    }
+  }
+
+  const chk = checkBrepStrict(solidBrep);
+  if (!chk.valid) {
+    brepGeometry(`loft: skinned 3D solid failed strict B-rep check: ${chk.issues[0] ?? 'invalid topology'}`);
+  }
+  const unitMass = brepMassProperties(solidBrep, 1);
+  if (!Number.isFinite(unitMass.volume) || !(unitMass.volume > 0)) {
+    brepGeometry('loft: skinned 3D solid produced non-positive or self-intersecting volume');
+  }
+  return {
+    brep: solidBrep,
+    mass: (density: number) => brepMassProperties(solidBrep, density),
+  };
+}

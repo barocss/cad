@@ -118,8 +118,8 @@ function ownRawPath(value: unknown): RawNurbsPath {
   for (const key of keys) if (key !== 'controlPoints' && key !== 'degree' && key !== 'knots' && key !== 'weights') return fail('use exactly one raw path or one objectId reference.');
   const degree = ownData(value, 'degree');
   const points = ownData(value, 'controlPoints'), weights = ownData(value, 'weights'), knots = ownData(value, 'knots');
-  const pointCount = ownArrayLength(points, 64), weightCount = ownArrayLength(weights, 64), knotCount = ownArrayLength(knots, 67);
-  if ((degree !== 1 && degree !== 2) || pointCount < degree + 1 || weightCount !== pointCount || knotCount !== pointCount + degree + 1) return fail('the degree or path array cardinality is invalid.');
+  const pointCount = ownArrayLength(points, 64), weightCount = ownArrayLength(weights, 64), knotCount = ownArrayLength(knots, 70);
+  if ((typeof degree !== 'number' || !Number.isInteger(degree) || degree < 1 || degree > 5) || pointCount < degree + 1 || weightCount !== pointCount || knotCount !== pointCount + degree + 1) return fail('the degree or path array cardinality is invalid.');
   const controlPoints: [number, number, number][] = [];
   for (let i = 0; i < pointCount; i++) {
     const point = ownData(points as unknown[], String(i));
@@ -149,7 +149,8 @@ const singleQuadratic = (raw: RawNurbsPath): boolean => raw.degree === 2 && raw.
 const hasCircularArcWeight = (raw: RawNurbsPath): boolean =>
   raw.degree === 2 && raw.controlPoints.length >= 3 && raw.controlPoints.length % 2 === 1
   && raw.weights.some((w, i) => i % 2 === 1 && w > 0 && w < 1);
-const usesSharedPlan = (raw: RawNurbsPath): boolean => singleQuadratic(raw) || hasCircularArcWeight(raw);
+const isHigherDegreeNurbs = (raw: RawNurbsPath): boolean => raw.degree >= 3 && raw.degree <= 5;
+const usesSharedPlan = (raw: RawNurbsPath): boolean => singleQuadratic(raw) || hasCircularArcWeight(raw) || isHigherDegreeNurbs(raw);
 
 function isOpenPathSketch(node: ModelNode | undefined): node is SketchNode {
   if (!node || node.kind !== 'sketch' || node.suppressed) return false;
@@ -180,14 +181,87 @@ function simplifyStraightQuadraticToPolyline(raw: RawNurbsPath): RawNurbsPath {
   return { degree: 1, knots, controlPoints: pts, weights: pts.map(() => 1) };
 }
 
+/** Join a connected chain of degree 1..3 open curve paths into one exact clamped degree-3 NURBS path. */
+function joinConnectedCurvePathsToCubic(curves: readonly RawNurbsPath[]): RawNurbsPath | null {
+  type Piece = { interiorKnots: number[]; poles: [number, number, number][]; weights: number[] };
+  const pieces: Piece[] = [];
+  let prevEnd: readonly [number, number, number] | null = null;
+  for (const c of curves) {
+    const pts = c.controlPoints, ws = c.weights;
+    if (pts.length < c.degree + 1 || ws.length !== pts.length) return null;
+    if (prevEnd) {
+      const first = pts[0];
+      if (Math.hypot(first[0] - prevEnd[0], first[1] - prevEnd[1], first[2] - prevEnd[2]) > 1e-4) return null;
+    }
+    if (c.degree === 1) {
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const p1: [number, number, number] = [(2 * a[0] + b[0]) / 3, (2 * a[1] + b[1]) / 3, (2 * a[2] + b[2]) / 3];
+        const p2: [number, number, number] = [(a[0] + 2 * b[0]) / 3, (a[1] + 2 * b[1]) / 3, (a[2] + 2 * b[2]) / 3];
+        pieces.push({ interiorKnots: [], poles: [[a[0], a[1], a[2]], p1, p2, [b[0], b[1], b[2]]], weights: [1, 1, 1, 1] });
+      }
+    } else if (c.degree === 2 && pts.length >= 3 && pts.length % 2 === 1) {
+      for (let i = 0; i + 2 < pts.length; i += 2) {
+        const p0 = pts[i], p1 = pts[i + 1], p2 = pts[i + 2];
+        const w = ws[i + 1];
+        if (!(w > 0) || Math.abs(ws[i] - 1) > 1e-6 || Math.abs(ws[i + 2] - 1) > 1e-6) return null;
+        const w3 = (1 + 2 * w) / 3, denom = 1 + 2 * w;
+        const q1: [number, number, number] = [(p0[0] + 2 * w * p1[0]) / denom, (p0[1] + 2 * w * p1[1]) / denom, (p0[2] + 2 * w * p1[2]) / denom];
+        const q2: [number, number, number] = [(2 * w * p1[0] + p2[0]) / denom, (2 * w * p1[1] + p2[1]) / denom, (2 * w * p1[2] + p2[2]) / denom];
+        pieces.push({ interiorKnots: [], poles: [[p0[0], p0[1], p0[2]], q1, q2, [p2[0], p2[1], p2[2]]], weights: [1, w3, w3, 1] });
+      }
+    } else if (c.degree === 3) {
+      const kLo = c.knots[3], kHi = c.knots[pts.length];
+      if (!(kHi > kLo)) return null;
+      const interiorKnots: number[] = [];
+      for (let i = 4; i < pts.length; i++) interiorKnots.push((c.knots[i] - kLo) / (kHi - kLo));
+      pieces.push({
+        interiorKnots,
+        poles: pts.map(p => [p[0], p[1], p[2]] as [number, number, number]),
+        weights: [...ws],
+      });
+    } else {
+      return null;
+    }
+    prevEnd = pts[pts.length - 1];
+  }
+  if (!pieces.length) return null;
+  const controlPoints: [number, number, number][] = [[...pieces[0].poles[0]]];
+  const weights: number[] = [pieces[0].weights[0]];
+  const knots: number[] = [0, 0, 0, 0];
+  const total = pieces.length;
+  for (let i = 0; i < total; i++) {
+    const pc = pieces[i];
+    for (const u of pc.interiorKnots) knots.push((i + u) / total);
+    for (let k = 1; k < pc.poles.length; k++) {
+      controlPoints.push([...pc.poles[k]]);
+      weights.push(pc.weights[k]);
+    }
+    if (i < total - 1) {
+      const junction = (i + 1) / total;
+      knots.push(junction, junction, junction);
+    } else {
+      knots.push(1, 1, 1, 1);
+    }
+  }
+  if (controlPoints.length > 64) return null;
+  return { degree: 3, knots, controlPoints, weights };
+}
+
 function resolveSketchPathData(doc: CurvePatternDoc, index: number): RawNurbsPath {
   const nodes = doc.nodes;
   if (!Array.isArray(nodes) || index < 0 || index >= nodes.length) return fail('the referenced sketch is missing.');
   const node = nodes[index];
   if (!isOpenPathSketch(node)) return fail('the referenced sketch must be an unsuppressed open 2D sketch.');
   const { curves } = sketchNodeToCurvePaths(node, doc.parameters ?? {});
-  if (curves.length !== 1) return fail('the open sketch must produce one continuous path curve.');
-  const owned = ownRawPath(simplifyStraightQuadraticToPolyline(curves[0]));
+  let merged: RawNurbsPath | null = null;
+  if (curves.length === 1) {
+    merged = simplifyStraightQuadraticToPolyline(curves[0]);
+  } else if (curves.length > 1) {
+    merged = joinConnectedCurvePathsToCubic(curves);
+  }
+  if (!merged) return fail('the open sketch must produce one continuous path curve.');
+  const owned = ownRawPath(merged);
   return usesSharedPlan(owned) ? owned : legacyCurvePatternPath(owned, true).path;
 }
 
@@ -291,7 +365,7 @@ export function curveFeaturePatternProblem(node: Record<string, unknown>, nodes:
     const raw = resolveCurveFeaturePatternPathData(resolveDoc, node.path);
     if (node.source !== undefined && raw.controlPoints.some(point => point[2] !== raw.controlPoints[0][2]))
       return fail('an earlier source needs a straight-segment, single polynomial quadratic or planar circular arc path in one XY plane.');
-    if (hasCircularArcWeight(raw) || (singleQuadratic(raw) && (node.source === undefined || raw.controlPoints[0].some((value, axis) =>
+    if (hasCircularArcWeight(raw) || isHigherDegreeNurbs(raw) || (singleQuadratic(raw) && (node.source === undefined || raw.controlPoints[0].some((value, axis) =>
       !exactMidpoint(value, raw.controlPoints[1][axis], raw.controlPoints[2][axis]))))) {
       sharedPathPlan(raw, spacing, node.count);
       return null;

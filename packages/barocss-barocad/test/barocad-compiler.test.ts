@@ -16215,3 +16215,162 @@ test('#5892 #5893: render section flip/outline, isolate ghost_opacity, floor/gri
     assert.equal(r.ok, false, `expected failure for:\n${bad}`);
   }
 });
+
+test('#5956/#5946/#5917: open bezier/spline surfaces, rail_revolve, curve patterns, and 3D non-parallel/closed loft with lossless round-trip', () => {
+  const scripts: ReadonlyArray<{ readonly name: string; readonly src: string; readonly expectedVol?: number; readonly minVol?: number; readonly chi?: number }> = [
+    {
+      name: '#5956 surface_revolve open bezier + thicken',
+      src: `
+part lamp_shade:
+  sketch prof on xz:
+    move [14, 0]
+    bezier c1=[26, 12] c2=[28, 30] to=[18, 45]
+  surface_revolve shade from prof axis=z angle=360
+  thicken shade t=2.0 dir=out
+`,
+      minVol: 10000,
+    },
+    {
+      name: '#5956 surface_sweep open bezier profile + bezier path + thicken',
+      src: `
+part sw_blade:
+  sketch prof on xy:
+    move [-12, 0]
+    bezier c1=[-4, 6] c2=[4, -6] to=[12, 0]
+  sketch spine on xz:
+    move [0, 0]
+    bezier c1=[10, 20] c2=[-8, 40] to=[4, 60]
+  surface_sweep blade profile=prof path=spine twist=30 scale=0.7
+  thicken blade t=2.0 dir=both
+`,
+      minVol: 1500,
+    },
+    {
+      name: '#5946 rail_revolve open bezier profile + equation_curve rail',
+      src: `
+part fluted_vase:
+  sketch prof on xz:
+    move [10, 0]
+    bezier c1=[18, 12] c2=[8, 28] to=[14, 40]
+  sketch rail on xy:
+    equation_curve x="(10 + 1.5*cos(6*t))*cos(t)" y="(10 + 1.5*cos(6*t))*sin(t)" t=[0, 6.283185] samples=36 close=chord
+  rail_revolve vase profile=prof rail=rail axis=z
+`,
+      minVol: 12000,
+    },
+    {
+      name: '#5946 curve_body_pattern open spline & open bezier',
+      src: `
+part curved_studs:
+  sketch path_sk on xy:
+    move [0, 0]
+    bezier c1=[20, 20] c2=[50, -20] to=[70, 6]
+  cylinder stud r=3 h=10 axis=z at=[0, 0, 5]
+  curve_body_pattern stud path=path_sk count=6 orientation=follow-tangent result=separate
+`,
+      expectedVol: 6 * Math.PI * 9 * 10,
+    },
+    {
+      name: '#5946 curve_feature_pattern open spline',
+      src: `
+part plate_pat:
+  box plate size=[100, 50, 6] at=[50, 0, 3]
+  hole plate d=4 through=true at=[10, 0, 6] axis=z
+  sketch path_sk on xy at=[0, 0, 6]:
+    spline [[10, 0], [35, 12], [65, -10], [90, 4]] closed=false
+  curve_feature_pattern plate path=path_sk count=5 spacing=18
+`,
+      expectedVol: 100 * 50 * 6 - 5 * Math.PI * 4 * 6,
+    },
+    {
+      name: '#5946 curve_feature_pattern custom multi-bezier chain',
+      src: `
+part plate_pat_bz:
+  box plate size=[100, 50, 6] at=[50, 0, 3]
+  hole plate d=4 through=true at=[10, 0, 6] axis=z
+  sketch path_sk on xy at=[0, 0, 6]:
+    move [10, 0]
+    bezier c1=[20, 22] c2=[35, 22] to=[48, 0]
+    bezier c1=[60, -22] c2=[78, -22] to=[90, 0]
+  curve_feature_pattern plate path=path_sk count=5 spacing=20
+`,
+      expectedVol: 100 * 50 * 6 - 5 * Math.PI * 4 * 6,
+    },
+    {
+      name: '#5917 loft non-parallel xz/yz 4-section smooth open ring',
+      src: `
+part open_ring:
+  sketch s0 on xz at=[20, 0, 0]:
+    circle r=6
+  sketch s1 on yz at=[0, 20, 0]:
+    ellipse rx=8 ry=5
+  sketch s2 on xz at=[-20, 0, 0]:
+    circle r=6
+  sketch s3 on yz at=[0, -20, 0]:
+    ellipse rx=8 ry=5
+  loft ring from [s0, s1, s2, s3] smooth=true
+`,
+      minVol: 10000,
+      chi: 2,
+    },
+    {
+      name: '#5917 loft non-parallel xz/yz 4-section smooth closed genus-1 torus',
+      src: `
+part closed_torus:
+  sketch s0 on xz at=[20, 0, 0]:
+    circle r=6
+  sketch s1 on yz at=[0, 20, 0]:
+    ellipse rx=8 ry=5
+  sketch s2 on xz at=[-20, 0, 0]:
+    circle r=6
+  sketch s3 on yz at=[0, -20, 0]:
+    ellipse rx=8 ry=5
+  loft ring from [s0, s1, s2, s3] smooth=true closed=true
+`,
+      minVol: 11000,
+      chi: 0,
+    },
+    {
+      name: '#5917 loft rotated plane_at_angle construction plane + xy + xz',
+      src: `
+part aero_duct:
+  plane_at_angle p1 axis=x angle=45
+  sketch s0 on xy at=[0, 20, 0]:
+    rect w=14 h=8 r=2
+  sketch s1 on p1:
+    circle r=6 cx=0 cy=20
+  sketch s2 on xz at=[0, 0, 20]:
+    ellipse rx=8 ry=5
+  loft duct from [s0, s1, s2] smooth=true
+`,
+      minVol: 2500,
+      chi: 2,
+    },
+  ];
+
+  for (const tc of scripts) {
+    const v = verifyBarocadScript(tc.src);
+    assert.equal(v.ok, true, `${tc.name} failed: ${v.errors.join('; ')}`);
+    if (tc.expectedVol !== undefined) {
+      assert.ok(
+        Math.abs((v.totalVolumeMm3 ?? 0) - tc.expectedVol) <= 1e-2 * Math.max(1, tc.expectedVol) && Math.abs((v.totalVolumeMm3 ?? 0) - tc.expectedVol) <= 1.0,
+        `${tc.name} vol=${v.totalVolumeMm3} expected=${tc.expectedVol}`,
+      );
+    }
+    if (tc.minVol !== undefined) {
+      assert.ok((v.totalVolumeMm3 ?? 0) >= tc.minVol, `${tc.name} vol=${v.totalVolumeMm3} < ${tc.minVol}`);
+    }
+    if (tc.chi !== undefined) {
+      const comp = compileBarocad(tc.src);
+      assert.equal(comp.ok, true);
+      if (comp.ok) {
+        const brep = partBreps(comp.doc)[0]?.brep;
+        assert.ok(brep, `${tc.name} missing brep`);
+        assert.equal(checkBrep(brep, { strict: true }).valid, true);
+        assert.equal(brep.vertices.length - brep.edges.length + brep.faces.length, tc.chi, `${tc.name} chi mismatch`);
+      }
+    }
+    const rt = verifyBarocadRoundTripFixedPoint(tc.src);
+    assert.equal(rt.ok, true, `${tc.name} round-trip failed: ${rt.errors.join('; ')}`);
+  }
+});

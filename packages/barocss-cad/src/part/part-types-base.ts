@@ -162,6 +162,8 @@ export type CadPartLoftSection = ({ readonly sketch: string; readonly profile?: 
   | { readonly z: CadPartDim; readonly frame?: never }
   /** An explicit world frame replaces the sketch's placement, keeping its local profile coordinates. */
   | { readonly frame: LoftSectionFrame; readonly z?: never }
+  /** Uses each sketch's own 3D plane frame directly for non-parallel / rotated-plane 3D lofts (#5917). */
+  | { readonly z?: never; readonly frame?: never }
 )) | { readonly profile: Exclude<LoftSectionInput['profile'], readonly ProfileSegmentInput[]>; readonly frame: LoftSectionFrame; readonly sketch?: never; readonly z?: never };
 export type CadPartSweepStep = { readonly kind: 'straight'; readonly length: CadPartDim } | { readonly kind: 'bend'; readonly radius: CadPartDim; readonly angle: number; readonly toward: 'x' | '-x' | 'y' | '-y' };
 /**
