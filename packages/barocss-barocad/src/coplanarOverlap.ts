@@ -39,6 +39,13 @@ const COPLANAR_OFFSET_TOL_MM = 0.05;
 const MIN_COPLANAR_AREA_MM2 = 1.0;
 const MIN_TRI_AREA2 = 1e-10;
 const AXIS_ALIGN_DOT_MIN = 1 - 1e-9;
+/** Normal grid resolution: 1/64 = 0.015625 > sqrt(2 * 1e-4) = 0.01414, so 27-neighbor lookup is exact. */
+const NORMAL_GRID_SCALE = 64;
+const NORMAL_GRID_BIAS = 128;
+
+function normalGridKey(ix: number, iy: number, iz: number): number {
+  return ((ix + NORMAL_GRID_BIAS) << 16) | ((iy + NORMAL_GRID_BIAS) << 8) | (iz + NORMAL_GRID_BIAS);
+}
 
 interface Tri2D {
   readonly ax: number;
@@ -59,6 +66,7 @@ interface PlaneCluster {
   planeDistSum: number;
   planeDistWeight: number;
   planeDist: number;
+  totalAreaMm2: number;
   aabb: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number };
   readonly tris3D: [number, number, number, number, number, number, number, number, number][];
 }
@@ -201,6 +209,7 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
   const ind = mesh.indices;
   const vNorms = mesh.normals;
   const clusters: PlaneCluster[] = [];
+  const normalGrid = new Map<number, PlaneCluster[]>();
 
   for (let t = 0; t + 2 < ind.length; t += 3) {
     const i0 = ind[t] * 3;
@@ -248,24 +257,38 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
     const minY = Math.min(p0y, p1y, p2y), maxY = Math.max(p0y, p1y, p2y);
     const minZ = Math.min(p0z, p1z, p2z), maxZ = Math.max(p0z, p1z, p2z);
 
+    const gx = Math.floor(nx * NORMAL_GRID_SCALE);
+    const gy = Math.floor(ny * NORMAL_GRID_SCALE);
+    const gz = Math.floor(nz * NORMAL_GRID_SCALE);
     let target: PlaneCluster | undefined;
-    for (let c = 0; c < clusters.length; c++) {
-      const cl = clusters[c];
-      if (
-        cl.normal[0] * nx + cl.normal[1] * ny + cl.normal[2] * nz >= SAME_NORMAL_DOT_MIN &&
-        Math.abs(cl.planeDist - planeDist) <= PLANE_CLUSTER_OFFSET_TOL_MM
-      ) {
-        target = cl;
-        break;
+    outerSearch:
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const bucket = normalGrid.get(normalGridKey(gx + dx, gy + dy, gz + dz));
+          if (!bucket) continue;
+          for (let c = 0; c < bucket.length; c++) {
+            const cl = bucket[c];
+            if (
+              cl.normal[0] * nx + cl.normal[1] * ny + cl.normal[2] * nz >= SAME_NORMAL_DOT_MIN &&
+              Math.abs(cl.planeDist - planeDist) <= PLANE_CLUSTER_OFFSET_TOL_MM
+            ) {
+              target = cl;
+              break outerSearch;
+            }
+          }
+        }
       }
     }
     const tri: [number, number, number, number, number, number, number, number, number] = [
       p0x, p0y, p0z, p1x, p1y, p1z, p2x, p2y, p2z,
     ];
+    const triArea = len * 0.5;
     if (target) {
       target.planeDistSum += planeDist * len;
       target.planeDistWeight += len;
       target.planeDist = cleanZero(target.planeDistSum / target.planeDistWeight);
+      target.totalAreaMm2 += triArea;
       if (minX < target.aabb.minX) target.aabb.minX = minX;
       if (maxX > target.aabb.maxX) target.aabb.maxX = maxX;
       if (minY < target.aabb.minY) target.aabb.minY = minY;
@@ -274,18 +297,33 @@ function extractBodyPlaneClusters(body: CoplanarBodyInput): PlaneCluster[] {
       if (maxZ > target.aabb.maxZ) target.aabb.maxZ = maxZ;
       target.tris3D.push(tri);
     } else {
-      clusters.push({
+      const created: PlaneCluster = {
         normal: [cleanZero(nx), cleanZero(ny), cleanZero(nz)],
         axis,
         planeDistSum: planeDist * len,
         planeDistWeight: len,
         planeDist,
+        totalAreaMm2: triArea,
         aabb: { minX, minY, minZ, maxX, maxY, maxZ },
         tris3D: [tri],
-      });
+      };
+      clusters.push(created);
+      const homeKey = normalGridKey(gx, gy, gz);
+      let homeBucket = normalGrid.get(homeKey);
+      if (!homeBucket) {
+        homeBucket = [];
+        normalGrid.set(homeKey, homeBucket);
+      }
+      homeBucket.push(created);
     }
   }
-  return clusters;
+  // Exact pruning: a cluster whose total area is strictly below MIN_COPLANAR_AREA_MM2 cannot yield >= 1.0 mm^2 overlap.
+  const minKeepArea = MIN_COPLANAR_AREA_MM2 * 0.99;
+  const significant: PlaneCluster[] = [];
+  for (let i = 0; i < clusters.length; i++) {
+    if (clusters[i].totalAreaMm2 >= minKeepArea) significant.push(clusters[i]);
+  }
+  return significant;
 }
 
 /**

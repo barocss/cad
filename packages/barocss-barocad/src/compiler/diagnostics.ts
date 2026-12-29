@@ -293,7 +293,7 @@ export function classifyBarocadWarning(
 
   // 2. Assembly clearance / motion interference warnings.
   if (/\b(?:Assembly clearance detected\b.*\boverlapping\b|interference\b)/i.test(msg)) {
-    const pairsPart = msg.match(/mm\^?3:\s*(.+?)\.?$/i)?.[1]?.trim();
+    const pairsPart = msg.match(/(?:mm\^?3(?:\s*\([^:]+\))?):\s*(.+?)\.?$/i)?.[1]?.trim();
     return {
       kind: 'interference_detected',
       severity: 'warning',

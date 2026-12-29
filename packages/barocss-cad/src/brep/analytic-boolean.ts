@@ -26,7 +26,7 @@ import { sameAnalyticCarrier as sameCarrierDesc } from './analytic-descriptor.js
 import { MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { transformBrep } from './brep-transform.js';
 import { brepEnclosingBounds } from './brep-enclosing-bounds.js';
-import { throwIfCancelled, reportStageProgress } from '../core/cancel.js';
+import { isAbortError, throwIfCancelled, reportStageProgress, withOperationDeadline, type OperationDeadline } from '../core/cancel.js';
 import { attachBooleanLineage, attachOperationLineage } from './brep-lineage.js';
 import { needsStrategyFaceTrace, runPreBooleanStrategies, prepareFiniteContactStrategy, runPostBooleanStrategies } from './boolean-strategies.js';
 import { regionRings, segAt as segAtAny, type CurveSegment2, locateInRegion, regionBox, outsideBy, regionArea, ringArea, type CurveRegion2, curveFaceRegions, regionInteriorPoint, segReverse, type XY, segmentsApart, intersectSegments, paramOf as paramOfCurve, segDistance, boxInto } from './curved-arrangement.js';
@@ -38,13 +38,13 @@ import { scale, unit, len, sub, dot, cross, dist, addScaled, subScaled, dotSub, 
 import { Bvh2 } from '../core/bvh.js';
 import type { Curve } from '../types.js';
 import { type P3, readFaceGeometry, type GFace, to3, to2, normalOut, nurbsNormal, type Curve3, TWO_PI } from './analytic-surface.js';
-import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, nonManifoldContactDiagnostic, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3, hypotWithin3 } from './boolean-geometry.js';
+import { type AnalyticBooleanOperation, type NonManifoldMode, faceSourceTrace, type BooleanFaceSourceSet, type BooleanEdgeSource, type BooleanFaceSourceTrace, facesOf, registerFaceSources, curve3, offSurface, onCurve, buildFaceBvh, type Where, type Piece, frozenFaceCache, DegenerateRays, type FrozenFace, maxInputTolerance, StitchIncidenceError, nonManifoldContactDiagnostic, unchangedEdgeSources, Refused, type SourcedCut, intoWindow, curve2, exactly, curve3Of, startOf, endOf, pointOf, NEAR_ENDS_3 } from './boolean-geometry.js';
 import { cutPair, lastCutPairUsedMarch, finiteContactOn, edgeOnSurface, dedupeCuts, intervals, seamRanges, insideIntervals } from './boolean-intersections.js';
 import { offBoundary, facesBox, boxesApart, faceById, lazyFarPiece, classify, clearWhere, openByBody, mergePieces, selfTouch } from './boolean-regions.js';
 import { stitch, touchChecked } from './boolean-stitch.js';
 
-const _holeSampleBoxCache = new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
-const _segBoxTmp = new Float64Array(4);
+const _holeSampleBoxCache = /* @__PURE__ */ new WeakMap<readonly CurveSegment2[], readonly [number, number, number, number]>();
+const _segBoxTmp = /* @__PURE__ */ new Float64Array(4);
 
 function segSampleBoxSingle(s: CurveSegment2): readonly [number, number, number, number] {
   boxInto(s, _segBoxTmp);
@@ -82,54 +82,28 @@ const ALL_BOUNDARY_CHECK_AT = [0, 0.05, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.9, 0.9
 
 function pointNearCurve3(eb: Curve3, p: P3, eps: number): boolean {
   if (eb.kind === 'line') {
-    const dx = eb.q[0] - eb.p[0], dy = eb.q[1] - eb.p[1], dz = eb.q[2] - eb.p[2];
-    const l2 = dx * dx + dy * dy + dz * dz;
-    const t = l2 > 0 ? clamp(((p[0] - eb.p[0]) * dx + (p[1] - eb.p[1]) * dy + (p[2] - eb.p[2]) * dz) / l2, 0, 1) : 0;
-    return hypotWithin3(p[0] - eb.p[0] - dx * t, p[1] - eb.p[1] - dy * t, p[2] - eb.p[2] - dz * t, eps);
+    const d = sub(eb.q, eb.p), l2 = dot(d, d), t = l2 > 0 ? clamp(dotSub(p, eb.p, d) / l2, 0, 1) : 0;
+    return dist(p, addScaled(eb.p, d, t)) <= eps;
   }
   if (eb.kind === 'arc') {
-    const dx = p[0] - eb.c[0], dy = p[1] - eb.c[1], dz = p[2] - eb.c[2];
-    const h = dx * eb.n[0] + dy * eb.n[1] + dz * eb.n[2];
+    const d = sub(p, eb.c), h = dot(d, eb.n);
     if (Math.abs(h) > eps) return false;
-    const ix = dx - eb.n[0] * h, iy = dy - eb.n[1] * h, iz = dz - eb.n[2] * h;
-    if (Math.abs(Math.hypot(ix, iy, iz) - eb.r) > eps) return false;
-    const vx = eb.n[1] * eb.u[2] - eb.n[2] * eb.u[1];
-    const vy = eb.n[2] * eb.u[0] - eb.n[0] * eb.u[2];
-    const vz = eb.n[0] * eb.u[1] - eb.n[1] * eb.u[0];
-    let phi = Math.atan2(ix * vx + iy * vy + iz * vz, ix * eb.u[0] + iy * eb.u[1] + iz * eb.u[2]);
-    const angPad = eps / Math.max(eb.r, 1e-12);
-    if (phi < -angPad) phi += TWO_PI;
-    return phi >= -angPad && phi <= eb.sweep + angPad;
+    const ip = subScaled(d, eb.n, h);
+    if (Math.abs(len(ip) - eb.r) > eps) return false;
+    let phi = Math.atan2(dot(ip, cross(eb.n, eb.u)), dot(ip, eb.u));
+    const pad = eps / Math.max(eb.r, 1e-12);
+    if (phi < -pad) phi += TWO_PI;
+    return phi >= -pad && phi <= eb.sweep + pad;
   }
-  const e0 = startOf(eb), e1 = endOf(eb);
-  return hypotWithin3(p[0] - e0[0], p[1] - e0[1], p[2] - e0[2], eps)
-    || hypotWithin3(p[0] - e1[0], p[1] - e1[1], p[2] - e1[2], eps)
-    || onCurve(eb, p, eps) !== null;
+  return dist(p, startOf(eb)) <= eps || dist(p, endOf(eb)) <= eps || onCurve(eb, p, eps) !== null;
 }
 
 function isNurbsCutWhollyOnBoundary3D(f: GFace, g: CurveSegment2, curveSnapTol: number): boolean {
   if (f.surf.kind !== 'nurbs' || g.kind !== 'curve' || typeof g.src !== 'function' || !f.rawEdges3?.length) return false;
-  const src = g.src as (t: number) => P3;
-  const t0 = g.t0, dt = g.t1 - t0, eps = 0.25 * curveSnapTol;
-  const raw = f.rawEdges3;
-  const pMid = src(t0 + 0.5 * dt);
-  let primary = -1;
-  for (let ei = 0; ei < raw.length; ei++) {
-    if (pointNearCurve3(raw[ei], pMid, eps)) { primary = ei; break; }
-  }
+  const src = g.src as (t: number) => P3, t0 = g.t0, dt = g.t1 - t0, eps = 0.25 * curveSnapTol, raw = f.rawEdges3;
+  const primary = raw.findIndex(r => pointNearCurve3(r, src(t0 + 0.5 * dt), eps));
   if (primary < 0) return false;
-  for (let k = 0; k < ALL_BOUNDARY_CHECK_AT.length; k++) {
-    const u = ALL_BOUNDARY_CHECK_AT[k];
-    if (u === 0.5) continue;
-    const p = src(t0 + dt * u);
-    if (pointNearCurve3(raw[primary], p, eps)) continue;
-    let hit = false;
-    for (let ei = 0; ei < raw.length; ei++) {
-      if (ei !== primary && pointNearCurve3(raw[ei], p, eps)) { hit = true; break; }
-    }
-    if (!hit) return false;
-  }
-  return true;
+  return ALL_BOUNDARY_CHECK_AT.every(u => u === 0.5 || (() => { const p = src(t0 + dt * u); return pointNearCurve3(raw[primary], p, eps) || raw.some((r, i) => i !== primary && pointNearCurve3(r, p, eps)); })());
 }
 
 /** Whether far faces kept whole are frozen in the stitch (D283). A switch for the differential test against the full
@@ -143,15 +117,52 @@ export const stitchFreezing = { on: true };
 /** Each Boolean's pieces and their classes (debugging and tests; unset in use). */
 let booleanTrace: ((pieces: { face: string; solid: number; where: string; at: P3; area: number; cuts: number; ends: P3[][]; ring: P3[][]; raw: unknown }[]) => void) | null = null;
 export function setBooleanTrace(f: typeof booleanTrace): void { booleanTrace = f; }
-export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode; /** Allow returning an empty B-rep when disjoint intersection or full subtraction removes all material (default `true`). When `false`, throws `BrepError` with `reason: 'EMPTY_RESULT'`. */ readonly allowEmpty?: boolean } = {}): Brep {
+export function booleanAnalytic(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; /** Non-manifold handling mode (#9): `'refuse'` (default, unchanged), `'split'` (separate valid solids per lump), or `'keep'` (return a `'general'` body preserving non-manifold edges/vertices and intermediates). */ readonly nonManifold?: NonManifoldMode; /** Allow returning an empty B-rep when disjoint intersection or full subtraction removes all material (default `true`). When `false`, throws `BrepError` with `reason: 'EMPTY_RESULT'`. */ readonly allowEmpty?: boolean; /** Optional wall-clock budget in milliseconds; when exceeded, throws a typed `[BOOLEAN_BUDGET_EXCEEDED]` `BrepError` (caller aborts still propagate untouched). */ readonly budgetMs?: number } = {}): Brep {
   assertBrepShape(a, 'booleanAnalytic: first solid must be a valid B-rep object');
   assertBrepShape(b, 'booleanAnalytic: second solid must be a valid B-rep object');
   if (operation !== 'union' && operation !== 'difference' && operation !== 'intersection') {
     brepInput(`booleanAnalytic: unsupported operation "${String(operation)}"`);
   }
   const safeOptions = options && typeof options === 'object' ? options : {};
+  const budgetMs = safeOptions.budgetMs;
+  if (budgetMs !== undefined && (typeof budgetMs !== 'number' || !Number.isFinite(budgetMs) || !(budgetMs > 0))) {
+    brepInput(`booleanAnalytic: budgetMs must be a positive finite number (got ${String(budgetMs)})`);
+  }
   const trace = faceSourceTrace(a, b);
-  const brep = analyticBoolean(a, b, operation, safeOptions, true, trace);
+  let brep: Brep;
+  if (budgetMs !== undefined) {
+    let activeDeadline: OperationDeadline | undefined;
+    try {
+      brep = withOperationDeadline(budgetMs, deadline => {
+        activeDeadline = deadline;
+        return analyticBoolean(a, b, operation, safeOptions, true, trace);
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      const budgetTripped = isAbortError(err)
+        && !(activeDeadline?.outerAborted() === true)
+        && (activeDeadline ? activeDeadline.expired() : /exceeded its .* ms budget/i.test(msg));
+      if (!budgetTripped) throw err;
+      const shownMs = Math.round(activeDeadline?.budgetMs ?? budgetMs);
+      brepGeometry(
+        `CAPABILITY: [BOOLEAN_BUDGET_EXCEEDED] analytic ${operation} exceeded its ${shownMs} ms budget`,
+        undefined,
+        undefined,
+        makeDiagnostic(
+          'BOOLEAN_BUDGET_EXCEEDED',
+          undefined,
+          'Simplify high-face-count curved solids or increase the operation budget.',
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { budgetMs: shownMs },
+        ),
+      );
+    }
+  } else {
+    brep = analyticBoolean(a, b, operation, safeOptions, true, trace);
+  }
   const receipt = trace.results.get(brep);
   const priorA = getCertifiedBooleanBrepMetrics(a);
   const priorB = getCertifiedBooleanBrepMetrics(b);
@@ -174,92 +185,34 @@ export function booleanAnalyticBatch(
 ): Brep {
   if (!tools.length) return target;
   if (tools.length === 1) return booleanAnalytic(target, tools[0], operation, options);
-  const pad = 1e-3;
-  const n = tools.length;
-  const boxes = new Float64Array(6 * n);
-  for (let i = 0; i < n; i++) {
-    const eb = brepEnclosingBounds(tools[i]);
-    const b = i * 6;
-    boxes[b] = eb.min[0] - pad; boxes[b + 1] = eb.min[1] - pad; boxes[b + 2] = eb.min[2] - pad;
-    boxes[b + 3] = eb.max[0] + pad; boxes[b + 4] = eb.max[1] + pad; boxes[b + 5] = eb.max[2] + pad;
-  }
-  // Greedy coloring over 3D AABB overlap graph -> minimal conflict-free disjoint tool batches.
+  const pad = 1e-3, boxes = tools.map(t => brepEnclosingBounds(t));
   const batches: number[][] = [];
-  for (let i = 0; i < n; i++) {
-    const bi = i * 6;
-    const ax0 = boxes[bi], ay0 = boxes[bi + 1], az0 = boxes[bi + 2];
-    const ax1 = boxes[bi + 3], ay1 = boxes[bi + 4], az1 = boxes[bi + 5];
-    let placed = false;
-    for (let g = 0; g < batches.length; g++) {
-      const group = batches[g];
-      let overlapsBox = false;
-      for (let j = 0; j < group.length; j++) {
-        const bj = group[j] * 6;
-        if (ax0 <= boxes[bj + 3] && ax1 >= boxes[bj]
-          && ay0 <= boxes[bj + 4] && ay1 >= boxes[bj + 1]
-          && az0 <= boxes[bj + 5] && az1 >= boxes[bj + 2]) {
-          overlapsBox = true;
-          break;
-        }
-      }
-      if (!overlapsBox) { group.push(i); placed = true; break; }
-    }
-    if (!placed) batches.push([i]);
+  for (let i = 0; i < tools.length; i++) {
+    const bi = boxes[i];
+    const grp = batches.find(g => g.every(j => { const bj = boxes[j]; return [0, 1, 2].some(k => bi.min[k] - pad > bj.max[k] + pad || bi.max[k] + pad < bj.min[k] - pad); }));
+    if (grp) grp.push(i); else batches.push([i]);
   }
   const baseId = options.id ?? `analytic-${operation}-batch`;
   let acc = target;
   for (let g = 0; g < batches.length; g++) {
-    const group = batches[g];
-    const stepId = g === batches.length - 1 ? baseId : `${baseId}_b${g}`;
-    if (group.length === 1) {
-      acc = booleanAnalytic(acc, tools[group[0]], operation, { ...options, id: stepId });
-      continue;
-    }
-    try {
-      const merged = mergeBreps(group.map(idx => tools[idx]), { family: 'analytic-boolean', id: `${stepId}_tools` });
-      acc = booleanAnalytic(acc, merged, operation, { ...options, id: stepId });
-    } catch (cause) {
+    const group = batches[g], stepId = g === batches.length - 1 ? baseId : `${baseId}_b${g}`;
+    if (group.length === 1) { acc = booleanAnalytic(acc, tools[group[0]], operation, { ...options, id: stepId }); continue; }
+    try { acc = booleanAnalytic(acc, mergeBreps(group.map(idx => tools[idx]), { family: 'analytic-boolean', id: `${stepId}_tools` }), operation, { ...options, id: stepId }); }
+    catch (cause) {
       if (!(cause instanceof BrepError)) throw cause;
-      for (let j = 0; j < group.length; j++) {
-        acc = booleanAnalytic(acc, tools[group[j]], operation, { ...options, id: j === group.length - 1 ? stepId : `${stepId}_${j}` });
-      }
+      for (let j = 0; j < group.length; j++) acc = booleanAnalytic(acc, tools[group[j]], operation, { ...options, id: j === group.length - 1 ? stepId : `${stepId}_${j}` });
     }
   }
   return acc;
 }
-type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; /** A tighter fit for newly created parametric boundary edges only; topology tolerances stay unchanged. */ readonly edgeFitTolerance?: number; /** b's faces (ids) that meet a's faces named in `contactWith` (base names) only along their own edges lying on them (a fillet tool's contact faces and the faces it rounds, D89). */ readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; readonly nonManifold?: NonManifoldMode; readonly allowEmpty?: boolean };
-/**
- * INTERNAL: the ordinary Boolean plus exhaustive possible input-face sources for each returned face.
- * Not exported from the package entrypoint or stored in B-rep JSON. A merged face may list extra sources from its
- * merge cluster; source presence does not prove full-face preservation. A consumer must reject incomplete receipts.
- * edgeSources is partial: it records only an input carrier actually used to build an edge, in that edge's direction.
- * Its source range is not a claim that the stitched end-pole changes preserve a native chart within tolerance.
- * Only the final returned B-rep's receipt is published, including after a rejudge or frozen-stitch retry.
- */
+type AnalyticOptions = { readonly id?: string; readonly exactEdges?: boolean; readonly edgeFitTolerance?: number; readonly contactFaces?: readonly string[]; readonly contactWith?: readonly string[]; readonly nonManifold?: NonManifoldMode; readonly allowEmpty?: boolean };
 export function booleanAnalyticTraced(a: Brep, b: Brep, operation: AnalyticBooleanOperation, options: AnalyticOptions = {}): { readonly brep: Brep; readonly faceSources: ReadonlyMap<string, BooleanFaceSourceSet>; readonly edgeSources: ReadonlyMap<string, BooleanEdgeSource>; readonly complete: boolean } {
-  const trace = faceSourceTrace(a, b, true), raw = analyticBoolean(a, b, operation, options, true, trace);
-  const receipt = trace.results.get(raw);
-  const opId = options.id ?? `analytic-${operation}`;
-  if (receipt) {
-    const brep = attachBooleanLineage(raw, a, b, opId, operation, undefined, receipt.faceSources);
-    if (options.nonManifold !== 'keep') markCertifiedBooleanBrep(brep);
-    return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
-  }
-  const brep = attachBooleanLineage(raw, a, b, opId, operation);
+  const trace = faceSourceTrace(a, b, true), raw = analyticBoolean(a, b, operation, options, true, trace), receipt = trace.results.get(raw), opId = options.id ?? `analytic-${operation}`;
+  const brep = attachBooleanLineage(raw, a, b, opId, operation, undefined, receipt?.faceSources);
   if (options.nonManifold !== 'keep') markCertifiedBooleanBrep(brep);
-  // A future shortcut that does not pass through stitch cannot silently claim complete provenance.
-  const faceSources = new Map<string, BooleanFaceSourceSet>();
-  for (const face of brep.faces) faceSources.set(face.id, trace.unknown);
-  return { brep, faceSources, edgeSources: new Map(), complete: false };
+  if (receipt) return { brep, faceSources: receipt.faceSources, edgeSources: receipt.edgeSources ?? new Map(), complete: receipt.complete };
+  return { brep, faceSources: new Map(brep.faces.map(f => [f.id, trace.unknown])), edgeSources: new Map(), complete: false };
 }
-/**
- * A closed sphere is SO(3)-invariant, so when one of its NURBS chart poles lies in the near-grazing band
- * (0 < dist(pole, cylinder) <= 2e-3 * R) of a cutting cylinder in the other operand, rotating the sphere in place
- * around its own center moves its poles onto the transverse axis e2 = cylAxis × offsetDir (maximally clear of the
- * cylinder and the Viviani tangent point) while preserving the exact sphere geometry, face IDs, and face names.
- */
-const AB_X_AXIS: P3 = Object.freeze([1, 0, 0]) as P3;
-const AB_Y_AXIS: P3 = Object.freeze([0, 1, 0]) as P3;
 
 function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM: number, tol: number): Brep {
   if (candidate.bodies.length !== 1 || candidate.shells.length !== 1 || !candidate.shells[0].closed || candidate.faces.length < 2 || candidate.faces.length > 4) return candidate;
@@ -274,52 +227,25 @@ function rechartSphereAwayFromCylinderPole(candidate: Brep, other: Brep, scaleMM
   }
   if (!sphC || !sphAxis || !(sphR > tol)) return candidate;
   const poles: [P3, P3] = [addScaled(sphC, sphAxis, sphR), subScaled(sphC, sphAxis, sphR)];
-  const nearBand = 2e-3 * sphR;
+  const basis = (z: P3): [P3, P3, P3] => { const u = unitCross(Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], z); return [u, cross(z, u), z]; };
   for (const oface of other.faces) {
     const g = readFaceGeometry(oface, scaleMM);
     if (g.kind !== 'cylinder') continue;
-    const ca = unit(g.a);
-    const proj = addScaled(g.c, ca, dotSub(sphC, g.c, ca));
-    const off = sub(sphC, proj), d = len(off);
+    const ca = unit(g.a), off = sub(sphC, addScaled(g.c, ca, dotSub(sphC, g.c, ca))), d = len(off);
     if (!(d > tol)) continue;
-    const minPoleDist = Math.min(
-      Math.abs(len(cross(sub(poles[0], g.c), ca)) - g.r),
-      Math.abs(len(cross(sub(poles[1], g.c), ca)) - g.r),
-    );
-    if (!(minPoleDist > 1e-10 * sphR && minPoleDist <= nearBand)) continue;
-    const e1 = div3(off, d), targetAxis = unitCross(ca, e1);
+    const minPoleDist = Math.min(...poles.map(p => Math.abs(len(cross(sub(p, g.c), ca)) - g.r)));
+    if (!(minPoleDist > 1e-10 * sphR && minPoleDist <= 2e-3 * sphR)) continue;
+    const targetAxis = unitCross(ca, div3(off, d));
     if (Math.abs(dot(sphAxis, targetAxis)) > 0.99) continue;
-    const u0 = unit(Math.abs(sphAxis[0]) < 0.9 ? cross(AB_X_AXIS, sphAxis) : cross(AB_Y_AXIS, sphAxis));
-    const v0 = cross(sphAxis, u0);
-    const u1 = unit(Math.abs(targetAxis[0]) < 0.9 ? cross(AB_X_AXIS, targetAxis) : cross(AB_Y_AXIS, targetAxis));
-    const v1 = cross(targetAxis, u1);
-    // R = [u1, v1, targetAxis] * [u0, v0, sphAxis]^T (proper orthogonal, det = +1, R * sphAxis = targetAxis).
-    const m = (i: number, j: number) => u1[i] * u0[j] + v1[i] * v0[j] + targetAxis[i] * sphAxis![j];
-    const matrix: [number, number, number, number, number, number, number, number, number] = [
-      m(0, 0), m(0, 1), m(0, 2),
-      m(1, 0), m(1, 1), m(1, 2),
-      m(2, 0), m(2, 1), m(2, 2),
-    ];
-    const rotC: P3 = [
-      dot(matrix, sphC),
-      matrix[3] * sphC[0] + matrix[4] * sphC[1] + matrix[5] * sphC[2],
-      matrix[6] * sphC[0] + matrix[7] * sphC[1] + matrix[8] * sphC[2],
-    ];
+    const [u0, v0] = basis(sphAxis), [u1, v1] = basis(targetAxis);
+    const matrix = [0, 1, 2].flatMap(i => [0, 1, 2].map(j => u1[i] * u0[j] + v1[i] * v0[j] + targetAxis[i] * sphAxis![j])) as [number, number, number, number, number, number, number, number, number];
+    const rotC: P3 = [0, 3, 6].map(k => matrix[k] * sphC![0] + matrix[k + 1] * sphC![1] + matrix[k + 2] * sphC![2]) as P3;
     const rotated = transformBrep(candidate, { matrix, offset: sub(sphC, rotC) });
-    return {
-      ...rotated,
-      faces: rotated.faces.map((rf, i) => ({ ...rf, id: candidate.faces[i].id, name: candidate.faces[i].name })),
-    };
+    return { ...rotated, faces: rotated.faces.map((rf, i) => ({ ...rf, id: candidate.faces[i].id, name: candidate.faces[i].name })) };
   }
   return candidate;
 }
 
-/**
- * Detects the smallest positive parallel-plane offset lying inside the Boolean tolerance dead-zone
- * `(minFloor, maxCeil]` between overlapping faces of `A` and `B`. When a near-coplanar offset sits
- * between `baseTol` and `vertexMergeTol`, tightening `baseTol` below `gap / 50` keeps `cutPair`,
- * `cleanCuts`, `stitch`, and `selfTouch` mutually consistent.
- */
 function minParallelPlanarMicroGap(
   A: readonly GFace[],
   B: readonly GFace[],
@@ -328,115 +254,64 @@ function minParallelPlanarMicroGap(
   includeGrazingVertices = false,
 ): number | null {
   let best = Infinity;
-  const takeGap = (gap: number) => {
-    if (gap > minFloor && gap <= maxCeil && gap < best) best = gap;
+  const takeGap = (gap: number) => { if (gap > minFloor && gap <= maxCeil && gap < best) best = gap; };
+  const planeCyl = (pl: Extract<GFace['surf'], { kind: 'plane' }>, cy: Extract<GFace['surf'], { kind: 'cylinder' }>) => {
+    if (Math.abs(dot(pl.n, cy.a)) <= 1e-10) takeGap(Math.abs(Math.abs(dot(pl.n, sub(cy.c, pl.o))) - cy.r));
   };
-  for (let ia = 0; ia < A.length; ia++) {
-    const fa = A[ia];
+  for (const fa of A) {
     const sa = fa.surf;
-    for (let ib = 0; ib < B.length; ib++) {
-      const fb = B[ib];
-      if (fa.max[0] + maxCeil < fb.min[0] || fb.max[0] + maxCeil < fa.min[0]
-        || fa.max[1] + maxCeil < fb.min[1] || fb.max[1] + maxCeil < fa.min[1]
-        || fa.max[2] + maxCeil < fb.min[2] || fb.max[2] + maxCeil < fa.min[2]) continue;
+    for (const fb of B) {
+      if (fa.max[0] + maxCeil < fb.min[0] || fb.max[0] + maxCeil < fa.min[0] || fa.max[1] + maxCeil < fb.min[1] || fb.max[1] + maxCeil < fa.min[1] || fa.max[2] + maxCeil < fb.min[2] || fb.max[2] + maxCeil < fa.min[2]) continue;
       const sb = fb.surf;
       if (sa.kind === 'plane' && sb.kind === 'plane') {
-        if (Math.abs(dot(sa.n, sb.n)) < 1 - 1e-10) continue;
-        const gapAB = Math.abs(dot(sa.n, sub(sb.o, sa.o)));
-        const gapBA = Math.abs(dot(sb.n, sub(sa.o, sb.o)));
-        takeGap(Math.max(gapAB, gapBA));
-      } else if (sa.kind === 'plane' && sb.kind === 'cylinder') {
-        if (Math.abs(dot(sa.n, sb.a)) > 1e-10) continue;
-        const dCenter = Math.abs(dot(sa.n, sub(sb.c, sa.o)));
-        takeGap(Math.abs(dCenter - sb.r));
-      } else if (sa.kind === 'cylinder' && sb.kind === 'plane') {
-        if (Math.abs(dot(sb.n, sa.a)) > 1e-10) continue;
-        const dCenter = Math.abs(dot(sb.n, sub(sa.c, sb.o)));
-        takeGap(Math.abs(dCenter - sa.r));
-      } else if (sa.kind === 'cylinder' && sb.kind === 'cylinder') {
-        const dc = sub(sb.c, sa.c);
-        const axCross = cross(sa.a, sb.a);
-        const sinAx = len(axCross);
-        if (sinAx <= 1e-10) {
-          const dAxis = dist(dc, scale(sa.a, dot(dc, sa.a)));
-          takeGap(Math.abs(dAxis - (sa.r + sb.r)));
-          takeGap(Math.abs(dAxis - Math.abs(sa.r - sb.r)));
-        } else {
-          const dAxis = Math.abs(dot(dc, axCross)) / sinAx;
-          const rMin = Math.min(sa.r, sb.r);
-          for (const radGap of [Math.abs(dAxis - (sa.r + sb.r)), Math.abs(dAxis - Math.abs(sa.r - sb.r))]) {
-            if (radGap > 1e-12 && radGap <= maxCeil) {
-              // Skew-cylinder turnaround half-neck scales as sqrt(2 * rMin * radGap / sinAx).
-              takeGap(0.25 * Math.sqrt((2 * rMin * radGap) / sinAx));
-            }
-          }
+        if (Math.abs(dot(sa.n, sb.n)) >= 1 - 1e-10) takeGap(Math.max(Math.abs(dot(sa.n, sub(sb.o, sa.o))), Math.abs(dot(sb.n, sub(sa.o, sb.o)))));
+      } else if (sa.kind === 'plane' && sb.kind === 'cylinder') planeCyl(sa, sb);
+      else if (sa.kind === 'cylinder' && sb.kind === 'plane') planeCyl(sb, sa);
+      else if (sa.kind === 'cylinder' && sb.kind === 'cylinder') {
+        const dc = sub(sb.c, sa.c), axCross = cross(sa.a, sb.a), sinAx = len(axCross);
+        const dAxis = sinAx <= 1e-10 ? dist(dc, scale(sa.a, dot(dc, sa.a))) : Math.abs(dot(dc, axCross)) / sinAx;
+        const rMin = Math.min(sa.r, sb.r);
+        for (const rg of [Math.abs(dAxis - (sa.r + sb.r)), Math.abs(dAxis - Math.abs(sa.r - sb.r))]) {
+          if (sinAx <= 1e-10) takeGap(rg);
+          else if (rg > 1e-12 && rg <= maxCeil) takeGap(0.25 * Math.sqrt((2 * rMin * rg) / sinAx));
         }
       }
     }
   }
   if (!includeGrazingVertices) return best < Infinity ? best : null;
-  // Detect grazing boundary-vertex and spanning boundary-segment to planar-face micro-gaps
-  // (e.g. slight rotations #4471 or cylinder seam edges spanning a shorter planar tool face #4986).
-  const checkVertsAgainstPlanes = (srcFaces: readonly GFace[], dstFaces: readonly GFace[]) => {
-    for (let is = 0; is < srcFaces.length; is++) {
-      const fs = srcFaces[is];
-      const rings = regionRings(fs.region);
-      for (let ri = 0; ri < rings.length; ri++) {
-        const ring = rings[ri];
-        for (let si = 0; si < ring.length; si++) {
-          const seg = ring[si];
-          const p0 = to3(fs, segAtAny(seg, 0));
-          const p1 = to3(fs, segAtAny(seg, 1));
-          const pm = seg.kind === 'line' ? null : to3(fs, segAtAny(seg, 0.5));
-          let sMinX = Math.min(p0[0], p1[0]), sMaxX = Math.max(p0[0], p1[0]);
-          let sMinY = Math.min(p0[1], p1[1]), sMaxY = Math.max(p0[1], p1[1]);
-          let sMinZ = Math.min(p0[2], p1[2]), sMaxZ = Math.max(p0[2], p1[2]);
-          if (pm) {
-            if (pm[0] < sMinX) sMinX = pm[0];
-            if (pm[0] > sMaxX) sMaxX = pm[0];
-            if (pm[1] < sMinY) sMinY = pm[1];
-            if (pm[1] > sMaxY) sMaxY = pm[1];
-            if (pm[2] < sMinZ) sMinZ = pm[2];
-            if (pm[2] > sMaxZ) sMaxZ = pm[2];
-          }
-          const dx = p1[0] - p0[0], dy = p1[1] - p0[1], dz = p1[2] - p0[2];
-          for (let jd = 0; jd < dstFaces.length; jd++) {
-            const fd = dstFaces[jd];
-            if (fd.surf.kind !== 'plane') continue;
-            const lo0 = fd.min[0] - maxCeil, hi0 = fd.max[0] + maxCeil;
-            const lo1 = fd.min[1] - maxCeil, hi1 = fd.max[1] + maxCeil;
-            const lo2 = fd.min[2] - maxCeil, hi2 = fd.max[2] + maxCeil;
-            if (sMaxX < lo0 || sMinX > hi0 || sMaxY < lo1 || sMinY > hi1 || sMaxZ < lo2 || sMinZ > hi2) continue;
-            // Liang-Barsky 1D interval slab clip of chord p0 -> p1 against [fd.min - maxCeil, fd.max + maxCeil].
-            let tEnter = 0, tExit = 1;
-            const clipAxis = (pStart: number, dAxis: number, lo: number, hi: number): boolean => {
-              if (Math.abs(dAxis) <= 1e-15) return pStart >= lo && pStart <= hi;
-              const inv = 1 / dAxis;
-              let tA = (lo - pStart) * inv;
-              let tB = (hi - pStart) * inv;
-              if (tA > tB) { const tmp = tA; tA = tB; tB = tmp; }
-              if (tA > tEnter) tEnter = tA;
-              if (tB < tExit) tExit = tB;
-              return tEnter <= tExit;
-            };
-            if (clipAxis(p0[0], dx, lo0, hi0) && clipAxis(p0[1], dy, lo1, hi1) && clipAxis(p0[2], dz, lo2, hi2)) {
-              const pEnter: [number, number, number] = [p0[0] + tEnter * dx, p0[1] + tEnter * dy, p0[2] + tEnter * dz];
-              takeGap(Math.abs(dot(fd.surf.n, sub(pEnter, fd.surf.o))));
-              if (tExit > tEnter + 1e-12) {
-                const pExit: [number, number, number] = [p0[0] + tExit * dx, p0[1] + tExit * dy, p0[2] + tExit * dz];
-                takeGap(Math.abs(dot(fd.surf.n, sub(pExit, fd.surf.o))));
-              }
-            }
-            if (pm && pm[0] >= lo0 && pm[0] <= hi0 && pm[1] >= lo1 && pm[1] <= hi1 && pm[2] >= lo2 && pm[2] <= hi2) {
-              takeGap(Math.abs(dot(fd.surf.n, sub(pm, fd.surf.o))));
+  const checkVerts = (srcFaces: readonly GFace[], dstFaces: readonly GFace[]) => {
+    for (const fs of srcFaces) for (const ring of regionRings(fs.region)) for (const seg of ring) {
+      const p0 = to3(fs, segAtAny(seg, 0)), p1 = to3(fs, segAtAny(seg, 1)), pm = seg.kind === 'line' ? null : to3(fs, segAtAny(seg, 0.5));
+      const d = sub(p1, p0);
+      for (const fd of dstFaces) {
+        if (fd.surf.kind !== 'plane') continue;
+        let out = false, t0 = 0, t1 = 1, clipOk = true, pmIn = !!pm;
+        for (let k = 0; k < 3; k++) {
+          const lo = fd.min[k] - maxCeil, hi = fd.max[k] + maxCeil;
+          const sLo = pm ? Math.min(p0[k], p1[k], pm[k]) : Math.min(p0[k], p1[k]);
+          const sHi = pm ? Math.max(p0[k], p1[k], pm[k]) : Math.max(p0[k], p1[k]);
+          if (sHi < lo || sLo > hi) { out = true; break; }
+          if (pm && (pm[k] < lo || pm[k] > hi)) pmIn = false;
+          if (clipOk) {
+            if (Math.abs(d[k]) <= 1e-15) clipOk = p0[k] >= lo && p0[k] <= hi;
+            else {
+              let tA = (lo - p0[k]) / d[k], tB = (hi - p0[k]) / d[k];
+              if (tA > tB) [tA, tB] = [tB, tA];
+              t0 = Math.max(t0, tA); t1 = Math.min(t1, tB); clipOk = t0 <= t1;
             }
           }
         }
+        if (out) continue;
+        const plGap = (pt: P3) => takeGap(Math.abs(dot(fd.surf.kind === 'plane' ? fd.surf.n : [0, 0, 0], sub(pt, fd.surf.kind === 'plane' ? fd.surf.o : [0, 0, 0]))));
+        if (clipOk) {
+          plGap([p0[0] + t0 * d[0], p0[1] + t0 * d[1], p0[2] + t0 * d[2]]);
+          if (t1 > t0 + 1e-12) plGap([p0[0] + t1 * d[0], p0[1] + t1 * d[1], p0[2] + t1 * d[2]]);
+        }
+        if (pmIn) plGap(pm!);
       }
     }
   };
-  checkVertsAgainstPlanes(A, B);
-  checkVertsAgainstPlanes(B, A);
+  checkVerts(A, B); checkVerts(B, A);
   return best < Infinity ? best : null;
 }
 
@@ -451,25 +326,9 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     brepGeometry('analytic Boolean: faceted (mesh) faces are not supported yet', undefined, undefined, MESH_FACE_CONVERT_DIAGNOSTIC);
   }
   let scale = 1;
-  if (certA) {
-    if (certA.scaleMM > scale) scale = certA.scaleMM;
-  } else {
-    for (let vi = 0; vi < a.vertices.length; vi++) {
-      const p = a.vertices[vi].point;
-      if (Math.abs(p[0]) > scale) scale = Math.abs(p[0]);
-      if (Math.abs(p[1]) > scale) scale = Math.abs(p[1]);
-      if (Math.abs(p[2]) > scale) scale = Math.abs(p[2]);
-    }
-  }
-  if (certB) {
-    if (certB.scaleMM > scale) scale = certB.scaleMM;
-  } else {
-    for (let vi = 0; vi < b.vertices.length; vi++) {
-      const p = b.vertices[vi].point;
-      if (Math.abs(p[0]) > scale) scale = Math.abs(p[0]);
-      if (Math.abs(p[1]) > scale) scale = Math.abs(p[1]);
-      if (Math.abs(p[2]) > scale) scale = Math.abs(p[2]);
-    }
+  for (const [br, ct] of [[a, certA], [b, certB]] as const) {
+    if (ct) scale = Math.max(scale, ct.scaleMM);
+    else for (const v of br.vertices) for (const c of v.point) scale = Math.max(scale, Math.abs(c));
   }
   const tols = baseTolOverride !== undefined ? booleanTolerancesFromBase(baseTolOverride) : booleanTolerancesMM(scale), tol = tols.baseTol, span = 4 * scale + 1;
   const exactEdges = options.exactEdges !== false;
@@ -516,22 +375,13 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     // the outside without entering the interior (-n) side — can never bound a positive-volume overlap (#5324).
     if (operation === 'intersection' && !contact.size && !finite) {
       const boxOutsidePlane = (plane: Extract<GFace['surf'], { kind: 'plane' }>, other: GFace): boolean => {
-        const n = plane.n, d = dot(plane.o, n), bmin = other.min, bmax = other.max;
-        const minD = (n[0] >= 0 ? bmin[0] : bmax[0]) * n[0]
-          + (n[1] >= 0 ? bmin[1] : bmax[1]) * n[1]
-          + (n[2] >= 0 ? bmin[2] : bmax[2]) * n[2];
+        const n = plane.n, d = dot(plane.o, n);
+        let minD = 0, maxD = 0;
+        for (let k = 0; k < 3; k++) { const a0 = other.min[k] * n[k], a1 = other.max[k] * n[k]; minD += Math.min(a0, a1); maxD += Math.max(a0, a1); }
         if (minD < d - tol) return false;
-        const maxD = (n[0] >= 0 ? bmax[0] : bmin[0]) * n[0]
-          + (n[1] >= 0 ? bmax[1] : bmin[1]) * n[1]
-          + (n[2] >= 0 ? bmax[2] : bmin[2]) * n[2];
-        // Strictly on the outward side (grazing along the plane), or opposite-facing coplanar plane.
-        if (maxD > d + tol) return true;
-        return other.surf.kind === 'plane' && dot(n, other.surf.n) < 0;
+        return maxD > d + tol || (other.surf.kind === 'plane' && dot(n, other.surf.n) < 0);
       };
-      if ((fa.surf.kind === 'plane' && boxOutsidePlane(fa.surf, fb))
-        || (fb.surf.kind === 'plane' && boxOutsidePlane(fb.surf, fa))) {
-        continue;
-      }
+      if ((fa.surf.kind === 'plane' && boxOutsidePlane(fa.surf, fb)) || (fb.surf.kind === 'plane' && boxOutsidePlane(fb.surf, fa))) continue;
     }
     if (fa.surf.kind === 'nurbs') void fa.region;
     if (fb.surf.kind === 'nurbs') void fb.region;
@@ -684,76 +534,33 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     } else if (!f.region.holes.length) {
       regions = curveFaceRegions(regionRings(f.region), f.cuts, tol);
     } else {
-      // Partition inner hole loops into those touched by any cut vs completely disjoint holes.
-      // Preserving untouched holes verbatim avoids re-running 2D arrangement on fine grazing-bore
-      // loops far from the current cut (which can otherwise desynchronize micro-edges against frozen neighbours).
-      const holePad = Math.max(tols.curveSnapTol, 1e-3);
-      const cutBoxes = f.cuts.map(segSampleBoxSingle);
-      const touchedHoles: (readonly CurveSegment2[])[] = [];
-      const untouchedHoles: (readonly CurveSegment2[])[] = [];
-      const untouchedBoxes: (readonly [number, number, number, number])[] = [];
+      const holePad = Math.max(tols.curveSnapTol, 1e-3), cutBoxes = f.cuts.map(segSampleBoxSingle);
+      const touchedHoles: (readonly CurveSegment2[])[] = [], untouchedHoles: (readonly CurveSegment2[])[] = [], untouchedBoxes: (readonly [number, number, number, number])[] = [];
       for (const h of f.region.holes) {
         const hb = holeSampleBoxOf(h);
-        let overlapsCut = false;
-        for (let ci = 0; ci < cutBoxes.length; ci++) {
-          const cb = cutBoxes[ci];
-          if (hb[0] <= cb[2] + holePad && hb[2] >= cb[0] - holePad && hb[1] <= cb[3] + holePad && hb[3] >= cb[1] - holePad) {
-            overlapsCut = true;
-            break;
-          }
-        }
-        if (overlapsCut) {
-          touchedHoles.push(h);
-        } else {
-          untouchedHoles.push(h);
-          untouchedBoxes.push(hb);
-        }
+        if (cutBoxes.some(cb => hb[0] <= cb[2] + holePad && hb[2] >= cb[0] - holePad && hb[1] <= cb[3] + holePad && hb[3] >= cb[1] - holePad)) touchedHoles.push(h);
+        else { untouchedHoles.push(h); untouchedBoxes.push(hb); }
       }
       const splitRegions = curveFaceRegions([f.region.outer, ...touchedHoles], f.cuts, tol);
       if (untouchedHoles.length) {
-        const nUntouched = untouchedHoles.length;
-        const holeMid: XY[] = new Array(nUntouched);
-        const holeAreas = new Float64Array(nUntouched);
-        for (let hi = 0; hi < nUntouched; hi++) {
-          const h = untouchedHoles[hi];
-          holeMid[hi] = h.length > 0 ? segAtAny(h[0], 0.5) : [NaN, NaN];
-          holeAreas[hi] = ringArea(h);
-        }
-        regions = new Array(splitRegions.length);
-        fastWitnesses = new Array(splitRegions.length);
-        fastAreas = new Array(splitRegions.length);
-        for (let ri = 0; ri < splitRegions.length; ri++) {
-          const r = splitRegions[ri];
-          const rb = regionBox(r);
-          const splitP2 = regionInteriorPoint(r);
-          let p2OutsideExtra = splitP2 !== null;
+        const holeMid = untouchedHoles.map(h => h.length ? segAtAny(h[0], 0.5) : [NaN, NaN] as XY);
+        const holeAreas = untouchedHoles.map(ringArea);
+        regions = []; fastWitnesses = []; fastAreas = [];
+        for (const r of splitRegions) {
+          const rb = regionBox(r), splitP2 = regionInteriorPoint(r);
+          let p2Ok = splitP2 !== null, extraArea = 0;
           const extra: (readonly CurveSegment2[])[] = [];
-          let extraArea = 0;
-          for (let hi = 0; hi < nUntouched; hi++) {
-            const h = untouchedHoles[hi];
-            if (h.length > 0 && !outsideBy(rb, holeMid[hi], tol) && locateInRegion(holeMid[hi], r, tol) === 'in') {
-              extra.push(h);
-              extraArea += holeAreas[hi];
-              if (p2OutsideExtra && !outsideBy(untouchedBoxes[hi], splitP2!, tol)) {
-                if (locateInRegion(splitP2!, { outer: h, holes: [] }, tol) !== 'out') {
-                  p2OutsideExtra = false;
-                }
-              }
+          untouchedHoles.forEach((h, hi) => {
+            if (h.length && !outsideBy(rb, holeMid[hi], tol) && locateInRegion(holeMid[hi], r, tol) === 'in') {
+              extra.push(h); extraArea += holeAreas[hi];
+              if (p2Ok && !outsideBy(untouchedBoxes[hi], splitP2!, tol) && locateInRegion(splitP2!, { outer: h, holes: [] }, tol) !== 'out') p2Ok = false;
             }
-          }
-          if (extra.length > 0) {
-            regions[ri] = { outer: r.outer, holes: r.holes.concat(extra) };
-            fastWitnesses[ri] = p2OutsideExtra ? splitP2 : undefined;
-            fastAreas[ri] = regionArea(r) + extraArea;
-          } else {
-            regions[ri] = r;
-            fastWitnesses[ri] = splitP2;
-            fastAreas[ri] = regionArea(r);
-          }
+          });
+          regions.push(extra.length ? { outer: r.outer, holes: r.holes.concat(extra) } : r);
+          fastWitnesses.push(extra.length && !p2Ok ? undefined : splitP2);
+          fastAreas.push(regionArea(r) + extraArea);
         }
-      } else {
-        regions = splitRegions;
-      }
+      } else regions = splitRegions;
     }
     for (let ri = 0; ri < regions.length; ri++) {
       const region = regions[ri];
@@ -871,6 +678,16 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
       makeDiagnostic('EMPTY_RESULT', undefined, 'Pass { allowEmpty: true } or verify solid overlap before calling booleanAnalytic.'),
     );
   }
+  const checkTouch = (alsoRefused: boolean) => {
+    try { return touchChecked(result, touchedAt); }
+    catch (err) {
+      if (err instanceof BrepError && (err.code === 'TOPOLOGY' || (alsoRefused && err instanceof Refused))) {
+        const microRetry = tryTightenedMicroGapRetry(true);
+        if (microRetry) return microRetry;
+      }
+      throw err;
+    }
+  };
   if (!touches.length) {
     const usedChord = (face: GFace) => face.surf.kind === 'cylinder' && face.surf.mappedChord;
     const curvedDifference = operation === 'difference' && A.some(f => f.sphereCylinderCut);
@@ -881,28 +698,14 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
         : retainedChord ? 'result with a retained cylinder chord' : 'result after isolated sphere/cone seam checks';
       if (!report.valid) brepGeometry(`analytic Boolean: ${context} is not a valid manifold solid: ${report.issues[0]}`, report);
     }
-    if (nonManifold === 'keep') return result;
-    try {
-      return touchChecked(result, touchedAt);
-    } catch (err) {
-      if (err instanceof BrepError && err.code === 'TOPOLOGY') {
-        const microRetry = tryTightenedMicroGapRetry(true);
-        if (microRetry) return microRetry;
-      }
-      throw err;
-    }
+    return nonManifold === 'keep' ? result : checkTouch(false);
   }
   if (nonManifold === 'keep') {
     if (!checkBrep(result, { allowNonManifold: true }).valid) return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
     return result;
   }
-  // (A piece re-judged where a surface only touches it leaves the result's boundary touching there. Two lumps meeting
-  // there are two bodies, as D204 has them; one lump touching itself — empty on both sides of the touch, or the same
-  // body on both — is not a manifold solid: refused as such, even with no vertex there. A result that is not valid or
-  // watertight body by body is not trusted: the Boolean as it was without the re-judging decides. L4 fuzz 56, D205.)
   for (const t of touches) {
-    const self = selfTouch(result, t.x, t.n, tols);
-    if (self) {
+    if (selfTouch(result, t.x, t.n, tols)) {
       const microRetry = tryTightenedMicroGapRetry(true);
       if (microRetry) return microRetry;
       throw new Refused(
@@ -916,15 +719,7 @@ function analyticBoolean(a: Brep, b: Brep, operation: AnalyticBooleanOperation, 
     if (microRetry) return microRetry;
     return analyticBoolean(a, b, operation, options, false, trace, exactDomainMap);
   }
-  try {
-    return touchChecked(result, touchedAt);
-  } catch (err) {
-    if (err instanceof BrepError && (err.code === 'TOPOLOGY' || err instanceof Refused)) {
-      const microRetry = tryTightenedMicroGapRetry(true);
-      if (microRetry) return microRetry;
-    }
-    throw err;
-  }
+  return checkTouch(true);
 }
 
 // ---- a face split along curves (D149) ---------------------------------------------------------------
@@ -954,34 +749,25 @@ const fmt3 = (x: readonly number[]) => `(${x.map(v => +v.toFixed(4)).join(', ')}
  * Refusals (`face split: [TAG]`): NO_FACE, AMBIGUOUS, NOT_SOLID, CURVES (INPUT); OFF_SURFACE, OFF_FACE, ON_BOUNDARY,
  * OPEN_END, TANGENT (under 0.057° to the boundary, or touching it), SELF_CROSSING, NO_SPLIT (GEOMETRY).
  */
-export function splitFaceAlongCurve(brep: Brep, face: string, curves: Curve | readonly Curve[], options: FaceSplitOptions = {}): FaceSplit {
-  const list: readonly Curve[] = Array.isArray(curves) ? curves : [curves as Curve];
+const validateSplitCurves = (list: readonly Curve[]) => {
   if (!list.length || list.length > 64) throw splitError('INPUT', 'CURVES', 'give 1 to 64 curves');
   list.forEach((c, i) => { try { validateCurve(c); } catch (cause) { throw splitError('INPUT', 'CURVES', `curve ${i}: ${cause instanceof Error ? cause.message : String(cause)}`); } });
+};
+
+export function splitFaceAlongCurve(brep: Brep, face: string, curves: Curve | readonly Curve[], options: FaceSplitOptions = {}): FaceSplit {
+  const list: readonly Curve[] = Array.isArray(curves) ? curves : [curves as Curve];
+  validateSplitCurves(list);
   return splitFace(brep, face, options, (f, tols) => list.flatMap((c, i) => curveCuts(f, c, i, tols)), null);
 }
-/**
- * Like `splitFaceAlongCurve`, but ignores individual curves that lie off the target face (`OFF_FACE`) as long as at
- * least one curve intersects it — used for axial plane-cylinder split lines where a partial cylindrical sub-face may be
- * intersected by 1 or 2 of the cylinder's two generator lines (#5455).
- */
 export function splitFaceAlongCurvesPartial(brep: Brep, face: string, curves: readonly Curve[], options: FaceSplitOptions = {}): FaceSplit {
-  if (!curves.length || curves.length > 64) throw splitError('INPUT', 'CURVES', 'give 1 to 64 curves');
-  curves.forEach((c, i) => { try { validateCurve(c); } catch (cause) { throw splitError('INPUT', 'CURVES', `curve ${i}: ${cause instanceof Error ? cause.message : String(cause)}`); } });
+  validateSplitCurves(curves);
   return splitFace(brep, face, options, (f, tols) => {
     const out: SourcedCut[] = [];
     let lastOff: unknown;
-    for (let i = 0; i < curves.length; i++) {
-      try {
-        out.push(...curveCuts(f, curves[i], i, tols));
-      } catch (err) {
-        if (err instanceof BrepError && /\[OFF_FACE\]/.test(err.message)) {
-          lastOff = err;
-          continue;
-        }
-        throw err;
-      }
-    }
+    curves.forEach((c, i) => {
+      try { out.push(...curveCuts(f, c, i, tols)); }
+      catch (err) { if (err instanceof BrepError && /\[OFF_FACE\]/.test(err.message)) lastOff = err; else throw err; }
+    });
     if (!out.length) throw lastOff instanceof Error ? lastOff : splitError('GEOMETRY', 'OFF_FACE', 'no curve intersects the face');
     return out;
   }, null);
@@ -1070,29 +856,24 @@ function checkPolylineSelfCrossings(f: GFace, polys: readonly (readonly XY[])[],
   if (segCount < 2) return;
   const boxes = new Float64Array(segCount * 4);
   for (let a = 0; a < polys.length; a++) {
-    const poly = polys[a], base = a * 64;
     for (let i = 0; i < 64; i++) {
-      const p0 = poly[i], p1 = poly[i + 1], o = (base + i) * 4;
-      boxes[o] = p0[0] < p1[0] ? p0[0] : p1[0];
-      boxes[o + 1] = p0[1] < p1[1] ? p0[1] : p1[1];
-      boxes[o + 2] = p0[0] > p1[0] ? p0[0] : p1[0];
-      boxes[o + 3] = p0[1] > p1[1] ? p0[1] : p1[1];
+      const p0 = polys[a][i], p1 = polys[a][i + 1], o = (a * 64 + i) * 4;
+      boxes[o] = Math.min(p0[0], p1[0]); boxes[o + 1] = Math.min(p0[1], p1[1]);
+      boxes[o + 2] = Math.max(p0[0], p1[0]); boxes[o + 3] = Math.max(p0[1], p1[1]);
     }
   }
-  const bvh = Bvh2.fromBoxes(boxes, segCount);
-  const hits: { a: number; b: number; i: number; j: number; m: XY }[] = [];
-  bvh.querySelfPairs(0, (idx1, idx2) => {
+  const hits: [number, number, number, number, XY][] = [];
+  Bvh2.fromBoxes(boxes, segCount).querySelfPairs(0, (idx1, idx2) => {
     const a = idx1 >> 6, i = idx1 & 63, b = idx2 >> 6, j = idx2 & 63;
     if (a === b && (j < i + 2 || (i === 0 && j === 63))) return;
     const A = polys[a], B = polys[b];
     if (!crossesProperly(A[i], A[i + 1], B[j], B[j + 1])) return;
     const m: XY = [(A[i][0] + A[i + 1][0]) / 2, (A[i][1] + A[i + 1][1]) / 2];
-    if (ends.some(e => dist2(e, m) <= eps)) return;
-    hits.push({ a, b, i, j, m });
+    if (!ends.some(e => dist2(e, m) <= eps)) hits.push([a, b, i, j, m]);
   });
   if (!hits.length) return;
-  hits.sort((x, y) => x.a - y.a || x.b - y.b || x.i - y.i || x.j - y.j);
-  throw splitError('GEOMETRY', 'SELF_CROSSING', `the ${what} crosses itself near ${fmt3(to3(f, hits[0].m))}`);
+  hits.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2] || x[3] - y[3]);
+  throw splitError('GEOMETRY', 'SELF_CROSSING', `the ${what} crosses itself near ${fmt3(to3(f, hits[0][4]))}`);
 }
 /** The cuts' ends on the boundary at an angle (or on another cut), their insides off it, no curve across itself. */
 function checkCuts(f: GFace, cuts: readonly SourcedCut[], tols: BooleanTolerances, what: string): void {
@@ -1146,33 +927,25 @@ function seamGroups(brep: Brep, target: BrepFace, pieces: readonly Piece[], tols
   const seams = [...new Set(used.filter((e, i) => used.indexOf(e) !== i))].map(e => curve3(edges.get(e)!.curve, true));
   const root = pieces.map((_, i) => i), find = (x: number): number => { while (root[x] !== x) x = root[x] = root[root[x]]; return x; };
   if (seams.length) {
-    // Each piece's spans along each seam (fractions of the seam edge), swept per seam in O(K log K).
-    const bySeam: { piece: number; lo: number; hi: number }[][] = seams.map(() => []);
+    const bySeam: [number, number, number][][] = seams.map(() => []);
     for (let pi = 0; pi < pieces.length; pi++) {
-      const p = pieces[pi];
-      for (const ring of regionRings(p.region)) for (const g of ring) {
-        const k = curve3Of(p.face, g, tols.baseTol);
-        for (let si = 0; si < seams.length; si++) {
-          const sk = seams[si];
-          if (!NEAR_ENDS_3.every(u => nearestOn(sk, pointOf(k, u)).d <= tols.curveSnapTol)) continue;
-          const a = nearestOn(sk, pointOf(k, 0)).t, b = nearestOn(sk, pointOf(k, 1)).t;
-          const lo = a < b ? a : b, hi = a < b ? b : a;
-          if (hi - lo > 1e-9) bySeam[si].push({ piece: pi, lo, hi });
-        }
+      for (const ring of regionRings(pieces[pi].region)) for (const g of ring) {
+        const k = curve3Of(pieces[pi].face, g, tols.baseTol);
+        seams.forEach((sk, si) => {
+          if (!NEAR_ENDS_3.every(u => nearestOn(sk, pointOf(k, u)).d <= tols.curveSnapTol)) return;
+          const a = nearestOn(sk, pointOf(k, 0)).t, b = nearestOn(sk, pointOf(k, 1)).t, lo = Math.min(a, b), hi = Math.max(a, b);
+          if (hi - lo > 1e-9) bySeam[si].push([pi, lo, hi]);
+        });
       }
     }
-    for (let si = 0; si < bySeam.length; si++) {
-      const intervalsOnSeam = bySeam[si];
-      if (intervalsOnSeam.length < 2) continue;
-      intervalsOnSeam.sort((a, b) => a.lo - b.lo || a.hi - b.hi);
-      let maxHi = intervalsOnSeam[0].hi, maxPiece = intervalsOnSeam[0].piece;
-      for (let k = 1; k < intervalsOnSeam.length; k++) {
-        const cur = intervalsOnSeam[k];
-        if (maxHi - cur.lo > 1e-9) {
-          const rx = find(maxPiece), ry = find(cur.piece);
-          if (rx !== ry) root[rx] = ry;
-        }
-        if (cur.hi > maxHi) { maxHi = cur.hi; maxPiece = cur.piece; }
+    for (const ivs of bySeam) {
+      if (ivs.length < 2) continue;
+      ivs.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
+      let maxHi = ivs[0][2], maxPiece = ivs[0][0];
+      for (let k = 1; k < ivs.length; k++) {
+        const [pi, lo, hi] = ivs[k];
+        if (maxHi - lo > 1e-9) { const rx = find(maxPiece), ry = find(pi); if (rx !== ry) root[rx] = ry; }
+        if (hi > maxHi) { maxHi = hi; maxPiece = pi; }
       }
     }
   }

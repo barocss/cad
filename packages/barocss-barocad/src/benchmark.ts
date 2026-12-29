@@ -301,14 +301,23 @@ function matchAndVerifyRoundTripBodies(
  * runs true kernel `checkBrep(brep, { strict: true })` when `strictBrep: true`, and optionally
  * performs a full `decompile -> compile -> evaluateDoc` volume, BBox, topology, & metadata parity check.
  */
+function hasKernelBudgetError(errors: readonly string[]): boolean {
+  for (let i = 0; i < errors.length; i++) {
+    if (/FILLET_BUDGET_EXCEEDED|BOOLEAN_BUDGET_EXCEEDED|exceeded its \d+\s*ms budget/i.test(errors[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function verifyBarocadScript(
   source: string,
   opts?: BarocadVerificationOptions,
 ): BarocadVerificationReport {
   const errors: string[] = [];
   const t0 = nowMs();
-  const compiled = compileBarocad(source);
-  const compileMs = Math.round((nowMs() - t0) * 1000) / 1000;
+  const compiled = opts?.compiled ?? compileBarocad(source);
+  const compileMs = opts?.compiled ? 0 : Math.round((nowMs() - t0) * 1000) / 1000;
 
   if (!compiled.ok) {
     const diagSeen = new Set<string>();
@@ -417,11 +426,15 @@ export function verifyBarocadScript(
   }
 
   if (opts?.strictBrep) {
-    runStrictKernelBrepCheck('Stage 1', compiled.doc, evalRes.bodies, errors);
+    if (hasKernelBudgetError(errors)) {
+      errors.push('Stage 1 strict checkBrep skipped: prior kernel budget exceeded');
+    } else {
+      runStrictKernelBrepCheck('Stage 1', compiled.doc, evalRes.bodies, errors);
+    }
   }
 
   let roundTripVolRelErr: number | null = null;
-  if (opts?.checkRoundTrip) {
+  if (opts?.checkRoundTrip && !hasKernelBudgetError(errors)) {
     const decompiled = decompileStudioDocToBarocad(compiled.doc);
     const recompiled = compileBarocad(decompiled);
     if (!recompiled.ok) {

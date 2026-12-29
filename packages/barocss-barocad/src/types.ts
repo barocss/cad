@@ -212,6 +212,8 @@ export interface BarocadStudySpec {
 export interface BarocadVerificationOptions {
   readonly checkRoundTrip?: boolean;
   readonly strictBrep?: boolean;
+  /** Optional pre-compiled Stage-1 result so callers avoid compiling the same source twice. */
+  readonly compiled?: BarocadCompileSuccess;
 }
 
 export interface BarocadVerificationReport {

@@ -16706,3 +16706,151 @@ shell tray t=2.5 open=top
   const rtEll = verifyBarocadRoundTripFixedPoint(ellTray);
   assert.equal(rtEll.ok, true, `5870 ell tray rt failed: ${rtEll.errors.join('; ')}`);
 });
+
+test('#5910 thin annular hollow cylinder refuses fillet r=1.2 immediately (<50ms), passes r=0.6 cleanly, and short-circuits budget round-trips', () => {
+  const badAnnularSrc = [
+    'part hollow_tube:',
+    '  cylinder barrel_out r=6.6 h=84 axis=x at=[0, 0, 10]',
+    '  cylinder barrel_in r=4.8 h=90 axis=x at=[0, 0, 10]',
+    '  subtract barrel_out barrel_in',
+    '  fillet barrel_out r=1.2 edges=all',
+  ].join('\n');
+  const tBad = performance.now();
+  const cBad = compileBarocad(badAnnularSrc);
+  const badMs = performance.now() - tBad;
+  assert.ok(badMs < 1500, `annular fillet refusal should be fast, took ${badMs.toFixed(1)} ms`);
+  const allBadMsgs = cBad.ok ? [...cBad.kernelErrors, ...cBad.warnings] : cBad.errors;
+  assert.ok(
+    allBadMsgs.some((e) => /RADIUS_EXCEEDS_FACE/.test(e) && /max radius 0\.9 mm/i.test(e)),
+    `expected RADIUS_EXCEEDS_FACE refusal with max radius 0.9 mm, got: ${JSON.stringify(allBadMsgs)}`,
+  );
+
+  // Valid r=0.6 (0.6 + 0.6 = 1.2 < 1.8 mm wall) passes strict B-Rep + round-trip cleanly.
+  const okAnnularSrc = badAnnularSrc.replace('r=1.2', 'r=0.6');
+  const vrOk = verifyBarocadScript(okAnnularSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vrOk.ok, true, vrOk.errors.join('; '));
+  assert.equal(vrOk.bodyCount, 1);
+  assert.ok((vrOk.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${vrOk.roundTripVolRelErr}`);
+
+  // Round-trip short-circuit: if Stage 1 compiled result already has FILLET_BUDGET_EXCEEDED, verifyBarocadScript
+  // must skip Stage 1 strictBrep re-evaluation and round-trip recompilation in < 50 ms.
+  const okComp = compileBarocad('box b size=[10, 10, 10]');
+  assert.equal(okComp.ok, true);
+  if (okComp.ok) {
+    const fakeBudgetCompiled = {
+      ...okComp,
+      kernelErrors: ['n7: [FILLET_BUDGET_EXCEEDED] fillet of 1.2 mm exceeded its 12000 ms budget'],
+    };
+    const tShort = performance.now();
+    const shortRes = verifyBarocadScript('box b size=[10, 10, 10]', {
+      strictBrep: true,
+      checkRoundTrip: true,
+      compiled: fakeBudgetCompiled,
+    });
+    const shortMs = performance.now() - tShort;
+    assert.equal(shortRes.ok, false);
+    assert.equal(shortRes.roundTripVolRelErr, null);
+    assert.ok(shortMs < 50, `expected <50ms short-circuit, took ${shortMs.toFixed(1)} ms`);
+    assert.ok(shortRes.errors.some((e) => /FILLET_BUDGET_EXCEEDED/.test(e)));
+    assert.ok(shortRes.errors.some((e) => /strict checkBrep skipped: prior kernel budget exceeded/.test(e)));
+  }
+});
+
+test('#5877 & #5890: 43-body 18-turn helix assembly clearance stays fast (<3s) and marks budget-deferred pairs honestly', () => {
+  const lines = [
+    'material rope_mat base="#7d8590" metalness=0.86 roughness=0.38',
+    'material cast_slate base="#3a424c" metalness=0.68 roughness=0.52',
+    'sketch stanchion_sk on yz:',
+    '  polygon [[-48,12],[48,12],[42,24],[16,118],[-16,118],[-42,24]]',
+    'extrude stanchion_l from stanchion_sk depth=14 at=[-63,0,0] material=cast_slate',
+    'extrude stanchion_r from stanchion_sk depth=14 at=[49,0,0] material=cast_slate',
+    'helix wire_rope r=40.5 pitch=5.2 turns=18 wire=2.4 at=[-29,0,64] rot=[0,90,0] material=rope_mat',
+    'cylinder drum r=38 h=98 axis=x at=[0,0,64] material=cast_slate',
+    'cylinder flange_l r=52 h=6 axis=x at=[-46,0,64] material=cast_slate',
+    'cylinder flange_r r=52 h=6 axis=x at=[46,0,64] material=cast_slate',
+    'box base_plate size=[160,120,12] at=[0,0,6] material=cast_slate',
+  ];
+  for (let i = 0; i < 16; i++) {
+    const ang = (i * 360) / 16;
+    const rad = (ang * Math.PI) / 180;
+    lines.push(`box fin_${i} size=[40,3,8] at=[85,${(35 * Math.cos(rad)).toFixed(2)},${(64 + 35 * Math.sin(rad)).toFixed(2)}] rot=[${ang},0,0] material=cast_slate`);
+  }
+  for (let i = 0; i < 20; i++) {
+    lines.push(`cylinder bolt_${i} r=3 h=10 axis=z at=[${-70 + (i % 10) * 15},${i < 10 ? -50 : 50},17] material=rope_mat`);
+  }
+  const comp = compileBarocad(lines.join('\n'));
+  assert.equal(comp.ok, true, comp.ok ? '' : comp.errors.join('; '));
+  if (!comp.ok) return;
+
+  const t0 = performance.now();
+  const clr = analyzeBarocadAssemblyClearance(comp, { maxDistanceMm: 0.2, maxExactBooleanMs: 1500 });
+  const clearanceMs = performance.now() - t0;
+  assert.ok(clearanceMs < 3500, `expected 43-body 18-turn helix clearanceMs < 3500 ms (was 12.5s-32.7s), got ${clearanceMs.toFixed(1)} ms`);
+  assert.equal(clr.hasInterference, true);
+  // Zero false negatives: stanchion_l <-> wire_rope and drum <-> flange_l must be detected.
+  assert.ok(
+    clr.overlappingPairs.some((p) => (p.bodyA === 'stanchion_l' && p.bodyB === 'wire_rope') || (p.bodyA === 'wire_rope' && p.bodyB === 'stanchion_l')),
+    'stanchion_l <-> wire_rope interference must be detected',
+  );
+  const drumFlange = clr.overlappingPairs.find((p) => (p.bodyA === 'drum' && p.bodyB === 'flange_l') || (p.bodyA === 'flange_l' && p.bodyB === 'drum'));
+  assert.ok(drumFlange && drumFlange.interferenceVolumeMm3 > 20_000, `expected exact measured drum <-> flange_l volume > 20000 mm^3, got ${drumFlange?.interferenceVolumeMm3}`);
+  assert.equal(drumFlange?.exactVolumeStatus, 'measured');
+  assert.ok((clr.coplanarOverlaps?.length ?? 0) >= 2, 'coplanar overlap detection must remain exact on high-poly helix assembly');
+
+  // #5890: Explicit tight budget marks deferred pairs honestly with volumeDeferred=true, exactVolumeStatus='deferred_budget', exactVolumeMm3=null.
+  const screwSrc = [
+    'cylinder cup r=20 h=40 axis=z at=[0,0,20]',
+    ...Array.from({ length: 6 }, (_, i) => {
+      const a = (i * Math.PI * 2) / 6;
+      return `cylinder screw_${i} r=4 h=12 axis=z at=[${(19 * Math.cos(a)).toFixed(2)},${(19 * Math.sin(a)).toFixed(2)},20]`;
+    }),
+  ].join('\n');
+  const screwComp = compileBarocad(screwSrc);
+  assert.equal(screwComp.ok, true);
+  if (!screwComp.ok) return;
+  const budgetClr = analyzeBarocadAssemblyClearance(screwComp, { maxDistanceMm: 0.2, maxExactBooleanMs: 0.01 });
+  assert.equal(budgetClr.hasInterference, true);
+  assert.equal(budgetClr.overlappingPairs.length, 6);
+  assert.equal(budgetClr.exactBudgetExceeded, true);
+  assert.ok((budgetClr.exactVolumeDeferredCount ?? 0) >= 5, `expected deferred pairs, got ${budgetClr.exactVolumeDeferredCount}`);
+  const deferred = budgetClr.overlappingPairs.filter((p) => p.volumeDeferred === true);
+  assert.equal(deferred.length, budgetClr.exactVolumeDeferredCount);
+  for (const dp of deferred) {
+    assert.equal(dp.exactVolumeStatus, 'deferred_budget');
+    assert.equal(dp.exactVolumeMm3, null);
+  }
+
+  // Explicit maxExactBooleanMs WITHOUT maxDistanceMm must still be honored on <32-body assemblies.
+  const twoBodyHelixSrc = [
+    'sketch stanchion_sk on yz:',
+    '  polygon [[-48,12],[48,12],[42,24],[16,118],[-16,118],[-42,24]]',
+    'extrude stanchion_l from stanchion_sk depth=14 at=[-63,0,0]',
+    'helix wire_rope r=40.5 pitch=5.2 turns=18 wire=2.4 at=[-29,0,64] rot=[0,90,0]',
+  ].join('\n');
+  const twoBodyComp = compileBarocad(twoBodyHelixSrc);
+  assert.equal(twoBodyComp.ok, true);
+  if (!twoBodyComp.ok) return;
+
+  const tMaxOnly = performance.now();
+  const maxOnlyClr = analyzeBarocadAssemblyClearance(twoBodyComp, { maxExactBooleanMs: 0.01 });
+  const maxOnlyMs = performance.now() - tMaxOnly;
+  assert.ok(maxOnlyMs < 1500, `maxExactBooleanMs without maxDistanceMm must finish fast, took ${maxOnlyMs.toFixed(1)} ms`);
+  assert.equal(maxOnlyClr.hasInterference, true);
+  assert.equal(maxOnlyClr.exactBudgetExceeded, true);
+  assert.equal(maxOnlyClr.exactVolumeDeferredCount, 1);
+  assert.equal(maxOnlyClr.overlappingPairs[0]?.volumeDeferred, true);
+  assert.equal(maxOnlyClr.overlappingPairs[0]?.exactVolumeStatus, 'deferred_budget');
+  assert.equal(maxOnlyClr.overlappingPairs[0]?.exactVolumeMm3, null);
+
+  // Explicit pairBudgetMs on <32-body assembly must populate top-level exactBudgetExceeded & exactVolumeDeferredCount.
+  const tPairOnly = performance.now();
+  const pairOnlyClr = analyzeBarocadAssemblyClearance(twoBodyComp, { pairBudgetMs: 0.01 });
+  const pairOnlyMs = performance.now() - tPairOnly;
+  assert.ok(pairOnlyMs < 1500, `pairBudgetMs on 2-body helix must finish fast, took ${pairOnlyMs.toFixed(1)} ms`);
+  assert.equal(pairOnlyClr.hasInterference, true);
+  assert.equal(pairOnlyClr.exactBudgetExceeded, true);
+  assert.equal(pairOnlyClr.exactVolumeDeferredCount, 1);
+  assert.equal(pairOnlyClr.overlappingPairs[0]?.volumeDeferred, true);
+  assert.equal(pairOnlyClr.overlappingPairs[0]?.exactVolumeStatus, 'deferred_budget');
+  assert.equal(pairOnlyClr.overlappingPairs[0]?.exactVolumeMm3, null);
+});

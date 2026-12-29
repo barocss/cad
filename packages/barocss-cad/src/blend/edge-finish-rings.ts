@@ -1,37 +1,26 @@
 // Ring/chain topology traversal, end clipping, and multi-tool boolean grouping for B-rep edge finishing.
 import { type Brep, brepEdgeMaps, isSingleClosedSolid, orientSense, isNurbsFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
-import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
-import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { StitchIncidenceError } from '../brep/boolean-geometry.js';
-import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
-import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
-import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
-import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
-import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
 import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { circleOf, planar } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
-import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
+import { findDownstreamPlanarFace, isCliffEndConcave, solveCliffSection, solveSmoothFilletOverflowSection } from './cliff-fillet.js';
+import { refuseFillet } from './fillet-section.js';
+import { invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type RingChamfer, type RingInput } from './rolling-ball.js';
 import { cross, dot, len, scale, solve3 as solve3Core, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, len2, unitCross, reject3, clone3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, XY } from '../types.js';
-import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 
 import {
-  chamferLegs, concaveSupportTurnAwayIndex, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
-  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
+  chamferLegs, convexAt, findCompetingFilletOnPlane, geoOf, intoFaces, normalOf, outwardNormal, Overflow, planeReach,
+  type ChamferProfile, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
 } from './edge-finish-reach.js';
-import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
-import { TAU, bodyScaleMM, refuse, radiusExceedsFaceDiagnostic, sheetNormal, named, isTangentEdge, type Edge, type Ends, type StraightCliffPlan } from './edge-finish-diagnostics.js';
+import { TAU, bodyScaleMM, refuse, radiusExceedsFaceDiagnostic, sheetNormal, isTangentEdge, type Edge, type Ends, type StraightCliffPlan } from './edge-finish-diagnostics.js';
 import { indexById, indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
@@ -145,58 +134,22 @@ export function curvedEndTurnsAcrossVertex(
 }
 
 export function straightEndRuns(
-  e: Edge,
-  uses: readonly Use[],
-  E0: { v: string; x: Point; out: Point },
-  E1: { v: string; x: Point; out: Point },
-  convex: boolean,
-  chain: ReadonlyMap<string, Edge>,
-  atVertex: ReadonlyMap<string, Edge[]>,
-  facesOf: (edge: Edge) => string[],
-  ends: (edge: Edge) => { v: string; x: Point; out: Point }[],
-  continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[],
-  geom: (fid: string) => Geo,
+  e: Edge, uses: readonly Use[], E0: { v: string; x: Point; out: Point }, E1: { v: string; x: Point; out: Point }, convex: boolean,
+  chain: ReadonlyMap<string, Edge>, atVertex: ReadonlyMap<string, Edge[]>, facesOf: (edge: Edge) => string[],
+  ends: (edge: Edge) => { v: string; x: Point; out: Point }[], continues: (edge: Edge, end: { v: string; x: Point; out: Point }) => Edge[], geom: (fid: string) => Geo,
 ): [number, number] {
-  const endPair = [E0, E1];
   const eFaces = facesOf(e);
-  const runs: [number, number] = [0, 0];
-  for (let i = 0; i < 2; i++) {
-    const end = endPair[i];
-    if (continues(e, end).some(o => chain.has(o.id))) { runs[i] = 0; continue; }
-    const incident = atVertex.get(end.v) ?? [];
-    let hasMeeting = false;
-    for (const o of incident) {
-      if (o.id === e.id || !chain.has(o.id)) continue;
-      if (facesOf(o).some(f => eFaces.includes(f))) { hasMeeting = true; break; }
-    }
-    if (hasMeeting) { runs[i] = 1; continue; }
-    const own0 = outwardNormal(uses[0].geometry, end.x) ?? normalOf(uses[0].geometry, end.x);
-    const own1 = outwardNormal(uses[1].geometry, end.x) ?? normalOf(uses[1].geometry, end.x);
-    const others = new Set<string>();
-    for (const o of incident) {
-      for (const f of facesOf(o)) {
-        if (eFaces.includes(f)) continue;
-        const n = outwardNormal(geom(f), end.x);
-        if (!n || (!(own0 && dist(own0, n) < 1e-9) && !(own1 && dist(own1, n) < 1e-9))) others.add(f);
-      }
-    }
-    if (!others.size) {
-      runs[i] = convex && curvedEndTurnsAcrossVertex(e, end, geom, facesOf, atVertex, ends, continues) ? 1 : 0;
-      continue;
-    }
+  return [E0, E1].map(end => {
+    if (continues(e, end).some(o => chain.has(o.id))) return 0;
+    const inc = atVertex.get(end.v) ?? [];
+    if (inc.some(o => o.id !== e.id && chain.has(o.id) && facesOf(o).some(f => eFaces.includes(f)))) return 1;
+    const own = uses.map(u => outwardNormal(u.geometry, end.x) ?? normalOf(u.geometry, end.x));
+    const others = new Set(inc.flatMap(facesOf).filter(f => !eFaces.includes(f) && (() => { const n = outwardNormal(geom(f), end.x); return !n || !own.some(m => m && dist(m, n) < 1e-9); })()));
+    if (!others.size) return convex && curvedEndTurnsAcrossVertex(e, end, geom, facesOf, atVertex, ends, continues) ? 1 : 0;
     let worst = Infinity;
-    let missingNormal = false;
-    for (const f of others) {
-      const n = outwardNormal(geom(f), end.x);
-      if (!n) { missingNormal = true; break; }
-      const d = -dot(n, end.out);
-      if (d < worst) worst = d;
-    }
-    if (missingNormal) { runs[i] = 0; continue; }
-    if (convex) runs[i] = worst > 1e-6 ? 1 / Math.max(worst, 0.25) : 0;
-    else runs[i] = worst < -1e-6 ? 1 : 0;
-  }
-  return runs;
+    for (const f of others) { const n = outwardNormal(geom(f), end.x); if (!n) return 0; worst = Math.min(worst, -dot(n, end.out)); }
+    return convex ? (worst > 1e-6 ? 1 / Math.max(worst, 0.25) : 0) : (worst < -1e-6 ? 1 : 0);
+  }) as [number, number];
 }
 
 export function validateStraightPlanarFillets(
@@ -262,35 +215,21 @@ export function validateStraightPlanarFillets(
           if (!overflowEdgeId) overflowEdgeId = e.id;
         } else {
           if (allowCliff && kind === 'fillet') {
-            const u = sides[0].w;
-            const perp = subScaled(sides[1].w, u, dot(sides[1].w, u));
+            const u = sides[0].w, perp = subScaled(sides[1].w, u, dot(sides[1].w, u));
             if (len(perp) > 1e-12) {
-              const v = unit(perp);
-              const to2 = (p: Point): [number, number] => [dot(p, u), dot(p, v)];
-              const d0Info = findDownstreamPlanarFace(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM);
-              const d1Info = findDownstreamPlanarFace(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM);
-              const projectDown = (info: ReturnType<typeof findDownstreamPlanarFace>) => {
+              const v = unit(perp), to2 = (p: Point): XY => [dot(p, u), dot(p, v)];
+              const dInfo = [0, 1].map(k => findDownstreamPlanarFace(body, e, uses[k].face, sides[k].w, k ? w1 : w0, geom, scaleMM));
+              const projD = (info: ReturnType<typeof findDownstreamPlanarFace>) => {
                 if (!info) return null;
-                const n2 = to2(info.normal), w2 = to2(info.wDownstream);
-                const nLen = len2(n2), wLen = len2(w2);
-                if (!(nLen > 1e-6 && wLen > 1e-6)) return null;
-                return { n: [n2[0] / nLen, n2[1] / nLen] as XY, w: [w2[0] / wLen, w2[1] / wLen] as XY, reach: info.reachDownstream, concave: info.concave };
+                const n2 = to2(info.normal), w2 = to2(info.wDownstream), nl = len2(n2), wl = len2(w2);
+                return nl > 1e-6 && wl > 1e-6 ? { n: [n2[0] / nl, n2[1] / nl] as XY, w: [w2[0] / wl, w2[1] / wl] as XY, reach: info.reachDownstream, concave: info.concave } : null;
               };
-              const smoothRes = allowSmoothOverflow
-                ? solveSmoothFilletOverflowSection(
-                    [0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n),
-                    w0, w1, size, convex, projectDown(d0Info), projectDown(d1Info), 1e3 * tol,
-                  )
-                : null;
-              const concave0 = d0Info ? d0Info.concave : isCliffEndConcave(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM);
-              const concave1 = d1Info ? d1Info.concave : isCliffEndConcave(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM);
-              const res = smoothRes ?? solveCliffSection([0, 0], to2(sides[0].w), to2(sides[0].n), to2(sides[1].w), to2(sides[1].n), w0, w1, size, convex, concave0, concave1, 1e3 * tol, true);
-              if (res) {
-                const narrowFaceId = uses[res.narrowIndex].face.id;
-                if ((faceEdgeCount.get(narrowFaceId) ?? 0) <= 1) {
-                  cliff = { result: res, u, v, narrowFaceId };
-                  plans.set(e.id, cliff);
-                }
+              const s0w = to2(sides[0].w), s0n = to2(sides[0].n), s1w = to2(sides[1].w), s1n = to2(sides[1].n);
+              const res = (allowSmoothOverflow ? solveSmoothFilletOverflowSection([0, 0], s0w, s0n, s1w, s1n, w0, w1, size, convex, projD(dInfo[0]), projD(dInfo[1]), 1e3 * tol) : null)
+                ?? solveCliffSection([0, 0], s0w, s0n, s1w, s1n, w0, w1, size, convex, dInfo[0]?.concave ?? isCliffEndConcave(body, e, uses[0].face, sides[0].w, w0, geom, scaleMM), dInfo[1]?.concave ?? isCliffEndConcave(body, e, uses[1].face, sides[1].w, w1, geom, scaleMM), 1e3 * tol, true);
+              if (res && (faceEdgeCount.get(uses[res.narrowIndex].face.id) ?? 0) <= 1) {
+                cliff = { result: res, u, v, narrowFaceId: uses[res.narrowIndex].face.id };
+                plans.set(e.id, cliff);
               }
             }
           }
@@ -462,126 +401,59 @@ export function exteriorCylinderProtrusionIssue(
   clip: Extract<EndClip, { kind: 'cylinder' }>,
   end: { x: Point; out: Point; back: number },
 ): string | null {
-  const a = unit(clip.a), outPerp = reject3(end.out, a), outPerpLen = len(outPerp);
-  if (outPerpLen <= 1e-9) {
-    return `the fillet ends parallel to a cylinder of radius ${+clip.r.toFixed(6)} mm; that end is not supported yet`;
-  }
-  const uPerp = scale(outPerp, 1 / outPerpLen), vPerp = cross(a, uPerp);
-  const endTol = Math.max(1e-6, 1e-6 * clip.r);
+  const a = unit(clip.a), outPerp = reject3(end.out, a), outPerpLen = len(outPerp), rStr = +clip.r.toFixed(6), tail = '; that end is not supported yet';
+  if (outPerpLen <= 1e-9) return `the fillet ends parallel to a cylinder of radius ${rStr} mm${tail}`;
+  const uPerp = scale(outPerp, 1 / outPerpLen), vPerp = cross(a, uPerp), endTol = Math.max(1e-6, 1e-6 * clip.r);
   const checkPoint = (p: Point): string | null => {
     if (dotSub(p, end.x, end.out) > endTol) return null;
-    const rel = sub(p, clip.c);
-    const u = dot(rel, uPerp), v = dot(rel, vPerp);
-    if (Math.abs(v) >= clip.r - endTol) {
-      return `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm and overhangs its flank; that end is not supported yet`;
-    }
-    const uFar = -Math.sqrt(clip.r * clip.r - v * v);
-    if (u <= uFar + endTol) {
-      return `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow along the approach chord for its end to be cut there; that end is not supported yet`;
-    }
+    const rel = sub(p, clip.c), u = dot(rel, uPerp), v = dot(rel, vPerp);
+    if (Math.abs(v) >= clip.r - endTol) return `the fillet ends at a cylinder of radius ${rStr} mm and overhangs its flank${tail}`;
+    if (u <= -Math.sqrt(clip.r * clip.r - v * v) + endTol) return `the fillet ends at a cylinder of radius ${rStr} mm, too narrow along the approach chord for its end to be cut there${tail}`;
     return null;
   };
-  for (const vtx of tool.vertices) {
-    const issue = checkPoint(vtx.point);
-    if (issue) return issue;
-  }
-  for (const edge of tool.edges) {
-    for (const cp of edge.curve.controlPoints) {
-      const issue = checkPoint(cp as Point);
-      if (issue) return issue;
-    }
-  }
+  for (const vtx of tool.vertices) { const iss = checkPoint(vtx.point); if (iss) return iss; }
+  for (const edge of tool.edges) for (const cp of edge.curve.controlPoints) { const iss = checkPoint(cp as Point); if (iss) return iss; }
   return null;
 }
 
 export function clipTool(tool: Brep, clip: EndClip, kept: Point, size: number, run: number, id: string, opId: string, end?: { x: Point; out: Point; back: number }): Brep {
+  const m3 = (x: Point, y: Point, z: Point): [number, number, number, number, number, number, number, number, number] => [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+  const perpTo = (v: Point) => unitCross(Math.abs(v[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], v);
   if (clip.kind === 'plane') {
-    const away = dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : neg(clip.n);
-    return booleanAnalytic(tool, halfSpace(clip.o, away, size, `${id}_clip`), 'difference', { id: opId });
+    return booleanAnalytic(tool, halfSpace(clip.o, dot(clip.n, sub(kept, clip.o)) < 0 ? clip.n : neg(clip.n), size, `${id}_clip`), 'difference', { id: opId });
   }
   if (clip.kind === 'cone') {
-    const a = unit(clip.a), dk = sub(kept, clip.c), hk = dot(dk, a), rhok = dist(dk, scale(a, hk));
-    const inside = hk > 0 && rhok < clip.r0 + clip.slope * hk;
-    const hMax = Math.max(hk + size, 4 * size);
-    const rMax = clip.r0 + clip.slope * hMax;
-    const refDir = sub(end?.x ?? kept, clip.c);
-    const rad0 = reject3(refDir, a);
-    const e1 = len(rad0) > 1e-12 ? unit(rad0) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a));
-    const e3 = cross(e1, a);
-    const rawCone = revolveProfile({
-      id: `${id}_cone`,
-      profile: [
-        { kind: 'line', start: [clip.r0, 0] },
-        { kind: 'line', start: [rMax, hMax] },
-        { kind: 'line', start: [0, hMax] },
-      ],
-      axis: { origin: [0, 0], direction: [0, 1] },
-      angle: 360,
-    });
-    const cone = transformBrep(rawCone, {
-      matrix: [e1[0], a[0], e3[0], e1[1], a[1], e3[1], e1[2], a[2], e3[2]],
-      offset: [clip.c[0], clip.c[1], clip.c[2]],
-    });
-    return clipNearEnd(tool, cone, inside, size, id, opId, end);
+    const a = unit(clip.a), dk = sub(kept, clip.c), hk = dot(dk, a), inside = hk > 0 && dist(dk, scale(a, hk)) < clip.r0 + clip.slope * hk;
+    const hMax = Math.max(hk + size, 4 * size), rad0 = reject3(sub(end?.x ?? kept, clip.c), a), e1 = len(rad0) > 1e-12 ? unit(rad0) : perpTo(a);
+    const raw = revolveProfile({ id: `${id}_cone`, profile: [{ kind: 'line', start: [clip.r0, 0] }, { kind: 'line', start: [clip.r0 + clip.slope * hMax, hMax] }, { kind: 'line', start: [0, hMax] }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+    return clipNearEnd(tool, transformBrep(raw, { matrix: m3(e1, a, cross(e1, a)), offset: clone3(clip.c) }), inside, size, id, opId, end);
   }
   if (clip.kind === 'sphere') {
-    const inside = dist(kept, clip.c) < clip.r;
-    if (!inside && 2 * clip.r < 2 * run) refuse('CAPABILITY', `the fillet ends at a sphere of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
-    const refDir = sub(end?.x ?? kept, clip.c);
-    const e1 = len(refDir) > 1e-12 ? unit(refDir) : ([1, 0, 0] as Point);
-    const axis = unit(Math.abs(e1[2]) < 0.9 ? cross(e1, [0, 0, 1]) : cross(e1, [1, 0, 0]));
-    const e3 = cross(e1, axis); // right-handed: det([e1, axis, e3]) = +1
-    const r = clip.r;
-    const rawSphere = revolveProfile({
-      id: `${id}_sph`,
-      profile: [
-        { kind: 'line', start: [0, -r] },
-        { kind: 'arc', start: [0, r], center: [0, 0], direction: 'cw' },
-      ],
-      axis: { origin: [0, 0], direction: [0, 1] },
-      angle: 360,
-    });
-    const sph = transformBrep(rawSphere, {
-      matrix: [e1[0], axis[0], e3[0], e1[1], axis[1], e3[1], e1[2], axis[2], e3[2]],
-      offset: [clip.c[0], clip.c[1], clip.c[2]],
-    });
-    return clipNearEnd(tool, sph, inside, size, id, opId, end);
+    const inside = dist(kept, clip.c) < clip.r, r = clip.r;
+    if (!inside && 2 * r < 2 * run) refuse('CAPABILITY', `the fillet ends at a sphere of radius ${+r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
+    const refDir = sub(end?.x ?? kept, clip.c), e1 = len(refDir) > 1e-12 ? unit(refDir) : ([1, 0, 0] as Point);
+    const axis = unitCross(e1, Math.abs(e1[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0]);
+    const raw = revolveProfile({ id: `${id}_sph`, profile: [{ kind: 'line', start: [0, -r] }, { kind: 'arc', start: [0, r], center: [0, 0], direction: 'cw' }], axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 });
+    return clipNearEnd(tool, transformBrep(raw, { matrix: m3(e1, axis, cross(e1, axis)), offset: clone3(clip.c) }), inside, size, id, opId, end);
   }
   const a = unit(clip.a), d = sub(kept, clip.c), inside = dist(d, scale(a, dot(d, a))) < clip.r;
-  // Exterior cylinder clip (`remove = beyond ∩ cyl`) only trims tool material strictly inside the
-  // cylinder cross-section along the approach chord (#5268).
   if (!inside) {
-    if (!end) {
-      if (2 * clip.r < run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`);
-    } else {
-      const issue = exteriorCylinderProtrusionIssue(tool, clip, end);
-      if (issue) refuse('CAPABILITY', issue);
-    }
+    if (!end) { if (2 * clip.r < run) refuse('CAPABILITY', `the fillet ends at a cylinder of radius ${+clip.r.toFixed(6)} mm, too narrow for its end to run past and be cut there; that end is not supported yet`); }
+    else { const issue = exteriorCylinderProtrusionIssue(tool, clip, end); if (issue) refuse('CAPABILITY', issue); }
   }
-  // (Its faces split where the body's faces on that cylinder are — at their seams — so the pieces the tool lays on the
-  // body's cylinder match the body's own, not straddle a seam of it.)
-  const e1 = clip.seams.length ? unit(subScaled(clip.seams[0], a, dot(clip.seams[0], a))) : unit(Math.abs(a[0]) < 0.9 ? cross([1, 0, 0], a) : cross([0, 1, 0], a)), e2 = cross(a, e1), dc = dotSub(kept, clip.c, a);
+  const e1 = clip.seams.length ? unit(reject3(clip.seams[0], a)) : perpTo(a), e2 = cross(a, e1), dc = dotSub(kept, clip.c, a);
   const angleTol = Math.max(1e-5, 1e-5 / Math.max(clip.r, 1e-6));
-  const rawAngles = clip.seams.map(q => {
-    let t = ((Math.atan2(dot(q, e2), dot(q, e1)) % TAU) + TAU) % TAU;
-    if (t >= TAU - angleTol) t = 0;
-    return t;
-  }).sort((p, q) => p - q);
+  const rawAngles = clip.seams.map(q => { const t = ((Math.atan2(dot(q, e2), dot(q, e1)) % TAU) + TAU) % TAU; return t >= TAU - angleTol ? 0 : t; }).sort((p, q) => p - q);
   const angles: number[] = [];
-  for (const t of rawAngles) {
-    if (!angles.length || t - angles[angles.length - 1] > angleTol) angles.push(t);
-  }
+  for (const t of rawAngles) if (!angles.length || t - angles[angles.length - 1] > angleTol) angles.push(t);
   while (angles.length > 1 && TAU - angles[angles.length - 1] + angles[0] <= angleTol) angles.pop();
   if (!angles.length) angles.push(0);
   const outer = angles.map(t => ({ kind: 'arc' as const, start: [clip.r * Math.cos(t), clip.r * Math.sin(t)] as XY, center: [0, 0] as XY, direction: 'ccw' as const }));
-  const prism = brepFromPrismatic(prismaticFromProfile({ outer, height: size, from: 0, tag: `${id}_cyl` }), { id: `${id}_cyl` });
-  const cyl = transformBrep(prism, { matrix: [e1[0], e2[0], a[0], e1[1], e2[1], a[1], e1[2], e2[2], a[2]], offset: addScaled(clip.c, a, dc - size / 2) as Point });
-  // (Only near this end: beyond a plane `back` in from it along the edge, the cylinder's far side — a whole-tool cut would
-  // trim the tool's other end too, where it may lie across a seam of the body's faces.)
+  const cyl = transformBrep(brepFromPrismatic(prismaticFromProfile({ outer, height: size, from: 0, tag: `${id}_cyl` }), { id: `${id}_cyl` }), { matrix: m3(e1, e2, a), offset: addScaled(clip.c, a, dc - size / 2) as Point });
   return clipNearEnd(tool, cyl, inside, size, id, opId, end);
 }
 export function halfSpace(o: Point, n: Point, size: number, id: string): Brep {
-  const m = unit(n), e1 = unit(Math.abs(m[0]) < 0.9 ? cross([1, 0, 0], m) : cross([0, 1, 0], m)), e2 = cross(m, e1), h = size / 2;
+  const m = unit(n), e1 = unitCross(Math.abs(m[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], m), e2 = cross(m, e1), h = size / 2;
   const prism = brepFromPrismatic(prismaticFromProfile({ outer: [{ kind: 'line', start: [-h, -h] }, { kind: 'line', start: [h, -h] }, { kind: 'line', start: [h, h] }, { kind: 'line', start: [-h, h] }], height: size, from: 0, tag: id }), { id });
   return transformBrep(prism, { matrix: [e1[0], e2[0], m[0], e1[1], e2[1], m[1], e1[2], e2[2], m[2]], offset: clone3(o) });
 }
@@ -598,24 +470,13 @@ export function generalInto(first: { e: Edge; reversed: boolean }, usesOf: Map<s
   });
   let best = evalAt(X0, own);
   if (best.length === 2 && dot(best[0].w, best[1].w) <= -1 + 1e-5) {
-    const [t0, t1] = curveDomain(first.e.curve);
-    const dt = t1 - t0;
-    const h = Math.max(1e-6 * dt, 1e-9);
+    const [t0, t1] = curveDomain(first.e.curve), dt = t1 - t0, h = Math.max(1e-6 * dt, 1e-9);
     let bestDot = dot(best[0].w, best[1].w);
     for (const frac of [0.15, 0.35, 0.5, 0.65, 0.85]) {
-      const t = t0 + frac * dt;
-      const X = evaluateCurve(first.e.curve, t);
-      const pA = evaluateCurve(first.e.curve, Math.max(t0, t - h));
-      const pB = evaluateCurve(first.e.curve, Math.min(t1, t + h));
-      const d = sub(pB, pA);
+      const t = t0 + frac * dt, d = sub(evaluateCurve(first.e.curve, Math.min(t1, t + h)), evaluateCurve(first.e.curve, Math.max(t0, t - h)));
       if (len(d) <= 1e-12) continue;
-      const tangent = unit(d);
-      const cand = evalAt(X, tangent);
-      const dW = dot(cand[0].w, cand[1].w);
-      if (dW > bestDot) {
-        bestDot = dW;
-        best = cand;
-      }
+      const cand = evalAt(evaluateCurve(first.e.curve, t), unit(d)), dW = dot(cand[0].w, cand[1].w);
+      if (dW > bestDot) { bestDot = dW; best = cand; }
     }
   }
   return best;

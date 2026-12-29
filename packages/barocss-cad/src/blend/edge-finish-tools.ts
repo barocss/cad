@@ -1,40 +1,31 @@
 // Analytic corner, straight, translational, coaxial, and circular arc rolling-ball tool builders.
 import { buildBrep, checkBrep, lineCurve, type Brep, type BrepFace, bilinearSurface, isForward, brepSolidBody } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
-import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { booleanAnalytic, booleanAnalyticTraced, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
-import { planHalfRingFillet, planQuarterSweepRimFillet, retainHalfRingFilletCharts, separateHalfRingFilletTools } from '../brep/exact-ring-intersect.js';
-import { bindQuarterSweepFilletContacts } from '../brep/quarter-sweep-fillet-bindings.js';
-import { bindFittedHelixFilletContacts, planFittedHelixFilletContact } from '../brep/fitted-helix-fillet-bindings.js';
-import { bindStraightSweepRimFilletBindings, straightSweepRimFilletCandidate } from '../brep/straight-sweep-rim-fillet-bindings.js';
-import { retainCircularFilletContacts, retainSweepCircularJoinBindings, retainTracedCircularJoinBindings } from '../brep/sweep-circular-join-bindings.js';
-import { recordSphericalBoxArea } from '../brep/spherical-box-area.js';
-import { brepFromPrismatic, nameEdges, prismaticFromProfile } from '../brep/prismatic-solid.js';
+import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
+import { brepFromPrismatic, prismaticFromProfile } from '../brep/prismatic-solid.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { circleOf, planar } from '../brep/brep-tessellate.js';
+import { circleOf } from '../brep/brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { findDownstreamPlanarFace, isCliffEndConcave, solveChamferOverflowSection, solveCliffSection, solveSmoothFilletOverflowSection, type CliffSectionResult } from './cliff-fillet.js';
+import { isCliffEndConcave, solveCliffSection } from './cliff-fillet.js';
 import { acrossOf, chamferSection, filletSection, refuseFillet, type SectionSide } from './fillet-section.js';
-import { contactFacesOf, invertOn, normalOn, ringFillet, sheetOf, type CornerInput, type EndPlane, type EndSurface, type FilletReport, type RadiusAt, type RingChamfer, type RingInput, type SectionShape } from './rolling-ball.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, clamp, dir3, neg, len2, triCross, unitCross, reject3, clone3, addScaled2 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
-import type { Point, Surface, XY } from '../types.js';
+import type { Point, XY } from '../types.js';
 import type { ProfileSegmentInput } from '../brep/profile-loop-core.js';
 
 import {
-  chamferLegs, concaveSupportTurnAwayIndex, convexAt, cornerProfile, faceReach, findCompetingFilletOnPlane, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, onCurve, outwardNormal, Overflow, planeReach, squareRefusal, trueReach,
-  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type PlaneFilletCandidate, type Use,
+  chamferLegs, concaveSupportTurnAwayIndex, convexAt, cornerProfile, finishSize, fitsFaces, geoOf, intoFaces, isStraightCurve, normalOf, trueReach,
+  type ChamferProfile, type Chart, type EdgeFinishKind, type Geo, type Use,
 } from './edge-finish-reach.js';
-import { resolvePerEdgeRadii, tryBuildLocalSetbackSolid } from './setback-corner.js';
 
 import { TAU, refuse, named, type Edge, type StraightCliffPlan } from './edge-finish-diagnostics.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
 
+const mat3 = (a: Point, b: Point, c: Point): [number, number, number, number, number, number, number, number, number] => [a[0], b[0], c[0], a[1], b[1], c[1], a[2], b[2], c[2]];
 const UNIT_ORTHO_CORNER_ID = '__ortho_corner_unit__';
 const UNIT_ORTHO_V_RH: Point = [-1, -1, -1];
 const UNIT_ORTHO_V_LH: Point = [-1, -1, 1];
@@ -67,46 +58,20 @@ function buildCornerTool(V: Point, C: Point, outs: readonly Point[], r: number, 
   // D93, the Boolean then failed on some boxes; since R10.B it does not (D99).
   const toward = dir3(V, C), any = unit(addScaled(outs[0], outs[1], 0.37)), side = unit(reject3(any, toward));
   const axis = unitCross(toward, side), e1 = neg(toward), e3 = cross(e1, axis);
-  const placed = transformBrep(unitCornerBall(), {
-    matrix: [r * e1[0], r * axis[0], r * e3[0], r * e1[1], r * axis[1], r * e3[1], r * e1[2], r * axis[2], r * e3[2]],
-    offset: clone3(C),
-  });
+  const placed = transformBrep(unitCornerBall(), { matrix: mat3(scale(e1, r), scale(axis, r), scale(e3, r)), offset: clone3(C) });
   return booleanAnalytic(cone, { ...placed, faces: placed.faces.map(f => Object.assign({}, f, { name: `${id}.face` })) }, 'difference', { id: `${id}_c` });
 }
 
-/**
- * The corner tool of three fillets meeting at V: the cone from the ball's centre C bounded by the planes
- * through C square to the three edges (leaving V along `outs`), capped well beyond V, less the ball.
- * Mutually orthogonal trihedral corners share cached unit right/left-handed corner templates scaled and
- * rotated into place with positive determinant so orientation, seam alignment, descriptors, and patches match.
- */
 export function cornerTool(V: Point, C: Point, outs: Point[], r: number, id: string): Brep {
-  if (
-    outs.length === 3
-    && Math.abs(len(outs[0]) - 1) <= 1e-12
-    && Math.abs(len(outs[1]) - 1) <= 1e-12
-    && Math.abs(len(outs[2]) - 1) <= 1e-12
-    && Math.abs(dot(outs[0], outs[1])) <= 1e-12
-    && Math.abs(dot(outs[1], outs[2])) <= 1e-12
-    && Math.abs(dot(outs[2], outs[0])) <= 1e-12
-  ) {
+  if (outs.length === 3 && outs.every(o => Math.abs(len(o) - 1) <= 1e-12) && [[0, 1], [1, 2], [2, 0]].every(([i, j]) => Math.abs(dot(outs[i], outs[j])) <= 1e-12)) {
     const expectedVC = scale(add(add(outs[0], outs[1]), outs[2]), -r);
     if (dist(sub(V, C), expectedVC) <= 1e-9 * Math.max(1, r)) {
-      const rh = dot(cross(outs[0], outs[1]), outs[2]) >= 0;
-      const u0 = outs[0];
-      const u1 = outs[1];
-      const u2 = rh ? outs[2] : neg(outs[2]);
+      const rh = dot(cross(outs[0], outs[1]), outs[2]) >= 0, u2 = rh ? outs[2] : neg(outs[2]);
       const template = rh
         ? (cachedUnitOrthoCornerRH ??= buildCornerTool(UNIT_ORTHO_V_RH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_RH, 1, UNIT_ORTHO_CORNER_ID))
         : (cachedUnitOrthoCornerLH ??= buildCornerTool(UNIT_ORTHO_V_LH, UNIT_ORTHO_C, UNIT_ORTHO_OUTS_LH, 1, UNIT_ORTHO_CORNER_ID));
-      const renamed = transformBrep(
-        template,
-        {
-          matrix: [r * u0[0], r * u1[0], r * u2[0], r * u0[1], r * u1[1], r * u2[1], r * u0[2], r * u1[2], r * u2[2]],
-          offset: clone3(C),
-        },
-        name => name.startsWith(`${UNIT_ORTHO_CORNER_ID}.`) ? `${id}${name.slice(UNIT_ORTHO_CORNER_ID.length)}` : name,
-      );
+      const renamed = transformBrep(template, { matrix: mat3(scale(outs[0], r), scale(outs[1], r), scale(u2, r)), offset: clone3(C) },
+        name => name.startsWith(`${UNIT_ORTHO_CORNER_ID}.`) ? `${id}${name.slice(UNIT_ORTHO_CORNER_ID.length)}` : name);
       return { ...renamed, source: { ...renamed.source, id: `${id}_c` } };
     }
   }
@@ -160,7 +125,7 @@ export function straightTool(e: Brep['edges'][number], uses: Use[], P: Point, Q:
   const extent = (t + 2 * g) * 2, zq = dotSub(Q, P, z), ext0 = reach[0] * extent - trim[0], ext1 = reach[1] * extent - trim[1];
   const [z0, z1] = zq > 0 ? [-ext0, L + ext1] : [-L - ext1, ext0];
   const prism = brepFromPrismatic(prismaticFromProfile({ outer: profile, height: z1 - z0, from: z0, tag: `${id}_t`, ...(cliff ? { sideTags: { outer: cliff.result.tags } } : {}) }), { id: `${id}_t` });
-  const tool = transformBrep(prism, { matrix: [u[0], v[0], z[0], u[1], v[1], z[1], u[2], v[2], z[2]], offset: clone3(P) });
+  const tool = transformBrep(prism, { matrix: mat3(u, v, z), offset: clone3(P) });
   if (cliff) return { brep: byTag(tool, id), convex: convexAt(sides) };
   // A point of the finishing surface: midpoint of the chamfer bevel, or on the bisector for a fillet arc.
   const midAlong = addScaled(P, along, trim[0] + (L - trim[0] - trim[1]) / 2);
@@ -219,8 +184,7 @@ export function translationalTool(body: Brep, e: Brep['edges'][number], uses: Us
   const t = Math.max(...fs.contacts.map(c => len2(c))), extent = (t + 2 * fs.g) * 2, zq = dotSub(Q, P, z);
   const [z0, z1] = zq > 0 ? [-reach[0] * extent, L + reach[1] * extent] : [-L - reach[1] * extent, reach[0] * extent];
   const prism = brepFromPrismatic(prismaticFromProfile({ outer: fs.profile, height: z1 - z0, from: z0, tag: `${id}_t`, sideTags: { outer: fs.tags } }), { id: `${id}_t` });
-  const tool = transformBrep(prism, { matrix: [u[0], v[0], z[0], u[1], v[1], z[1], u[2], v[2], z[2]], offset: clone3(P) });
-  return { brep: byTag(tool, id), convex: fs.convex };
+  return { brep: byTag(transformBrep(prism, { matrix: mat3(u, v, z), offset: clone3(P) }), id), convex: fs.convex };
 }
 
 /** The least ρ (first coordinate) of a closed profile of lines and arcs: its points, and each arc's leftmost point when it passes it. */
@@ -288,78 +252,52 @@ function coneTopChamfer(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
 }
 
 /** Build a vertical backing prism extruded from a supporting planar face's outer boundary (SolidCraft #30516). */
-function buildSupportOutlinePrism(
-  body: Brep,
-  face: BrepFace,
-  planeGeo: Extract<Geo, { kind: 'plane' }>,
-  extDown: number,
-  extUp: number,
-  tag: string,
-): Brep | null {
+function buildSupportOutlinePrism(body: Brep, face: BrepFace, planeGeo: Extract<Geo, { kind: 'plane' }>, ext: number, tag: string): Brep | null {
   const outerLoop = body.loops.find(l => l.face === face.id && l.kind === 'outer');
   if (!outerLoop || outerLoop.coedges.length < 2) return null;
-
-  const coedgeById = new Map<string, Brep['coedges'][number]>();
-  for (let i = 0; i < body.coedges.length; i++) coedgeById.set(body.coedges[i].id, body.coedges[i]);
-  const edgeById = new Map<string, Brep['edges'][number]>();
-  for (let i = 0; i < body.edges.length; i++) edgeById.set(body.edges[i].id, body.edges[i]);
-
-  const n = unit(planeGeo.n);
-  const ref: Point = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
-  const uAxis = unitCross(ref, n);
-  const vAxis = cross(n, uAxis);
-  const o = planeGeo.o;
-  const project2 = (p: Point): XY => {
-    const d = sub(p, o);
-    return [dot(d, uAxis), dot(d, vAxis)];
-  };
-
+  const coedgeById = indexById(body.coedges), edgeById = indexById(body.edges);
+  const n = unit(planeGeo.n), uAxis = unitCross(Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0], n), vAxis = cross(n, uAxis), o = planeGeo.o;
+  const project2 = (p: Point): XY => { const d = sub(p, o); return [dot(d, uAxis), dot(d, vAxis)]; };
   const segments: ProfileSegmentInput[] = [];
-  for (let i = 0; i < outerLoop.coedges.length; i++) {
-    const co = coedgeById.get(outerLoop.coedges[i]);
-    if (!co) return null;
-    const edge = edgeById.get(co.edge);
-    if (!edge) return null;
-    const [t0, t1] = curveDomain(edge.curve);
-    const pStart = evaluateCurve(edge.curve, isForward(co) ? t0 : t1);
-    const pEnd = evaluateCurve(edge.curve, isForward(co) ? t1 : t0);
-    if (isStraightCurve(edge.curve)) {
-      segments.push({ kind: 'line', start: project2(pStart) });
-      continue;
-    }
+  for (const cid of outerLoop.coedges) {
+    const co = coedgeById.get(cid), edge = co && edgeById.get(co.edge);
+    if (!co || !edge) return null;
+    const [t0, t1] = curveDomain(edge.curve), pStart = evaluateCurve(edge.curve, isForward(co) ? t0 : t1), pEnd = evaluateCurve(edge.curve, isForward(co) ? t1 : t0);
+    if (isStraightCurve(edge.curve)) { segments.push({ kind: 'line', start: project2(pStart) }); continue; }
     const circ = circleOf(edge.curve);
-    if (!circ) return null;
-    const circAxis = unitCross(circ.e1, circ.e2);
-    if (len(cross(circAxis, n)) > 1e-6) return null;
-    const pMid = evaluateCurve(edge.curve, 0.5 * (t0 + t1));
-    const s2 = project2(pStart);
-    const m2 = project2(pMid);
-    const e2 = project2(pEnd);
-    const c2 = project2(circ.c);
-    const a0 = Math.atan2(s2[1] - c2[1], s2[0] - c2[0]);
-    const aMid = Math.atan2(m2[1] - c2[1], m2[0] - c2[0]);
-    const a1 = Math.atan2(e2[1] - c2[1], e2[0] - c2[0]);
-    const ccwMid = ((aMid - a0) % TAU + TAU) % TAU;
-    const ccwEnd = ((a1 - a0) % TAU + TAU) % TAU;
-    const direction = ccwMid > 0 && ccwMid < (ccwEnd > 1e-9 ? ccwEnd : TAU) ? 'ccw' : 'cw';
-    segments.push({ kind: 'arc', start: s2, center: c2, direction });
+    if (!circ || len(cross(unitCross(circ.e1, circ.e2), n)) > 1e-6) return null;
+    const s2 = project2(pStart), m2 = project2(evaluateCurve(edge.curve, 0.5 * (t0 + t1))), e2 = project2(pEnd), c2 = project2(circ.c);
+    const a0 = Math.atan2(s2[1] - c2[1], s2[0] - c2[0]), ccwMid = ((Math.atan2(m2[1] - c2[1], m2[0] - c2[0]) - a0) % TAU + TAU) % TAU, ccwEnd = ((Math.atan2(e2[1] - c2[1], e2[0] - c2[0]) - a0) % TAU + TAU) % TAU;
+    segments.push({ kind: 'arc', start: s2, center: c2, direction: ccwMid > 0 && ccwMid < (ccwEnd > 1e-9 ? ccwEnd : TAU) ? 'ccw' : 'cw' });
   }
-
   try {
-    const prism = prismaticFromProfile({
-      outer: segments,
-      from: -extDown,
-      height: extDown + extUp,
-      tag,
-    });
-    const localBrep = brepFromPrismatic(prism);
-    return transformBrep(localBrep, {
-      matrix: [uAxis[0], vAxis[0], n[0], uAxis[1], vAxis[1], n[1], uAxis[2], vAxis[2], n[2]],
-      offset: clone3(o),
-    });
-  } catch {
-    return null;
+    return transformBrep(brepFromPrismatic(prismaticFromProfile({ outer: segments, from: -ext, height: 2 * ext, tag })), { matrix: mat3(uAxis, vAxis, n), offset: clone3(o) });
+  } catch { return null; }
+}
+
+function finalizeRevolvedTool(
+  body: Brep, e: Brep['edges'][number], uses: Use[], ch: Chart, sec: SectionSide[], contacts: XY[], what: string,
+  profile: ProfileSegmentInput[], R: number, centre: Point, er0: Point, et0: Point, axis: Point, sweep: number, closed: boolean,
+  reach: number[], t: number, g: number, size: number, id: string, scaleMM: number, convex: boolean, supportIdx: number,
+  sideTags?: string[],
+): { brep: Brep; convex: boolean } {
+  const snap = (x: XY): XY => [Math.abs(x[0]) <= 1e-9 * R ? 0 : x[0], x[1]];
+  const snapped = profile.map(s => s.kind === 'arc' ? { ...s, start: snap(s.start as XY), center: snap(s.center as XY) } : { ...s, start: snap(s.start as XY) }) as ProfileSegmentInput[];
+  const extAng = (t + 2 * g) * 2 / R, back = closed ? 0 : reach[0] * extAng, on = closed ? 0 : reach[1] * extAng;
+  const total = Math.min(TAU, sweep + back + on), start = total >= TAU ? 0 : back;
+  const erS = addScaled(scale(er0, Math.cos(-start)), et0, Math.sin(-start));
+  const turned = revolveProfile({ id: `${id}_t`, profile: snapped, axis: { origin: [0, 0], direction: [0, 1] }, angle: total * 180 / Math.PI, ...(sideTags ? { sideTags } : {}) });
+  const tool = transformBrep(turned, { matrix: mat3(erS, axis, cross(erS, axis)), offset: clone3(centre) });
+  const tagged = sideTags ? byTag(tool, id) : named(tool, id, null);
+  if (supportIdx >= 0) {
+    const flatUse = uses[supportIdx], prism = flatUse.geometry.kind === 'plane' ? buildSupportOutlinePrism(body, flatUse.face, flatUse.geometry, Math.max(t, size) + 2 * g + 1, `${id}_support`) : null;
+    if (prism) {
+      try { const trimmed = booleanAnalytic(tagged, prism, 'intersection'); if (checkBrep(trimmed).valid) return { brep: trimmed, convex }; }
+      catch { /* Fall through to canonical RADIUS_EXCEEDS_FACE refusal below. */ }
+    }
+    fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, what, scaleMM, convex, size);
   }
+  return { brep: tagged, convex };
 }
 
 /** R10.1 (b): a circular edge between surfaces of revolution about its axis — the meridian section, revolved. */
@@ -440,40 +378,8 @@ export function coaxialTool(body: Brep, e: Brep['edges'][number], uses: Use[], P
   if (supportTurnAwayIdx < 0) {
     fitsFaces(body, e, uses, circleChart, sec, X, fs.contacts, `a ${kind} of ${size} mm`, scaleMM, fs.convex, size);
   }
-  // Snap points within rounding of the axis onto it.
-  const snap = (x: XY): XY => [Math.abs(x[0]) <= 1e-9 * R ? 0 : x[0], x[1]];
-  const profile = fs.profile.map(s => s.kind === 'arc' ? Object.assign({}, s, { start: snap(s.start as XY), center: snap(s.center as XY) }) : Object.assign({}, s, { start: snap(s.start as XY) })) as ProfileSegmentInput[];
-  let t = 0;
-  for (let i = 0; i < fs.contacts.length; i++) {
-    const d = Math.hypot(fs.contacts[i][0] - X[0], fs.contacts[i][1] - X[1]);
-    if (d > t) t = d;
-  }
-  const extent = (t + 2 * fs.g) * 2 / R;
-  const back = closed ? 0 : reach[0] * extent, on = closed ? 0 : reach[1] * extent;
-  const total = Math.min(TAU, sweep + back + on), start = total >= TAU ? 0 : back;
-  const c0 = Math.cos(-start), s0 = Math.sin(-start), erS = addScaled(scale(er0, c0), et0, s0), etS = cross(erS, axis);
-  const turned = revolveProfile({ id: `${id}_t`, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: total * 180 / Math.PI, sideTags: fs.tags });
-  const tool = transformBrep(turned, { matrix: [erS[0], axis[0], etS[0], erS[1], axis[1], etS[1], erS[2], axis[2], etS[2]], offset: clone3(centre) });
-  const taggedTool = byTag(tool, id);
-  if (supportTurnAwayIdx >= 0) {
-    const flatUse = uses[supportTurnAwayIdx];
-    const ext = size + 2 * fs.g + 1;
-    const supportPrism = flatUse.geometry.kind === 'plane'
-      ? buildSupportOutlinePrism(body, flatUse.face, flatUse.geometry, ext, ext, `${id}_support`)
-      : null;
-    if (supportPrism) {
-      try {
-        const trimmed = booleanAnalytic(taggedTool, supportPrism, 'intersection');
-        if (checkBrep(trimmed).valid) {
-          return { brep: trimmed, convex: fs.convex };
-        }
-      } catch {
-        // Fall through to canonical RADIUS_EXCEEDS_FACE refusal below.
-      }
-    }
-    fitsFaces(body, e, uses, circleChart, sec, X, fs.contacts, `a ${kind} of ${size} mm`, scaleMM, fs.convex, size);
-  }
-  return { brep: taggedTool, convex: fs.convex };
+  const t = Math.max(...fs.contacts.map(c => dist2(c, X)));
+  return finalizeRevolvedTool(body, e, uses, circleChart, sec, fs.contacts, `a ${kind} of ${size} mm`, fs.profile, R, centre, er0, et0, axis, sweep, closed, reach, t, fs.g, size, id, scaleMM, fs.convex, supportTurnAwayIdx, fs.tags);
 }
 
 /** The original straight inlet of the bounded four-piece annular Exact Sweep, read from native loops and carriers. */
@@ -567,7 +473,7 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
       const c1 = isCliffEndConcave(body, e, uses[1].face, sides[1].w, lim1, geom, scaleMM);
       const cliffRes = solveCliffSection([R, 0], w1, to2(sides[0].n), w2, to2(sides[1].n), lim0, lim1, size, convex, c0, c1, 1e-6 * scaleMM, true);
       if (cliffRes && minRho(cliffRes.profile) >= -1e-9 * R) {
-        const wideContactPoint = add2R([R, 0], cliffRes.wideIndex === 0 ? w1 : w2, cliffRes.wideContact);
+        const wideContactPoint = addScaled2([R, 0], cliffRes.wideIndex === 0 ? w1 : w2, cliffRes.wideContact);
         const wideNeed = acrossOf(sec[cliffRes.wideIndex], [R, 0], wideContactPoint);
         const wideLim = cliffRes.wideIndex === 0 ? lim0 : lim1;
         if (wideNeed < wideLim + 1e-6 * scaleMM) {
@@ -632,41 +538,5 @@ export function arcTool(body: Brep, e: Brep['edges'][number], uses: Use[], P: Po
       }
     }
   }
-  // Snap points within rounding of the axis onto it (a fillet as large as the boss: a sphere zone).
-  profile = profile.map(s => {
-    const start: XY = [Math.abs(s.start[0]) <= 1e-9 * R ? 0 : s.start[0], s.start[1]];
-    if (s.kind === 'arc') {
-      const center: XY = [Math.abs(s.center[0]) <= 1e-9 * R ? 0 : s.center[0], s.center[1]];
-      return Object.assign({}, s, { start, center });
-    }
-    return Object.assign({}, s, { start });
-  }) as ProfileSegmentInput[];
-  // Past the ends: by angle, as for a straight edge (except clipped-apex corner cones, which must stop at [0, sweep]
-  // to stay tangent to adjacent straight chamfer planes without gouging past the radial end planes).
-  const extent = (t + 2 * g) * 2 / R, back = closed || clippedApexChamfer ? 0 : reach[0] * extent, on = closed || clippedApexChamfer ? 0 : reach[1] * extent;
-  const total = Math.min(2 * Math.PI, sweep + back + on), start = total >= 2 * Math.PI ? 0 : back;
-  const c0 = Math.cos(-start), s0 = Math.sin(-start), erS = addScaled(scale(er0, c0), et0, s0), etS = cross(erS, axis);
-  const turned = revolveProfile({ id: `${id}_t`, profile, axis: { origin: [0, 0], direction: [0, 1] }, angle: total * 180 / Math.PI, ...(cliffTags ? { sideTags: cliffTags } : {}) });
-  const tool = transformBrep(turned, { matrix: [erS[0], axis[0], etS[0], erS[1], axis[1], etS[1], erS[2], axis[2], etS[2]], offset: clone3(centre) });
-  const resultTool = cliffTags ? byTag(tool, id) : named(tool, id, null);
-  if (supportTurnAwayIdx >= 0) {
-    const flatUse = uses[supportTurnAwayIdx];
-    const ext = Math.max(t, size) + 2 * g + 1;
-    const supportPrism = flatUse.geometry.kind === 'plane'
-      ? buildSupportOutlinePrism(body, flatUse.face, flatUse.geometry, ext, ext, `${id}_support`)
-      : null;
-    if (supportPrism) {
-      try {
-        const trimmed = booleanAnalytic(resultTool, supportPrism, 'intersection');
-        if (checkBrep(trimmed).valid) {
-          return { brep: trimmed, convex };
-        }
-      } catch {
-        // Fall through to canonical RADIUS_EXCEEDS_FACE refusal below.
-      }
-    }
-    fitsFaces(body, e, uses, ch, sec, [R, 0], contacts, `a ${kind} of ${+t.toFixed(6)} mm`, scaleMM, convex, size);
-  }
-  return { brep: resultTool, convex };
+  return finalizeRevolvedTool(body, e, uses, ch, sec, contacts, `a ${kind} of ${+t.toFixed(6)} mm`, profile, R, centre, er0, et0, axis, sweep, closed || clippedApexChamfer, reach, t, g, size, id, scaleMM, convex, supportTurnAwayIdx, cliffTags);
 }
-function add2R(p: XY, d: XY, k: number): XY { return addScaled2(p, d, k); }

@@ -415,18 +415,32 @@ export function verifyBarocadRoundTripFixedPoint(
   }
 
   if (strictBrep) {
-    try {
-      for (const { key, brep } of partBreps(compiled1.doc)) {
-        const rep = checkBrep(brep, { strict: true });
-        if (!rep.valid) {
-          for (const issue of rep.issues) {
-            errors.push(`Stage 1 strict checkBrep [${key}]: ${issue}`);
+    if (errors.some((e) => /FILLET_BUDGET_EXCEEDED|BOOLEAN_BUDGET_EXCEEDED|exceeded its \d+\s*ms budget/i.test(e))) {
+      errors.push('Stage 1 strict checkBrep skipped: prior kernel budget exceeded');
+    } else {
+      try {
+        for (const { key, brep } of partBreps(compiled1.doc)) {
+          const rep = checkBrep(brep, { strict: true });
+          if (!rep.valid) {
+            for (const issue of rep.issues) {
+              errors.push(`Stage 1 strict checkBrep [${key}]: ${issue}`);
+            }
           }
         }
+      } catch (err) {
+        errors.push(`Stage 1 strict checkBrep failed: ${err instanceof Error ? err.message : String(err)}`);
       }
-    } catch (err) {
-      errors.push(`Stage 1 strict checkBrep failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  if (errors.some((e) => /FILLET_BUDGET_EXCEEDED|BOOLEAN_BUDGET_EXCEEDED|exceeded its \d+\s*ms budget/i.test(e))) {
+    return failReport({
+      bodyCount: bodies1.length,
+      totalVolumeMm3: totalVolume1,
+      gearCount: compiled1.gears.length,
+      meshBoundaryEdges,
+      meshNonManifoldEdges,
+    });
   }
 
   let stepManifold: BarocadStepManifoldSummary | null = null;

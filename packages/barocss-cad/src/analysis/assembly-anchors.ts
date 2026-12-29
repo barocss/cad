@@ -1335,7 +1335,12 @@ function buildFlatMeshBvh(triBounds: readonly TriAabb[], leafMax = 8): FlatMeshB
   };
 }
 
+const preparedClearanceMeshCache = /* @__PURE__ */ new WeakMap<Brep, Map<number, PreparedMesh>>();
+
 function prepareClearanceMesh(brep: Brep, segmentsPerQuarter: number): PreparedMesh {
+  let bySegs = preparedClearanceMeshCache.get(brep);
+  const cached = bySegs?.get(segmentsPerQuarter);
+  if (cached) return cached;
   const mesh = tessellateBrep(brep, { segmentsPerQuarter });
   const P = mesh.positions;
   const I = mesh.indices;
@@ -1372,7 +1377,7 @@ function prepareClearanceMesh(brep: Brep, segmentsPerQuarter: number): PreparedM
     segmentsPerQuarter,
   );
   const bvh = buildFlatMeshBvh(triBounds);
-  return {
+  const prepared: PreparedMesh = {
     brep,
     segs: segmentsPerQuarter,
     mesh,
@@ -1385,6 +1390,12 @@ function prepareClearanceMesh(brep: Brep, segmentsPerQuarter: number): PreparedM
     cylinders,
     nonCylTriIndices,
   };
+  if (!bySegs) {
+    bySegs = new Map<number, PreparedMesh>();
+    preparedClearanceMeshCache.set(brep, bySegs);
+  }
+  bySegs.set(segmentsPerQuarter, prepared);
+  return prepared;
 }
 
 function aabbDistSq(a: TriAabb, b: TriAabb): number {
@@ -2318,11 +2329,12 @@ export function measureMinClearance(
 ): ClearanceResult3D {
   assertClearanceBrep(brepA, 'brepA');
   assertClearanceBrep(brepB, 'brepB');
-  const segs = options.segmentsPerQuarter ?? 8;
+  const segsA = options.segmentsPerQuarter ?? (brepA.faces.length > 120 ? 2 : brepA.faces.length > 48 ? 4 : 8);
+  const segsB = options.segmentsPerQuarter ?? (brepB.faces.length > 120 ? 2 : brepB.faces.length > 48 ? 4 : 8);
   const touchTol = options.touchToleranceMm ?? 1e-3;
   return measurePreparedClearance(
-    prepareClearanceMesh(brepA, segs),
-    prepareClearanceMesh(brepB, segs),
+    prepareClearanceMesh(brepA, segsA),
+    prepareClearanceMesh(brepB, segsB),
     touchTol,
     options.exactCurvedBoolean !== false,
     options.pairBudgetMs,

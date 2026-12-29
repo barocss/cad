@@ -264,11 +264,13 @@ function canonicalPairKey(pair) {
 }
 
 function formatPairSummary(pair) {
+  const isDeferred = Boolean(pair.volumeDeferred || pair.exactVolumeStatus === 'deferred_budget');
   return {
     bodyA: pair.bodyA,
     bodyB: pair.bodyB,
     interferenceVolumeMm3: Number(pair.interferenceVolumeMm3.toFixed(6)),
     minClearanceMm: Number(pair.minClearanceMm.toFixed(6)),
+    ...(isDeferred ? { volumeDeferred: true, exactVolumeStatus: 'deferred_budget', exactVolumeMm3: null } : {}),
   };
 }
 
