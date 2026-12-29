@@ -1,7 +1,7 @@
 import { eulerXYZToMat3, mulMat3, mulMat3Vec3 } from '../compiler/parseHelpers.js';
 import { reflectEulerXYZ, reflectVec3, type MirrorPlane } from '../compiler/placeTransforms.js';
 import type { Mat3 } from '../compiler/types.js';
-import { fmtNum, fmtVec3, transformSuffix, vec3Near } from './transformFolding.js';
+import { fmtAngle, fmtVec3, transformSuffix, vec3Near } from './transformFolding.js';
 
 export interface DecompilePlaceItem {
   readonly templateName: string;
@@ -63,7 +63,7 @@ function foldMirroredPairs(items: readonly DecompilePlaceItem[]): LogicalPlaceIt
         if (cand.alias !== `${cur.alias}_mirror`) continue;
         const expAt = reflectVec3(cur.at, cand.mirrored);
         const expRot = reflectEulerXYZ(cur.rot, cand.mirrored);
-        if (vec3Near(cand.at, expAt, 1e-4) && rotEqual(cand.rot, expRot, 1e-3)) {
+        if (vec3Near(cand.at, expAt, 1e-5) && rotEqual(cand.rot, expRot, 1e-5)) {
           pairIdx = j;
           break;
         }
@@ -119,7 +119,7 @@ function tryDetectLinearRun(run: readonly LogicalPlaceItem[]): string | null {
       p0.at[1] + k * step[1],
       p0.at[2] + k * step[2],
     ];
-    if (!vec3Near(run[k].at, expAt, 1e-4) || !rotEqual(run[k].rot, p0.rot, 1e-3)) return null;
+    if (!vec3Near(run[k].at, expAt, 1e-5) || !rotEqual(run[k].rot, p0.rot, 1e-5)) return null;
   }
   const head = extractNumberedPrefix(p0.baseAlias)!;
   return `place ${p0.templateName} as ${head.prefix}${transformSuffix([...p0.rot], [...p0.at])} pattern=linear(count=${run.length}, step=${fmtVec3(step)})${mirrorSuffix(p0.mirror, p0.mirrorKeep)}`;
@@ -204,11 +204,11 @@ function tryDetectCircularRun(run: readonly LogicalPlaceItem[]): string | null {
   for (const axis of ['z', 'x', 'y'] as const) {
     const fit = inferCircularAxisCenter(run, axis);
     if (!fit) continue;
-    const isFull = Math.abs(Math.abs(fit.stepDeg * run.length) - 360) <= 1e-2;
-    const span = isFull ? (fit.stepDeg >= 0 ? 360 : -360) : Math.round(fit.stepDeg * (run.length - 1) * 1e4) / 1e4;
+    const isFull = Math.abs(Math.abs(fit.stepDeg * run.length) - 360) <= 1e-3;
+    const span = isFull ? (fit.stepDeg >= 0 ? 360 : -360) : Math.round(fit.stepDeg * (run.length - 1) * 1e6) / 1e6;
     const args = [`count=${run.length}`];
     if (axis !== 'z') args.push(`axis=${axis}`);
-    if (Math.abs(span - 360) > 1e-3) args.push(`span=${fmtNum(span)}`);
+    if (Math.abs(span - 360) > 1e-6) args.push(`span=${fmtAngle(span)}`);
     if (Math.hypot(fit.center[0], fit.center[1], fit.center[2]) > 1e-4) args.push(`center=${fmtVec3(fit.center)}`);
     const head = extractNumberedPrefix(p0.baseAlias)!;
     return `place ${p0.templateName} as ${head.prefix}${transformSuffix([...p0.rot], [...p0.at])} pattern=circular(${args.join(', ')})${mirrorSuffix(p0.mirror, p0.mirrorKeep)}`;

@@ -67,6 +67,17 @@ export function fmtNum(n: number): string {
   return Object.is(rounded, -0) ? '0' : String(rounded);
 }
 
+/** High-precision angle formatter (9 decimals) so compound 3-axis Euler + mirror poses round-trip cleanly (#6215). */
+export function fmtAngle(n: number): string {
+  if (!Number.isFinite(n)) return '0';
+  const r = Math.round(n * 1e9) / 1e9;
+  return Object.is(r, -0) ? '0' : String(r);
+}
+export const fmtAngleVec3 = (v: readonly [number, number, number]): string =>
+  `[${fmtAngle(v[0])}, ${fmtAngle(v[1])}, ${fmtAngle(v[2])}]`;
+export const isZeroAngleVec3 = (v: readonly [number, number, number]): boolean =>
+  Math.abs(v[0]) < 1e-8 && Math.abs(v[1]) < 1e-8 && Math.abs(v[2]) < 1e-8;
+
 export function numDim(d: Dim | undefined, params: Readonly<Record<string, number>>, fallback = 0): number {
   if (typeof d === 'number') return Number.isFinite(d) ? d : fallback;
   if (d && typeof d === 'object' && 'parameter' in d && typeof d.parameter === 'string') {
@@ -329,7 +340,7 @@ export function parentIndicesOf(node: ModelNode): number[] {
 
 export function transformSuffix(rot: [number, number, number], at: [number, number, number]): string {
   const parts: string[] = [];
-  if (!isZeroVec3(rot)) parts.push(`rot=${fmtVec3(rot)}`);
+  if (!isZeroAngleVec3(rot)) parts.push(`rot=${fmtAngleVec3(rot)}`);
   if (!isZeroVec3(at)) parts.push(`at=${fmtVec3(at)}`);
   return parts.length > 0 ? ` ${parts.join(' ')}` : '';
 }

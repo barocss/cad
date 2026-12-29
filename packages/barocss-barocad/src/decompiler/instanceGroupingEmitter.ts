@@ -58,8 +58,8 @@ function relativeTransform(
   const relAt = mulMat3Vec3(invR, diff);
   const relRot = mat3ToEulerXYZ(relR);
   return {
-    rot: relRot.map((v) => (Math.abs(v) < 1e-6 ? 0 : v)) as [number, number, number],
-    at: relAt.map((v) => (Math.abs(v) < 1e-6 ? 0 : v)) as [number, number, number],
+    rot: relRot.map((v) => (Math.abs(v) < 1e-9 ? 0 : v)) as [number, number, number],
+    at: relAt.map((v) => (Math.abs(v) < 1e-9 ? 0 : v)) as [number, number, number],
   };
 }
 
@@ -547,16 +547,16 @@ function buildPartSubDoc(
     let finalIdx = finalIdxByTerminal.get(spec.origTerminal);
     if (finalIdx === undefined) {
       finalIdx = remap.get(spec.localRoot)!;
-      const hasResidual = spec.residualRot.some((v) => Math.abs(v) > 1e-4) || spec.residualAt.some((v) => Math.abs(v) > 1e-4);
+      const hasResidual = spec.residualRot.some((v) => Math.abs(v) > 1e-7) || spec.residualAt.some((v) => Math.abs(v) > 1e-7);
       if (hasResidual) {
         const [rx, ry, rz] = spec.residualRot;
         for (const [axis, angle] of [['x', rx], ['y', ry], ['z', rz]] as const) {
-          if (Math.abs(angle) > 1e-4) {
+          if (Math.abs(angle) > 1e-7) {
             subNodes.push({ kind: 'rotate', parent: { node: finalIdx, side: 'solid' }, axis, angle, pivot: [0, 0, 0], id: `n${subNodes.length}` });
             finalIdx = subNodes.length - 1;
           }
         }
-        if (spec.residualAt.some((v) => Math.abs(v) > 1e-4)) {
+        if (spec.residualAt.some((v) => Math.abs(v) > 1e-7)) {
           subNodes.push({ kind: 'translate', parent: { node: finalIdx, side: 'solid' }, offset: [...spec.residualAt], id: `n${subNodes.length}` });
           finalIdx = subNodes.length - 1;
         }

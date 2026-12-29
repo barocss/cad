@@ -2528,3 +2528,77 @@ test('#6179: non-contacting (0.65 mm gap) nested C-shape smooth NURBS loft shell
     assert.equal(clrPen.overlappingPairs.length, 1);
   }
 });
+
+test('#6215: compound 3-axis Euler rot + mirror=yz with panel_socket & knurled control_knob round-trips with rtErr < 1e-8 and byte-identical double RT', () => {
+  // 1. Pre-mirror seed coords (+66.8) with mirror=yz mirror_keep=false place left_hw cleanly at X=-66.8 (0 interference)
+  const srcPreMirror = [
+    'part earcup_hw:',
+    '  panel_socket jack od=10.4 body_d=7.6 bore_d=3.8 flange_h=1.6 body_h=3.0 axis=z rot=[180, 0, 0]',
+    '  control_knob piv od=11.6 h=4.5 style=knurled bore=0 pointer=false axis=y at=[11.5, -53.4, 2.5]',
+    'place earcup_hw as right_hw at=[66.8, -0.5, 60.4] rot=[-5.40, 13.40, -21.20]',
+    'place earcup_hw as left_hw at=[66.8, -0.5, 60.4] rot=[-5.40, 13.40, -21.20] mirror=yz mirror_keep=false',
+  ].join('\n');
+
+  const c1 = compileBarocad(srcPreMirror);
+  assert.equal(c1.ok, true, c1.ok ? '' : c1.errors.join('; '));
+  if (c1.ok) {
+    const clr = analyzeBarocadAssemblyClearance(c1);
+    assert.equal(clr.hasInterference, false, `expected 0 interference with pre-mirror seed, got ${JSON.stringify(clr.overlappingPairs)}`);
+    assert.equal(clr.overlappingPairs.length, 0);
+  }
+
+  const ver = verifyBarocadScript(srcPreMirror, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ver.ok, true, ver.errors.join('; '));
+  assert.ok(
+    ver.roundTripVolRelErr !== null && ver.roundTripVolRelErr < 1e-8,
+    `expected roundTripVolRelErr < 1e-8, got ${ver.roundTripVolRelErr}`,
+  );
+
+  const rt = verifyBarocadRoundTripFixedPoint(srcPreMirror, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-8,
+    maxAabbDiffMm: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok(rt.volRelErr < 1e-8, `volRelErr=${rt.volRelErr}`);
+  assert.ok(rt.maxAabbDiffMm < 1e-6, `maxAabbDiffMm=${rt.maxAabbDiffMm}`);
+  assert.equal(rt.exactTextFixedPoint, true, 'double round-trip must be byte-identical');
+
+  // 2. Irrational composed 3-axis Euler angles (axis=x + non-trivial local rot + compound place rot + mirror=yz)
+  // even when decompiled from a JSON-serialized StudioDoc (no WeakMap instance cache) stay < 1e-8 volRelErr!
+  const srcComposed = [
+    'part earcup_hw:',
+    '  panel_socket jack od=10.4 body_d=7.6 bore_d=3.8 flange_h=1.6 body_h=3.0 axis=x rot=[12.3, -4.5, 7.8]',
+    '  control_knob piv od=11.6 h=4.5 style=knurled bore=0 pointer=false axis=x rot=[15.7, -8.3, 22.1] at=[11.5, -53.4, 2.5]',
+    'place earcup_hw as right_hw at=[66.8, -0.5, 60.4] rot=[-5.40, 13.40, -21.20]',
+    'place earcup_hw as left_hw at=[66.8, -0.5, 60.4] rot=[-5.40, 13.40, -21.20] mirror=yz mirror_keep=false',
+  ].join('\n');
+  const cComp = compileBarocad(srcComposed);
+  assert.equal(cComp.ok, true, cComp.ok ? '' : cComp.errors.join('; '));
+  if (cComp.ok && cComp.evalResult?.ok) {
+    const flatDec1 = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(cComp.doc)));
+    const cFlat = compileBarocad(flatDec1);
+    assert.equal(cFlat.ok, true, cFlat.ok ? '' : cFlat.errors.join('; '));
+    if (cFlat.ok && cFlat.evalResult?.ok) {
+      assert.equal(cFlat.evalResult.bodies.length, cComp.evalResult.bodies.length);
+      for (let i = 0; i < cComp.evalResult.bodies.length; i++) {
+        const b1 = cComp.evalResult.bodies[i];
+        const b2 = cFlat.evalResult.bodies[i];
+        const relErr = Math.abs((b1.volume ?? 0) - (b2.volume ?? 0)) / Math.max(1e-9, b1.volume ?? 0);
+        assert.ok(relErr < 1e-8, `flat JSON RT body ${i} volRelErr=${relErr} >= 1e-8`);
+      }
+      const flatDec2 = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(cFlat.doc)));
+      // Every emitted rot=[...] angle vector is preserved bit-for-bit across flat JSON decompile passes.
+      const rots1 = flatDec1.match(/rot=\[[^\]]+\]/g);
+      const rots2 = flatDec2.match(/rot=\[[^\]]+\]/g);
+      assert.deepEqual(rots2, rots1, 'compound 3-axis Euler angles must be bit-identical on flat JSON double RT');
+      const cFlat2 = compileBarocad(flatDec2);
+      assert.equal(cFlat2.ok, true);
+      if (cFlat2.ok) {
+        const flatDec3 = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(cFlat2.doc)));
+        assert.equal(flatDec3, flatDec2, 'flat JSON fixed-point decompile must be byte-identical');
+      }
+    }
+  }
+});
