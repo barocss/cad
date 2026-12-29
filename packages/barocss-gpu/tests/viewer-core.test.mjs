@@ -896,6 +896,7 @@ test('multi-layer RT transmissive refraction layer planner, packing, WGSL, and O
   assert.match(refractWgsl, /@group\(3\)\s+@binding\(0\)\s+var refractionTex/);
   assert.match(refractWgsl, /@fragment\s+fn\s+fsLitRefract/);
   assert.match(refractWgsl, /exp\(-sigmaA/);
+  assert.match(refractWgsl, /maxDelta \/ max\(dLen, 1e-6\)/);
   assert.ok((refractWgsl.match(/var<storage\b/g) ?? []).length <= 8);
   for (const ms of [false, true]) {
     const dc = depthCopyWGSL(ms);
