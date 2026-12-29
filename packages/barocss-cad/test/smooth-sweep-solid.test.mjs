@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   evaluateCadPart, checkBrep, massPropertiesOf, brepMassProperties, exportStep, importStep, CadPartError,
-  evaluateCurve,
+  evaluateCurve, BrepError, tessellateBrep,
 } from '../dist/index.js';
-import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
+import { trySmoothSweepSolid } from '../dist/features/smooth-sweep-solid.js';
+import { makeNonFiniteValues, makeCwPolygon2D, makeLShapePolygon2D } from './helpers/adversarial-fixtures.mjs';
 import { interpolateCurvePlain } from '../dist/features/fit-plain.js';
 
 const D = features => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
@@ -291,4 +292,135 @@ test('#5858: corrugated curved bellows sweep produces strict rational NURBS B-re
     ])),
     /open/i,
   );
+});
+
+test('#6212: placed sweep-curve preserves explicit 2D and 3D profile offsets across closed/open, exact-planar, reversed-tangent, holed, CW, and non-finite inputs', () => {
+  const meshBox = (brep) => {
+    const m = tessellateBrep(brep);
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < m.positions.length; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        if (m.positions[i + k] < min[k]) min[k] = m.positions[i + k];
+        if (m.positions[i + k] > max[k]) max[k] = m.positions[i + k];
+      }
+    }
+    return { min, max };
+  };
+  const w = Math.SQRT1_2;
+  // Closed rational ellipse on YZ at X=0 (rx=38 along Y, ry=50 along Z), CCW (P0=[0,38,0], T0=[0,0,+1])
+  const makeYzEllipse = (cw = false) => {
+    const s = cw ? -1 : 1;
+    return {
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4],
+      controlPoints: [
+        [0, 38, 0], [0, 38, 50 * s], [0, 0, 50 * s], [0, -38, 50 * s], [0, -38, 0],
+        [0, -38, -50 * s], [0, 0, -50 * s], [0, 38, -50 * s], [0, 38, 0],
+      ],
+      weights: [1, w, 1, w, 1, w, 1, w, 1],
+    };
+  };
+  const trapezoidPts = [[-11, -11], [-11, 11], [-35, 9], [-35, -9]];
+
+  // 1. Exact 2D offset on placed XY sketch at P0=[0,38,0] (both CCW and CW profile winding)
+  const vols = [];
+  for (const pts of [trapezoidPts, makeCwPolygon2D(trapezoidPts)]) {
+    const out = evaluateCadPart(D([
+      {
+        id: 'prof', kind: 'sketch', profile: 'polygon', points: pts,
+        plane: { origin: [0, 38, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      },
+      { id: 'pad', kind: 'sweep-curve', sketch: 'prof', path: makeYzEllipse(false) },
+    ])).outputs[0];
+    assert.equal(checkBrep(out.brep, { strict: true }).valid, true);
+    const bb = meshBox(out.brep);
+    assert.ok(Math.abs(bb.min[0] - (-35)) < 1e-3 && Math.abs(bb.max[0] - (-11)) < 1e-3, `expected X in [-35,-11], got [${bb.min[0]},${bb.max[0]}]`);
+    assert.ok(Math.abs(bb.min[1] - (-49)) < 0.05 && Math.abs(bb.max[1] - 49) < 0.05, `Y bounds: ${JSON.stringify(bb)}`);
+    const mp = brepMassProperties(out.brep, 1);
+    assert.ok(Math.abs(mp.centroid[0] - (-22.6)) < 1e-3, `centroid X=${mp.centroid[0]} expected -22.6`);
+    vols.push(mp.volume);
+  }
+  assert.ok(Math.abs(vols[0] - vols[1]) / vols[0] < 1e-9, `CCW vs CW parity: ${vols[0]} vs ${vols[1]}`);
+
+  // 2. Explicit 3D plane-origin offset (centered 2D polygon on plane at=[-23, 38, 0])
+  const offset3dOut = evaluateCadPart(D([
+    {
+      id: 'prof3d', kind: 'sketch', profile: 'polygon',
+      points: [[12, -11], [12, 11], [-12, 9], [-12, -9]],
+      plane: { origin: [-23, 38, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'pad3d', kind: 'sweep-curve', sketch: 'prof3d', path: makeYzEllipse(false) },
+  ])).outputs[0];
+  assert.equal(checkBrep(offset3dOut.brep, { strict: true }).valid, true);
+  const bb3d = meshBox(offset3dOut.brep);
+  assert.ok(Math.abs(bb3d.min[0] - (-35)) < 1e-3 && Math.abs(bb3d.max[0] - (-11)) < 1e-3, `3D offset X=[${bb3d.min[0]},${bb3d.max[0]}]`);
+  assert.ok(Math.abs(brepMassProperties(offset3dOut.brep, 1).volume - vols[0]) / vols[0] < 1e-6);
+
+  // 3. Reversed tangent (T0 = [0, 0, -1], dot(skY, fy) < 0 -> flipY=true) must NOT mirror asymmetric Y offset
+  const asymPts = [[-11, 2], [-11, 14], [-35, 12], [-35, 0]];
+  const cwOut = evaluateCadPart(D([
+    {
+      id: 'prof', kind: 'sketch', profile: 'polygon', points: asymPts,
+      plane: { origin: [0, 38, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'pad', kind: 'sweep-curve', sketch: 'prof', path: makeYzEllipse(true) },
+  ])).outputs[0];
+  assert.equal(checkBrep(cwOut.brep, { strict: true }).valid, true);
+  const bbCw = meshBox(cwOut.brep);
+  assert.ok(Math.abs(bbCw.min[0] - (-35)) < 1e-3 && Math.abs(bbCw.max[0] - (-11)) < 1e-3, `CW X=[${bbCw.min[0]},${bbCw.max[0]}]`);
+  assert.ok(Math.abs(bbCw.max[1] - 52) < 0.05, `flipY non-mirroring: expected Y max ~52, got ${bbCw.max[1]}`);
+
+  // 4. Exact analytic closed planar path (tryExactClosedPlanarSweep): XY circle R=30 + XZ offset profile Z in [5, 15] (flipY=true!)
+  const xyCircle = {
+    degree: 2,
+    knots: [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4],
+    controlPoints: [[30, 0, 0], [30, 30, 0], [0, 30, 0], [-30, 30, 0], [-30, 0, 0], [-30, -30, 0], [0, -30, 0], [30, -30, 0], [30, 0, 0]],
+    weights: [1, w, 1, w, 1, w, 1, w, 1],
+  };
+  const exactPlanarOut = evaluateCadPart(D([
+    {
+      id: 'xz_prof', kind: 'sketch', profile: 'rectangle', min: [-3, 5], max: [3, 15],
+      plane: { origin: [30, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    },
+    { id: 'ring', kind: 'sweep-curve', sketch: 'xz_prof', path: xyCircle },
+  ])).outputs[0];
+  assert.equal(checkBrep(exactPlanarOut.brep, { strict: true }).valid, true);
+  assert.equal(exactPlanarOut.brep.faces.filter(f => !f.analytic).length, 0, 'exact analytic closed sweep expected (0 NURBS faces)');
+  const bbExact = meshBox(exactPlanarOut.brep);
+  assert.ok(Math.abs(bbExact.min[2] - 5) < 1e-4 && Math.abs(bbExact.max[2] - 15) < 1e-4, `expected Z in [5,15], got [${bbExact.min[2]},${bbExact.max[2]}]`);
+  const exactWantVol = 6 * 10 * 2 * Math.PI * 30;
+  const exactGotVol = brepMassProperties(exactPlanarOut.brep, 1).volume;
+  assert.ok(Math.abs(exactGotVol - exactWantVol) / exactWantVol < 1e-6, `vol ${exactGotVol} vs ${exactWantVol}`);
+
+  // 5. Open path with offset non-convex L-shape + signed outward cap normals + tilted plane
+  const lPts = makeLShapePolygon2D().map(([x, y]) => [x + 12, y - 3]);
+  const openLine = { degree: 1, knots: [0, 0, 1, 1], controlPoints: [[0, 0, 0], [0, 0, 40]], weights: [1, 1] };
+  const openOut = evaluateCadPart(D([
+    {
+      id: 'l_sk', kind: 'sketch', profile: 'polygon', points: lPts,
+      plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+    },
+    { id: 'beam', kind: 'sweep-curve', sketch: 'l_sk', path: openLine },
+  ])).outputs[0];
+  assert.equal(checkBrep(openOut.brep, { strict: true }).valid, true);
+  const bbOpen = meshBox(openOut.brep);
+  assert.ok(Math.abs(bbOpen.min[0] - 12) < 1e-4 && Math.abs(bbOpen.min[1] - (-3)) < 1e-4, `open L offset bounds: ${JSON.stringify(bbOpen)}`);
+  const startCap = openOut.brep.faces.find(f => f.name === 'beam.start');
+  const endCap = openOut.brep.faces.find(f => f.name === 'beam.end');
+  assert.ok(startCap?.analytic?.kind === 'plane' && endCap?.analytic?.kind === 'plane');
+  assert.ok(startCap.analytic.normal[2] <= -1 + 1e-6, `start cap normal ${startCap.analytic.normal}`);
+  assert.ok(endCap.analytic.normal[2] >= 1 - 1e-6, `end cap normal ${endCap.analytic.normal}`);
+
+  // 6. Non-finite profileOrigin guard refuses with coded BrepError('INPUT')
+  const sqSegs = [
+    { kind: 'line', start: [-2, -2] }, { kind: 'line', start: [2, -2] },
+    { kind: 'line', start: [2, 2] }, { kind: 'line', start: [-2, 2] },
+  ];
+  const lineCurve = { kind: 'curve', id: 'l', ...openLine };
+  for (const bad of makeNonFiniteValues().filter(v => !Number.isFinite(v))) {
+    assert.throws(
+      () => trySmoothSweepSolid({ outer: sqSegs, path: lineCurve, xAxis: [1, 0, 0], yAxis: [0, 1, 0], profileOrigin: [bad, 0, 0] }),
+      err => err instanceof BrepError && err.code === 'INPUT',
+    );
+  }
 });

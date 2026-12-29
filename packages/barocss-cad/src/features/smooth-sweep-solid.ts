@@ -1,4 +1,5 @@
-import { resolveSweepAxes } from '../brep/sweep-solid.js';
+import { assertSweepNoFoldOver, resolveSweepProfilePlacement, resolveSweepStartX, stepRmfX } from '../brep/sweep-solid.js';
+export { stepRmfX };
 // Smooth tensor-product NURBS B-rep skinning for open 3D `sweep-curve` paths (issue #1068).
 //
 // Sweeps a validated closed line/arc profile (with optional holes) along an open, C1-smooth 3D NURBS
@@ -17,14 +18,13 @@ import { resolveSweepAxes } from '../brep/sweep-solid.js';
 import { buildBrep, type Brep, type BrepBuildInput, type BrepFaceInput, type BrepLoopInput, lineCurve, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import { tryExactClosedPlanarSweep } from '../brep/exact-closed-planar-sweep.js';
 import { assertNoSelfIntersectingRailPoints } from '../brep/rail-validation-internal.js';
-import { assertSweepNoFoldOver } from '../brep/sweep-solid.js';
 import { buildProfileLoop, type ProfileLoop, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { chordParameters, plainBasis, plainFindSpan } from './fit-plain.js';
 import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
 import type { SideTags } from '../document/side-names.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { cross, dot, solveDenseLinearMulti, sub, dist, len, len2, add, div3, dir3, lenSq, clone3, addScaled, scale, clamp } from '../core/vec3.js';
+import { cross, dot, solveDenseLinearMulti, sub, dist, len, add, div3, dir3, clone3, addScaled, scale, clamp } from '../core/vec3.js';
 
 import { incMapCount } from '../core/kernel-ssot-utils.js';
 
@@ -34,6 +34,7 @@ export interface SmoothSweepSolidRequest {
   readonly holes?: readonly (readonly ProfileSegmentInput[])[];
   readonly xAxis?: Point;
   readonly yAxis?: Point;
+  readonly profileOrigin?: Point;
   readonly path: Curve;
   readonly sideTags?: SideTags;
 }
@@ -248,19 +249,6 @@ const along = (a: readonly number[], k: number, b: readonly number[]): Point => 
 export const mapSweepPoint = (p: Point, x: Point, y: Point, q: XY): Point => addScaled(addScaled(p, x, q[0]), y, q[1]);
 const mapPoint = mapSweepPoint;
 
-/** Single double-reflection RMF frame step with tangent re-orthogonalization. */
-export function stepRmfX(curP: Point, curT: Point, curX: Point, nextP: Point, nextT: Point): Point {
-  const v1 = sub(nextP, curP);
-  const c1 = lenSq(v1);
-  if (!(c1 > 1e-24)) return curX;
-  const rL = addScaled(curX, v1, (-2 * dot(v1, curX)) / c1);
-  const tL = addScaled(curT, v1, (-2 * dot(v1, curT)) / c1);
-  const v2 = sub(nextT, tL);
-  const c2 = lenSq(v2);
-  const nextX = c2 > 1e-30 ? addScaled(rL, v2, (-2 * dot(v2, rL)) / c2) : rL;
-  return unit(sub(nextX, scale(nextT, dot(nextX, nextT))));
-}
-
 /**
  * Clamped cubic B-spline interpolation with prescribed endpoint derivatives D0, D1 (NURBS Book §9.2.2).
  * Produces M+3 poles and clamped knots [0,0,0,0, u_1..u_{M-1}, 1,1,1,1] so C'(0) === D0 and C'(1) === D1
@@ -411,9 +399,10 @@ function splitFrameTrajectory(
 }
 
 /** Splits a CCW ProfileLoop into exact linear and <= 90 deg rational quadratic 2D Bezier pieces, shifted by (cx, cy). */
-function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: boolean): Piece2[] {
+function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: boolean, flipY = false): Piece2[] {
   const segCount = loop.segments.length;
   const pieces: Piece2[] = [];
+  const pt = (q: XY): XY => [q[0] - cx, (flipY ? -q[1] : q[1]) - cy];
   for (let gi = 0; gi < segCount; gi++) {
     const g = loop.segments[gi];
     const srcIndex = loop.reversed ? segCount - 1 - gi : gi;
@@ -421,7 +410,7 @@ function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: bo
       pieces.push({
         degree: 1,
         knots: [...LINE_KNOTS],
-        p: [[g.start[0] - cx, g.start[1] - cy], [g.end[0] - cx, g.end[1] - cy]],
+        p: [pt(g.start), pt(g.end)],
         w: [1, 1],
         srcIndex,
       });
@@ -431,14 +420,13 @@ function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: bo
       pieces.push({
         degree: g.degree,
         knots: [...g.knots],
-        p: g.controlPoints.map(q => [q[0] - cx, q[1] - cy]),
+        p: g.controlPoints.map(pt),
         w: g.weights,
         srcIndex,
       });
       continue;
     }
     const spans = Math.max(1, Math.ceil(Math.abs(g.sweep) / (Math.PI / 2) - 1e-9));
-    const cc: XY = [g.center[0] - cx, g.center[1] - cy];
     const r = g.radius;
     for (let k = 0; k < spans; k++) {
       const a0 = g.startAngle + g.sweep * k / spans;
@@ -447,17 +435,13 @@ function loopToPieces(loop: ProfileLoop, cx: number, cy: number, reverseToCW: bo
       const half = dt / 2;
       const w1 = Math.cos(half);
       const rMid = r / w1;
-      const p0: XY = k === 0
-        ? [g.start[0] - cx, g.start[1] - cy]
-        : [cc[0] + r * Math.cos(a0), cc[1] + r * Math.sin(a0)];
-      const p2: XY = k === spans - 1
-        ? [g.end[0] - cx, g.end[1] - cy]
-        : [cc[0] + r * Math.cos(a1), cc[1] + r * Math.sin(a1)];
-      const p1: XY = [cc[0] + rMid * Math.cos(a0 + half), cc[1] + rMid * Math.sin(a0 + half)];
+      const p0: XY = pt(k === 0 ? g.start : [g.center[0] + r * Math.cos(a0), g.center[1] + r * Math.sin(a0)]);
+      const p2: XY = pt(k === spans - 1 ? g.end : [g.center[0] + r * Math.cos(a1), g.center[1] + r * Math.sin(a1)]);
+      const p1: XY = pt([g.center[0] + rMid * Math.cos(a0 + half), g.center[1] + rMid * Math.sin(a0 + half)]);
       pieces.push({ degree: 2, knots: [...QUAD_KNOTS], p: [p0, p1, p2], w: [1, w1, 1], srcIndex });
     }
   }
-  const ordered = reverseToCW
+  const ordered = (reverseToCW !== flipY)
     ? pieces.reverse().map(pc => {
       const k0 = pc.knots[0];
       const k1 = pc.knots[pc.knots.length - 1];
@@ -555,8 +539,7 @@ function sampleRmfFrames(
   t0: number,
   t1: number,
   M: number,
-  xAxis: Point,
-  yAxis: Point,
+  startX: Point,
   arcT: readonly number[],
   arcS: readonly number[],
   closed = false,
@@ -594,15 +577,10 @@ function sampleRmfFrames(
   if (initFrame) {
     pts[0] = initFrame.p;
     tans[0] = initFrame.t;
-    curX = unit(sub(initFrame.x, along([0, 0, 0], dot(initFrame.x, tans[0]), tans[0])));
+    curX = unit(sub(initFrame.x, scale(tans[0], dot(initFrame.x, tans[0]))));
     out = [initFrame];
   } else {
-    let x0 = sub(xAxis, along([0, 0, 0], dot(xAxis, tans[0]), tans[0]));
-    if (len(x0) < 1e-6) {
-      x0 = sub(yAxis, along([0, 0, 0], dot(yAxis, tans[0]), tans[0]));
-    }
-    if (len(x0) < 1e-9) return null;
-    curX = unit(x0);
+    curX = startX;
     out = [{ p: pts[0], t: tans[0], x: curX, y: unit(cross(tans[0], curX)) }];
   }
   for (let k = 0; k < totalSteps; k++) {
@@ -659,39 +637,15 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
   // C0 corners (e.g. polylines or kinked splines, or C0 seam corner on a closed loop) fall back to faceted sweepSolid.
   const g1All = collectG1Breaks(req.path, t0, t1);
   if (!g1All) return null;
-  if (isClosed) {
-    try {
-      const tStart = unit(evalSmoothD1(req.path, t0, t0, t1).derivative);
-      const tEnd = unit(evalSmoothD1(req.path, t1, t0, t1).derivative);
-      if (dot(tStart, tEnd) < 1 - 1e-4) return null;
-      // Exact analytic closed-path sweep (#30761): for closed planar G1 line+arc paths (rounded rectangles,
-      // obrounds, L-loops, multi-arc closed rails), emit exact analytic planes, cylinders, cones, and tori
-      // instead of cubic NURBS walls.
-      const closedAxes = resolveSweepAxes(req, tStart);
-      let px = sub(closedAxes.xAxis, along([0, 0, 0], dot(closedAxes.xAxis, tStart), tStart));
-      if (len(px) < 1e-6) {
-        px = sub(closedAxes.yAxis, along([0, 0, 0], dot(closedAxes.yAxis, tStart), tStart));
-      }
-      if (len(px) > 1e-6) {
-        const fx = unit(px);
-        const fy = unit(cross(tStart, fx));
-        const exactOuterLoop = buildProfileLoop(req.outer, { maximumSegments: 256 });
-        const exactHoleLoops = (req.holes ?? []).map(h => buildProfileLoop(h, { maximumSegments: 256 }));
-        const exactClosed = tryExactClosedPlanarSweep({
-          id,
-          path: req.path,
-          outerLoop: exactOuterLoop,
-          holeLoops: exactHoleLoops,
-          xAxis: fx,
-          yAxis: fy,
-          sideTags: req.sideTags,
-        });
-        if (exactClosed) return exactClosed;
-      }
-    } catch {
-      return null;
-    }
+  let tStart: Point;
+  try {
+    tStart = unit(evalSmoothD1(req.path, t0, t0, t1).derivative);
+    if (isClosed && dot(tStart, unit(evalSmoothD1(req.path, t1, t0, t1).derivative)) < 1 - 1e-4) return null;
+  } catch {
+    return null;
   }
+  const fx = resolveSweepStartX(req, tStart);
+  const fy = unit(cross(tStart, fx));
 
   // Parse outer and hole loops via buildProfileLoop (preserves exact lines & arcs).
   let outerLoop: ProfileLoop;
@@ -703,33 +657,53 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     return null;
   }
 
-  const [cx, cy] = outerLoop.centroid;
+  const { shift: [cx, cy], flipY } = resolveSweepProfilePlacement(req, outerLoop.centroid, outerLoop.bounds, probeP[0], tStart, fx, fy);
+
+  if (isClosed) {
+    try {
+      // Exact analytic closed-path sweep (#30761): for closed planar G1 line+arc paths (rounded rectangles,
+      // obrounds, L-loops, multi-arc closed rails), emit exact analytic planes, cylinders, cones, and tori
+      // instead of cubic NURBS walls.
+      const exactClosed = tryExactClosedPlanarSweep({
+        id,
+        path: req.path,
+        outerLoop,
+        holeLoops,
+        xAxis: fx,
+        yAxis: flipY ? scale(fy, -1) : fy,
+        origin2d: [cx, flipY ? -cy : cy],
+        sideTags: req.sideTags,
+      });
+      if (exactClosed) return exactClosed;
+    } catch {
+      return null;
+    }
+  }
+
   const loopsPieces: Piece2[][] = [
-    loopToPieces(outerLoop, cx, cy, false),
-    ...holeLoops.map(h => loopToPieces(h, cx, cy, true)),
+    loopToPieces(outerLoop, cx, cy, false, flipY),
+    ...holeLoops.map(h => loopToPieces(h, cx, cy, true, flipY)),
   ];
   const totalPieces = loopsPieces.reduce((s, l) => s + l.length, 0);
   if (totalPieces === 0 || totalPieces > 512) return null;
 
-  // Measure profile radial extent about centroid for adaptive tolerance and cap domain sizing.
-  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, size = 0;
+  // Measure profile extent for cap domain sizing.
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
   for (const pc of loopsPieces[0]) {
     for (const q of pc.p) {
       if (q[0] < minX) minX = q[0];
       if (q[0] > maxX) maxX = q[0];
       if (q[1] < minY) minY = q[1];
       if (q[1] > maxY) maxY = q[1];
-      const r = len2(q);
-      if (r > size) size = r;
     }
   }
+  const size = Math.max(maxX - minX, maxY - minY);
   if (!(size > 0)) return null;
 
   // Split open G1 multi-span paths at multiplicity >= degree junctions (single [t0, t1] span otherwise, #5689).
   const multi = !isClosed && g1All.length > 0;
   const seq = multi ? [t0, ...g1All, t1] : [t0, t1];
   const nArc = multi ? 64 : 256;
-  const resolvedAxes = resolveSweepAxes(req, unit(evalSmoothD1(req.path, t0, t0, t1).derivative));
   let frames: Frame[] = [], prevF: Frame | undefined;
   const chunks: FrameChunk[] = [];
   for (let si = 0; si + 1 < seq.length; si++) {
@@ -760,7 +734,7 @@ export function trySmoothSweepSolid(req: SmoothSweepSolidRequest): Brep | null {
     let mSeg = straight ? 1 : Math.max(isClosed ? 16 : (multi ? 4 : 8), Math.min(48, Math.max(Math.ceil(turning / (Math.PI / 16)), 2 * distinctKnotSpanCount(req.path, a, b))));
     let fitted: { frames: Frame[]; chunks: FrameChunk[] } | null = null;
     for (let attempt = 0; attempt < 2 && !fitted; attempt++) {
-      const sampled = sampleRmfFrames(req.path, a, b, mSeg, resolvedAxes.xAxis, resolvedAxes.yAxis, arcT, arcS, isClosed, prevF);
+      const sampled = sampleRmfFrames(req.path, a, b, mSeg, fx, arcT, arcS, isClosed, prevF);
       if (!sampled) return null;
       const sf = sampled.frames, P = sf.map(f => f.p), X = sf.map(f => f.x), Y = sf.map(f => f.y);
       if (mSeg === 1) { fitted = { frames: sf, chunks: [{ degree: 1, knots: [0, 0, 1, 1], cp: P, cx: X, cy: Y }] }; break; }

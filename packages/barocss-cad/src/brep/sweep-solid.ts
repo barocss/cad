@@ -7,9 +7,9 @@ import { brepFromTriangles } from '../mesh/mesh-brep.js';
 import { triangulatePolygonWithHoles } from './brep-tessellate.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
-import { BrepError, type Brep, brepInput } from './brep-core.js';
+import { type Brep, brepInput } from './brep-core.js';
 import type { Curve, Point, XY } from '../types.js';
-import { cross, dot, sub, dist, clamp, len, len2, add, div3, addScaled, dir3, lenSq } from '../core/vec3.js';
+import { cross, dot, sub, dist, clamp, len, add, div3, addScaled, dir3, lenSq } from '../core/vec3.js';
 
 export interface SweepSolidRequest {
   readonly id?: string;
@@ -17,6 +17,8 @@ export interface SweepSolidRequest {
   readonly outer: readonly XY[]; readonly holes?: readonly (readonly XY[])[];
   /** The profile's plane in the world: its X and Y axes (unit, square) — X is carried along the path. Optional; defaults to a deterministic orthonormal basis perpendicular to the start tangent. */
   readonly xAxis?: Point; readonly yAxis?: Point;
+  /** Optional 3D origin of the profile sketch plane. When provided, authored 2D coordinates and in-plane 3D offsets relative to the path start are preserved instead of re-centering on the loop centroid. */
+  readonly profileOrigin?: Point;
   /** The path. */
   readonly path: Curve;
   /** Positions along the path (default from its length and the profile's size, 32 to 512). */
@@ -26,16 +28,9 @@ export interface SweepSolidRequest {
 const unit = (a: readonly number[]): Point => { const l = len(a); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return div3(a, l); };
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => addScaled(a, b, k);
 
-function isValidSweepAxisVec3(v: unknown): v is Point {
-  return (
-    Array.isArray(v)
-    && v.length === 3
-    && typeof v[0] === 'number' && Number.isFinite(v[0])
-    && typeof v[1] === 'number' && Number.isFinite(v[1])
-    && typeof v[2] === 'number' && Number.isFinite(v[2])
-    && len(v) > 1e-12
-  );
-}
+const isFiniteVec3 = (v: unknown): v is Point =>
+  Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));
+const isValidSweepAxisVec3 = (v: unknown): v is Point => isFiniteVec3(v) && len(v) > 1e-12;
 
 function defaultPerpAxis(t0: Point): Point {
   const ref: Point = Math.abs(t0[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
@@ -71,6 +66,84 @@ export function resolveSweepAxes(
   }
   const fx = defaultPerpAxis(t0);
   return { xAxis: fx, yAxis: unit(cross(t0, fx)) };
+}
+
+export function resolveSweepProfilePlacement(
+  req: { readonly xAxis?: Point; readonly yAxis?: Point; readonly profileOrigin?: Point },
+  centroid: XY,
+  bounds: { readonly min: XY; readonly max: XY },
+  p0: Point,
+  t0: Point,
+  fx: Point,
+  fy: Point,
+): { readonly shift: XY; readonly flipY: boolean } {
+  const o = req.profileOrigin;
+  if (o === undefined) return { shift: centroid, flipY: false };
+  if (!isFiniteVec3(o)) brepInput('sweepSolid: profileOrigin must be a finite 3D point');
+  const flipY = req.xAxis !== undefined && req.yAxis !== undefined
+    && Math.abs(dot(req.xAxis, t0)) < 1e-3 && Math.abs(dot(req.yAxis, t0)) < 1e-3
+    && dot(req.yAxis, fy) < 0;
+  const d = sub(o, p0);
+  const dLen = len(d);
+  if (len(o) > 1e-9 && dLen > 1e-4 && Math.abs(dot(d, t0)) <= 1e-4 * Math.max(1, dLen)) {
+    return { shift: [-dot(d, fx), -dot(d, fy)], flipY };
+  }
+  if (dLen <= 1e-4 || bounds.min[0] > 1e-6 || bounds.max[0] < -1e-6 || bounds.min[1] > 1e-6 || bounds.max[1] < -1e-6) {
+    return { shift: [0, 0], flipY };
+  }
+  return { shift: [centroid[0], flipY ? -centroid[1] : centroid[1]], flipY };
+}
+
+export function resolveSweepStartX(
+  req: { readonly xAxis?: Point; readonly yAxis?: Point },
+  t0: Point,
+): Point {
+  const axes = resolveSweepAxes(req, t0);
+  let x0 = sub(axes.xAxis, along([0, 0, 0], dot(axes.xAxis, t0), t0));
+  if (len(x0) < 1e-6) x0 = sub(axes.yAxis, along([0, 0, 0], dot(axes.yAxis, t0), t0));
+  return len(x0) >= 1e-9 ? unit(x0) : defaultPerpAxis(t0);
+}
+
+export function stepRmfX(curP: Point, curT: Point, curX: Point, nextP: Point, nextT: Point): Point {
+  const v1 = sub(nextP, curP), c1 = lenSq(v1);
+  if (!(c1 > 1e-24)) return curX;
+  const rL = addScaled(curX, v1, (-2 * dot(v1, curX)) / c1);
+  const tL = addScaled(curT, v1, (-2 * dot(v1, curT)) / c1);
+  const v2 = sub(nextT, tL), c2 = lenSq(v2);
+  const nx = c2 > 1e-30 ? addScaled(rL, v2, (-2 * dot(v2, rL)) / c2) : rL;
+  return unit(sub(nx, addScaled([0, 0, 0], nextT, dot(nx, nextT))));
+}
+
+function stitchSweepRings(
+  loops: readonly (readonly XY[])[],
+  rings: readonly (readonly (readonly number[])[])[],
+  isClosed: boolean,
+  pos: number[],
+  id?: string,
+): Brep {
+  const idx: number[] = [];
+  const ringCount = rings.length;
+  const segCount = isClosed ? ringCount : ringCount - 1;
+  for (let k = 0; k < segCount; k++) {
+    const nextK = isClosed ? (k + 1) % ringCount : k + 1;
+    loops.forEach((l, li) => {
+      const a = rings[k][li], b = rings[nextK][li];
+      for (let j = 0; j < l.length; j++) {
+        const j1 = (j + 1) % l.length;
+        idx.push(a[j], a[j1], b[j1], a[j], b[j1], b[j]);
+      }
+    });
+  }
+  if (!isClosed) {
+    const tris = triangulatePolygonWithHoles(loops[0], loops.slice(1)), flat = loops.flat();
+    const ccw = (t: readonly number[]) => (flat[t[1]][0] - flat[t[0]][0]) * (flat[t[2]][1] - flat[t[0]][1]) - (flat[t[2]][0] - flat[t[0]][0]) * (flat[t[1]][1] - flat[t[0]][1]) > 0;
+    const sRing = rings[0].flat(), eRing = rings[ringCount - 1].flat();
+    for (const t of tris) {
+      const [a, b, c] = ccw(t) ? t : [t[0], t[2], t[1]];
+      idx.push(eRing[a], eRing[b], eRing[c], sRing[a], sRing[c], sRing[b]);
+    }
+  }
+  return brepFromTriangles(pos, idx, { id: id ?? 'sweep', maximumTriangles: 400_000 });
 }
 
 const area = (r: readonly XY[]) => r.reduce((s, p, i) => { const q = r[(i + 1) % r.length]; return s + p[0] * q[1] - q[0] * p[1]; }, 0) / 2;
@@ -241,23 +314,13 @@ function sweepSolidWithCorners(
     }
     let xStart: Point;
     if (!curX || !prevTOut) {
-      const axes = resolveSweepAxes(req, T[0]);
-      let x0 = sub(axes.xAxis, along(zeroOrigin, dot(axes.xAxis, T[0]), T[0]));
-      if (Math.hypot(...x0) < 1e-6) x0 = sub(axes.yAxis, along(zeroOrigin, dot(axes.yAxis, T[0]), T[0]));
-      xStart = Math.hypot(...x0) >= 1e-9 ? unit(x0) : defaultPerpAxis(T[0]);
+      xStart = resolveSweepStartX(req, T[0]);
     } else {
       xStart = rotateFrameVector(curX, prevTOut, T[0]);
       xStart = unit(sub(xStart, along(zeroOrigin, dot(xStart, T[0]), T[0])));
     }
     const X: Point[] = [xStart];
-    for (let k = 0; k < ns; k++) {
-      const v1 = sub(P[k + 1], P[k]), c1 = lenSq(v1);
-      if (!(c1 > 0)) { X.push(X[k]); continue; }
-      const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1);
-      const tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1);
-      const v2 = sub(T[k + 1], tL), c2 = lenSq(v2);
-      X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
-    }
+    for (let k = 0; k < ns; k++) X.push(stepRmfX(P[k], T[k], X[k], P[k + 1], T[k + 1]));
     spans.push({ P, T, X, length: spanLengths[s] });
     curX = X[ns];
     prevTOut = T[ns];
@@ -351,7 +414,6 @@ function sweepSolidWithCorners(
 
   // Emit ring vertices in order, skipping intermediate stations that fall inside a corner's miter trim clearance.
   const pos: number[] = [];
-  const idx: number[] = [];
   const emittedRings: number[][][] = [];
   const pushRingPts = (ringPts: Point[][]): number[][] => {
     const r = ringPts.map(l => l.map(q => { pos.push(q[0], q[1], q[2]); return pos.length / 3 - 1; }));
@@ -394,28 +456,7 @@ function sweepSolidWithCorners(
     }
   }
 
-  const ringCount = emittedRings.length;
-  const segCount = isClosed ? ringCount : ringCount - 1;
-  for (let k = 0; k < segCount; k++) {
-    const nextK = isClosed ? (k + 1) % ringCount : k + 1;
-    loops.forEach((l, li) => {
-      const a = emittedRings[k][li], b = emittedRings[nextK][li];
-      for (let j = 0; j < l.length; j++) {
-        const j1 = (j + 1) % l.length;
-        idx.push(a[j], a[j1], b[j1], a[j], b[j1], b[j]);
-      }
-    });
-  }
-  if (!isClosed) {
-    const tris = triangulatePolygonWithHoles(loops[0], loops.slice(1)), flat = loops.flat();
-    const ccw = (t: readonly number[]) => (flat[t[1]][0] - flat[t[0]][0]) * (flat[t[2]][1] - flat[t[0]][1]) - (flat[t[2]][0] - flat[t[0]][0]) * (flat[t[1]][1] - flat[t[0]][1]) > 0;
-    const sRing = emittedRings[0].flat(), eRing = emittedRings[ringCount - 1].flat();
-    for (const t of tris) {
-      const [a, b, c] = ccw(t) ? t : [t[0], t[2], t[1]];
-      idx.push(eRing[a], eRing[b], eRing[c], sRing[a], sRing[c], sRing[b]);
-    }
-  }
-  return brepFromTriangles(pos, idx, { id: req.id ?? 'sweep', maximumTriangles: 400_000 });
+  return stitchSweepRings(loops, emittedRings, isClosed, pos, req.id);
 }
 
 export function sweepSolid(req: SweepSolidRequest): Brep {
@@ -425,25 +466,34 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   if (!req.path || typeof req.path !== 'object') {
     brepInput('sweepSolid: expected a path curve');
   }
-  if (req.xAxis !== undefined && (!isValidSweepAxisVec3(req.xAxis))) {
-    brepInput('sweepSolid: xAxis must be a finite non-zero 3D vector');
-  }
-  if (req.yAxis !== undefined && (!isValidSweepAxisVec3(req.yAxis))) {
-    brepInput('sweepSolid: yAxis must be a finite non-zero 3D vector');
-  }
   if (req.outer.length < 3) brepInput('the profile needs three or more points');
-  // Outer loop anticlockwise, holes clockwise, all about the outer loop's middle.
-  const outer0 = area(req.outer) > 0 ? [...req.outer] : [...req.outer].reverse();
-  let cx = 0, cy = 0; for (const p of outer0) { cx += p[0]; cy += p[1]; } cx /= outer0.length; cy /= outer0.length;
-  const shift = (r: readonly XY[]): XY[] => r.map(p => [p[0] - cx, p[1] - cy]);
-  const loops = [shift(outer0), ...(req.holes ?? []).map(h => shift(area(h) < 0 ? h : [...h].reverse()))];
-  const size = Math.max(...loops[0].map(p => len2(p)));
   // The path, sampled.
   const [t0, t1] = curveDomain(req.path), probe = Array.from({ length: 65 }, (_, k) => evaluateCurve(req.path, t0 + (t1 - t0) * k / 64));
   let length = 0; for (let k = 1; k < probe.length; k++) length += Math.hypot(...sub(probe[k], probe[k - 1]));
   if (!(length > 1e-9)) brepInput('the path has no length');
   const isClosed = Math.hypot(...sub(probe[0], probe[64])) < 1e-9 * Math.max(1, length);
   assertNoSelfIntersectingRailPoints(probe, 'sweep path', isClosed);
+  let tStart: Point;
+  try { tStart = unit(evaluateCurveD1(req.path, t0).derivative); }
+  catch { tStart = dir3(probe[1], probe[0]); }
+  const fx0 = resolveSweepStartX(req, tStart);
+  const fy0 = unit(cross(tStart, fx0));
+  // Outer loop anticlockwise, holes clockwise; preserve authored 2D/3D offset when profileOrigin is set.
+  let cx0 = 0, cy0 = 0, minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of req.outer) {
+    cx0 += p[0]; cy0 += p[1];
+    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1]; if (p[1] > maxY) maxY = p[1];
+  }
+  cx0 /= req.outer.length; cy0 /= req.outer.length;
+  const { shift: [sx, sy], flipY } = resolveSweepProfilePlacement(req, [cx0, cy0], { min: [minX, minY], max: [maxX, maxY] }, probe[0], tStart, fx0, fy0);
+  const orientLoop = (r: readonly XY[], wantPos: boolean): XY[] => {
+    const m: XY[] = flipY ? r.map(p => [p[0], -p[1]]) : [...r];
+    return (area(m) > 0) === wantPos ? m : m.reverse();
+  };
+  const shift = (r: readonly XY[]): XY[] => r.map(p => [p[0] - sx, p[1] - sy]);
+  const loops = [shift(orientLoop(req.outer, true)), ...(req.holes ?? []).map(h => shift(orientLoop(h, false)))];
+  const size = Math.max(...req.outer.map(p => Math.hypot(p[0] - cx0, p[1] - cy0)));
   const N = req.samples ?? clamp(Math.ceil(length / Math.max(size / 3, length / 512)), 32, 512);
   const corners = findCornerKnots(req.path, t0, t1);
   if (corners.length > 0) {
@@ -460,16 +510,8 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
     }
   });
   // The frames: X square to the start tangent (the profile's X, else its Y), then carried by double reflection.
-  const axes = resolveSweepAxes(req, T[0]);
-  let x0 = sub(axes.xAxis, along([0, 0, 0], dot(axes.xAxis, T[0]), T[0]));
-  if (Math.hypot(...x0) < 1e-6) x0 = sub(axes.yAxis, along([0, 0, 0], dot(axes.yAxis, T[0]), T[0]));
-  const X: Point[] = [Math.hypot(...x0) >= 1e-9 ? unit(x0) : defaultPerpAxis(T[0])];
-  for (let k = 0; k < N; k++) {
-    const v1 = sub(P[k + 1], P[k]), c1 = lenSq(v1);
-    if (!(c1 > 0)) { X.push(X[k]); continue; }
-    const rL = along(X[k], -2 / c1 * dot(v1, X[k]), v1), tL = along(T[k], -2 / c1 * dot(v1, T[k]), v1), v2 = sub(T[k + 1], tL), c2 = lenSq(v2);
-    X.push(unit(c2 > 1e-30 ? along(rL, -2 / c2 * dot(v2, rL), v2) : rL));
-  }
+  const X: Point[] = [fx0];
+  for (let k = 0; k < N; k++) X.push(stepRmfX(P[k], T[k], X[k], P[k + 1], T[k + 1]));
   if (isClosed) {
     const y0 = unit(cross(T[0], X[0]));
     const twist = Math.atan2(dot(X[N], y0), dot(X[N], X[0]));
@@ -486,28 +528,11 @@ export function sweepSolid(req: SweepSolidRequest): Brep {
   }
   assertSweepNoFoldOver(loops[0], P, T, X);
   // Rings: every loop's points placed in each frame (Y = T × X); closed sweeps reuse ring 0 for ring N.
-  const pos: number[] = [], idx: number[] = [];
+  const pos: number[] = [];
   const ringCount = isClosed ? N : N + 1;
   const rings = Array.from({ length: ringCount }, (_, k) => {
     const p = P[k], x = X[k], y = cross(T[k], x);
     return loops.map(l => l.map(([u, v]) => { pos.push(p[0] + u * x[0] + v * y[0], p[1] + u * x[1] + v * y[1], p[2] + u * x[2] + v * y[2]); return pos.length / 3 - 1; }));
   });
-  for (let k = 0; k < N; k++) {
-    const nextK = isClosed ? (k + 1) % N : k + 1;
-    loops.forEach((l, li) => {
-      const a = rings[k][li], b = rings[nextK][li];
-      for (let j = 0; j < l.length; j++) { const j1 = (j + 1) % l.length; idx.push(a[j], a[j1], b[j1], a[j], b[j1], b[j]); }
-    });
-  }
-  // Caps: the profile triangulated (holes cut out), facing back at the start and forward at the end (open paths only).
-  if (!isClosed) {
-    const tris = triangulatePolygonWithHoles(loops[0], loops.slice(1)), flat = loops.flat();
-    const ccw = (t: readonly number[]) => (flat[t[1]][0] - flat[t[0]][0]) * (flat[t[2]][1] - flat[t[0]][1]) - (flat[t[2]][0] - flat[t[0]][0]) * (flat[t[1]][1] - flat[t[0]][1]) > 0;
-    const at = (k: number) => rings[k].flat();
-    for (const t of tris) {
-      const [a, b, c] = ccw(t) ? t : [t[0], t[2], t[1]], s = at(0), e = at(N);
-      idx.push(e[a], e[b], e[c], s[a], s[c], s[b]);
-    }
-  }
-  return brepFromTriangles(pos, idx, { id: req.id ?? 'sweep', maximumTriangles: 400_000 });
+  return stitchSweepRings(loops, rings, isClosed, pos, req.id);
 }

@@ -1006,8 +1006,9 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       return () => {
         try {
           if (profiling) profiling.sweeps++;
-          const smooth = trySmoothSweepSolid({ id: at, outer: sk.outer, holes: sk.holes, xAxis, yAxis, path: curve, sideTags: sk.tags });
-          const brep = smooth ?? sweepSolid({ id: at, outer: loopPoints(sk.outer), holes: (sk.holes ?? []).map(loopPoints), xAxis, yAxis, path: curve });
+          const profileOrigin = sk.frame?.o;
+          const smooth = trySmoothSweepSolid({ id: at, outer: sk.outer, holes: sk.holes, xAxis, yAxis, profileOrigin, path: curve, sideTags: sk.tags });
+          const brep = smooth ?? sweepSolid({ id: at, outer: loopPoints(sk.outer), holes: (sk.holes ?? []).map(loopPoints), xAxis, yAxis, profileOrigin, path: curve });
           return one({ kind: 'brep', brep });
         } catch (cause) { if (cause instanceof RangeError || isMeshBrepError(cause)) fail('GEOMETRY', cause.message); throw cause; }
       };
