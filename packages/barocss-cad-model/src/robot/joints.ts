@@ -14,8 +14,8 @@ import { jointSettingsIn } from './units';
 
 export const ROBOT_VERSION = 1;
 export type JointType = 'fixed' | 'revolute' | 'continuous' | 'prismatic';
-import type { RobotSettings } from '../doc/domainTypes';
-export type { JointSettings, RobotSettings } from '../doc/domainTypes';
+import type { ContinuumMechanismSpec, RobotSettings } from '../doc/domainTypes';
+export type { ContinuumMechanismSpec, JointSettings, RobotSettings } from '../doc/domainTypes';
 
 export interface Link { id: string; /** The part it is (base or an instance id); null for a dummy link in a joint chain. */ part: string | null; name: string }
 export interface Joint {
@@ -56,6 +56,8 @@ export interface JointTree {
   problems: RobotIssue[]; notes: RobotIssue[];
   /** The tool and sensor frames on its links, at the solved pose (O12; absent: none set). */
   frames?: ToolFrame[];
+  /** Optional tendon-driven / flexure continuum mechanism declared on `doc.robot.continuum` (#4909). */
+  continuum?: ContinuumMechanismSpec;
 }
 
 type Row = [number, number, number, number, number, number];
@@ -346,7 +348,8 @@ export function jointTree(input: TreeInput): JointTree {
     const [why] = checkFrame(name, f, { links }, partIds, names!);
     if (why) problems.push({ ...why, frame: name, parts: [f.link] }); else frames.push(resolveFrame(name, f, placed.get(f.link)!));
   }
-  return { version: 1, base, links, joints, loops, couplings, ...(cams.length ? { cams } : {}), ...(fits.length ? { fits } : {}), problems, notes, ...(frames.length ? { frames } : {}) };
+  const continuum = input.settings?.continuum;
+  return { version: 1, base, links, joints, loops, couplings, ...(cams.length ? { cams } : {}), ...(fits.length ? { fits } : {}), problems, notes, ...(frames.length ? { frames } : {}), ...(continuum ? { continuum } : {}) };
 }
 
 function pairMotion(mates: readonly Mate[], tables: TreeInput['tables'], placed: Map<string, Placed>, L: number): PairMotion {

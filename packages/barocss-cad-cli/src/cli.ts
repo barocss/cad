@@ -47,6 +47,19 @@ import { checkMeshFile, quadGateMeshFile, repairMeshFileToPath } from './meshChe
 import { evaluateFileManufacturingReadiness } from './readiness.ts';
 import { executeBomSourcingAction, type BomSourcingRequest } from './bomSourcing.ts';
 import { SourcingApprovalError } from '@barocss/cad-model/api';
+import {
+  auditContinuumExportHonesty,
+  checkContinuumInterference,
+  CONTINUUM_REFUSAL_CODES,
+  CONTINUUM_REPORT_SCHEMA,
+  evaluateContinuumFk,
+  exportContinuumMjcf,
+  solveContinuumIk,
+  type ContinuumIkTarget,
+  type ContinuumMechanismSpec,
+  type ContinuumObstacle,
+  type ContinuumPoseInput,
+} from '@barocss/cad-model/robot';
 import type { MeshRepairSteps } from '@barocss/cad';
 import {
   EXPORT_FORMATS,
@@ -181,6 +194,9 @@ Usage:
 
   barocss-cad robot-sequence <declare|verify> <doc.bcad> [--sequence <sequence.json>] [--sequence-id <id>] [--workcell <workcell.json>] [--samples <n>] [--out <path>]
       Declare and kinematically verify multi-robot cooperative task sequences with rigid grasp attachment tracking, synchronization checks, and swept mesh interference verdicts.
+
+  barocss-cad continuum <fk|ik|interference|export> <doc.bcad|json> [--tensions <json>] [--displacements <json>] [--spool-angles <json>] [--target <x,y,z>] [--rotation <rx,ry,rz>] [--obstacles <json>] [--format urdf|mjcf|sdf|usd]
+      Query tendon-driven / flexure continuum mechanism FK, IK, bent-pose interference, or honest simulation export (MJCF/URDF/SDF/USD).
 
   barocss-cad procurement <export|summary|sync> <doc.bcad> [manifest.json|csv|md] [--format json|csv|markdown] [--currency <ISO>] [--no-made] [--verify-digest] [--prune-orphaned] [--overwrite-newer] [--fail-on-conflict] [-o|--out <path>] [--dry-run]
       Export, summarize, and round-trip synchronize BOM procurement progress manifests (JSON / CSV / Markdown) with SHA-256 receipts and conflict detection.
@@ -2369,6 +2385,106 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return report.passed ? 0 : 1;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, 'MESH_QUAD_GATE_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'continuum') {
+    const action = rest[0];
+    const valueFlags = new Set(['--tensions', '--displacements', '--spool-angles', '--target', '--rotation', '--obstacles', '--format', '--name']);
+    const positionals: string[] = [];
+    for (let i = 1; i < rest.length; i++) {
+      const tok = rest[i];
+      if (valueFlags.has(tok)) { i += 1; continue; }
+      if (tok.startsWith('-')) continue;
+      positionals.push(tok);
+    }
+    const docPath = positionals[0];
+    if (!action || !['fk', 'ik', 'interference', 'export'].includes(action) || !docPath) {
+      writeErr('Usage: barocss-cad continuum <fk|ik|interference|export> <doc.bcad|json> [--tensions <json>] [--displacements <json>] [--spool-angles <json>] [--target <x,y,z>] [--rotation <rx,ry,rz>] [--obstacles <json>] [--format urdf|mjcf|sdf|usd]');
+      return 2;
+    }
+    try {
+      const absPath = resolve(docPath);
+      if (!existsSync(absPath)) {
+        writeOut({ ok: false, refusal: { code: CONTINUUM_REFUSAL_CODES.INVALID_INPUT, message: `File not found: ${docPath}` } });
+        return 1;
+      }
+      const parsed = JSON.parse(readFileSync(absPath, 'utf8')) as StudioDoc & { continuum?: ContinuumMechanismSpec };
+      const spec = parsed.robot?.continuum ?? parsed.continuum;
+      if (!spec) {
+        writeOut({ ok: false, refusal: { code: CONTINUUM_REFUSAL_CODES.INVALID_SPEC, message: `No robot.continuum declaration in ${docPath}` } });
+        return 1;
+      }
+      const parseJsonFlag = (flag: string): unknown => {
+        const raw = getFlagValue(rest, [flag]);
+        return raw !== undefined ? JSON.parse(raw) : undefined;
+      };
+      const poseInput: ContinuumPoseInput = {
+        ...(parseJsonFlag('--tensions') !== undefined ? { tensionsN: parseJsonFlag('--tensions') as Record<string, number> } : {}),
+        ...(parseJsonFlag('--displacements') !== undefined ? { displacementsMm: parseJsonFlag('--displacements') as Record<string, number> } : {}),
+        ...(parseJsonFlag('--spool-angles') !== undefined ? { spoolAnglesDeg: parseJsonFlag('--spool-angles') as Record<string, number> } : {}),
+      };
+      if (action === 'fk') {
+        const fk = evaluateContinuumFk(spec, poseInput);
+        if (!fk.ok) {
+          writeOut({ ok: false, schema: CONTINUUM_REPORT_SCHEMA, action, refusal: { code: fk.code, message: fk.message }, violations: fk.violations });
+          return 1;
+        }
+        writeOut({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: fk });
+        return 0;
+      }
+      if (action === 'ik') {
+        const targetRaw = getFlagValue(rest, ['--target']);
+        if (!targetRaw) {
+          writeErr('Usage: barocss-cad continuum ik <doc.bcad|json> --target <x,y,z> [--rotation <rx,ry,rz>]');
+          return 2;
+        }
+        const pos = targetRaw.split(',').map(Number);
+        const rotRaw = getFlagValue(rest, ['--rotation']);
+        const rot = rotRaw ? rotRaw.split(',').map(Number) : undefined;
+        const target: ContinuumIkTarget = {
+          positionMm: pos as unknown as readonly [number, number, number],
+          ...(rot ? { rotationDeg: rot as unknown as readonly [number, number, number], mode: 'pose' as const } : { mode: 'position' as const }),
+        };
+        const ik = solveContinuumIk(spec, target);
+        if (!ik.ok) {
+          writeOut({ ok: false, schema: CONTINUUM_REPORT_SCHEMA, action, refusal: { code: ik.code, message: ik.message }, result: ik });
+          return 1;
+        }
+        writeOut({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: ik });
+        return 0;
+      }
+      if (action === 'interference') {
+        const obstacles = (parseJsonFlag('--obstacles') as ContinuumObstacle[] | undefined) ?? [];
+        const rep = checkContinuumInterference(spec, poseInput, obstacles);
+        if (!rep.ok) {
+          writeOut({ ok: false, schema: CONTINUUM_REPORT_SCHEMA, action, refusal: { code: rep.code, message: rep.message }, violations: rep.violations });
+          return 1;
+        }
+        writeOut({ ok: rep.clear, schema: CONTINUUM_REPORT_SCHEMA, action, result: rep });
+        return rep.clear ? 0 : 1;
+      }
+      const fmt = (getFlagValue(rest, ['--format']) ?? 'mjcf').toLowerCase();
+      if (fmt !== 'urdf' && fmt !== 'mjcf' && fmt !== 'sdf' && fmt !== 'usd') {
+        writeErr(`Invalid --format "${fmt}" (expected urdf | mjcf | sdf | usd)`);
+        return 2;
+      }
+      if (fmt === 'mjcf') {
+        const name = getFlagValue(rest, ['--name']) ?? 'continuum_robot';
+        const mjcf = exportContinuumMjcf(spec, name);
+        if (!mjcf.ok) {
+          writeOut({ ok: false, schema: CONTINUUM_REPORT_SCHEMA, action, refusal: { code: mjcf.code, message: mjcf.message }, violations: mjcf.violations });
+          return 1;
+        }
+        writeOut({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: mjcf });
+        return 0;
+      }
+      const audit = auditContinuumExportHonesty(spec, fmt);
+      writeOut({ ok: true, schema: CONTINUUM_REPORT_SCHEMA, action, result: audit });
+      return 0;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, CONTINUUM_REFUSAL_CODES.INVALID_INPUT) });
       return 1;
     }
   }

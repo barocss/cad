@@ -59,6 +59,10 @@ export function readRobot(raw: unknown): RobotSettings {
     if (Object.keys(j).length) joints[k] = j;
   }
   const frames = readFrames(r.frames), motions = readMotions(r.motions), parallel = readParallel(r.parallel), cooperativeSequences = readCooperativeSequences(r.cooperativeSequences);
+  const continuum =
+    r.continuum && typeof r.continuum === 'object' && !Array.isArray(r.continuum) && r.continuum.version === 1
+      ? structuredClone(r.continuum)
+      : undefined;
   return {
     version: 1,
     ...(typeof r.base === 'string' && r.base ? { base: r.base } : {}),
@@ -67,5 +71,6 @@ export function readRobot(raw: unknown): RobotSettings {
     ...(motions ? { motions } : {}),
     ...(parallel ? { parallel } : {}),
     ...(cooperativeSequences ? { cooperativeSequences } : {}),
+    ...(continuum ? { continuum } : {}),
   };
 }

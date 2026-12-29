@@ -12,6 +12,7 @@ import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { encodeBinaryStl } from '@barocss/cad';
 import { esc, frameExportNames, namer, num, nums, robotParts, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
+import { buildContinuumMjcfFragments } from './continuum';
 import { matTranspose as tr } from '../engine/vec3';
 
 export const MJCF_EXPORT_VERSION = 'barocss-mjcf-v1';
@@ -220,11 +221,23 @@ export function exportMjcf(
       actuators.push(`    <motor name="${jn}_act" joint="${jn}"${gearAttr}${ctrlAttr}/>`);
     }
   }
+  const tendons: string[] = [];
+  if (tree.continuum) {
+    const frag = buildContinuumMjcfFragments(tree.continuum);
+    if ('ok' in frag) {
+      notes.push(`Continuum mechanism omitted from MJCF: ${frag.message}`);
+    } else {
+      body.push(...frag.bodyXml);
+      tendons.push(...frag.tendonXml);
+      actuators.push(...frag.actuatorXml);
+      notes.push(...frag.notes);
+    }
+  }
   const controlNote = hasDynamics || actuators.length > 0
     ? 'explicit joint dynamics/actuators exported from options'
     : 'a passive model (no damping, friction or actuators)';
   const xml = ['<?xml version="1.0"?>', `<!-- ${MJCF_EXPORT_VERSION}: barocss CAD Studio. SI units; each body at its link frame (at its joint, Z on the axis); joint values 0 at the pose the mates solve to; ${controlNote}. -->`,
     `<mujoco model="${esc(modelName.replace(/[^A-Za-z0-9_-]/g, '_') || 'robot')}">`, '  <compiler angle="radian" meshdir="meshes" autolimits="true"/>', '  <option gravity="0 0 -9.81"/>',
-    ...(assets.length ? ['  <asset>', ...assets, '  </asset>'] : []), '  <worldbody>', ...body, '  </worldbody>', ...(equality.length ? ['  <equality>', ...equality, '  </equality>'] : []), ...(actuators.length ? ['  <actuator>', ...actuators, '  </actuator>'] : []), '</mujoco>', ''].join('\n');
+    ...(assets.length ? ['  <asset>', ...assets, '  </asset>'] : []), '  <worldbody>', ...body, '  </worldbody>', ...(tendons.length ? ['  <tendon>', ...tendons, '  </tendon>'] : []), ...(equality.length ? ['  <equality>', ...equality, '  </equality>'] : []), ...(actuators.length ? ['  <actuator>', ...actuators, '  </actuator>'] : []), '</mujoco>', ''].join('\n');
   return { ok: true, xml, files, names, notes, frames: world };
 }

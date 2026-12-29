@@ -16,6 +16,7 @@ import { mimicInSI, type JointTree } from './joints';
 import { type Mat3, type V3 } from './inertia';
 import { frameExportNames, namer, num, robotParts, type UrdfPart, type UrdfRefusal } from './urdf';
 import { quatOf, type MjcfClosure } from './mjcf';
+import { auditContinuumExportHonesty } from './continuum';
 import { matTranspose as tr } from '../engine/vec3';
 
 export const USD_EXPORT_VERSION = 'barocss-usd-v1';
@@ -151,6 +152,9 @@ export function exportUsd(tree: JointTree, partOf: (part: string) => UrdfPart | 
     const A = world.get(c.a)!, B = world.get(c.b)!, pa = ap(tr(A.R), [c.point[0] - A.o[0], c.point[1] - A.o[1], c.point[2] - A.o[2]]).map(v => v / 1000), pb = ap(tr(B.R), [c.point[0] - B.o[0], c.point[1] - B.o[1], c.point[2] - B.o[2]]).map(v => v / 1000);
     out.push(`    def PhysicsSphericalJoint "loop_${names.links[c.a]}_${names.links[c.b]}"`, '    {', `        rel physics:body0 = </${root}/${names.links[c.a]}>`, `        rel physics:body1 = </${root}/${names.links[c.b]}>`,
       `        point3f physics:localPos0 = ${tuple(pa)}`, `        point3f physics:localPos1 = ${tuple(pb)}`, '        bool physics:excludeFromArticulation = true', '    }');
+  }
+  if (tree.continuum) {
+    notes.push(...auditContinuumExportHonesty(tree.continuum, 'usd').notes);
   }
   out.push('}', '');
   if (custom) notes.push('UsdPhysics has no attribute for a gear coupling or a joint\'s effort and velocity limits: they are kept as barocss: custom attributes.');
