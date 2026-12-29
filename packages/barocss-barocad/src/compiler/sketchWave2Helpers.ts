@@ -37,6 +37,7 @@ import {
   shapeToSketchNode,
   sketchNodeToClosedLoopSegments,
   sketchNodeToOffsettableShape,
+  validateNewHolesAgainstSketch,
   type Wave1SketchHost,
 } from './sketchWave1Shapes.js';
 import type { BodyRecord, SketchRecord, SliceEvaluatorContext } from './types.js';
@@ -220,6 +221,24 @@ function makeClosedLoopFromPoints(pts: readonly (readonly [number, number])[]): 
   return out;
 }
 
+function pointInSimplePoly2D(
+  pt: readonly [number, number],
+  poly: readonly (readonly [number, number])[],
+): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0];
+    const yi = poly[i][1];
+    const xj = poly[j][0];
+    const yj = poly[j][1];
+    if ((yi > pt[1]) !== (yj > pt[1])) {
+      const xHit = xi + ((pt[1] - yi) * (xj - xi)) / (yj - yi);
+      if (pt[0] < xHit) inside = !inside;
+    }
+  }
+  return inside;
+}
+
 function buildTextSketchNode(
   label: string,
   size: number,
@@ -230,6 +249,7 @@ function buildTextSketchNode(
   const strokes = layoutVectorTextStrokes(label, size, [cx, cy]);
   if (strokes.length === 0) throw new Error(`text "${label}" produced no vector glyph contours`);
   const segs: CurveSegment2[] = [];
+  const strokePolys: (readonly (readonly [number, number])[])[] = [];
   for (let i = 0; i < strokes.length; i++) {
     const st = strokes[i];
     const pts: readonly (readonly [number, number])[] = st.kind === 'rect'
@@ -240,9 +260,15 @@ function buildTextSketchNode(
           [st.min[0], st.max[1]],
         ]
       : st.points;
+    strokePolys.push(pts);
     segs.push(...loopSegmentsToCurveSegments(makeClosedLoopFromPoints(pts), `g${i}_`));
   }
-  const regions = extractMinimalCurveRegions(segs);
+  const allRegions = extractMinimalCurveRegions(segs);
+  // Keep only minimal regions covered by at least one glyph stroke so enclosed counter holes (O, 8, A, B, D, P, Q, R, 0, 4, 6, 9, ...) stay open.
+  const regions = allRegions.filter((r) => {
+    const pt = regionInteriorPoint(r);
+    return pt !== null && strokePolys.some((poly) => pointInSimplePoly2D(pt, poly));
+  });
   if (regions.length === 0) throw new Error(`text "${label}" failed to extract closed glyph regions`);
   const merged = mergeCurveRegions(regions);
   const node = curveRegionsToSketchNode(merged);
@@ -276,13 +302,32 @@ function buildProjectedFaceSketch(
   localBodies: ReadonlyMap<string, BodyRecord>,
   emittedBodies: ReadonlyMap<string, BodyRecord>,
 ): Extract<ModelNode, { kind: 'sketch' }> {
-  const dotIdx = faceRef.indexOf('.');
-  if (dotIdx <= 0 || dotIdx === faceRef.length - 1) {
+  let bodyId = '';
+  let faceSel = '';
+  let rec: BodyRecord | undefined;
+  let searchFrom = faceRef.length - 1;
+  while (searchFrom > 0) {
+    const dotIdx = faceRef.lastIndexOf('.', searchFrom);
+    if (dotIdx <= 0) break;
+    if (dotIdx < faceRef.length - 1) {
+      const candBody = faceRef.slice(0, dotIdx);
+      const candRec = localBodies.get(candBody) ?? emittedBodies.get(candBody);
+      if (candRec) {
+        bodyId = candBody;
+        faceSel = faceRef.slice(dotIdx + 1);
+        rec = candRec;
+        break;
+      }
+      if (!bodyId) {
+        bodyId = candBody;
+        faceSel = faceRef.slice(dotIdx + 1);
+      }
+    }
+    searchFrom = dotIdx - 1;
+  }
+  if (!bodyId || !faceSel) {
     throw new Error(`Invalid project face="${faceRef}" (expected <bodyId>.<top|bottom|front|back|left|right|faceName>)`);
   }
-  const bodyId = faceRef.slice(0, dotIdx);
-  const faceSel = faceRef.slice(dotIdx + 1);
-  const rec = localBodies.get(bodyId) ?? emittedBodies.get(bodyId);
   if (!rec) throw new Error(`project: unknown body "${bodyId}"`);
 
   const { subDoc, targetKey } = sliceCtx.buildNodeSliceDoc([rec.nodeIdx]);
@@ -485,6 +530,9 @@ export function tryHandleWave2SketchStatement(
       ? sk.profileNode.holes
       : undefined;
     const nextNode = shapeToSketchNode(out.shape, activeSketch.plane);
+    if (existingHoles?.length) {
+      validateNewHolesAgainstSketch(nextNode, [], existingHoles);
+    }
     sk.profileNode = existingHoles?.length ? { ...nextNode, holes: existingHoles } : nextNode;
     sk.analyticSpec = undefined;
     return true;
@@ -502,7 +550,7 @@ export function tryHandleWave2SketchStatement(
     let poly = toSketchPolygon(sk.profileNode);
     const idxs = parseVertexIndices(kv.v, env, poly.points.length).sort((a, b) => b - a);
     for (const vi of idxs) {
-      const res = applyAnalyticCornerFillet(poly, vi, r);
+      const res = applyAnalyticCornerFillet(poly, vi, r, { clampToMax: false });
       if (!res.ok) throw new Error(`sketch fillet v=${vi} failed: ${res.reason}`);
       poly = res.shape;
     }
@@ -510,6 +558,9 @@ export function tryHandleWave2SketchStatement(
       ? sk.profileNode.holes
       : undefined;
     const nextNode = shapeToSketchNode(poly, activeSketch.plane);
+    if (existingHoles?.length) {
+      validateNewHolesAgainstSketch(nextNode, [], existingHoles);
+    }
     sk.profileNode = existingHoles?.length ? { ...nextNode, holes: existingHoles } : nextNode;
     sk.analyticSpec = undefined;
     return true;
@@ -537,6 +588,9 @@ export function tryHandleWave2SketchStatement(
       ? sk.profileNode.holes
       : undefined;
     const nextNode = shapeToSketchNode(res.shape, activeSketch.plane);
+    if (existingHoles?.length) {
+      validateNewHolesAgainstSketch(nextNode, [], existingHoles);
+    }
     sk.profileNode = existingHoles?.length ? { ...nextNode, holes: existingHoles } : nextNode;
     sk.analyticSpec = undefined;
     return true;

@@ -35,14 +35,11 @@ BaroCAD v10 DSL Grammar:
   part <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
     <indented geometry or let statements>
   subassembly <name> [color="#hex"] [material=<matName>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
-    place <partOrSubasm> [as <alias>] [at=[x,y,z]] [rot=[rx,ry,rz]] [material=<matName>]
-    repeat <count> circular|linear ...:   # indented place ...
-    mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=...] [limits=[min,max]]
+    place <partOrSubasm> [as <alias>] [at=...] [rot=...] [material=<matName>] | repeat ... | mate ...
   place <partOrSubasm> [as <instanceId>] [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]
-    [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])]
-    [material=<matName>]
-  repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]:   # indented place <tpl> [as <base>] ...
-  repeat <count> linear step=[dx,dy,dz]:   # indented place <tpl> [as <base>] ... -> <base>_1 .. <base>_<count>
+    [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])] [material=<matName>]
+  repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]:   # indented place ...
+  repeat <count> linear step=[dx,dy,dz]:   # indented place <tpl> [as <base>] -> <base>_1..<count>
   mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
   anchor <name> at=[x,y,z] [dir=[dx,dy,dz]]
   study <name>:
@@ -61,32 +58,27 @@ BaroCAD v10 DSL Grammar:
     ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] [rot=<deg>] | ngon sides=<3..64> r=<e> [d=<e>] [flat=true] [corner_r=<e>] [cx=<e> cy=<e>] [rot=<deg>]
     polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
     equation_curve {x="<f(t)>" y="<g(t)>" t=[t0,t1] | y="<f(x)>" x=[x0,x1]} [unit=rad|deg|mm] [close=none|chord|x-axis|y-axis] [samples=<4..64>]
-    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | conic to=[x,y] via=[px,py] rho=<.05..95> | close | mirror axis=x|y [at=<e>]
+    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | conic to=[x,y] via=[px,py] rho=<.05..0.95> | close | mirror axis=x|y [at=<e>]
     smooth_corners r=<e> [g2=0..100] | fillet v=<i|[i,j]> r=<e> | chamfer v=<i> d1=<e> [d2=<e>] | project face=<b.sel> [offset=<e>]
     union_2d|subtract_2d <shape> | text "<s>" size=<e> | svg_path "<d>" [scale=<e>] | pt/seg/circ/constrain
     offset d=<e> [join=round|miter|bevel] | hole <shape|offset> ... | hole: <chain> | region: <chain>
     hole_pattern {circular count=<2..512> r=<e> [start=<deg>] [span=360] [align=true|false] | linear count=<2..512> step=[dx,dy]} [cx=<e> cy=<e>] <shape> ...
     # use rect ... r=<e> (analytic 4-line+4-arc) for rounded boxes/bezels instead of faceted polygons
 
-[Solids, Primitives & Sweeps]
-  extrude <id> from <sketchId> depth=<e> [symmetric=true] [at=...] [rot=...] [color=...] [material=...]
-  thin_extrude <id> from <sId> t=<e> depth=<e> [wall_side=one-side|other-side|symmetric] [end_cap=miter|round|square]
-    [extent=blind|symmetric|two-sided]
-  revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [at=...] [rot=...] [color=...] [material=...]
-    # radial coord >= 0 (never cross spin axis < 0); hollow parts use r > 0
-  rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset]
-    [cap_ends=true|false] [solid=true|false]
-  sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>] [at=...] [rot=...]
-  loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]] [at=...] [rot=...]
-  box <id> size=[w,d,h] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]  # origin=center|base
-  cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]
-  sphere <id> r=<e> [at=...] [color=...] [material=...]
-  dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360] [at=...] [rot=...] [color=...] [material=...]  # origin=base
-  arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [profile=sharp|round] [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] [at=...] [rot=...] [color=...] [material=...]
-  torus <id> R=<e> r=<e> [axis=x|y|z] [at=...] [rot=...] [color=...] [material=...]
-  strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>] [color=...] [material=...]
+[Solids, Primitives & Sweeps] (all accept [at=...] [rot=...] [color=...] [material=...])
+  extrude <id> from <sketchId> depth=<e> [symmetric=true]
+  thin_extrude <id> from <sId> t=<e> depth=<e> [wall_side=one-side|other-side|symmetric] [end_cap=miter|round|square] [extent=blind|symmetric|two-sided]
+  revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
+  rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
+  sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]
+  loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]
+  box <id> size=[w,d,h] [anchor=center|base]  # origin=center|base
+  cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
+  sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]  # dome origin=base
+  arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z]
+  bellows <id> r_base=<e> r_tip=<e> ribs=<N> length=<e> [wall=<e>] [amplitude=<e>] [profile=sharp|round] [axis=x|y|z]
+  cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] | torus <id> R=<e> r=<e> [axis=x|y|z]
+  strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>]
 
 [Surfaces & Sub-D]
   surface_extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>]
@@ -203,13 +195,9 @@ BaroCAD v10 DSL Grammar:
   sheet_convert <targetId> [t=<e>] r=<e> [k=0.5] [face=top] [as <id>]
   flange <targetId> edge=front|back|left|right|top|<key> len=<e> [angle=90] [r=<e>] [dir=up|down]
     [position=inside|outside|bend-outside] [corner=butt|partial|full|miter] [gap=<e>] [as <id>]
-    # (front=+X, back=-X, left=+Y, right=-Y)
   hem <targetId> edge=<e> [type=closed|open|teardrop|rolled] [len=<e>] [gap=<e>] [r=<e>] [angle=<deg>] [dir=up|down] [as <id>]
-    # (front=+X, back=-X, left=+Y, right=-Y)
   corner_relief <targetId> [type=circular|rectangular|obround|tear] [r=<e>|size=<e>] [edge=...] [as <id>]
-    # (front=+X, back=-X, left=+Y, right=-Y)
   sheet_jog <targetId> edge=<e> offset=<e> [len=<e> angle=<deg> r=<e> dir=up|down] [as <id>]
-    # (front=+X, back=-X, left=+Y, right=-Y)
   louver <targetId> w=<e> h=<e> [depth=<e>] [count=<n>] [at=[x,y[,z]]] [face=top] [dir=up|down] [as <id>]
   sheet_dimple <targetId> [shape=round|rectangle|hex] [size=<e> depth=<e> hole_d=<e>] [at=[u,v]] [face=...] [as <id>]  # at=[u,v] in face-plane coords (omit to center)
   sheet_bead <targetId> {from=<sId>|path=[...]} [w=<e> depth=<e> draft=<deg>] [face=...] [as <id>]
@@ -300,33 +288,21 @@ Native Mini-Snippets (compiler-verified, 0.000 mm^3 interference):
   fillet res_fluid r=4 edges=bottom
 
 Robustness rules:
-- Expressions support + - * / % ^ ( ) unary - !, ternary cond ? a : b, and 0-indexed list access [a, b, c][idx]
-  (elements share compatible dimensions), units (mm cm m in deg rad; unit=<uName> converts to canonical mm/deg),
+- Exprs: + - * / % ^ ( ) - !, cond ? a : b, 0-indexed [a,b,c][i], units (mm cm m in deg rad; unit=<uName>),
   pure non-recursive fn <name>(...) = <expr>, sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI,
-  and declared params/lets (identifiers must be ASCII \`[A-Za-z_][A-Za-z0-9_]*\`).
-- Primitives are centered at [0,0,0] before rot (deg) and at=[x,y,z] (\`dome\` spans z=0..r; \`bellows\` spans 0..length along axis; \`rack\` faces +Y along X).
-  On xz sketches, 2D (x,y) maps to world (X,Z) with +Z up.
-- BaroCAD is strictly line-oriented: keep every statement—including \`polygon [[...]]\`, \`spline\`, \`path\`,
-  and \`loft\` lists—on a single line (no multi-line arrays).
-- Overlapping primitives inside a \`part\` remain separate bodies unless \`union\`ed (union touching
-  sub-solids or leave clearance to avoid assembly interference).
-- Keep torus minor radius r < R * 0.45 and fillet r safely smaller than thin walls so parts stay manifold.
-- Prefer 1-line \`gear\` (external or \`internal=true\`), \`rack\`, \`strut\`, \`pipe\`, \`dome\`, \`spline\`,
-  \`polygon ... corner_r=\`, and \`repeat\` blocks over manual Boolean loops.
-- Gear/rack meshing: external \`C=(Z1+Z2)*m/2\`, internal \`C=(Zr-Zp)*m/2\` (\`(Zs+Zr)%3 == 0\`),
-  pinion+rack \`y_gear - y_rack = Zp*m/2\` (override via \`phase=\`, couple via \`mate ... gear\`).
-- Cover clearance: when covering orbiting gears with \`dome\` or \`shell\`, keep inner radius
-  \`r - wall > orbit_r + (planet_teeth/2 + 1)*module + 3\` so covers never slice through gears.
-- Internal threads (\`thread ... internal=true\`): apply to a solid or tap-drilled (\`d - pitch\`) hole.
-- A \`part\` referenced by \`place\` or \`repeat\` acts as a reusable template; otherwise it is emitted in place.
-- PBR realism: use low \`metalness=0.06..0.18\` (optional \`clearcoat=0.3..0.5\`) for painted/plastic/ceramic parts,
-  and high \`metalness=0.82..0.96\` with \`clearcoat=0\` for bare metals (never pair \`metalness >= 0.5\` with \`clearcoat >= 0.35\`).
+  ASCII ids \`[A-Za-z_][A-Za-z0-9_]*\`.
+- Primitives center at [0,0,0] before rot/at (\`dome\` z=0..r; \`bellows\` spans 0..length along axis; \`rack\` faces +Y along X); xz maps (x,y)->(X,Z).
+- Line-oriented: keep every statement (\`polygon\`, \`spline\`, \`path\`, \`loft\`) on one line (no multi-line arrays).
+- Primitives inside \`part\` remain separate bodies unless \`union\`ed; keep torus r < R*0.45 & fillet r < thin walls.
+- Prefer 1-line \`gear\` (external/\`internal=true\`), \`rack\`, \`strut\`, \`pipe\`, \`dome\`, \`spline\`, \`polygon ... corner_r=\`, \`repeat\`.
+- Gear/rack: ext \`C=(Z1+Z2)*m/2\`, int \`C=(Zr-Zp)*m/2\` (\`(Zs+Zr)%3==0\`), rack \`y_gear-y_rack=Zp*m/2\` (\`phase=\`, \`mate ... gear\`).
+- Cover clearance: \`r - wall > orbit_r + (planet_teeth/2 + 1)*module + 3\`. Internal threads: solid or tap-drilled (\`d-pitch\`) hole.
+- \`part\` referenced by \`place\`/\`repeat\` is a reusable template; else emitted in place.
+- PBR: painted/plastic \`metalness=0.06..0.18\` (\`clearcoat=0.3..0.5\`); bare metal \`metalness=0.82..0.96\` \`clearcoat=0\`.
 
 High-Craft Multi-Part Sculpting & Kinematics:
-- Prefer multi-station \`loft ... smooth=true\`, \`revolve\`, \`sweep\`, \`fillet\`, and \`chamfer\` for organic/aero forms.
-- Carve real clearances (\`subtract\` wheel arches, housings, recesses) so moving links never clip parent bodies.
-- Build reusable \`subassembly\` units with \`repeat circular\` / \`repeat linear\` and ground \`mate\` pivots at shared coords.
-- Layer contrasting PBR materials: clearcoat paint, matte rubber, bare alloy, and tinted glass (\`opacity=0.35..0.5\`).
+- Use multi-station \`loft ... smooth=true\`, \`revolve\`, \`sweep\`, \`fillet\`, \`chamfer\`; \`subtract\` clearances so links never clip.
+- Build \`subassembly\` units with \`repeat circular\`/\`linear\`, shared \`mate\` pivots, and layered PBR (clearcoat, rubber, alloy, glass \`opacity=0.35..0.5\`).
 
 Example:
 \`\`\`barocad

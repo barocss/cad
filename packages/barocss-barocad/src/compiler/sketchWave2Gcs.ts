@@ -16,6 +16,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { SketchRecord } from './types.js';
+import { validateHolesAgainstOuterLoop2D } from './sketchLoopValidation2d.js';
 import type { Wave1SketchHost } from './sketchWave1Shapes.js';
 
 const GCS_CMD_RE = /^(?:pt|seg|circ|constrain)\b/i;
@@ -399,11 +400,27 @@ export function flushGcsSketch(
     }
 
     const outerPts = chainSolvedLines(state.lines, ptById);
+    const outerSegs: LoopSegment[] = outerPts.map((start, i) => ({
+      kind: 'line',
+      start,
+      end: outerPts[(i + 1) % outerPts.length],
+    }));
     const holes: LoopSegment[][] = [];
     for (const c of solved.circles) {
       const cp = ptById.get(c.centerPointId)!;
-      if (Number.isFinite(c.radius) && c.radius > 0 && pointInPolygon2D([cp.x, cp.y], outerPts)) {
-        holes.push([{ kind: 'arc', start: [cp.x + c.radius, cp.y], center: [cp.x, cp.y], direction: 'ccw' }]);
+      if (!Number.isFinite(c.radius) || !(c.radius > 0)) {
+        throw new Error(`GCS circle "${c.id}" solved to non-positive radius`);
+      }
+      if (pointInPolygon2D([cp.x, cp.y], outerPts)) {
+        const holeLoop: LoopSegment[] = [
+          { kind: 'arc', start: [cp.x + c.radius, cp.y], center: [cp.x, cp.y], direction: 'ccw' },
+        ];
+        try {
+          validateHolesAgainstOuterLoop2D(outerSegs, holes, [holeLoop]);
+        } catch (err) {
+          throw new Error(`GCS circle "${c.id}": ${err instanceof Error ? err.message : String(err)}`);
+        }
+        holes.push(holeLoop);
       }
     }
     sketches.set(activeSketch.id, {

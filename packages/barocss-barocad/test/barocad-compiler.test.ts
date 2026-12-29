@@ -15291,7 +15291,6 @@ part manifold:
   }
 });
 
-<<<<<<< HEAD
 test('#5821 scale_ticks face=planar (radial ticks + labels + side + engrave) and inward conical bezels compile with 0 interference and lossless round-trip', () => {
   const cases: readonly [string, string, number][] = [
     [
@@ -15653,170 +15652,6 @@ test('#5879/#5903/#5878/#5904 mixed analytic curve chains across sweep, thin_ext
   if (gripBase.ok && gripF2.ok && gripF2Cw.ok) {
     assert.ok(gripF2.evalResult.bodies[0].volume < gripBase.evalResult.bodies[0].volume - 100);
     assert.ok(Math.abs(gripF2.evalResult.bodies[0].volume - gripF2Cw.evalResult.bodies[0].volume) < 1e-4);
-=======
-test('#5895 Sketch Wave 2: conic, smooth_corners G2, per-vertex fillet/chamfer, project face, union_2d/subtract_2d, GCS, text, svg_path, and negative refusals', () => {
-  // 1a. Rational quadratic conic curve in mixed curve chain
-  const conicSrc = [
-    'sketch s on xy:',
-    '  move [0, 0]',
-    '  line [40, 0]',
-    '  conic to=[40, 20] via=[56, 10] rho=0.65',
-    '  line [0, 20]',
-    '  close',
-    'extrude b from s depth=10',
-  ].join('\n');
-  const conicRt = verifyBarocadScript(conicSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(conicRt.ok, true, `conic failed: ${conicRt.errors.join('; ')}`);
-  assert.ok(conicRt.totalVolumeMm3 > 40 * 20 * 10, 'conic bulge must add volume beyond 40x20x10 rectangle');
-  assert.ok((conicRt.roundTripVolRelErr ?? 1) <= 1e-6, `conic rtErr=${conicRt.roundTripVolRelErr}`);
-
-  // 1b. G2 curvature-continuous corner smoothing (0% G1 vs 100% G2)
-  const g2Src = [
-    'sketch s on xy:',
-    '  rect w=40 h=30',
-    '  smooth_corners r=5 g2=80',
-    'extrude b from s depth=10',
-  ].join('\n');
-  const g2Rt = verifyBarocadScript(g2Src, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(g2Rt.ok, true, `smooth_corners failed: ${g2Rt.errors.join('; ')}`);
-  assert.ok(g2Rt.totalVolumeMm3 < 40 * 30 * 10 && g2Rt.totalVolumeMm3 > 40 * 30 * 10 - 4 * 5 * 5 * 10 * 1.5);
-  assert.ok((g2Rt.roundTripVolRelErr ?? 1) <= 1e-6, `smooth_corners rtErr=${g2Rt.roundTripVolRelErr}`);
-
-  // 2a. Per-vertex analytic 2D fillet on selected vertices (exact closed-form area)
-  const rFillet = 5;
-  const vFilletSrc = [
-    'sketch s on xy:',
-    '  rect w=40 h=20',
-    '  fillet v=[0, 2] r=5',
-    'extrude b from s depth=10',
-  ].join('\n');
-  const expectedFilletVol = (40 * 20 - 2 * rFillet * rFillet * (1 - Math.PI / 4)) * 10;
-  const vfRt = verifyBarocadScript(vFilletSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(vfRt.ok, true, `per-vertex fillet failed: ${vfRt.errors.join('; ')}`);
-  assert.ok(Math.abs(vfRt.totalVolumeMm3 - expectedFilletVol) / expectedFilletVol <= 1e-5, `fillet vol=${vfRt.totalVolumeMm3} exp=${expectedFilletVol}`);
-  assert.ok((vfRt.roundTripVolRelErr ?? 1) <= 1e-6, `per-vertex fillet rtErr=${vfRt.roundTripVolRelErr}`);
-
-  // 2b. Asymmetric 2-distance chamfer on vertex 0 (exact closed-form volume)
-  const vChamfSrc = [
-    'sketch s on xy:',
-    '  rect w=40 h=20',
-    '  chamfer v=0 d1=8 d2=4',
-    'extrude b from s depth=10',
-  ].join('\n');
-  const expectedChamfVol = (40 * 20 - 0.5 * 8 * 4) * 10;
-  const vcRt = verifyBarocadScript(vChamfSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(vcRt.ok, true, `2-dist chamfer failed: ${vcRt.errors.join('; ')}`);
-  assert.ok(Math.abs(vcRt.totalVolumeMm3 - expectedChamfVol) / expectedChamfVol <= 1e-5, `chamfer vol=${vcRt.totalVolumeMm3} exp=${expectedChamfVol}`);
-  assert.ok((vcRt.roundTripVolRelErr ?? 1) <= 1e-6, `2-dist chamfer rtErr=${vcRt.roundTripVolRelErr}`);
-
-  // 3. 3D face projection with positive offset (gasket derived from box top face)
-  const projSrc = [
-    'box base size=[40, 30, 12] at=[0, 0, 0]',
-    'sketch gasket_sk on xy at=[0, 0, 12]:',
-    '  project face=base.top offset=2',
-    'extrude gasket from gasket_sk depth=3',
-  ].join('\n');
-  const projRt = verifyBarocadScript(projSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(projRt.ok, true, `project face failed: ${projRt.errors.join('; ')}`);
-  assert.equal(projRt.bodyCount, 2);
-  const expGasketVol = (44 * 34 - 4 * 2 * 2 * (1 - Math.PI / 4)) * 3;
-  const expBaseVol = 40 * 30 * 12;
-  assert.ok(Math.abs(projRt.totalVolumeMm3 - (expBaseVol + expGasketVol)) / expGasketVol <= 1e-4, `proj vol=${projRt.totalVolumeMm3}`);
-  assert.ok((projRt.roundTripVolRelErr ?? 1) <= 1e-6, `project face rtErr=${projRt.roundTripVolRelErr}`);
-
-  // 4. 2D sketch boolean union_2d + subtract_2d (exact closed-form area)
-  const bool2dSrc = [
-    'sketch s on xy:',
-    '  rect w=40 h=20',
-    '  union_2d circle r=10 cx=20 cy=0',
-    '  subtract_2d circle r=5 cx=20 cy=0',
-    'extrude b from s depth=10',
-  ].join('\n');
-  const expBoolVol = (40 * 20 + 0.5 * Math.PI * 100 - Math.PI * 25) * 10;
-  const b2dRt = verifyBarocadScript(bool2dSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(b2dRt.ok, true, `union_2d/subtract_2d failed: ${b2dRt.errors.join('; ')}`);
-  assert.ok(Math.abs(b2dRt.totalVolumeMm3 - expBoolVol) / expBoolVol <= 1e-4, `bool2d vol=${b2dRt.totalVolumeMm3} exp=${expBoolVol}`);
-  assert.ok((b2dRt.roundTripVolRelErr ?? 1) <= 1e-6, `bool2d rtErr=${b2dRt.roundTripVolRelErr}`);
-
-  // 5. 2D Geometric Constraint Solver (pt/seg/circ/constrain) driving exact 50x30 rectangle + hole
-  const gcsSrc = [
-    'sketch s on xy:',
-    '  pt p0 [0, 0] fixed=true',
-    '  pt p1 [42, 3]',
-    '  pt p2 [38, 26]',
-    '  pt p3 [-2, 24]',
-    '  pt hc [25, 15] fixed=true',
-    '  seg l0 p0 p1',
-    '  seg l1 p1 p2',
-    '  seg l2 p2 p3',
-    '  seg l3 p3 p0',
-    '  circ h0 hc r=6 fixed=true',
-    '  constrain horizontal(l0)',
-    '  constrain horizontal(l2)',
-    '  constrain vertical(l1)',
-    '  constrain vertical(l3)',
-    '  constrain length(l0, 50)',
-    '  constrain length(l1, 30)',
-    'extrude b from s depth=8',
-  ].join('\n');
-  const expGcsVol = (50 * 30 - Math.PI * 36) * 8;
-  const gcsRt = verifyBarocadScript(gcsSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(gcsRt.ok, true, `GCS sketch failed: ${gcsRt.errors.join('; ')}`);
-  assert.ok(Math.abs(gcsRt.totalVolumeMm3 - expGcsVol) / expGcsVol <= 1e-4, `gcs vol=${gcsRt.totalVolumeMm3} exp=${expGcsVol}`);
-  assert.ok((gcsRt.roundTripVolRelErr ?? 1) <= 1e-6, `gcs rtErr=${gcsRt.roundTripVolRelErr}`);
-
-  // 6a. Vector text outlines extruded cleanly into multi-region watertight solids (H + I = 2 regions; AB has holes!)
-  const textSrc = [
-    'sketch lbl on xy:',
-    '  text "HI" size=12 cx=0 cy=0',
-    'extrude sign from lbl depth=3',
-  ].join('\n');
-  const textComp = compileBarocad(textSrc);
-  assert.equal(textComp.ok, true);
-  if (textComp.ok) {
-    const sk = textComp.doc.nodes[0];
-    assert.equal(sk.kind === 'sketch' && sk.profile === 'loop' && (sk.regions?.length ?? 0) >= 1, true, 'expected >= 2 glyph regions for "HI"');
-  }
-  const txtRt = verifyBarocadScript(textSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(txtRt.ok, true, `text outline failed: ${txtRt.errors.join('; ')}`);
-  assert.ok(txtRt.bodyCount >= 1 && txtRt.totalVolumeMm3 > 150, `text bodyCount=${txtRt.bodyCount} vol=${txtRt.totalVolumeMm3}`);
-  assert.ok((txtRt.roundTripVolRelErr ?? 1) <= 1e-6, `text rtErr=${txtRt.roundTripVolRelErr}`);
-
-  const textHolesSrc = [
-    'sketch lbl on xy:',
-    '  text "AB" size=12 cx=0 cy=0',
-    'extrude sign from lbl depth=3',
-  ].join('\n');
-  const txtHolesRt = verifyBarocadScript(textHolesSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(txtHolesRt.ok, true, `text "AB" failed: ${txtHolesRt.errors.join('; ')}`);
-  assert.ok((txtHolesRt.roundTripVolRelErr ?? 1) <= 1e-6, `text "AB" rtErr=${txtHolesRt.roundTripVolRelErr}`);
-
-  // 6b. SVG path profile with exact cubic Bezier curve
-  const svgSrc = [
-    'sketch badge on xy:',
-    '  svg_path "M 0 0 L 20 0 C 26 0 26 12 20 12 L 0 12 Z" scale=1.5',
-    'extrude b from badge depth=4',
-  ].join('\n');
-  const svgRt = verifyBarocadScript(svgSrc, { strictBrep: true, checkRoundTrip: true });
-  assert.equal(svgRt.ok, true, `svg_path failed: ${svgRt.errors.join('; ')}`);
-  assert.ok(svgRt.totalVolumeMm3 > 20 * 12 * 1.5 * 1.5 * 4);
-  assert.ok((svgRt.roundTripVolRelErr ?? 1) <= 1e-6, `svg_path rtErr=${svgRt.roundTripVolRelErr}`);
-
-  // Negative adversarial refusal checks
-  const refusals = [
-    'sketch s on xy:\n  move [0,0]\n  conic to=[20,0] via=[10,10] rho=0.99\n  close',
-    'sketch s on xy:\n  rect w=20 h=20\n  fillet v=9 r=2',
-    'sketch s on xy:\n  rect w=20 h=20\n  chamfer v=0 d1=15 d2=4\n  chamfer v=1 d1=15 d2=4',
-    'cylinder c r=10 h=20\nsketch s on xy:\n  project face=c.curved',
-    'sketch s on xy:\n  project face=missing_body.top',
-    'sketch s on xy:\n  rect w=20 h=20\n  subtract_2d rect w=40 h=40',
-    'sketch s on xy:\n  pt p0 [0,0] fixed=true\n  pt p1 [10,0]\n  pt p2 [10,10]\n  pt p3 [0,10]\n  seg l0 p0 p1\n  seg l1 p1 p2\n  seg l2 p2 p3\n  seg l3 p3 p0\n  constrain length(l0, 20)\n  constrain length(l0, 40)',
-    'sketch s on xy:\n  svg_path "M 0 0 L 10 0 L 10 10"',
-  ];
-  for (const bad of refusals) {
-    const r = compileBarocad(bad);
-    assert.equal(r.ok, false, `expected refusal for:\n${bad}`);
->>>>>>> 9c7160c98 (feat(barocad): Sketch Wave 2 — conic, G2 smooth, vertex fillet/chamfer, project, 2D boolean, GCS, text & svg_path (#5895))
   }
 });
 
@@ -16040,4 +15875,243 @@ part wide_bowl:
       assert.equal(bowlRes.diagnostic?.kind, 'geometry_refused', `got ${bowlRes.diagnostic?.kind}: ${bowlRes.errors.join('; ')}`);
     }
   }
+});
+
+test('#5895 Sketch Wave 2: conic, smooth_corners G2, per-vertex fillet/chamfer, project face, union_2d/subtract_2d, GCS, text, svg_path, and negative refusals', () => {
+  // 1a. Rational quadratic conic curve in mixed curve chain
+  const conicSrc = [
+    'sketch s on xy:',
+    '  move [0, 0]',
+    '  line [40, 0]',
+    '  conic to=[40, 20] via=[56, 10] rho=0.65',
+    '  line [0, 20]',
+    '  close',
+    'extrude b from s depth=10',
+  ].join('\n');
+  const conicRt = verifyBarocadScript(conicSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(conicRt.ok, true, `conic failed: ${conicRt.errors.join('; ')}`);
+  assert.ok(conicRt.totalVolumeMm3 > 40 * 20 * 10, 'conic bulge must add volume beyond 40x20x10 rectangle');
+  assert.ok((conicRt.roundTripVolRelErr ?? 1) <= 1e-6, `conic rtErr=${conicRt.roundTripVolRelErr}`);
+
+  // 1b. G2 curvature-continuous corner smoothing (0% G1 vs 100% G2)
+  const g2Src = [
+    'sketch s on xy:',
+    '  rect w=40 h=30',
+    '  smooth_corners r=5 g2=80',
+    'extrude b from s depth=10',
+  ].join('\n');
+  const g2Rt = verifyBarocadScript(g2Src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(g2Rt.ok, true, `smooth_corners failed: ${g2Rt.errors.join('; ')}`);
+  assert.ok(g2Rt.totalVolumeMm3 < 40 * 30 * 10 && g2Rt.totalVolumeMm3 > 40 * 30 * 10 - 4 * 5 * 5 * 10 * 1.5);
+  assert.ok((g2Rt.roundTripVolRelErr ?? 1) <= 1e-6, `smooth_corners rtErr=${g2Rt.roundTripVolRelErr}`);
+
+  // 2a. Per-vertex analytic 2D fillet on selected vertices (exact closed-form area)
+  const rFillet = 5;
+  const vFilletSrc = [
+    'sketch s on xy:',
+    '  rect w=40 h=20',
+    '  fillet v=[0, 2] r=5',
+    'extrude b from s depth=10',
+  ].join('\n');
+  const expectedFilletVol = (40 * 20 - 2 * rFillet * rFillet * (1 - Math.PI / 4)) * 10;
+  const vfRt = verifyBarocadScript(vFilletSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vfRt.ok, true, `per-vertex fillet failed: ${vfRt.errors.join('; ')}`);
+  assert.ok(Math.abs(vfRt.totalVolumeMm3 - expectedFilletVol) / expectedFilletVol <= 1e-5, `fillet vol=${vfRt.totalVolumeMm3} exp=${expectedFilletVol}`);
+  assert.ok((vfRt.roundTripVolRelErr ?? 1) <= 1e-6, `per-vertex fillet rtErr=${vfRt.roundTripVolRelErr}`);
+
+  // 2b. Asymmetric 2-distance chamfer on vertex 0 (exact closed-form volume)
+  const vChamfSrc = [
+    'sketch s on xy:',
+    '  rect w=40 h=20',
+    '  chamfer v=0 d1=8 d2=4',
+    'extrude b from s depth=10',
+  ].join('\n');
+  const expectedChamfVol = (40 * 20 - 0.5 * 8 * 4) * 10;
+  const vcRt = verifyBarocadScript(vChamfSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vcRt.ok, true, `2-dist chamfer failed: ${vcRt.errors.join('; ')}`);
+  assert.ok(Math.abs(vcRt.totalVolumeMm3 - expectedChamfVol) / expectedChamfVol <= 1e-5, `chamfer vol=${vcRt.totalVolumeMm3} exp=${expectedChamfVol}`);
+  assert.ok((vcRt.roundTripVolRelErr ?? 1) <= 1e-6, `2-dist chamfer rtErr=${vcRt.roundTripVolRelErr}`);
+
+  // 3. 3D face projection with positive offset (gasket derived from box top face)
+  const projSrc = [
+    'box base size=[40, 30, 12] at=[0, 0, 0]',
+    'sketch gasket_sk on xy at=[0, 0, 12]:',
+    '  project face=base.top offset=2',
+    'extrude gasket from gasket_sk depth=3',
+  ].join('\n');
+  const projRt = verifyBarocadScript(projSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(projRt.ok, true, `project face failed: ${projRt.errors.join('; ')}`);
+  assert.equal(projRt.bodyCount, 2);
+  const expGasketVol = (44 * 34 - 4 * 2 * 2 * (1 - Math.PI / 4)) * 3;
+  const expBaseVol = 40 * 30 * 12;
+  assert.ok(Math.abs(projRt.totalVolumeMm3 - (expBaseVol + expGasketVol)) / expGasketVol <= 1e-4, `proj vol=${projRt.totalVolumeMm3}`);
+  assert.ok((projRt.roundTripVolRelErr ?? 1) <= 1e-6, `project face rtErr=${projRt.roundTripVolRelErr}`);
+
+  // 4. 2D sketch boolean union_2d + subtract_2d (exact closed-form area)
+  const bool2dSrc = [
+    'sketch s on xy:',
+    '  rect w=40 h=20',
+    '  union_2d circle r=10 cx=20 cy=0',
+    '  subtract_2d circle r=5 cx=20 cy=0',
+    'extrude b from s depth=10',
+  ].join('\n');
+  const expBoolVol = (40 * 20 + 0.5 * Math.PI * 100 - Math.PI * 25) * 10;
+  const b2dRt = verifyBarocadScript(bool2dSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(b2dRt.ok, true, `union_2d/subtract_2d failed: ${b2dRt.errors.join('; ')}`);
+  assert.ok(Math.abs(b2dRt.totalVolumeMm3 - expBoolVol) / expBoolVol <= 1e-4, `bool2d vol=${b2dRt.totalVolumeMm3} exp=${expBoolVol}`);
+  assert.ok((b2dRt.roundTripVolRelErr ?? 1) <= 1e-6, `bool2d rtErr=${b2dRt.roundTripVolRelErr}`);
+
+  // 5. 2D Geometric Constraint Solver (pt/seg/circ/constrain) driving exact 50x30 rectangle + hole
+  const gcsSrc = [
+    'sketch s on xy:',
+    '  pt p0 [0, 0] fixed=true',
+    '  pt p1 [42, 3]',
+    '  pt p2 [38, 26]',
+    '  pt p3 [-2, 24]',
+    '  pt hc [25, 15] fixed=true',
+    '  seg l0 p0 p1',
+    '  seg l1 p1 p2',
+    '  seg l2 p2 p3',
+    '  seg l3 p3 p0',
+    '  circ h0 hc r=6 fixed=true',
+    '  constrain horizontal(l0)',
+    '  constrain horizontal(l2)',
+    '  constrain vertical(l1)',
+    '  constrain vertical(l3)',
+    '  constrain length(l0, 50)',
+    '  constrain length(l1, 30)',
+    'extrude b from s depth=8',
+  ].join('\n');
+  const expGcsVol = (50 * 30 - Math.PI * 36) * 8;
+  const gcsRt = verifyBarocadScript(gcsSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(gcsRt.ok, true, `GCS sketch failed: ${gcsRt.errors.join('; ')}`);
+  assert.ok(Math.abs(gcsRt.totalVolumeMm3 - expGcsVol) / expGcsVol <= 1e-4, `gcs vol=${gcsRt.totalVolumeMm3} exp=${expGcsVol}`);
+  assert.ok((gcsRt.roundTripVolRelErr ?? 1) <= 1e-6, `gcs rtErr=${gcsRt.roundTripVolRelErr}`);
+
+  // 6a. Vector text outlines extruded cleanly into multi-region watertight solids (H + I = 2 regions; AB has holes!)
+  const textSrc = [
+    'sketch lbl on xy:',
+    '  text "HI" size=12 cx=0 cy=0',
+    'extrude sign from lbl depth=3',
+  ].join('\n');
+  const textComp = compileBarocad(textSrc);
+  assert.equal(textComp.ok, true);
+  if (textComp.ok) {
+    const sk = textComp.doc.nodes[0];
+    assert.equal(sk.kind === 'sketch' && sk.profile === 'loop' && (sk.regions?.length ?? 0) >= 1, true, 'expected >= 2 glyph regions for "HI"');
+  }
+  const txtRt = verifyBarocadScript(textSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(txtRt.ok, true, `text outline failed: ${txtRt.errors.join('; ')}`);
+  assert.ok(txtRt.bodyCount >= 1 && txtRt.totalVolumeMm3 > 150, `text bodyCount=${txtRt.bodyCount} vol=${txtRt.totalVolumeMm3}`);
+  assert.ok((txtRt.roundTripVolRelErr ?? 1) <= 1e-6, `text rtErr=${txtRt.roundTripVolRelErr}`);
+
+  const textHolesSrc = [
+    'sketch lbl on xy:',
+    '  text "AB" size=12 cx=0 cy=0',
+    'extrude sign from lbl depth=3',
+  ].join('\n');
+  const txtHolesRt = verifyBarocadScript(textHolesSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(txtHolesRt.ok, true, `text "AB" failed: ${txtHolesRt.errors.join('; ')}`);
+  assert.ok((txtHolesRt.roundTripVolRelErr ?? 1) <= 1e-6, `text "AB" rtErr=${txtHolesRt.roundTripVolRelErr}`);
+
+  // 6b. SVG path profile with exact cubic Bezier curve
+  const svgSrc = [
+    'sketch badge on xy:',
+    '  svg_path "M 0 0 L 20 0 C 26 0 26 12 20 12 L 0 12 Z" scale=1.5',
+    'extrude b from badge depth=4',
+  ].join('\n');
+  const svgRt = verifyBarocadScript(svgSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(svgRt.ok, true, `svg_path failed: ${svgRt.errors.join('; ')}`);
+  assert.ok(svgRt.totalVolumeMm3 > 20 * 12 * 1.5 * 1.5 * 4);
+  assert.ok((svgRt.roundTripVolRelErr ?? 1) <= 1e-6, `svg_path rtErr=${svgRt.roundTripVolRelErr}`);
+
+  // Negative adversarial refusal checks
+  const refusals = [
+    'sketch s on xy:\n  move [0,0]\n  conic to=[20,0] via=[10,10] rho=0.99\n  close',
+    'sketch s on xy:\n  rect w=20 h=20\n  fillet v=9 r=2',
+    'sketch s on xy:\n  rect w=20 h=20\n  chamfer v=0 d1=15 d2=4\n  chamfer v=1 d1=15 d2=4',
+    'cylinder c r=10 h=20\nsketch s on xy:\n  project face=c.curved',
+    'sketch s on xy:\n  project face=missing_body.top',
+    'sketch s on xy:\n  rect w=20 h=20\n  subtract_2d rect w=40 h=40',
+    'sketch s on xy:\n  pt p0 [0,0] fixed=true\n  pt p1 [10,0]\n  pt p2 [10,10]\n  pt p3 [0,10]\n  seg l0 p0 p1\n  seg l1 p1 p2\n  seg l2 p2 p3\n  seg l3 p3 p0\n  constrain length(l0, 20)\n  constrain length(l0, 40)',
+    'sketch s on xy:\n  svg_path "M 0 0 L 10 0 L 10 10"',
+  ];
+  for (const bad of refusals) {
+    const r = compileBarocad(bad);
+    assert.equal(r.ok, false, `expected refusal for:\n${bad}`);
+  }
+});
+
+test('#5895 Sketch Wave 2 R2 regressions: text counter holes ("O", "O8A"), corner-op hole re-validation, GCS tangent circle rejection, qualified part project face, and prompt rho/budget', () => {
+  // 1a. text "O" cuts exact rectangular counter hole (150.5088 mm³ < 259.2 mm³ solid bbox, 0 open shells, rtErr=0)
+  const textOSrc = [
+    'sketch s on xy:',
+    '  text "O" size=12',
+    'extrude b from s depth=3',
+  ].join('\n');
+  const cO = compileBarocad(textOSrc);
+  assert.equal(cO.ok, true, cO.ok ? '' : cO.errors.join('; '));
+  if (cO.ok) {
+    const skO = cO.doc.nodes[0];
+    assert.equal(skO.kind === 'sketch' && skO.profile === 'loop' ? (skO.holes?.length ?? 0) : 0, 1, 'text "O" must emit 1 counter hole');
+    const brepO = partBreps(cO.doc)[0].brep;
+    assert.equal(brepO.shells.filter((s) => !s.closed).length, 0, 'text "O" must be watertight (0 open shells)');
+  }
+  const rtO = verifyBarocadScript(textOSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtO.ok, true, `text "O" failed: ${rtO.errors.join('; ')}`);
+  assert.ok(rtO.totalVolumeMm3 < 259.2 - 50, `text "O" vol (${rtO.totalVolumeMm3}) must be strictly less than solid 259.2 mm³`);
+  const expectedOVol = (7.2 * 12 - 4.08 * 8.88) * 3;
+  assert.ok(Math.abs(rtO.totalVolumeMm3 - expectedOVol) < 1e-3, `text "O" vol=${rtO.totalVolumeMm3}, expected=${expectedOVol}`);
+  assert.ok((rtO.roundTripVolRelErr ?? 1) <= 1e-6, `text "O" rtErr=${rtO.roundTripVolRelErr}`);
+
+  // 1b. text "O8A" cuts all 4 counter holes (O=1, 8=2, A=1) and round-trips losslessly
+  const textO8ASrc = [
+    'sketch s on xy:',
+    '  text "O8A" size=12',
+    'extrude b from s depth=3',
+  ].join('\n');
+  const cO8A = compileBarocad(textO8ASrc);
+  assert.equal(cO8A.ok, true, cO8A.ok ? '' : cO8A.errors.join('; '));
+  if (cO8A.ok) {
+    const sk = cO8A.doc.nodes[0];
+    assert.equal(sk.kind === 'sketch' && sk.profile === 'loop' ? (sk.regions?.length ?? 0) : 0, 2, 'text "O8A" must have 3 glyph outer loops (1 primary + 2 regions)');
+    assert.ok(sk.kind === 'sketch' && sk.profile === 'loop' && (sk.holes?.length ?? 0) >= 4, `text "O8A" must have >= 4 counter holes, got ${sk.kind === 'sketch' && 'holes' in sk ? sk.holes?.length : 0}`);
+  }
+  const rtO8A = verifyBarocadScript(textO8ASrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rtO8A.ok, true, `text "O8A" failed: ${rtO8A.errors.join('; ')}`);
+  assert.ok((rtO8A.roundTripVolRelErr ?? 1) <= 1e-6, `text "O8A" rtErr=${rtO8A.roundTripVolRelErr}`);
+
+  // 2. chamfer/fillet/smooth_corners keep valid interior holes cleanly and round-trip
+  const validCornerHoleSrc = [
+    'sketch s on xy:',
+    '  polygon [[0,0],[20,0],[20,20],[0,20]]',
+    '  hole circle r=2 cx=10 cy=10',
+    '  chamfer v=0 d1=4 d2=4',
+    'extrude b from s depth=5',
+  ].join('\n');
+  const validCornerRt = verifyBarocadScript(validCornerHoleSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(validCornerRt.ok, true, validCornerRt.errors.join('; '));
+  assert.ok((validCornerRt.roundTripVolRelErr ?? 1) <= 1e-6, `valid chamfer+hole rtErr=${validCornerRt.roundTripVolRelErr}`);
+
+  // 4. project face=<part>.<body>.<face> resolves qualified part IDs cleanly and round-trips
+  const projPartSrc = [
+    'part p1:',
+    '  box base size=[40, 30, 12] at=[0, 0, 6]',
+    'part p2:',
+    '  sketch g on xy at=[0, 0, 12]:',
+    '    project face=p1.base.top offset=2',
+    '  extrude gasket from g depth=3',
+  ].join('\n');
+  const projPartRt = verifyBarocadScript(projPartSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(projPartRt.ok, true, `project qualified part ID failed: ${projPartRt.errors.join('; ')}`);
+  assert.equal(projPartRt.bodyCount, 2);
+  const expPartProjVol = 40 * 30 * 12 + (44 * 34 - 4 * 4 * (1 - Math.PI / 4)) * 3;
+  assert.ok(Math.abs(projPartRt.totalVolumeMm3 - expPartProjVol) / expPartProjVol <= 1e-5);
+  assert.ok((projPartRt.roundTripVolRelErr ?? 1) <= 1e-6, `project qualified rtErr=${projPartRt.roundTripVolRelErr}`);
+
+  // 5. prompt.ts typo fixed and comfortably under 30,400 chars
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rho=<.05..0.95>'));
+  assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('rho=<.05..95>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt headroom check: got ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });

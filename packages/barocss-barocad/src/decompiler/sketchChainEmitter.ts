@@ -5,7 +5,7 @@ type SketchNode = Extract<ModelNode, { kind: 'sketch' }>;
 
 function isUnitWeightNurbs(
   s: Extract<SketchNode, { profile: 'loop' }>['segments'][number],
-): s is Extract<Extract<SketchNode, { profile: 'loop' }>['segments'][number], { kind: 'nurbs' }> {
+): boolean {
   return (
     s.kind === 'nurbs' &&
     (!s.weights || s.weights.every((w) => Math.abs(w - 1) <= 1e-5)) &&

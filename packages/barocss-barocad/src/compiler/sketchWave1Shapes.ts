@@ -7,7 +7,7 @@ import {
   resolveEquationCurveInput,
   type SketchShape,
 } from '@barocss/cad-model/sketch';
-import { validateHolesAgainstOuterLoop2D } from './sketchLoopValidation2d.js';
+import { validateHolesAgainstOuterLoops2D } from './sketchLoopValidation2d.js';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -655,5 +655,9 @@ export function validateNewHolesAgainstSketch(
   } else {
     outerSegs = sketchNodeToClosedLoopSegments(outerNode);
   }
-  validateHolesAgainstOuterLoop2D(outerSegs, existingHoles, newHoles);
+  const outerLoops: readonly (readonly LoopSegment[])[] =
+    outerNode.profile === 'loop' && outerNode.regions?.length
+      ? [outerSegs, ...outerNode.regions]
+      : [outerSegs];
+  validateHolesAgainstOuterLoops2D(outerLoops, existingHoles, newHoles);
 }
