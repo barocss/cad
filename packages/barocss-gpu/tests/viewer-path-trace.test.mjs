@@ -996,7 +996,8 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   assert.match(materialLayerWGSL, /let b1 = select\(band\(1\.0, fp\), 1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
   assert.match(materialLayerWGSL, /1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
   assert.match(rtWgsl, /let maxFp = max\(length\(dpx\), length\(dpy\)\);/);
-  assert.match(rtWgsl, /let finishFp = select\(footprint, maxFp, u32\(object\.finish\.x \+ 0\.5\) == 4u\);/);
+  assert.match(rtWgsl, /let finishKind = u32\(object\.finish\.x \+ 0\.5\);/);
+  assert.match(rtWgsl, /let finishFp = select\(footprint, maxFp, finishKind == 4u \|\| finishKind == 8u\);/);
   assert.match(rtWgsl, /if \(warmStudioStyle\(\)\) \{ crGlass \*= mix\(0\.24, 1\.0, frost\); \}/);
 });
 
@@ -1277,4 +1278,83 @@ test('Horizontal +Z turned brass anisotropic GGX parity & +Z dark OLED display g
   assert.match(rtRefract, /let uncoatedScale = mix\(0\.62, 0\.14, darkTint\);/);
   assert.match(rtRefract, /let liftMask = smoothstep\(0\.03, 0\.14, baseLum\) \* smoothstep\(0\.12, 0\.35, baseSat\);/);
   assert.match(rtRefract, /let effBeer = mix\(beer, mix\(beer \* beer \* 0\.32, beer, emMask\), smoked\);/);
+});
+
+test('WebGPU RT/PT carbon_weave continuous drape, zero +-45 deg octant seam, finish_axis control & grazing Specular AA (#6178)', () => {
+  // #6178 WGSL contract (shared across RT surfaceWGSL and PT pathTraceWGSL with <= 8 storage bindings).
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.doesNotMatch(materialLayerWGSL, /an\.x >= an\.y && an\.x >= an\.z/, 'legacy boolean octant select() snap must be removed');
+  assert.match(materialLayerWGSL, /fn carbonDrapeU\(a: vec3f\) -> vec3f/);
+  assert.match(materialLayerWGSL, /fn triplanarCarbon\(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32\) -> vec4f/);
+  assert.match(materialLayerWGSL, /let wDrape = tD \* tD \* tD \* \(tD \* \(tD \* 6\.0 - 15\.0\) \+ 10\.0\);/);
+  assert.match(materialLayerWGSL, /let poleDamp = 1\.0 - smoothstep\(0\.0, 0\.08, 0\.08 - abs\(nF\.z \+ 0\.82\)\);/);
+  assert.match(materialLayerWGSL, /layer\.coatRough = clamp\(sqrt\(layer\.coatRough \* layer\.coatRough \+ 0\.0025 \* specAA\), 0\.04, 1\.0\);/);
+  const rtWgsl = surfaceWGSL();
+  assert.match(rtWgsl, /let finishFp = select\(footprint, maxFp, finishKind == 4u \|\| finishKind == 8u\);/);
+
+  // Exact numerical mirror of carbonDrapeU + parallel-transport tangent frame across 0..180 deg & +-45 deg seam.
+  const dot3 = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+  const cross3 = (x, y) => [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+  const norm3 = v => { const l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; };
+  const smoothstep = (e0, e1, x) => { const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+  const carbonDrapeU = a => {
+    const refV = Math.abs(a[0]) > 0.7 ? [0, 1, 0] : Math.abs(a[2]) > 0.7 ? [1, 0, 0] : [0, 0, 1];
+    const d = dot3(refV, a);
+    return norm3([refV[0] - a[0] * d, refV[1] - a[1] * d, refV[2] - a[2] * d]);
+  };
+  const evalCarbonFrame = (nl, a) => {
+    const u = carbonDrapeU(a);
+    const v = cross3(a, u);
+    const nF = [dot3(nl, u), dot3(nl, v), dot3(nl, a)];
+    const az = Math.abs(nF[2]);
+    const tD = Math.max(0, Math.min(1, (az - 0.14) / 0.28));
+    const wDrape = tD * tD * tD * (tD * (tD * 6 - 15) + 10);
+    const useDn = nF[2] < -0.82;
+    const nz = useDn ? Math.max(-nF[2], -0.85) : Math.max(nF[2], -0.85);
+    const k = 1 / (1 + nz);
+    const s = useDn ? 1 : -1;
+    const tUf = [1 - nF[0] * nF[0] * k, -nF[0] * nF[1] * k, s * nF[0]];
+    const tVf = [-nF[0] * nF[1] * k, 1 - nF[1] * nF[1] * k, s * nF[1]];
+    const tU = [u[0] * tUf[0] + v[0] * tUf[1] + a[0] * tUf[2], u[1] * tUf[0] + v[1] * tUf[1] + a[1] * tUf[2], u[2] * tUf[0] + v[2] * tUf[1] + a[2] * tUf[2]];
+    const tV = [u[0] * tVf[0] + v[0] * tVf[1] + a[0] * tVf[2], u[1] * tVf[0] + v[1] * tVf[1] + a[1] * tVf[2], u[2] * tVf[0] + v[2] * tVf[1] + a[2] * tVf[2]];
+    const poleDamp = 1 - smoothstep(0, 0.08, 0.08 - Math.abs(nF[2] + 0.82));
+    return { u, v, nF, wDrape, tU, tV, poleDamp };
+  };
+
+  // 1. Orthonormality & C^inf continuity across +-45 deg boundary (zero octant jump) and 0..65 deg single-sheet drape.
+  const zAxis = [0, 0, 1];
+  for (const phiDeg of [0, 30, 45, 90, 135, 225]) {
+    const phi = (phiDeg * Math.PI) / 180;
+    const nBefore = [Math.sin((44.99 * Math.PI) / 180) * Math.cos(phi), Math.sin((44.99 * Math.PI) / 180) * Math.sin(phi), Math.cos((44.99 * Math.PI) / 180)];
+    const nAfter = [Math.sin((45.01 * Math.PI) / 180) * Math.cos(phi), Math.sin((45.01 * Math.PI) / 180) * Math.sin(phi), Math.cos((45.01 * Math.PI) / 180)];
+    const f0 = evalCarbonFrame(nBefore, zAxis);
+    const f1 = evalCarbonFrame(nAfter, zAxis);
+    assert.equal(f0.wDrape, 1, `single drape sheet at 44.99 deg (phi=${phiDeg})`);
+    assert.equal(f1.wDrape, 1, `single drape sheet at 45.01 deg (phi=${phiDeg})`);
+    assert.ok(Math.abs(dot3(f0.tU, nBefore)) < 1e-12 && Math.abs(dot3(f0.tV, nBefore)) < 1e-12);
+    assert.ok(Math.abs(dot3(f0.tU, f0.tV)) < 1e-12);
+    assert.ok(Math.abs(Math.hypot(...f0.tU) - 1) < 1e-12 && Math.abs(Math.hypot(...f0.tV) - 1) < 1e-12);
+    const angleJumpU = Math.acos(Math.min(1, Math.abs(dot3(f0.tU, f1.tU))));
+    const angleJumpV = Math.acos(Math.min(1, Math.abs(dot3(f0.tV, f1.tV))));
+    assert.ok(angleJumpU < 5e-4 && angleJumpV < 5e-4, `smooth tangent across 45 deg (phi=${phiDeg}): dU=${angleJumpU}, dV=${angleJumpV}`);
+  }
+
+  // 2. Antipodal south-pole transition damps anisotropy cleanly to 0 right at the switch latitude nF.z = -0.82 (zero NaN/seam).
+  const nAntipodeSwitch = [Math.sqrt(1 - 0.82 * 0.82), 0, -0.82];
+  const fSwitch = evalCarbonFrame(nAntipodeSwitch, zAxis);
+  assert.equal(fSwitch.poleDamp, 0, 'poleDamp vanishes at exact antipode switch latitude');
+  const fBottom = evalCarbonFrame([0, 0, -1], zAxis);
+  assert.equal(fBottom.poleDamp, 1, 'bottom flat cap retains full crisp anisotropy');
+  assert.ok(Math.abs(dot3(fBottom.tU, [1, 0, 0])) > 0.999999);
+
+  // 3. finish_axis=x vs y vs z vs arbitrary tilted vector produce distinct orthonormal drape frames & 90-deg rotated top weave.
+  const fZ = evalCarbonFrame([0, 0, 1], [0, 0, 1]);
+  const fX = evalCarbonFrame([0, 0, 1], [1, 0, 0]);
+  const fY = evalCarbonFrame([0, 0, 1], [0, 1, 0]);
+  const fDiag = evalCarbonFrame([0, 0, 1], norm3([1, 1, 1]));
+  assert.ok(Math.abs(dot3(fZ.tU, [1, 0, 0])) > 0.999999 && Math.abs(dot3(fZ.tV, [0, 1, 0])) > 0.999999);
+  assert.ok(Math.abs(dot3(fX.tU, [0, 1, 0])) > 0.999999, 'finish_axis=x rotates top warp tangent by 90 deg from finish_axis=z');
+  assert.ok(Math.abs(dot3(fY.tU, [0, 1, 0])) > 0.999999 && Math.abs(dot3(fY.tV, [1, 0, 0])) > 0.999999);
+  assert.ok(Math.abs(dot3(fDiag.tU, [0, 0, 1])) < 1e-12 && Math.abs(Math.hypot(...fDiag.tU) - 1) < 1e-12);
 });

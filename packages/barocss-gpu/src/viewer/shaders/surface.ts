@@ -488,7 +488,8 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   }
   let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
   var layer = plainLayer(n, roughness);
-  let finishFp = select(footprint, maxFp, u32(object.finish.x + 0.5) == 4u);
+  let finishKind = u32(object.finish.x + 0.5);
+  let finishFp = select(footprint, maxFp, finishKind == 4u || finishKind == 8u);
   if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) { layer = finishLayer(local, n, roughness, finishFp); }
   if (alpha < 0.999 && !front) { layer.coat = 0.0; }
   let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
