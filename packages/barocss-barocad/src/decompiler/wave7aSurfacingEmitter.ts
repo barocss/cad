@@ -1,6 +1,7 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
+import { emitPlanarCubicCurveOrSplineLines } from './sketchChainEmitter.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
 
 interface Wave7ADecompileContext {
@@ -62,11 +63,14 @@ function emitSketchIfValid(
     skNode.curves.length >= 1 &&
     skNode.curves.every((c) => c.degree === 3 && c.controlPoints.length === 4 && (!c.weights || c.weights.every((w) => Math.abs(w - 1) <= 1e-5)) && c.controlPoints.every((p) => Math.abs(Number(p[2])) <= 1e-6))
   ) {
-    const pts: [number, number][] = skNode.curves.map((c) => [numDim(c.controlPoints[0][0], params), numDim(c.controlPoints[0][1], params)]);
-    const lastCp = skNode.curves[skNode.curves.length - 1].controlPoints[3];
-    pts.push([numDim(lastCp[0], params), numDim(lastCp[1], params)]);
+    const spans = skNode.curves.map((c) => ({
+      p0: [numDim(c.controlPoints[0][0], params), numDim(c.controlPoints[0][1], params)] as [number, number],
+      c1: [numDim(c.controlPoints[1][0], params), numDim(c.controlPoints[1][1], params)] as [number, number],
+      c2: [numDim(c.controlPoints[2][0], params), numDim(c.controlPoints[2][1], params)] as [number, number],
+      p3: [numDim(c.controlPoints[3][0], params), numDim(c.controlPoints[3][1], params)] as [number, number],
+    }));
     lines.push(`sketch ${skId} on ${spec.planeName}${atArg}${rotArg}:`);
-    lines.push(`  spline [${pts.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}] closed=false`);
+    lines.push(...emitPlanarCubicCurveOrSplineLines(spans, false, params));
     return skId;
   }
   const bodyLines = emitSketchPrimitiveLines(skNode, params);

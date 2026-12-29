@@ -84,6 +84,97 @@ export function matchesCatmullRomCubicLoop(
   return points;
 }
 
+/**
+ * Verifies whether an even-length closed bi-quadratic NURBS loop (produced when a loft
+ * splits cubic Bezier spans into C1 bi-quadratic pairs) actually came from a Catmull-Rom
+ * `spline [...]`. Custom authored `move + bezier` loops (e.g. 4-Bezier earcup/grip sections)
+ * return `null` so `tryEmitMixedCurveChainLines` restores exact `c1`/`c2` handles (#6096).
+ */
+export function tryMatchBiQuadCatmullRomWaypoints(
+  quadSegs: readonly Extract<Extract<SketchNode, { profile: 'loop' }>['segments'][number], { kind: 'nurbs' }>[],
+  params: Readonly<Record<string, number>>,
+): [number, number][] | null {
+  if (quadSegs.length < 6 || quadSegs.length % 2 !== 0) return null;
+  const cubics: Extract<Extract<SketchNode, { profile: 'loop' }>['segments'][number], { kind: 'nurbs' }>[] = [];
+  for (let k = 0; k < quadSegs.length; k += 2) {
+    const sA = quadSegs[k];
+    const sB = quadSegs[k + 1];
+    const p0x = numDim(sA.controlPoints[0][0], params);
+    const p0y = numDim(sA.controlPoints[0][1], params);
+    const q0x = numDim(sA.controlPoints[1][0], params);
+    const q0y = numDim(sA.controlPoints[1][1], params);
+    const mxA = numDim(sA.controlPoints[2][0], params);
+    const myA = numDim(sA.controlPoints[2][1], params);
+    const mxB = numDim(sB.controlPoints[0][0], params);
+    const myB = numDim(sB.controlPoints[0][1], params);
+    const q1x = numDim(sB.controlPoints[1][0], params);
+    const q1y = numDim(sB.controlPoints[1][1], params);
+    const p1x = numDim(sB.controlPoints[2][0], params);
+    const p1y = numDim(sB.controlPoints[2][1], params);
+    if (
+      Math.hypot(mxA - mxB, myA - myB) > 1e-3 ||
+      Math.hypot(mxA - 0.5 * (q0x + q1x), myA - 0.5 * (q0y + q1y)) > 1e-3
+    ) {
+      return null;
+    }
+    const c1x = (4 * q0x - p0x) / 3;
+    const c1y = (4 * q0y - p0y) / 3;
+    const c2x = (4 * q1x - p1x) / 3;
+    const c2y = (4 * q1y - p1y) / 3;
+    cubics.push({
+      kind: 'nurbs',
+      start: [p0x, p0y],
+      degree: 3,
+      controlPoints: [[p0x, p0y], [c1x, c1y], [c2x, c2y], [p1x, p1y]],
+      knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    });
+  }
+  return matchesCatmullRomCubicLoop(cubics, true, params);
+}
+
+/**
+ * Emits either a compact Catmull-Rom `spline [...]` (when handles match centripetal Catmull-Rom)
+ * or an exact lossless `move` + `bezier c1= c2= to=` chain (+ `close` when closed) for 2D cubic spans (#6096).
+ */
+export function emitPlanarCubicCurveOrSplineLines(
+  spans: readonly {
+    readonly p0: readonly [number, number];
+    readonly c1: readonly [number, number];
+    readonly c2: readonly [number, number];
+    readonly p3: readonly [number, number];
+  }[],
+  closed: boolean,
+  params: Readonly<Record<string, number>>,
+): string[] {
+  if (spans.length === 0) return [];
+  const cubics: Extract<Extract<SketchNode, { profile: 'loop' }>['segments'][number], { kind: 'nurbs' }>[] =
+    spans.map((sp) => ({
+      kind: 'nurbs',
+      start: [sp.p0[0], sp.p0[1]],
+      degree: 3,
+      controlPoints: [
+        [sp.p0[0], sp.p0[1]],
+        [sp.c1[0], sp.c1[1]],
+        [sp.c2[0], sp.c2[1]],
+        [sp.p3[0], sp.p3[1]],
+      ],
+      knots: [0, 0, 0, 0, 1, 1, 1, 1],
+    }));
+  const waypoints = matchesCatmullRomCubicLoop(cubics, closed, params);
+  if (waypoints) {
+    const ptsStr = waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
+    return [closed ? `  spline [${ptsStr}]` : `  spline [${ptsStr}] closed=false`];
+  }
+  const out: string[] = [`  move [${fmtNum(spans[0].p0[0])}, ${fmtNum(spans[0].p0[1])}]`];
+  for (const sp of spans) {
+    out.push(
+      `  bezier c1=[${fmtNum(sp.c1[0])}, ${fmtNum(sp.c1[1])}] c2=[${fmtNum(sp.c2[0])}, ${fmtNum(sp.c2[1])}] to=[${fmtNum(sp.p3[0])}, ${fmtNum(sp.p3[1])}]`,
+    );
+  }
+  if (closed) out.push('  close');
+  return out;
+}
+
 function solveArcCenterErr(
   sx: number, sy: number, ex: number, ey: number,
   cx: number, cy: number, r: number, cw: boolean, large: boolean,

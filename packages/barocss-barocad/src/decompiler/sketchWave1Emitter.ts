@@ -1,5 +1,5 @@
 import type { LoopSegment, SketchNode } from '@barocss/cad-model/doc';
-import { tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
+import { emitPlanarCubicCurveOrSplineLines, tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
 import { cross3, dot3, fmtNum, numDim } from './transformFolding.js';
 
 function formatCenterArgs(cx: number, cy: number): string {
@@ -323,12 +323,6 @@ export function emitCurveSketchLine(
       })}`,
     ];
   }
-  const pts3 = isPiecewiseCubic
-    ? cps3.filter((_, idx) => idx % 3 === 0)
-    : sampleNurbsCurve3D(
-        { degree: c0.degree, knots: c0.knots, controlPoints: cps3, weights: c0.weights },
-        Math.min(48, Math.max(16, cps3.length)),
-      );
   const plane = sk.plane;
   const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
   const rawN: [number, number, number] = plane ? [plane.normal[0], plane.normal[1], plane.normal[2]] : [0, 0, 1];
@@ -338,10 +332,25 @@ export function emitCurveSketchLine(
   const xLen = Math.hypot(rawX[0], rawX[1], rawX[2]) || 1;
   const xUnit: [number, number, number] = [rawX[0] / xLen, rawX[1] / xLen, rawX[2] / xLen];
   const yUnit = cross3(nUnit, xUnit);
-  const pts2: [number, number][] = pts3.map((p) => {
+  const to2D = (p: readonly [number, number, number]): [number, number] => {
     const rel: [number, number, number] = [p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]];
     return [dot3(rel, xUnit), dot3(rel, yUnit)];
-  });
+  };
+  if (isPiecewiseCubic) {
+    const spanCount = (cps3.length - 1) / 3;
+    const spans = Array.from({ length: spanCount }, (_, s) => ({
+      p0: to2D(cps3[s * 3]),
+      c1: to2D(cps3[s * 3 + 1]),
+      c2: to2D(cps3[s * 3 + 2]),
+      p3: to2D(cps3[s * 3 + 3]),
+    }));
+    return emitPlanarCubicCurveOrSplineLines(spans, sk.closed === true, params);
+  }
+  const pts3 = sampleNurbsCurve3D(
+    { degree: c0.degree, knots: c0.knots, controlPoints: cps3, weights: c0.weights },
+    Math.min(48, Math.max(16, cps3.length)),
+  );
+  const pts2: [number, number][] = pts3.map(to2D);
   const ptsStr = pts2.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ');
   return [`  spline [${ptsStr}]${sk.closed === true ? '' : ' closed=false'}`];
 }

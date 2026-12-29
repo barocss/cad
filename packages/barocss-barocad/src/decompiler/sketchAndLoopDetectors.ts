@@ -1,5 +1,9 @@
 import type { SketchNode, SweepCurvePath } from '@barocss/cad-model/doc';
-import { matchesCatmullRomCubicLoop, tryEmitMixedCurveChainLines } from './sketchChainEmitter.js';
+import {
+  matchesCatmullRomCubicLoop,
+  tryEmitMixedCurveChainLines,
+  tryMatchBiQuadCatmullRomWaypoints,
+} from './sketchChainEmitter.js';
 import { emitExtraRegionsLines } from './sketchWave2Emitter.js';
 import {
   emitCurveSketchLine,
@@ -905,26 +909,8 @@ function emitOuterSketchPrimitiveLines(
       )
     ) {
       const quadSegs = sk.segments as Extract<typeof sk.segments[number], { kind: 'nurbs' }>[];
-      let isBiQuadSpline = true;
-      const waypoints: [number, number][] = [];
-      for (let k = 0; k < quadSegs.length; k += 2) {
-        const sA = quadSegs[k];
-        const sB = quadSegs[k + 1];
-        const q0x = numDim(sA.controlPoints[1][0], params);
-        const q0y = numDim(sA.controlPoints[1][1], params);
-        const mxA = numDim(sA.controlPoints[2][0], params);
-        const myA = numDim(sA.controlPoints[2][1], params);
-        const mxB = numDim(sB.controlPoints[0][0], params);
-        const myB = numDim(sB.controlPoints[0][1], params);
-        const q1x = numDim(sB.controlPoints[1][0], params);
-        const q1y = numDim(sB.controlPoints[1][1], params);
-        if (Math.hypot(mxA - mxB, myA - myB) > 1e-3 || Math.hypot(mxA - 0.5 * (q0x + q1x), myA - 0.5 * (q0y + q1y)) > 1e-3) {
-          isBiQuadSpline = false;
-          break;
-        }
-        waypoints.push([numDim(sA.controlPoints[0][0], params), numDim(sA.controlPoints[0][1], params)]);
-      }
-      if (isBiQuadSpline && waypoints.length >= 3) {
+      const waypoints = tryMatchBiQuadCatmullRomWaypoints(quadSegs, params);
+      if (waypoints) {
         return [`  spline [${waypoints.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`];
       }
     }
