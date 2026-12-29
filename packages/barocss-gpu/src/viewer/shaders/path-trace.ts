@@ -778,17 +778,119 @@ const K = array<f32, 5>(0.0625, 0.25, 0.375, 0.25, 0.0625);
 }
 `;
 
+// Thresholded half-resolution HDR bloom extraction (soft knee, strictly zero below threshold - knee).
+export const pathTraceBloomExtractWGSL = /* wgsl */ `
+struct BloomParams { srcSize: vec2u, dstSize: vec2u, threshold: f32, knee: f32, exposure: f32, pad: f32 }
+@group(0) @binding(0) var<storage, read> src: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> dst: array<vec4f>;
+@group(0) @binding(2) var<uniform> bp: BloomParams;
+fn sanitizeHdr(c: vec3f) -> vec3f {
+  let ok = (c == c) & (c >= vec3f(0.0)) & (c < vec3f(1e30));
+  return min(select(vec3f(0.0), c, ok), vec3f(1e4));
+}
+fn bloomBright(c: vec3f) -> vec3f {
+  let cSafe = sanitizeHdr(c);
+  let b = max(cSafe.r, max(cSafe.g, cSafe.b));
+  let soft = clamp(b - bp.threshold + bp.knee, 0.0, 2.0 * bp.knee);
+  let w = max(soft * soft / (4.0 * bp.knee + 1e-5), b - bp.threshold) / max(b, 1e-5);
+  return min(cSafe * max(w, 0.0), vec3f(12.0));
+}
+@compute @workgroup_size(8, 8) fn extract(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= bp.dstSize)) { return; }
+  let base = id.xy * 2u;
+  var sum = vec3f(0.0);
+  for (var dy = 0u; dy < 2u; dy++) {
+    for (var dx = 0u; dx < 2u; dx++) {
+      let p = min(base + vec2u(dx, dy), bp.srcSize - 1u);
+      let s = src[p.y * bp.srcSize.x + p.x];
+      let c = select(vec3f(0.0), sanitizeHdr(s.rgb / s.a * bp.exposure), s.a > 1e-8);
+      sum += c;
+    }
+  }
+  dst[id.y * bp.dstSize.x + id.x] = vec4f(bloomBright(sum * 0.25), 1.0);
+}
+`;
+
+// 9-tap separable normalized Gaussian blur for multi-scale optical emissive halo.
+export const pathTraceBloomBlurWGSL = /* wgsl */ `
+struct BlurParams { size: vec2u, dir: vec2i }
+@group(0) @binding(0) var<storage, read> src: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> dst: array<vec4f>;
+@group(0) @binding(2) var<uniform> bp: BlurParams;
+const BW = array<f32, 5>(0.227027, 0.194595, 0.121622, 0.054054, 0.016216);
+fn loadTap(p: vec2i, size: vec2i) -> vec3f {
+  let c = clamp(p, vec2i(0), size - 1);
+  return src[u32(c.y) * u32(size.x) + u32(c.x)].rgb;
+}
+@compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id.xy >= bp.size)) { return; }
+  let size = vec2i(bp.size);
+  let p = vec2i(id.xy);
+  var sum = loadTap(p, size) * BW[0];
+  for (var i = 1; i <= 4; i++) {
+    let off = bp.dir * i;
+    sum += (loadTap(p + off, size) + loadTap(p - off, size)) * BW[i];
+  }
+  dst[id.y * bp.size.x + id.x] = vec4f(sum, 1.0);
+}
+`;
+
 export const pathTraceDisplayWGSL = outputStructWGSL + outputColorWGSL + /* wgsl */ `
 @group(0) @binding(0) var<storage, read> accumulation: array<vec4f>;
 @group(0) @binding(1) var<uniform> output: Output;
 @group(0) @binding(2) var imageOut: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(3) var<storage, read> bloomTight: array<vec4f>;
+@group(0) @binding(4) var<storage, read> bloomWide: array<vec4f>;
+@group(0) @binding(5) var<uniform> bloomMeta: vec4u;
+fn sampleBloomTight(uv: vec2f, size: vec2u) -> vec3f {
+  let s = vec2i(size);
+  let p = uv * vec2f(size) - 0.5;
+  let a = vec2i(floor(p));
+  let f = fract(p);
+  let p00 = clamp(a, vec2i(0), s - 1);
+  let p10 = clamp(a + vec2i(1, 0), vec2i(0), s - 1);
+  let p01 = clamp(a + vec2i(0, 1), vec2i(0), s - 1);
+  let p11 = clamp(a + vec2i(1, 1), vec2i(0), s - 1);
+  let w = size.x;
+  let c00 = bloomTight[u32(p00.y) * w + u32(p00.x)].rgb;
+  let c10 = bloomTight[u32(p10.y) * w + u32(p10.x)].rgb;
+  let c01 = bloomTight[u32(p01.y) * w + u32(p01.x)].rgb;
+  let c11 = bloomTight[u32(p11.y) * w + u32(p11.x)].rgb;
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
+fn sampleBloomWide(uv: vec2f, size: vec2u) -> vec3f {
+  let s = vec2i(size);
+  let p = uv * vec2f(size) - 0.5;
+  let a = vec2i(floor(p));
+  let f = fract(p);
+  let p00 = clamp(a, vec2i(0), s - 1);
+  let p10 = clamp(a + vec2i(1, 0), vec2i(0), s - 1);
+  let p01 = clamp(a + vec2i(0, 1), vec2i(0), s - 1);
+  let p11 = clamp(a + vec2i(1, 1), vec2i(0), s - 1);
+  let w = size.x;
+  let c00 = bloomWide[u32(p00.y) * w + u32(p00.x)].rgb;
+  let c10 = bloomWide[u32(p10.y) * w + u32(p10.x)].rgb;
+  let c01 = bloomWide[u32(p01.y) * w + u32(p01.x)].rgb;
+  let c11 = bloomWide[u32(p11.y) * w + u32(p11.x)].rgb;
+  return mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+}
 @compute @workgroup_size(8, 8) fn display(@builtin(global_invocation_id) id: vec3u) {
   let size = textureDimensions(imageOut); if (any(id.xy >= size)) { return; }
   let index = id.y * size.x + id.x; let s = accumulation[index];
-  var rgb = vec3f(0.0); if (s.a > 1e-8) { rgb = s.rgb / s.a * output.exposure; }
-  if (output.toneMapping == 1u) { rgb = aces(rgb); } else if (output.toneMapping == 2u) { rgb = agx(rgb); }
   let uv = (vec2f(id.xy) + 0.5) / vec2f(size);
-  let bg = mix(output.top, output.bottom, uv.y);
+  var glow = vec3f(0.0);
+  if (output.bloom.x > 0.0 && bloomMeta.x > 0u && bloomMeta.y > 0u) {
+    glow = (sampleBloomTight(uv, bloomMeta.xy) * 0.55 + sampleBloomWide(uv, bloomMeta.xy) * 0.45) * output.bloom.x;
+  }
+  var rgb = vec3f(0.0);
+  if (s.a > 1e-8) { rgb = s.rgb / s.a * output.exposure + glow; }
+  if (output.toneMapping == 1u) { rgb = aces(rgb); } else if (output.toneMapping == 2u) { rgb = agx(rgb); }
+  var bg = mix(output.top, output.bottom, uv.y);
+  if (s.a < 1.0 && output.bloom.x > 0.0) {
+    var g = glow * (1.0 - s.a);
+    if (output.toneMapping == 1u) { g = aces(g); } else if (output.toneMapping == 2u) { g = agx(g) - agx(vec3f(0.0)); }
+    bg = vec4f(encode(decode(bg.rgb) + max(g, vec3f(0.0))), max(bg.a, clamp(max(g.r, max(g.g, g.b)), 0.0, 1.0)));
+  }
   let alpha = s.a + bg.a * (1.0 - s.a);
   let composite = encode(rgb) * s.a + bg.rgb * bg.a * (1.0 - s.a);
   var color = vec3f(0.0); if (alpha > 1e-8) { color = grade(composite / alpha, uv, vec2f(size)); }

@@ -86,7 +86,7 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
       { azimuth: -120, elevation: 50, halfWidth: 20, halfHeight: 13, brightness: 6.4 },
       { azimuth: 20, elevation: 62, halfWidth: 30, halfHeight: 8.5, brightness: 6.8 },
       { azimuth: 14, elevation: 38, halfWidth: 12, halfHeight: 15, brightness: 5.2 },
-      { azimuth: 112, elevation: 36, halfWidth: 9, halfHeight: 14, brightness: 5.2 },
+      { azimuth: 112, elevation: 30, halfWidth: 10, halfHeight: 15, brightness: 4.2 },
       { azimuth: 62, elevation: 24, halfWidth: 13, halfHeight: 12, brightness: 2.5, tint: [1.04, 0.99, 0.92] },
       // Keep satin barrels warm via az=112 and leave a negative-fill trough beside the +Y mirror ray
       // (az~142, el~-21) paired with an az=162 bright bounce accent so +Y diamond-turned caps carve a crisp
@@ -97,9 +97,11 @@ const STUDIOS_HDR: Record<StudioEnvironment, Studio> = {
       // caps carve a crisp 4-quadrant butterfly while preserving +Y saturation and warm copper midtones.
       { azimuth: -20, elevation: -16, halfWidth: 14, halfHeight: 14, brightness: 1.1, tint: [1.02, 0.99, 0.94] },
       { azimuth: -74, elevation: -36, halfWidth: 14, halfHeight: 11, brightness: 7.0, tint: [1.04, 0.99, 0.92] },
+      // Subtle front-left -Y reflector lifts bright brushed/turned metal hero faces while keeping carbon/walnut deep.
+      { azimuth: -116, elevation: -10, halfWidth: 24, halfHeight: 18, brightness: 0.72, tint: [1.03, 0.99, 0.93] },
     ],
-    sky: e => 0.022 + 0.036 * Math.max(0, e) / 90,
-    floor: e => 0.020 + 0.022 * Math.exp(e / 22),
+    sky: e => 0.036 + 0.040 * Math.max(0, e) / 90,
+    floor: e => 0.032 + 0.025 * Math.exp(e / 22),
     tint: [1, 0.988, 0.965],
   },
 };
