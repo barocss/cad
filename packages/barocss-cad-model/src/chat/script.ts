@@ -53,7 +53,9 @@ export function lex(source: string): Token[] {
     const at = { line, col };
     if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(source[i + 1] ?? ''))) {
       const m = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(source.slice(i))!;
-      out.push({ kind: 'num', text: m[0], value: Number(m[0]), ...at }); step(m[0].length); continue;
+      const numVal = Number(m[0]);
+      if (!Number.isFinite(numVal)) throw scriptError('TYPE', `numeric literal "${m[0]}" is not a finite number`, at.line, at.col);
+      out.push({ kind: 'num', text: m[0], value: numVal, ...at }); step(m[0].length); continue;
     }
     if (c === '"' || c === "'") {
       let j = i + 1, s = '';
@@ -220,9 +222,30 @@ const made = <T extends Handle | Builtin>(v: T): T => { MADE.add(v); return v; }
 const isHandle = (v: unknown): v is Handle => typeof v === 'object' && v !== null && MADE.has(v) && 'h' in v;
 const isFn = (v: unknown): v is Builtin => typeof v === 'object' && v !== null && MADE.has(v) && 'fn' in v;
 
+/** Read-only geometry/analysis query builtins available inside `run_script` (#4792). */
+export const SCRIPT_QUERY_NAMES = [
+  'measure_distance',
+  'measure_angle',
+  'volume',
+  'mass',
+  'bbox',
+  'requirements_check',
+  'feature_props',
+  'face_props',
+] as const;
+export type ScriptQueryName = (typeof SCRIPT_QUERY_NAMES)[number];
+const SCRIPT_QUERY_SET: ReadonlySet<string> = new Set(SCRIPT_QUERY_NAMES);
+
+/** Assembly-scope script calls blocked when `host.allowAssembly === false`. */
+export const ASSEMBLY_SCRIPT_CALLS: ReadonlySet<string> = new Set([
+  'add_part', 'place_part', 'add_mate', 'lock_part', 'pattern_part', 'cut_parts', 'add_assembly_step',
+]);
+
 /** What the interpreter needs from the studio: the commands' names, the feature tree and a tool call. */
 export interface ScriptHost {
   commands: readonly string[];
+  /** When `false`, assembly-scope script calls are refused with line numbers (default `true` for chat). */
+  allowAssembly?: boolean;
   /** Node index of a feature id in the working part (−1: none). */
   indexOf(id: string): number;
   /** The feature id at a node index (null: none). */
@@ -231,8 +254,14 @@ export interface ScriptHost {
   bodyOf(id: string): string;
   /** Runs one tool call on the working part; the new features' ids, optional created part id, or the refusal. */
   call(tool: string, args: Record<string, unknown>): Promise<{ ok: true; added: string[]; did: string; part?: string } | { ok: false; why: string }>;
+  /** Evaluates a read-only geometry/analysis query and returns a number, boolean, or plain structured value (#4792). */
+  query?(name: ScriptQueryName, args: readonly unknown[]): Promise<{ ok: true; value: Value } | { ok: false; why: string }>;
 }
-export interface ScriptRun { calls: { line: number; tool: string; did: string; features: string[] }[]; names: Record<string, string> }
+export interface ScriptRun {
+  calls: { line: number; tool: string; did: string; features: string[] }[];
+  names: Record<string, string>;
+  queriesUsed: ScriptQueryName[];
+}
 
 const PURE: Record<string, (args: number[]) => number> = {
   min: a => Math.min(...a), max: a => Math.max(...a), abs: a => Math.abs(a[0]), sqrt: a => Math.sqrt(a[0]), round: a => Math.round(a[0]),
@@ -241,6 +270,7 @@ const PURE: Record<string, (args: number[]) => number> = {
 const SPECIAL = new Set([
   'range', 'face', 'edge', 'body', 'ref', 'node', 'feature', 'edit', 'remove', 'requirements', 'brief',
   'set_parameters', 'add_part', 'place_part', 'add_mate', 'lock_part', 'pattern_part', 'cut_parts', 'add_assembly_step', 'set_material',
+  ...SCRIPT_QUERY_NAMES,
 ]);
 
 const COMMON_MISTAKE_HINTS: Readonly<Record<string, string>> = {
@@ -257,10 +287,19 @@ const COMMON_MISTAKE_HINTS: Readonly<Record<string, string>> = {
 
 /** Runs a parsed script against the host. Throws a refusal (scriptError: typed, with its line) on the first problem. */
 export async function runScript(program: Stmt[], host: ScriptHost): Promise<ScriptRun> {
-  const scopes: Map<string, Value>[] = [new Map()], run: ScriptRun = { calls: [], names: {} };
+  const scopes: Map<string, Value>[] = [new Map()], run: ScriptRun = { calls: [], names: {}, queriesUsed: [] };
+  const seenQueries = new Set<ScriptQueryName>();
   const commandOf = new Map(host.commands.map(c => [c.replace(/-/g, '_'), c]));
   let iterations = 0;
+  let queryCalls = 0;
   const fail = (code: ScriptErrorCode, msg: string, at: Pos): never => { throw scriptError(code, msg, at.line, at.col); };
+  const finite = (n: number, at: Pos, what: string): number => (Number.isFinite(n) ? n : fail('TYPE', `${what} is not a finite number`, at));
+  const checkFiniteValue = (v: Value, at: Pos, what: string): Value => {
+    if (typeof v === 'number') { if (!Number.isFinite(v)) fail('TYPE', `${what} produced a non-finite number`, at); return v; }
+    if (Array.isArray(v)) { for (const x of v) checkFiniteValue(x, at, what); return v; }
+    if (v && typeof v === 'object' && !isHandle(v) && !isFn(v)) { for (const x of Object.values(v)) checkFiniteValue(x, at, what); }
+    return v;
+  };
   const lookup = (name: string, at: Pos): Value => {
     for (let s = scopes.length - 1; s >= 0; s--) if (scopes[s].has(name)) return scopes[s].get(name)!;
     if (name === 'PI') return Math.PI;
@@ -317,9 +356,9 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
         if (e.op === '+' && (typeof l === 'string' || typeof r === 'string')) { if (isHandle(l) || isHandle(r) || typeof l === 'object' || typeof r === 'object') fail('TYPE', '+ joins numbers or strings', e); return `${l as string}${r as string}`; }
         const a = num(l, e.left, `the left of ${e.op}`), b = num(r, e.right, `the right of ${e.op}`);
         switch (e.op) {
-          case '+': return a + b; case '-': return a - b; case '*': return a * b;
-          case '/': return b === 0 ? fail('TYPE', 'division by zero', e) : a / b;
-          case '%': return b === 0 ? fail('TYPE', 'division by zero', e) : a % b;
+          case '+': return finite(a + b, e, 'the result of +'); case '-': return finite(a - b, e, 'the result of -'); case '*': return finite(a * b, e, 'the result of *');
+          case '/': return b === 0 ? fail('TYPE', 'division by zero', e) : finite(a / b, e, 'the result of /');
+          case '%': return b === 0 ? fail('TYPE', 'division by zero', e) : finite(a % b, e, 'the result of %');
           case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b;
         }
         return fail('SYNTAX', `unknown operator ${e.op}`, e);
@@ -361,7 +400,13 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       if (typeof v !== 'string') return fail('TYPE', '.face takes a role ("top", "cut", "side2", …)', at);
       return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: v } });
     }
-    if (name in PURE) { if (!args.length) fail('TYPE', `${name} takes a number`, at); return PURE[name](args.map((a, i) => num(a, at.args[i], `${name}'s argument`))); }
+    if (name in PURE) {
+      if (!args.length) fail('TYPE', `${name} takes a number`, at);
+      return finite(PURE[name](args.map((a, i) => num(a, at.args[i], `${name}'s argument`))), at, `${name}()`);
+    }
+    if (SCRIPT_QUERY_SET.has(name)) {
+      return runQuery(name as ScriptQueryName, args, at);
+    }
     switch (name) {
       case 'range': {
         const n = args.map((a, i) => num(a, at.args[i], 'range\'s arguments'));
@@ -406,6 +451,9 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
       case 'cut_parts':
       case 'add_assembly_step':
       case 'set_material': {
+        if (host.allowAssembly === false && ASSEMBLY_SCRIPT_CALLS.has(name)) {
+          fail('REFUSED', `assembly scope commands ("${name}") are disabled for this run_script call`, at);
+        }
         if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
           fail('TYPE', `${name} takes an argument object ({…})`, at);
         }
@@ -476,8 +524,84 @@ export async function runScript(program: Stmt[], host: ScriptHost): Promise<Scri
     if (typeof v === 'number' && !Number.isFinite(v)) return fail('TYPE', 'a value is not a finite number', at);
     return v;
   }
+  function entitySel(v: Value, at: Pos): unknown {
+    if (typeof v === 'string') return v;
+    if (isHandle(v) && (v.h === 'face' || v.h === 'edge')) return v.sel;
+    return fail('TYPE', 'an entity: a face (plate.top), edge(a, b), face({…}), or a name', at);
+  }
+  function optionalBodyTarget(args: Value[], at: Expr & { t: 'call' }, fnName: string): string | null {
+    if (args.length === 0) return null;
+    if (args.length > 1) fail('TYPE', `${fnName} takes at most one target (feature, body, or body key)`, at);
+    const t = args[0];
+    if (t === null) return null;
+    if (typeof t === 'string') return t;
+    if (isHandle(t) && t.h === 'body') return t.key;
+    if (isHandle(t) && t.h === 'feature') { indexOf(t.id, at.args[0]); return host.bodyOf(t.id); }
+    return fail('TYPE', `${fnName} target must be a feature handle, body handle, or body key string`, at.args[0]);
+  }
+  async function runQuery(name: ScriptQueryName, args: Value[], at: Expr & { t: 'call' }): Promise<Value> {
+    if (run.calls.length + queryCalls >= SCRIPT_LIMITS.calls) {
+      fail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and queries in one script`, at);
+    }
+    const queryFn = host.query;
+    if (!queryFn) {
+      return fail('REFUSED', `read-only query "${name}" is not supported by this host`, at);
+    }
+    let queryArgs: unknown[];
+    switch (name) {
+      case 'measure_distance':
+      case 'measure_angle': {
+        if (args.length !== 2) fail('TYPE', `${name} takes two faces or edges`, at);
+        queryArgs = [entitySel(args[0], at.args[0]), entitySel(args[1], at.args[1])];
+        break;
+      }
+      case 'volume':
+      case 'mass':
+      case 'bbox': {
+        queryArgs = [optionalBodyTarget(args, at, name)];
+        break;
+      }
+      case 'requirements_check': {
+        if (args.length > 1) fail('TYPE', 'requirements_check takes 0 or 1 optional target argument', at);
+        queryArgs = [];
+        break;
+      }
+      case 'feature_props': {
+        if (args.length !== 1) fail('TYPE', 'feature_props takes one feature handle, feature id, or node index', at);
+        const target = args[0];
+        if (isHandle(target) && target.h === 'feature') {
+          indexOf(target.id, at.args[0]);
+          queryArgs = [target.id];
+        } else if (typeof target === 'string') {
+          if (host.indexOf(target) < 0) fail('REFUSED', `no feature "${target}" in the part`, at.args[0]);
+          queryArgs = [target];
+        } else if (typeof target === 'number' && Number.isInteger(target)) {
+          const id = host.idAt(target);
+          if (!id) fail('REFUSED', `no feature at index ${target}`, at.args[0]);
+          queryArgs = [id];
+        } else {
+          fail('TYPE', 'feature_props takes a feature handle, feature id ("n1"), or node index', at.args[0]);
+          queryArgs = [];
+        }
+        break;
+      }
+      case 'face_props': {
+        if (args.length !== 1) fail('TYPE', 'face_props takes one face handle or face name', at);
+        queryArgs = [faceSel(args[0], at.args[0])];
+        break;
+      }
+    }
+    queryCalls++;
+    if (!seenQueries.has(name)) {
+      seenQueries.add(name);
+      run.queriesUsed.push(name);
+    }
+    const res = await queryFn.call(host, name, queryArgs);
+    if (!res.ok) return fail('REFUSED', res.why, at);
+    return checkFiniteValue(res.value, at, `${name}()`);
+  }
   async function tool(name: string, args: Record<string, unknown>, at: Pos): Promise<Value> {
-    if (run.calls.length >= SCRIPT_LIMITS.calls) fail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and features in one script`, at);
+    if (run.calls.length + queryCalls >= SCRIPT_LIMITS.calls) fail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and features in one script`, at);
     const r = await host.call(name, args);
     if (!r.ok) return fail('REFUSED', r.why, at);
     run.calls.push({ line: at.line, tool: name, did: r.did, features: r.added });
