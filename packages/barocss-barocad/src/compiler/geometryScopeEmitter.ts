@@ -7,6 +7,7 @@ import {
 } from '../expr.js';
 import type { BarocadAnchorSpec, BarocadCalloutSpec, BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { resolvePointRefOrVec3, tryEmitAnchorStatement, tryEmitCalloutStatement } from './anchorHelpers.js';
+import { applySketchOpTransform } from './sketchPivotTransform.js';
 import { containsAssemblyQuery, type DeferredAssemblyCheckSpec } from '../assemblyClearance.js';
 import { emitScopedBodyWithMirror } from './placeTransforms.js';
 import { tryEmitBodyModifierStatement } from './featureModifiers.js';
@@ -99,10 +100,10 @@ export const MAX_TOTAL_DOC_NODES = 16384;
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
 const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx', 'cy']);
 const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set([
-  'depth', 'h', 'height', 'symmetric', 'at', 'rot', 'color', 'material',
+  'depth', 'h', 'height', 'symmetric', 'at', 'rot', 'pivot', 'color', 'material',
 ]);
 const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set([
-  'axis', 'angle', 'at', 'rot', 'color', 'material',
+  'axis', 'angle', 'at', 'rot', 'pivot', 'color', 'material',
 ]);
 const VALID_LOFT_KEYS: ReadonlySet<string> = new Set([
   'smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material',
@@ -529,11 +530,7 @@ export function emitGeometryLines(
         }
         const skIdx = pushSketchNodeForRef(sliceCtx, sk, sk.planeRef === undefined ? plane : undefined);
         const extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth });
-        const finalIdx = sliceCtx.applyTransforms(
-          extIdx,
-          parseAngleVec3(kv.rot, env, [0, 0, 0], 'extrude rot'),
-          resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'extrude at', anchorScope),
-        );
+        const finalIdx = applySketchOpTransform(sliceCtx, 'extrude', id, extIdx, kv, sk.origin, env, anchorScope);
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
         continue;
@@ -564,11 +561,7 @@ export function emitGeometryLines(
         const revProfile = sk.splinePoints ? buildAxisAwareRevolveSplineProfile(sk.splinePoints, !sk.isPath, axis, sk.plane) : null;
         const skIdx = revProfile ? pushSketchNodeForRef(sliceCtx, { ...sk, profileNode: revProfile }) : pushSketchNodeForRef(sliceCtx, sk);
         const revIdx = sliceCtx.pushNode({ kind: 'revolve', sketch: skIdx, axis, angle });
-        const finalIdx = sliceCtx.applyTransforms(
-          revIdx,
-          parseAngleVec3(kv.rot, env, [0, 0, 0], 'revolve rot'),
-          resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'revolve at', anchorScope),
-        );
+        const finalIdx = applySketchOpTransform(sliceCtx, 'revolve', id, revIdx, kv, sk.origin, env, anchorScope);
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: revIdx, color: look.color, material: look.material });
         continue;

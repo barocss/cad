@@ -70,9 +70,9 @@ BaroCAD v10 DSL Grammar:
     # prefer rect r=<e> for rounded boxes
 
 [Solids, Primitives & Sweeps] (all accept [at=...] [rot=...] [color=...] [material=...])
-  extrude <id> from <sketchId> depth=<e> [symmetric=true]
+  extrude <id> from <sketchId> depth=<e> [symmetric=true] [pivot=sketch|origin|center|[px,py,pz]]
   thin_extrude <id> from <sId> t=<e> depth=<e> [wall_side=one-side|other-side|symmetric] [end_cap=miter|round|square] [extent=blind|symmetric|two-sided]
-  revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
+  revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [pivot=sketch|origin|center|[px,py,pz]]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
   rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
   sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]
   loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]

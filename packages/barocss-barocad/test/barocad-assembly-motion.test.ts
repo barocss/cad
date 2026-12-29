@@ -2478,3 +2478,53 @@ test('#6146: non-contacting coaxial hollow curved pipes (0.08 mm clearance) cert
     assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm > 3.0 && clr.minClearanceMm < 4.0);
   }
 });
+
+test('#6179: non-contacting (0.65 mm gap) nested C-shape smooth NURBS loft shells certify clear without deferred_budget false positives', () => {
+  const buildArcCShell = (prefix: string, rIn0: number, rOut0: number): string => {
+    const stations = [-60, -30, 0, 30, 60];
+    const scales = [1.0, 1.12, 1.2, 1.12, 1.0];
+    const lines: string[] = [];
+    const names: string[] = [];
+    for (let k = 0; k < stations.length; k++) {
+      const n = `${prefix}_a${k}`;
+      names.push(n);
+      const ri = +(rIn0 * scales[k]).toFixed(4);
+      const ro = +(rOut0 * scales[k]).toFixed(4);
+      lines.push(`  sketch ${n} on yz at=[${stations[k]}, 0, 0]:`);
+      lines.push(`    move [${ro}, 0]`);
+      lines.push(`    arc to=[-${ro}, 0] via=[0, ${ro}]`);
+      lines.push(`    line [-${ri}, 0]`);
+      lines.push(`    arc to=[${ri}, 0] via=[0, ${ri}]`);
+      lines.push(`    close`);
+    }
+    lines.push(`  loft ${prefix}_body from [${names.join(', ')}] smooth=true`);
+    return lines.join('\n');
+  };
+
+  // Large-radius curved C-shells (R=80..96 mm) with exact 0.65 mm radial clearance everywhere
+  const srcArc = `part chassis:\n${buildArcCShell('ch', 80.0, 84.0)}\npart carbon_shell:\n${buildArcCShell('cb', 75.0, 79.35)}`;
+  const cArc = compileBarocad(srcArc);
+  assert.equal(cArc.ok, true, cArc.ok ? '' : cArc.errors.join('; '));
+  if (cArc.ok) {
+    for (const opts of [{ maxDistanceMm: 2.0 }, { maxDistanceMm: 2.0, pairBudgetMs: 1 }]) {
+      const clr = analyzeBarocadAssemblyClearance(cArc, opts);
+      assert.equal(clr.hasInterference, false, `false overlap: ${JSON.stringify(clr.overlappingPairs)}`);
+      assert.equal(clr.overlappingPairs.length, 0);
+      assert.equal(clr.exactVolumeDeferredCount ?? 0, 0);
+      assert.ok(
+        clr.minClearanceMm !== null && clr.minClearanceMm > 0.55 && clr.minClearanceMm < 0.75,
+        `expected ~0.65 mm clearance, got ${clr.minClearanceMm}`,
+      );
+    }
+  }
+
+  // Adversarial penetrating C-shell (rOut0 = 80.5 > rIn0 = 80.0) MUST still report real interference
+  const srcPen = `part chassis:\n${buildArcCShell('ch', 80.0, 84.0)}\npart carbon_shell:\n${buildArcCShell('cb', 75.0, 80.5)}`;
+  const cPen = compileBarocad(srcPen);
+  assert.equal(cPen.ok, true);
+  if (cPen.ok) {
+    const clrPen = analyzeBarocadAssemblyClearance(cPen, { maxDistanceMm: 2.0 });
+    assert.equal(clrPen.hasInterference, true, 'overlapping nested C-shells must still report interference');
+    assert.equal(clrPen.overlappingPairs.length, 1);
+  }
+});

@@ -53,6 +53,7 @@ import {
   isZeroVec3,
   numDim,
   rotateVec3,
+  formatSketchOpTransformSuffix,
   transformSuffix,
   tryFoldMirroredMultiBody,
 } from './decompiler/transformFolding.js';
@@ -394,7 +395,7 @@ export function decompileStudioDocToBarocad(
       const skId = `sk_${sketchSeq++}`;
       lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode, skOrigin));
       lines.push(...emitSketchPrimitiveLines(skNode, params));
-      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${transformSuffix(rot, at)}${suffix}`);
+      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${formatSketchOpTransformSuffix(rot, at, skOrigin, skNode.planeRef !== undefined)}${suffix}`);
       continue;
     }
 
@@ -445,7 +446,8 @@ export function decompileStudioDocToBarocad(
       lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode));
       lines.push(...emitSketchPrimitiveLines(skNode, params));
       const axis = node.axis === 'x' ? 'x' : 'y';
-      lines.push(`revolve ${id} from ${skId} axis=${axis} angle=${fmtNum(angle)}${transformSuffix(rot, at)}${suffix}`);
+      const revSkOrigin: [number, number, number] = skNode.plane ? [skNode.plane.origin[0], skNode.plane.origin[1], skNode.plane.origin[2]] : [0, 0, 0];
+      lines.push(`revolve ${id} from ${skId} axis=${axis} angle=${fmtNum(angle)}${formatSketchOpTransformSuffix(rot, at, revSkOrigin, skNode.planeRef !== undefined)}${suffix}`);
       continue;
     }
 
