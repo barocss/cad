@@ -155,15 +155,163 @@ function exactWidths(knots: readonly number[], budget: ProofBudget): SpanWidths 
   return [budget.add(join, -start), budget.add(end, -join)];
 }
 
-function continuousJoin(values: Vector, weights: Vector, pole: number, [left, right]: SpanWidths, budget: ProofBudget): boolean {
+function continuousJoin(
+  values: Vector,
+  weights: Vector,
+  pole: number,
+  [left, right]: SpanWidths,
+  budget: ProofBudget,
+  allowFloatRounding = false,
+): boolean {
   // Compare authored D1 on each side. The shared endpoint weight and degree cancel.
   const leftFactor = budget.multiply(weights[pole - 1], right);
   const rightFactor = budget.multiply(weights[pole + 1], left);
-  return axes.every(axis => {
+  const leftVec = axes.map(axis => {
     const i = 3 * pole + axis;
-    return budget.multiply(leftFactor, budget.add(values[i], -values[i - 3]))
-      === budget.multiply(rightFactor, budget.add(values[i + 3], -values[i]));
+    return budget.multiply(leftFactor, budget.add(values[i], -values[i - 3]));
   });
+  const rightVec = axes.map(axis => {
+    const i = 3 * pole + axis;
+    return budget.multiply(rightFactor, budget.add(values[i + 3], -values[i]));
+  });
+  const diff = axes.map(axis => budget.add(leftVec[axis], -rightVec[axis]));
+  const diff2 = dot(diff, diff, budget);
+  if (diff2 === 0n) return true;
+  if (!allowFloatRounding) return false;
+  const left2 = dot(leftVec, leftVec, budget);
+  const right2 = dot(rightVec, rightVec, budget);
+  const ref2 = left2 > right2 ? left2 : right2;
+  // Tolerate tiny IEEE-754 trig/projection rounding (<= 1e-10 relative velocity error)
+  // while strictly refusing genuine C1 velocity jumps at rational rail joins (#5992).
+  return ref2 > 0n && budget.multiply(diff2, 100000000000000000000n) <= ref2;
+}
+
+function approxRatio(num: bigint, den: bigint): number {
+  const numBits = (num < 0n ? -num : num).toString(2).length;
+  const denBits = (den < 0n ? -den : den).toString(2).length;
+  const shift = Math.max(0, Math.max(numBits, denBits) - 52);
+  return Number(num >> BigInt(shift)) / Number(den >> BigInt(shift));
+}
+
+function rationalSeparated(
+  pieceA: readonly Vector[],
+  pieceB: readonly Vector[],
+  radius: bigint,
+  coordinateScale: bigint,
+  budget: ProofBudget,
+): boolean {
+  const midOf = (piece: readonly Vector[]): [number, number, number] => {
+    const a = piece[0], b = piece[piece.length - 1];
+    return [
+      0.5 * (approxRatio(a[0], a[3]) + approxRatio(b[0], b[3])),
+      0.5 * (approxRatio(a[1], a[3]) + approxRatio(b[1], b[3])),
+      0.5 * (approxRatio(a[2], a[3]) + approxRatio(b[2], b[3])),
+    ];
+  };
+  const mA = midOf(pieceA), mB = midOf(pieceB);
+  const dx = mB[0] - mA[0], dy = mB[1] - mA[1], dz = mB[2] - mA[2];
+  const dLen = Math.hypot(dx, dy, dz);
+  if (!(dLen > 1e-12)) return false;
+  const dir: Vector = [
+    BigInt(Math.round((dx / dLen) * 1024)),
+    BigInt(Math.round((dy / dLen) * 1024)),
+    BigInt(Math.round((dz / dLen) * 1024)),
+  ];
+  const dir2 = dot(dir, dir, budget);
+  if (dir2 <= 0n) return false;
+  const projPole = (p: Vector): readonly [bigint, bigint] => [
+    budget.add(
+      budget.add(budget.multiply(dir[0], p[0]), budget.multiply(dir[1], p[1])),
+      budget.multiply(dir[2], p[2]),
+    ),
+    p[3],
+  ];
+  let [aNum, aDen] = projPole(pieceA[0]);
+  for (let i = 1; i < pieceA.length; i++) {
+    const [n, d] = projPole(pieceA[i]);
+    if (budget.multiply(n, aDen) > budget.multiply(aNum, d)) {
+      aNum = n;
+      aDen = d;
+    }
+  }
+  let [bNum, bDen] = projPole(pieceB[0]);
+  for (let i = 1; i < pieceB.length; i++) {
+    const [n, d] = projPole(pieceB[i]);
+    if (budget.multiply(n, bDen) < budget.multiply(bNum, d)) {
+      bNum = n;
+      bDen = d;
+    }
+  }
+  const gapNum = budget.add(budget.multiply(bNum, aDen), -budget.multiply(aNum, bDen));
+  if (gapNum <= 0n) return false;
+  const lhs = budget.power(budget.multiply(coordinateScale, gapNum), 2);
+  const margin = budget.multiply(budget.multiply(2n, radius), budget.multiply(aDen, bDen));
+  const rhs = budget.multiply(budget.power(margin, 2), dir2);
+  return lhs > rhs;
+}
+
+function pairVelocitiesAcute(
+  vA: readonly Vector[],
+  lA: readonly bigint[],
+  vB: readonly Vector[],
+  lB: readonly bigint[],
+  budget: ProofBudget,
+): boolean {
+  for (let i = 0; i < vA.length; i++) {
+    for (let j = 0; j < vB.length; j++) {
+      const projection = dot(vA[i], vB[j], budget);
+      if (
+        projection <= 0n ||
+        budget.multiply(budget.power(projection, 2), squaredAngleDenominator)
+          <= budget.multiply(lA[i], lB[j])
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function certifyPiecewiseRationalSeparation(
+  pieces: readonly Vector[][],
+  radius: bigint,
+  coordinateScale: bigint,
+  scales: DegreeScale,
+  budget: ProofBudget,
+): boolean {
+  const n = pieces.length;
+  const vels = pieces.map(piece => {
+    const w = piece.map(point => point[3]);
+    return transpose(velocityNumerators(piece, w, derivative(w, budget), scales.velocity, budget));
+  });
+  const lens2 = vels.map(vs => vs.map(v => dot(v, v, budget)));
+  const pairOk: boolean[][] = Array.from({ length: n }, () => Array<boolean>(n).fill(false));
+  for (let i = 0; i < n; i++) {
+    if (!pairVelocitiesAcute(vels[i], lens2[i], vels[i], lens2[i], budget)) return false;
+    pairOk[i][i] = true;
+    for (let j = i + 1; j < n; j++) {
+      const ok = pairVelocitiesAcute(vels[i], lens2[i], vels[j], lens2[j], budget);
+      pairOk[i][j] = ok;
+      pairOk[j][i] = ok;
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      let rangeAcute = true;
+      for (let a = i; a <= j && rangeAcute; a++) {
+        for (let b = a + 1; b <= j; b++) {
+          if (!pairOk[a][b]) {
+            rangeAcute = false;
+            break;
+          }
+        }
+      }
+      if (rangeAcute) continue;
+      if (rationalSeparated(pieces[i], pieces[j], radius, coordinateScale, budget)) continue;
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Insert the simple knot twice in homogeneous coordinates. Both Bézier spans share one positive scale. */
@@ -204,7 +352,8 @@ function extractSplineSpans(points: Vector[], knots: readonly bigint[], internal
  * The caller owns knot multiplicity, nonplanarity and the independent fitted-solid proof.
  */
 export function certifyRationalRail(poles: readonly Point[], weights: readonly number[], knots: readonly number[],
-  paddedRadius: number, authoredInterior: readonly number[] = [], degree = 3): 'clear' | 'uncertified' | 'discontinuous' {
+  paddedRadius: number, authoredInterior: readonly number[] = [], degree = 3,
+  allowPiecewiseSeparation = false): 'clear' | 'uncertified' | 'discontinuous' {
   const scales = degreeScales[degree];
   if (!scales) return 'uncertified';
   const oneSpan = knots.length === 2 && poles.length === degree + 1;
@@ -225,13 +374,13 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
     const useTwoSpanCubic = twoSpans && !multiSpan;
     const widths = useTwoSpanCubic ? exactWidths(knots, budget) : undefined;
     if (widths && (widths[0] <= 0n || widths[1] <= 0n)) return 'uncertified';
-    if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, 3, widths, budget)) return 'discontinuous';
+    if (widths && poles.length === 7 && !continuousJoin(values, exactWeights, 3, widths, budget, allowPiecewiseSeparation)) return 'discontinuous';
     const exactKnots = multiSpan ? exactKnotValues(knots, budget) : undefined;
     if (exactKnots) for (let i = 1; i + 1 < knots.length; i++) {
       const join = knots[i], last = authoredInterior.lastIndexOf(join);
       if (authoredInterior[last - (degree - 1)] !== join) continue;
       const left = budget.add(exactKnots[i], -exactKnots[i - 1]), right = budget.add(exactKnots[i + 1], -exactKnots[i]);
-      if (!continuousJoin(values, exactWeights, last + 1, [left, right], budget)) return 'discontinuous';
+      if (!continuousJoin(values, exactWeights, last + 1, [left, right], budget, allowPiecewiseSeparation)) return 'discontinuous';
     }
     // Translate by the original first pole exactly. X and W share the same homogeneous scale.
     const points = poles.map((_, i) => axes.map(axis =>
@@ -245,13 +394,20 @@ export function certifyRationalRail(poles: readonly Point[], weights: readonly n
       const spanWeights = span.map(point => point[3]);
       return transpose(velocityNumerators(span, spanWeights, derivative(spanWeights, budget), scales.velocity, budget));
     });
-    // Compare every pair across the whole rail. Positive knot widths preserve coefficient directions.
-    if (!acute(velocities, budget)) return 'uncertified';
     const radius = values[values.length - 1];
     // Four proof ranges per span. Subdivision leaves the authored curve and the fit stations intact.
-    const allClear = spans.every(span => splitHalf(span, budget).every(half =>
-      splitHalf(half, budget).every(piece => clears(reduceHomogeneous(piece, budget), radius, scale, scales, budget))));
-    return allClear ? 'clear' : 'uncertified';
+    const quarterPieces = spans.flatMap(span => splitHalf(span, budget).flatMap(half =>
+      splitHalf(half, budget).map(piece => reduceHomogeneous(piece, budget))));
+    const allClear = quarterPieces.every(piece => clears(piece, radius, scale, scales, budget));
+    if (!allClear) return 'uncertified';
+    // Compare every pair across the whole rail. Positive knot widths preserve coefficient directions.
+    if (acute(velocities, budget)) return 'clear';
+    if (!allowPiecewiseSeparation) return 'uncertified';
+    // For >= 90 deg section-law arcs/rails (e.g. 180 deg semicircle, 270 deg major arc, #5992),
+    // certify non-self-intersection via exact BigInt sub-range acuteness or slab separation.
+    if (certifyPiecewiseRationalSeparation(quarterPieces, radius, scale, scales, budget)) return 'clear';
+    const eighthPieces = quarterPieces.flatMap(piece => splitHalf(piece, budget).map(sub => reduceHomogeneous(sub, budget)));
+    return certifyPiecewiseRationalSeparation(eighthPieces, radius, scale, scales, budget) ? 'clear' : 'uncertified';
   } catch (error) {
     if (error === budget) return 'uncertified';
     throw error;

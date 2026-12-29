@@ -3838,6 +3838,11 @@ part bad_crossing:
     'Line 6: Cannot extrude open path sketch "p"',
     'Line 7: curve_feature_pattern failed on "plate": [VALUE] Path cut pattern: the open sketch must produce one continuous path curve.',
     'Line 8: rail_revolve failed for "vase": invalid meridian curve',
+    '[n1] [OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.',
+    '[n1] [OPEN_SWEEP_CLEARANCE] The rational rail cannot certify curvature clearance and separated sections.',
+    '[n1] [APPROX_TOLERANCE_NOT_MET] The sampled fit error is 0.01746 mm with at most 16 control points per wall. The target is 0.01000 mm.',
+    'Round-trip volume parity mismatch: relErr=3.37e-1',
+    'Round-trip topology edge count mismatch on "b1": 26 !== 20',
   ]) {
     const d = classifyBarocadError(msg);
     assert.equal(d.kind, 'geometry_refused', `classify ${msg}`);
@@ -3858,6 +3863,48 @@ part bad_crossing:
   assert.equal(dShellKind.kind, 'geometry_refused');
   assert.equal(dShellKind.remediation?.action, 'adjust_value');
   assert.equal(dShellKind.remediation?.suggestedValue, undefined);
+
+  // #5979: sweep smooth=true + open curve chain refuses as invalid_params with parameter='smooth' (never reduce_50)
+  const smoothOpenChain = compileBarocad(`sketch handle_path on yz:
+  move [-15, 0]
+  bezier c1=[-15, 18] c2=[15, 18] to=[15, 0]
+sketch handle_prof on xy:
+  circle r=3
+sweep s1 profile=handle_prof path=handle_path smooth=true`);
+  assert.equal(smoothOpenChain.ok, false);
+  if (!smoothOpenChain.ok) {
+    assert.equal(smoothOpenChain.diagnostic?.kind, 'invalid_params');
+    assert.equal(smoothOpenChain.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(smoothOpenChain.diagnostic?.remediation?.parameter, 'smooth');
+  }
+
+  // #5992: tight bend self-intersection (r=32 > R=30) on semicircular arc sweep refuses as geometry_refused
+  const tightArcSweep = compileBarocad(`sketch arm_prof on xy at=[30,0,0]:
+  circle r=32
+sketch arm_path on xz:
+  move [30, 0]
+  arc to=[-30, 0] via=[0, 30]
+sweep arm profile=arm_prof path=arm_path scale=0.8`);
+  assert.equal(tightArcSweep.ok, false);
+  if (!tightArcSweep.ok) {
+    assert.equal(tightArcSweep.diagnostic?.kind, 'geometry_refused');
+    assert.equal(tightArcSweep.diagnostic?.remediation?.action, 'adjust_value');
+  }
+
+  // #5992 R2: genuine non-tangent kink in open bezier + bezier sweep with scale=0.7 still refuses [OPEN_SWEEP_RAIL]
+  const kinkBezierSweep = compileBarocad(`sketch kink_path on xz:
+  move [0, 0]
+  bezier c1=[0, 20] c2=[10, 30] to=[20, 30]
+  bezier c1=[20, 45] c2=[40, 60] to=[60, 60]
+sketch prof on xy:
+  circle r=4
+sweep bad_kink profile=prof path=kink_path scale=0.7`);
+  assert.equal(kinkBezierSweep.ok, false);
+  if (!kinkBezierSweep.ok) {
+    assert.match(kinkBezierSweep.errors.join('; '), /OPEN_SWEEP_RAIL/);
+    assert.equal(kinkBezierSweep.diagnostic?.kind, 'geometry_refused');
+    assert.equal(kinkBezierSweep.diagnostic?.remediation?.action, 'adjust_value');
+  }
 });
 
 test('batch diagnostics & prompt accuracy (#5918, #5940, #5954, #5953, #5960)', () => {

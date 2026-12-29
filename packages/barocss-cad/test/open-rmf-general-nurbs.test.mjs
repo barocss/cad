@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   brepMassProperties, CadPartError, checkBrep, evaluateCadPart, evaluateSurfaceD1,
-  loadCadPart, saveCadPart, surfaceDomain, surfaceEvaluator,
+  loadCadPart, saveCadPart, surfaceDomain,
 } from '../dist/index.js';
-import { add, cross, dot, len, scale, sub, unit } from '../dist/core/vec3.js';
+import { dot, len, scale, sub } from '../dist/core/vec3.js';
 import { document, measureDSection, measureDSectionSplit, reference, sides } from './helpers/open-rmf-spline-oracle.mjs';
 
 // Independent arbitrary-degree homogeneous de Boor evaluator for degree 3–5 NURBS rails.
@@ -529,4 +529,78 @@ test('general open NURBS sweep enforces typed refusals for velocity mismatch, fo
   delete tooMany.features[0].sideTags;
   assert.throws(() => evaluateCadPart(tooMany),
     error => error instanceof CadPartError && error.code === 'OPEN_SWEEP_PROFILE');
+});
+
+test('#5992 rational semicircular and major-arc rails support sectionLaw scale/twist with exact volumes and strict refusals', () => {
+  const buildArcRail = (rBend, sweepRad, cw = false) => {
+    const signedSweep = cw ? -sweepRad : sweepRad;
+    const nArcs = Math.max(1, Math.ceil(sweepRad / (Math.PI / 2) - 1e-5));
+    const dTheta = signedSweep / nArcs;
+    const halfAbs = Math.abs(dTheta) * 0.5;
+    const w1 = Math.cos(halfAbs);
+    const rMid = rBend / w1;
+    const wMid = (1 + 2 * w1) / 3;
+    const denom = 1 + 2 * w1;
+    const pts = [];
+    const weights = [];
+    const knots = [0, 0, 0, 0];
+    for (let k = 0; k < nArcs; k++) {
+      const th0 = k * dTheta;
+      const th1 = (k + 1) * dTheta;
+      const thMid = (k + 0.5) * dTheta;
+      const q0 = [rBend * Math.cos(th0), 0, rBend * Math.sin(th0)];
+      const q2 = [rBend * Math.cos(th1), 0, rBend * Math.sin(th1)];
+      const q1 = [rMid * Math.cos(thMid), 0, rMid * Math.sin(thMid)];
+      const c1 = [0, 1, 2].map(i => (q0[i] + 2 * w1 * q1[i]) / denom);
+      const c2 = [0, 1, 2].map(i => (2 * w1 * q1[i] + q2[i]) / denom);
+      if (k === 0) { pts.push(q0); weights.push(1); }
+      pts.push(c1, c2, q2);
+      weights.push(wMid, wMid, 1);
+      const u = (k + 1) / nArcs;
+      if (k < nArcs - 1) knots.push(u, u, u);
+      else knots.push(1, 1, 1, 1);
+    }
+    return { degree: 3, knots, controlPoints: pts, weights };
+  };
+  const makeArcDoc = (path, radius, sectionLaw) => ({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 's', kind: 'sketch', profile: 'circle', center: [0, 0], radius, plane: { origin: [30, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { id: 'w', kind: 'sweep-curve', sketch: 's', path, mode: 'exact', sectionLaw },
+    ],
+  });
+
+  const rBend = 30;
+  const semi = buildArcRail(rBend, Math.PI, false);
+  const semiCw = buildArcRail(rBend, Math.PI, true);
+  const major270 = buildArcRail(rBend, 1.5 * Math.PI, false);
+
+  const outScale = evaluateCadPart(makeArcDoc(semi, 6, { scale: 0.6, twist: 0 })).outputs[0];
+  assert.ok(checkBrep(outScale.brep, { strict: true }).valid);
+  const expectedSemiScale = Math.PI * Math.PI * rBend * 36 * (1 + 0.6 + 0.36) / 3;
+  assert.ok(Math.abs(brepMassProperties(outScale.brep, 1).volume - expectedSemiScale) / expectedSemiScale < 5e-4);
+
+  const outCwTwist = evaluateCadPart(makeArcDoc(semiCw, 6, { scale: 0.6, twist: -90 })).outputs[0];
+  assert.ok(checkBrep(outCwTwist.brep, { strict: true }).valid);
+  assert.ok(Math.abs(brepMassProperties(outCwTwist.brep, 1).volume - brepMassProperties(outScale.brep, 1).volume) <= 1e-2);
+
+  const outMajor = evaluateCadPart(makeArcDoc(major270, 5, { scale: 0.7, twist: 60 })).outputs[0];
+  assert.ok(checkBrep(outMajor.brep, { strict: true }).valid);
+  const expectedMajor = 1.5 * Math.PI * rBend * Math.PI * 25 * (1 + 0.7 + 0.49) / 3;
+  assert.ok(Math.abs(brepMassProperties(outMajor.brep, 1).volume - expectedMajor) / expectedMajor < 5e-4);
+
+  // Adversarial refusal 1: oversized profile radius crossing arc curvature center (r=32 > R=30)
+  assert.throws(
+    () => evaluateCadPart(makeArcDoc(semi, 32, { scale: 0.8, twist: 0 })),
+    err => err instanceof CadPartError && (err.code === 'SWEEP_SELF_INTERSECTS' || err.code === 'OPEN_SWEEP_CLEARANCE'),
+  );
+  // Adversarial refusal 2: genuine C1 velocity discontinuity at rational join still refused with OPEN_SWEEP_RAIL
+  const brokenJoin = { ...semi, weights: [1, 0.5, 0.5, 1, semi.weights[4], semi.weights[5], 1] };
+  assert.throws(
+    () => evaluateCadPart(makeArcDoc(brokenJoin, 6, { scale: 0.6, twist: 0 })),
+    err => err instanceof CadPartError && err.code === 'OPEN_SWEEP_RAIL' && /same velocity/.test(err.message),
+  );
 });

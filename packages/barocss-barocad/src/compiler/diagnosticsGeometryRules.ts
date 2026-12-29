@@ -264,6 +264,15 @@ export function matchSpecificGeometryRefusal(
   if (/\ba section with curves other than lines and arcs\b/i.test(msg)) {
     return geomRefused('Shell this curved revolved profile with an open face (e.g. open=top) or replace non-circular curves with tangent lines/arcs.');
   }
+  if (/\bcannot combine smooth=true with\b/i.test(msg)) {
+    return invalidParam('Remove smooth=true when using an analytic open curve chain, corner_r, or bend_r path.', 'smooth');
+  }
+  if (/\[(?:OPEN_SWEEP_(?:RAIL|CLEARANCE|PROFILE|BREP)|SWEEP_(?:SECTION_LAW|SELF_INTERSECTS|GUIDE|FRENET|BINORMAL|FIXED_FRAME)|APPROX_TOLERANCE_NOT_MET)\]/i.test(msg)) {
+    return geomRefused('Ensure the sweep rail is C1-continuous with bend radius greater than the scaled profile radius, or adjust arc/bezier control points, scale=, or twist=.');
+  }
+  if (/\bRound-trip\b.*\bmismatch\b/i.test(msg)) {
+    return geomRefused('Round-trip decompile/recompile parity mismatch detected; inspect curve chain segments, plane orientation, or feature parameters.');
+  }
   if (/\b(?:sweep|curve_feature_pattern)\s+path\s+"[^"]+"\s+must be\b/i.test(msg)) {
     return invalidParam('Provide an open path sketch (path [...], spline [...] closed=false, or open move/line/arc/bezier chain).', 'path');
   }

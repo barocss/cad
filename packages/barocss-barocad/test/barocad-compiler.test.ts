@@ -17075,3 +17075,188 @@ scale_ticks dial_body face=planar r=26 count=12 h=3.5 width=0.8 depth=0.4 labels
   assert.equal(vExp5.ok, true, vExp5.errors.join('; '));
   assert.ok((vExp5.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('#5992/#5981/#5979/#5978 semicircle arc sweep scale/twist, lossless open bezier sweep/thin_extrude round-trip, and closed bezier cushion STEP round-trip', () => {
+  // 1. #5992: single semicircular arc (CCW, CW, tilted) & 270 deg major arc & U-bend sweeps with scale= / twist=
+  const arcCases: readonly { readonly label: string; readonly src: string; readonly expectedVol: number; readonly tolRel: number }[] = [
+    {
+      label: '5992 semicircle scale=0.6 (circle r=6)',
+      src: `sketch arm_prof on xy at=[30,0,0]:
+  circle r=6
+sketch arm_path on xz:
+  move [30, 0]
+  arc to=[-30, 0] via=[0, 30]
+sweep arm profile=arm_prof path=arm_path scale=0.6`,
+      expectedVol: (Math.PI * Math.PI * 30 * 36 * (1 + 0.6 + 0.36)) / 3,
+      tolRel: 5e-4,
+    },
+    {
+      label: '5992 semicircle twist=90 (rounded rect)',
+      src: `sketch arm_prof on xy at=[30,0,0]:
+  rect w=10 h=6 r=1.5
+sketch arm_path on xz:
+  move [30, 0]
+  arc to=[-30, 0] via=[0, 30]
+sweep arm profile=arm_prof path=arm_path twist=90`,
+      expectedVol: Math.PI * 30 * (60 - 4 * 1.5 * 1.5 * (1 - Math.PI / 4)),
+      tolRel: 5e-4,
+    },
+    {
+      label: '5992 CW semicircle scale=0.6 twist=-90',
+      src: `sketch arm_prof on xy at=[-30,0,0]:
+  circle r=6
+sketch arm_path on xz:
+  move [-30, 0]
+  arc to=[30, 0] via=[0, 30]
+sweep arm profile=arm_prof path=arm_path scale=0.6 twist=-90`,
+      expectedVol: (Math.PI * Math.PI * 30 * 36 * (1 + 0.6 + 0.36)) / 3,
+      tolRel: 5e-4,
+    },
+    {
+      label: '5992 270 deg major arc scale=0.7 twist=60',
+      src: `sketch arm_prof on xy at=[30,0,0]:
+  circle r=5
+sketch arm_path on xz:
+  move [30, 0]
+  arc to=[0, -30] r=30 large=true
+sweep arm profile=arm_prof path=arm_path scale=0.7 twist=60`,
+      expectedVol: (1.5 * Math.PI * 30 * Math.PI * 25 * (1 + 0.7 + 0.49)) / 3,
+      tolRel: 5e-4,
+    },
+    {
+      label: '5992 tilted plane semicircle scale=0.7',
+      src: `sketch arm_prof on xy at=[30,0,0] rot=[20,0,0]:
+  circle r=5
+sketch arm_path on xz rot=[20,0,0]:
+  move [30, 0]
+  arc to=[-30, 0] via=[0, 30]
+sweep arm profile=arm_prof path=arm_path scale=0.7`,
+      expectedVol: (Math.PI * Math.PI * 30 * 25 * (1 + 0.7 + 0.49)) / 3,
+      tolRel: 5e-4,
+    },
+  ];
+  for (const tc of arcCases) {
+    const comp = compileBarocad(tc.src);
+    assert.equal(comp.ok, true, `${tc.label}: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    if (!comp.ok) continue;
+    const brep = partBreps(comp.doc)[0]?.brep;
+    assert.ok(brep, `${tc.label} missing brep`);
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `${tc.label} strict B-Rep failed`);
+    const vol = comp.evalResult?.bodies[0]?.volume ?? 0;
+    assert.ok(Math.abs(vol - tc.expectedVol) / tc.expectedVol <= tc.tolRel, `${tc.label} vol=${vol} vs expected=${tc.expectedVol}`);
+    const rt = verifyBarocadRoundTripFixedPoint(tc.src, { checkStepManifold: true });
+    assert.equal(rt.ok, true, `${tc.label} RT failed: ${rt.errors.join('; ')}`);
+    assert.ok(rt.volRelErr <= 1e-6, `${tc.label} volRelErr=${rt.volRelErr}`);
+    assert.equal(rt.stepManifold?.openBoundaryEdgeCount, 0, `${tc.label} STEP open edges`);
+  }
+
+  // 2. #5981 & #5979: lossless open move/bezier round-trip for thin_extrude and sweep (1-span, multi-span, yz/xz/xy)
+  const openBezierCases: readonly [string, string][] = [
+    [
+      '5981A thin_extrude open bezier xy',
+      `sketch arc_sk on xy:
+  move [-40, 0]
+  bezier c1=[-20, 35] c2=[20, 35] to=[40, 0]
+thin_extrude wall from arc_sk t=4 depth=30`,
+    ],
+    [
+      '5981B sweep open bezier xz scale=0.5',
+      `sketch prof on xy:
+  circle r=10
+sketch path_sk on xz:
+  move [0, 0]
+  bezier c1=[-40, 50] c2=[-20, 120] to=[40, 140]
+sweep arm profile=prof path=path_sk scale=0.5`,
+    ],
+    [
+      '5979B sweep open bezier yz (exact curve preserved, not chord)',
+      `sketch handle_path on yz:
+  move [-15, 0]
+  bezier c1=[-15, 18] c2=[15, 18] to=[15, 0]
+sketch handle_prof on xy:
+  circle r=3
+sweep s1 profile=handle_prof path=handle_path`,
+    ],
+    [
+      '5979C multi-span pure bezier S-curve sweep scale=0.8',
+      `sketch s_path on xz:
+  move [0, 0]
+  bezier c1=[0, 25] c2=[25, 35] to=[35, 35]
+  bezier c1=[45, 35] c2=[70, 45] to=[70, 70]
+sketch prof on xy:
+  circle r=4
+sweep s2 profile=prof path=s_path scale=0.8`,
+    ],
+    [
+      '5992 R2 unequal-chord C1 bezier + bezier sweep scale=0.7',
+      `sketch s_path on xz:
+  move [0, 0]
+  bezier c1=[0, 20] c2=[10, 30] to=[20, 30]
+  bezier c1=[30, 30] c2=[60, 40] to=[80, 70]
+sketch prof on xy:
+  circle r=4
+sweep s_unequal profile=prof path=s_path scale=0.7`,
+    ],
+    [
+      '5992 R2 tangent line + bezier sweep scale=0.7',
+      `sketch s_path on xz:
+  move [0, 0]
+  line [0, 25]
+  bezier c1=[0, 45] c2=[25, 60] to=[50, 60]
+sketch prof on xy:
+  circle r=4
+sweep s_line_bez profile=prof path=s_path scale=0.7`,
+    ],
+    [
+      '5981/5979 smooth polyline sweep still preserves smooth=true',
+      `sketch p on xy:
+  circle r=4
+sketch rail on xz:
+  path [[0, 0], [30, 25], [60, 10]] smooth=true
+sweep tube profile=p path=rail`,
+    ],
+  ];
+  for (const [label, src] of openBezierCases) {
+    const rt = verifyBarocadRoundTripFixedPoint(src, { checkStepManifold: true });
+    assert.equal(rt.ok, true, `${label} RT failed: ${rt.errors.join('; ')}`);
+    assert.ok(rt.volRelErr <= 1e-6, `${label} volRelErr=${rt.volRelErr}`);
+    assert.equal(rt.stepManifold?.valid, true, `${label} STEP manifold invalid`);
+    assert.equal(rt.stepManifold?.openBoundaryEdgeCount, 0, `${label} STEP open edges`);
+  }
+  // Verify #5979B decompiles back to `bezier` on `yz` (never straight `path [[0, -15], [0, 15]] smooth=true`).
+  const comp5979 = compileBarocad(openBezierCases[2][1]);
+  assert.equal(comp5979.ok, true);
+  if (comp5979.ok) {
+    const dec = decompileStudioDocToBarocad(comp5979.doc);
+    assert.match(dec, /on yz:/);
+    assert.match(dec, /bezier c1=\[-15, 18\] c2=\[15, 18\] to=\[15, 0\]/);
+  }
+  const compSmooth = compileBarocad(openBezierCases[6][1]);
+  assert.equal(compSmooth.ok, true);
+  if (compSmooth.ok) {
+    assert.match(decompileStudioDocToBarocad(compSmooth.doc), /path \[\[.*\]\] smooth=true/);
+  }
+
+  // 3. #5978: 10-segment C-shaped closed cubic Bezier symmetric extrude passes both BaroCAD fixed-point & STEP manifold RT
+  const src5978 = `sketch c_sk on yz:
+  move [0.0, 21.0]
+  bezier c1=[14.0, 21.0] c2=[24.0, 30.0] to=[26.0, 46.0]
+  bezier c1=[28.0, 62.0] c2=[22.0, 77.0] to=[8.0, 79.5]
+  bezier c1=[-3.0, 81.5] c2=[-12.0, 74.0] to=[-11.5, 65.0]
+  bezier c1=[-11.0, 57.5] c2=[-5.5, 55.5] to=[-1.0, 59.0]
+  bezier c1=[2.0, 61.5] c2=[1.5, 67.5] to=[6.5, 68.0]
+  bezier c1=[14.0, 68.5] c2=[17.0, 57.0] to=[15.5, 46.0]
+  bezier c1=[14.0, 35.0] c2=[8.5, 31.5] to=[1.0, 31.5]
+  bezier c1=[-7.0, 31.5] c2=[-13.5, 37.5] to=[-16.0, 47.0]
+  bezier c1=[-18.0, 54.5] c2=[-23.5, 55.5] to=[-25.5, 48.0]
+  bezier c1=[-27.5, 40.5] c2=[-22.0, 21.0] to=[0.0, 21.0]
+  close
+extrude cushion from c_sk depth=42.6 symmetric=true`;
+  const rt5978 = verifyBarocadRoundTripFixedPoint(src5978, { checkStepManifold: true });
+  assert.equal(rt5978.ok, true, `#5978 RT failed: ${rt5978.errors.join('; ')}`);
+  assert.ok(rt5978.volRelErr <= 1e-6, `#5978 volRelErr=${rt5978.volRelErr}`);
+  assert.equal(rt5978.stepManifold?.valid, true);
+  assert.equal(rt5978.stepManifold?.faceCount, 12);
+  assert.equal(rt5978.stepManifold?.edgeCurveCount, 30);
+  assert.equal(rt5978.stepManifold?.openBoundaryEdgeCount, 0);
+});
