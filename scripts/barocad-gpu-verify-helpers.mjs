@@ -662,6 +662,12 @@ function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) 
           }
         : finishKind)
     : null;
+  const rawCut = typeof matDef.open_area === 'number'
+    ? matDef.open_area
+    : (typeof matDef.alphaCutoff === 'number' ? matDef.alphaCutoff : undefined);
+  const alphaCutoff = finishKind === 'wire_mesh' && typeof rawCut === 'number' && Number.isFinite(rawCut) && rawCut > 0 && rawCut <= 0.85
+    ? rawCut
+    : undefined;
   return {
     color,
     metallic,
@@ -669,6 +675,7 @@ function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) 
     opacity,
     clearcoat,
     ...(clearcoatRoughness !== undefined ? { clearcoatRoughness } : {}),
+    ...(alphaCutoff !== undefined ? { alphaCutoff } : {}),
     ...(emissiveColor ? { emissiveColor, emissive } : {}),
     ...(transmission !== undefined ? { transmission } : {}),
     ...(ior !== undefined ? { ior } : {}),

@@ -3522,5 +3522,62 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
     );
     assert.equal(payload.bodies[0].alphaCutoff, 0.48);
     assert.equal(payload.bodies[1].alphaCutoff, undefined);
+
+    // #6214 R2: paint_face wire_mesh with open_area forwards alphaCutoff into face-split sceneBodies
+    // while ignoring out-of-range or non-wire_mesh values.
+    const facePayload = buildScenePayload(
+      {
+        doc: {
+          bodies: { b1: { name: 'housing' } },
+          render: {
+            appearances: {
+              b1: { color: '#222428', metallic: 0.2, roughness: 0.5, opacity: 1 },
+            },
+            materials: {
+              'barocad:faceMaterial:b1:top': 'grille_open',
+              'barocad:faceMaterial:b1:side': 'grille_bad_range',
+              'barocad:faceMaterial:b1:bottom': 'leather_bad_open',
+              'barocad:faceMatDef:grille_open': JSON.stringify({
+                base: '#8c9096', metalness: 0.86, roughness: 0.26, finish: 'wire_mesh', finish_scale: 2.2, finish_strength: 0.95, open_area: 0.48,
+              }),
+              'barocad:faceMatDef:grille_bad_range': JSON.stringify({
+                base: '#8c9096', metalness: 0.86, roughness: 0.26, finish: 'wire_mesh', open_area: 0.95,
+              }),
+              'barocad:faceMatDef:leather_bad_open': JSON.stringify({
+                base: '#191B1F', metalness: 0.04, roughness: 0.38, finish: 'leather_grain', open_area: 0.48,
+              }),
+            },
+          },
+        },
+        render: {
+          bodyAppearances: {
+            b1: { color: '#222428', metallic: 0.2, roughness: 0.5 },
+          },
+        },
+      },
+      [
+        {
+          key: 'b1',
+          mesh: {
+            positions: [
+              0, 0, 0, 10, 0, 0, 0, 10, 0,
+              0, 0, 1, 10, 0, 1, 0, 10, 1,
+              0, 0, 2, 10, 0, 2, 0, 10, 2,
+            ],
+            indices: [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            faceOfVertex: [0, 0, 0, 1, 1, 1, 2, 2, 2],
+            faces: [{ index: 0, name: 'top' }, { index: 1, name: 'side' }, { index: 2, name: 'bottom' }],
+          },
+        },
+      ],
+      'studio-warm',
+    );
+    const topGrp = facePayload.bodies.find((b) => b.id.includes('grille_open'));
+    const sideGrp = facePayload.bodies.find((b) => b.id.includes('grille_bad_range'));
+    const bottomGrp = facePayload.bodies.find((b) => b.id.includes('leather_bad_open'));
+    assert.ok(topGrp, 'expected paint_face wire_mesh group');
+    assert.equal(topGrp.alphaCutoff, 0.48, 'paint_face wire_mesh open_area must forward alphaCutoff=0.48');
+    assert.equal(sideGrp?.alphaCutoff, undefined, 'out-of-range open_area (> 0.85) must be ignored');
+    assert.equal(bottomGrp?.alphaCutoff, undefined, 'non-wire_mesh finish must ignore open_area');
   });
 });
