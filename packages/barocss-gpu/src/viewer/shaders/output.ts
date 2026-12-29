@@ -180,7 +180,7 @@ fn edgeBevelRim(p: vec2i, d: f32, lin: vec3f) -> vec3f {
         let nq = viewNormalAt(q, Q);
         let nd = dot(n, nq);
         if (nd < 0.88 && nd > -0.25) {
-          let convex = smoothstep(0.0, -0.05 * bm, dot(n, diff));
+          let convex = smoothstep(0.0, 0.05 * bm, -dot(n, diff));
           let k = (1.0 - smoothstep(0.2, 0.88, nd)) * (1.0 - smoothstep(maxDist * 0.35, maxDist, dist)) * (0.35 + 0.65 * convex) * rf;
           nSum += nq * k;
           edgeW = max(edgeW, k);
@@ -188,7 +188,7 @@ fn edgeBevelRim(p: vec2i, d: f32, lin: vec3f) -> vec3f {
       }
     }
   }
-  if (edgeW <= 0.01) { return lin; }
+  if (edgeW <= 0.01 || dot(nSum, nSum) < 1e-8) { return lin; }
   let bn = normalize(nSum);
   let V = select(vec3f(0.0, 0.0, 1.0), normalize(-P), output.ao.w > 0.0);
   let hKey = normalize(V + normalize(vec3f(-0.35, 0.62, 0.70)));

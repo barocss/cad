@@ -315,9 +315,9 @@ fn roundedEdgeNormal(world: vec3f, gn: vec3f, n: vec3f, v: vec3f, matIdx: u32, r
     nSum += hn * (1.0 - smoothstep(0.0, r * 1.65, dHit));
   }
   rng = rng0;
-  if (!diffHit) { return n; }
+  if (!diffHit || dot(nSum, nSum) < 1e-8) { return n; }
   var bn = normalize(nSum);
-  if (dot(bn, gn) < 0.25) { bn = normalize(mix(gn, bn, 0.5)); }
+  if (dot(bn, gn) < 0.25) { bn = normalize(bn + gn * (0.25 - dot(bn, gn))); }
   if (dot(bn, v) < 0.06) { bn = normalize(bn + v * (0.06 - dot(bn, v))); }
   return bn;
 }

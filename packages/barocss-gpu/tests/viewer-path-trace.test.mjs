@@ -1133,10 +1133,14 @@ test('Rounded-edge micro-bevel normal shader (edgeBevelMm) packing, clamping, PT
   assert.match(pathTraceWGSL, /fn roundedEdgeNormal\(world: vec3f, gn: vec3f, n: vec3f, v: vec3f, matIdx: u32, r: f32, determ: bool\) -> vec3f/);
   assert.match(pathTraceWGSL, /let rng0 = rng;/);
   assert.match(pathTraceWGSL, /rng = rng0;/);
+  assert.match(pathTraceWGSL, /if \(!diffHit \|\| dot\(nSum, nSum\) < 1e-8\) \{ return n; \}/);
+  assert.match(pathTraceWGSL, /if \(dot\(bn, gn\) < 0\.25\) \{ bn = normalize\(bn \+ gn \* \(0\.25 - dot\(bn, gn\)\)\); \}/);
   assert.match(pathTraceWGSL, /if \(dot\(bn, v\) < 0\.06\)/);
   for (const ms of [false, true]) {
     const outSrc = outputWGSL(ms);
     assert.match(outSrc, /fn edgeBevelRim\(p: vec2i, d: f32, lin: vec3f\) -> vec3f/);
+    assert.match(outSrc, /let convex = smoothstep\(0\.0, 0\.05 \* bm, -dot\(n, diff\)\);/);
+    assert.match(outSrc, /if \(edgeW <= 0\.01 \|\| dot\(nSum, nSum\) < 1e-8\) \{ return lin; \}/);
     assert.match(outSrc, /if \(output\.contactK\.w > 0\.0 && d > 0\.0\) \{ lin = edgeBevelRim\(p, d, lin\); \}/);
   }
 });
