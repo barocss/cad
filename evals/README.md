@@ -32,3 +32,11 @@ Regression evaluation suite for BaroCSS CAD core domain skills (`skills/barocss-
    ```sh
    node evals/run-evals.mjs --case wf-04-sheet-metal-to-dxf
    ```
+
+## A/B Mechanical Design-Rules Checklist Eval (`evals/design-rules-ab/`)
+
+Measures the quantitative pass-rate delta between baseline assemblies (no checklist) and checklist-guided assemblies across all 6 mechanical design rules (`assembly_sequence` / `interlock`, `constraint_completeness` / axial retention, `over_constraint`, `tolerance_interference`, solid interference, and `fastener_accessibility`), backed by `evaluateDocDesignRules` and audited against `skills/barocss-cad/domains/{assemblies,checking}.md`:
+
+```sh
+node evals/design-rules-ab/run-design-rules-ab.mjs --out /tmp/design-rules-ab-report.json
+```

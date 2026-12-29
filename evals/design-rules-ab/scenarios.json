@@ -1,0 +1,63 @@
+[
+  {
+    "id": "ab-01-floating-cover-dof",
+    "title": "Enclosure cover floating with 0 mates (6 DOF) vs 3-2-1 orthogonal datum mates",
+    "targetRules": ["constraint_completeness"],
+    "checklistKey": "axial_radial_retention",
+    "requiredChecklistTokens": ["constraint_completeness", "dof=6", "3-2-1"],
+    "requiredToolTokens": ["check_design_rules", "--design-rules"],
+    "baselineFailureMode": "Cover placed 0.5 mm above base with no mates, leaving 6 unconstrained DOF and no axial retention.",
+    "checklistFix": "Apply 3-2-1 orthogonal planar mates (distance Z=0.5 mm + two orthogonal coincident side planes) for 0 DOF and positive retention."
+  },
+  {
+    "id": "ab-02-shaft-axial-retention",
+    "title": "Concentric shaft without axial stop (unretained_axial) vs shoulder/retainer stop mate",
+    "targetRules": ["constraint_completeness"],
+    "checklistKey": "axial_radial_retention",
+    "requiredChecklistTokens": ["unretained_axial", "shoulder", "retaining"],
+    "requiredToolTokens": ["check_design_rules", "export_snapshot"],
+    "baselineFailureMode": "Shaft mated with concentric constraint only, allowing unbounded axial slide along the bore axis.",
+    "checklistFix": "Add axial shoulder stop face mate (distance Z=0.5 mm) and declare intentional rotation in allowedFreeDofParts."
+  },
+  {
+    "id": "ab-03-overconstrained-redundant-mate",
+    "title": "Redundant parallel distance lock (over-constraint) vs minimal 3-2-1 datum scheme",
+    "targetRules": ["over_constraint"],
+    "checklistKey": "over_under_constraint",
+    "requiredChecklistTokens": ["over_constraint", "redundant", "3-2-1"],
+    "requiredToolTokens": ["check_design_rules", "check"],
+    "baselineFailureMode": "Duplicate parallel planar distance mate locks the same Z translation twice, over-constraining the cover.",
+    "checklistFix": "Remove redundant parallel mate so each translational/rotational DOF is locked exactly once."
+  },
+  {
+    "id": "ab-04-tolerance-stack-interference",
+    "title": "Tight 0.05 mm nominal gap under 0.15 mm worst-case stack-up vs 0.50 mm fit clearance",
+    "targetRules": ["tolerance_interference"],
+    "checklistKey": "tolerance_fit_clearance",
+    "requiredChecklistTokens": ["tolerance_interference", "toleranceStackMm", "analyze_tolerance"],
+    "requiredToolTokens": ["check_design_rules", "--tolerance-stack", "analyze_tolerance"],
+    "baselineFailureMode": "Nominal 0.05 mm gap is smaller than the 0.15 mm worst-case tolerance stack-up, causing -0.10 mm worst-case interference.",
+    "checklistFix": "Increase nominal clearance gap to 0.50 mm so worst-case clearance remains +0.35 mm (> 0)."
+  },
+  {
+    "id": "ab-05-blocked-fastener-access",
+    "title": "Bolt head buried under solid overhanging cover vs clear driver approach cone",
+    "targetRules": ["fastener_accessibility"],
+    "checklistKey": "fastener_tool_access",
+    "requiredChecklistTokens": ["fastener_accessibility", "clearance cone", "render_preview"],
+    "requiredToolTokens": ["check_design_rules", "render_preview"],
+    "baselineFailureMode": "M6 bolt placed on top of base directly underneath the solid cover blocks +Z driver approach.",
+    "checklistFix": "Relocate fastener to unobstructed top mounting face (or external flange) with clear +Z driver cone."
+  },
+  {
+    "id": "ab-06-assembly-sequence-and-clash",
+    "title": "Solid-penetrating trapped mating placement vs collision-free slide-in assembly path",
+    "targetRules": ["assembly_sequence", "interlock", "tolerance_interference"],
+    "checklistKey": "assembly_sequence_interlock",
+    "checklistKeys": ["assembly_sequence_interlock", "interference_clearance_matrix"],
+    "requiredChecklistTokens": ["assembly_sequence", "interlock", "fullyDisassemblable", "assembly.interferences"],
+    "requiredToolTokens": ["check_design_rules", "check-interference"],
+    "baselineFailureMode": "Cover placed 2.0 mm inside base top face causes solid-solid clash and blocks collision-free assembly/disassembly.",
+    "checklistFix": "Seat cover with positive 0.50 mm nominal clearance and 3-2-1 mates so collision-free disassembly order exists with 0 clashes."
+  }
+]

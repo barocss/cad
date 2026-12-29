@@ -9,8 +9,12 @@ import {
   WORKFLOW_SKILL_CATALOG,
   WORKFLOW_SKILL_SLUGS,
   listWorkflowSkills,
+  readDomainSkill,
   readWorkflowSkill,
 } from '../src/skills.ts';
+import { evaluateDocDesignRules } from '../src/designRules.ts';
+import { addMate, addPart } from '@barocss/cad-model/assembly/edit';
+import { cylinderPart, rectanglePart } from '@barocss/cad-model/engine/doc';
 
 const PKG_ROOT = resolve(import.meta.dirname, '..');
 const REPO_ROOT = resolve(PKG_ROOT, '../..');
@@ -169,5 +173,148 @@ test('#4685 & #4687: skill evals harness executes all 5 workflow cases (100% pas
     assert.equal(cmp.regressions[0]?.id, 'wf-01-enclosure-to-3d-print');
   } finally {
     rmSync(mutatedSkillsDir, { recursive: true, force: true });
+  }
+});
+
+test('#4843: mechanical design rules checklist is embedded & synced in assemblies.md + checking.md and measurably improves A/B pass rate', async () => {
+  // 1. Verify root skills/ and package skills/ mirrors are byte-identical for all checklist-bearing skills
+  const syncedFiles = [
+    'skills/barocss-cad/SKILL.md',
+    'skills/barocss-cad/domains/assemblies.md',
+    'skills/barocss-cad/domains/checking.md',
+    'skills/barocss-assembly-clearance-bom/SKILL.md',
+  ];
+  for (const rel of syncedFiles) {
+    const rootPath = join(REPO_ROOT, rel);
+    const pkgPath = join(PKG_ROOT, rel);
+    assert.ok(existsSync(rootPath), `Missing root skill file ${rootPath}`);
+    assert.ok(existsSync(pkgPath), `Missing package skill file ${pkgPath}`);
+    assert.equal(
+      readFileSync(rootPath, 'utf8'),
+      readFileSync(pkgPath, 'utf8'),
+      `Root and package skill file drifted: ${rel}`,
+    );
+  }
+
+  // 2. Verify domain skill loader returns the embedded checklist and executable verification commands
+  const asmSkill = readDomainSkill('assemblies');
+  const chkSkill = readDomainSkill('checking');
+  assert.equal(asmSkill.ok, true);
+  assert.equal(chkSkill.ok, true);
+  if (asmSkill.ok && chkSkill.ok) {
+    assert.ok(asmSkill.markdown.includes('## Mechanical Design Rules Checklist'));
+    assert.ok(asmSkill.markdown.includes('check_design_rules'));
+    assert.ok(asmSkill.markdown.includes('--design-rules'));
+    assert.ok(chkSkill.markdown.includes('Assembly Mechanical Design-Rules Gate'));
+    assert.ok(chkSkill.markdown.includes('barocss-cad readiness'));
+  }
+
+  // 3. Run deterministic A/B harness against the real evaluateDocDesignRules solver
+  const abModUrl = pathToFileURL(join(REPO_ROOT, 'evals/design-rules-ab/run-design-rules-ab.mjs'));
+  const { auditSkillDesignRulesChecklist, loadDesignRulesAbScenarios, runDesignRulesAbEval } = await import(abModUrl.href) as {
+    loadDesignRulesAbScenarios: () => Array<{ id: string; targetRules: string[] }>;
+    auditSkillDesignRulesChecklist: (skillsRoot?: string) => {
+      passed: boolean;
+      coveredRules: number;
+      totalRules: number;
+      coverageRate: number;
+      hasChecklistHeading: boolean;
+      perRule: Array<{ key: string; covered: boolean; missingTokens: string[]; missingTools: string[] }>;
+    };
+    runDesignRulesAbEval: (options?: {
+      skillsRoot?: string;
+      runtimeMod?: Record<string, unknown>;
+    }) => Promise<{
+      schema: string;
+      skillChecklist: { passed: boolean; coveredRules: number; totalRules: number; coverageRate: number };
+      summary: {
+        totalScenarios: number;
+        baseline: { passedScenarios: number; scenarioPassRate: number; passedRules: number; totalRules: number; rulePassRate: number };
+        checklistGuided: { passedScenarios: number; scenarioPassRate: number; passedRules: number; totalRules: number; rulePassRate: number };
+        delta: { scenarioPassRateDelta: number; rulePassRateDelta: number; improvedScenarios: number };
+      };
+      scenarios: Array<{
+        id: string;
+        targetRules: string[];
+        skillCoversScenario: boolean;
+        baseline: { overallVerdict: string; passed: boolean; failedRuleIds: string[] };
+        checklistGuided: { overallVerdict: string; passed: boolean; failedRuleIds: string[] };
+        improved: boolean;
+      }>;
+    }>;
+  };
+
+  assert.equal(loadDesignRulesAbScenarios().length, 6);
+  const pkgAudit = auditSkillDesignRulesChecklist(join(PKG_ROOT, 'skills'));
+  assert.equal(pkgAudit.passed, true, `Package checklist audit failed: ${JSON.stringify(pkgAudit.perRule)}`);
+  assert.equal(pkgAudit.coveredRules, 6);
+
+  const runtimeMod = { evaluateDocDesignRules, addMate, addPart, cylinderPart, rectanglePart };
+  const report = await runDesignRulesAbEval({ runtimeMod });
+
+  assert.equal(report.schema, 'barocss-design-rules-ab-eval-v1');
+  assert.equal(report.skillChecklist.passed, true);
+  assert.equal(report.skillChecklist.coveredRules, 6);
+  assert.equal(report.summary.totalScenarios, 6);
+  assert.equal(report.summary.baseline.passedScenarios, 0);
+  assert.equal(report.summary.baseline.scenarioPassRate, 0);
+  assert.ok(report.summary.baseline.rulePassRate < 0.85, `Expected baseline rulePassRate < 0.85, got ${report.summary.baseline.rulePassRate}`);
+  assert.equal(report.summary.checklistGuided.passedScenarios, 6);
+  assert.equal(report.summary.checklistGuided.scenarioPassRate, 1);
+  assert.equal(report.summary.checklistGuided.rulePassRate, 1);
+  assert.equal(report.summary.delta.scenarioPassRateDelta, 1);
+  assert.ok(report.summary.delta.rulePassRateDelta >= 0.2, `Expected rulePassRateDelta >= 0.2, got ${report.summary.delta.rulePassRateDelta}`);
+  assert.equal(report.summary.delta.improvedScenarios, 6);
+
+  for (const sc of report.scenarios) {
+    assert.equal(sc.skillCoversScenario, true, `${sc.id} missing skill coverage`);
+    assert.equal(sc.baseline.passed, false, `${sc.id} baseline unexpectedly passed`);
+    assert.equal(sc.checklistGuided.passed, true, `${sc.id} checklist arm failed: ${JSON.stringify(sc.checklistGuided.failedRuleIds)}`);
+    assert.equal(sc.improved, true, `${sc.id} expected improved=true`);
+    for (const targetRule of sc.targetRules) {
+      assert.ok(
+        sc.baseline.failedRuleIds.includes(targetRule),
+        `${sc.id} baseline should fail target rule "${targetRule}", got ${JSON.stringify(sc.baseline.failedRuleIds)}`,
+      );
+    }
+  }
+
+  // 4. Negative A/B mutation: stripping the checklist drops checklist-guided pass rate back to baseline (0/6)
+  const strippedDir = mkdtempSync(join(tmpdir(), 'barocss-4843-stripped-skills-'));
+  try {
+    cpSync(join(REPO_ROOT, 'skills'), strippedDir, { recursive: true });
+    writeFileSync(join(strippedDir, 'barocss-cad/domains/assemblies.md'), '# Assemblies\nMinimal legacy docs without checklist.\n', 'utf8');
+    writeFileSync(join(strippedDir, 'barocss-cad/domains/checking.md'), '# Checking\nMinimal legacy docs without gate.\n', 'utf8');
+    const strippedReport = await runDesignRulesAbEval({ skillsRoot: strippedDir, runtimeMod });
+    assert.equal(strippedReport.skillChecklist.passed, false);
+    assert.equal(strippedReport.skillChecklist.coveredRules, 0);
+    assert.equal(strippedReport.summary.checklistGuided.passedScenarios, 0);
+    assert.equal(strippedReport.summary.delta.scenarioPassRateDelta, 0);
+    assert.equal(strippedReport.summary.delta.improvedScenarios, 0);
+  } finally {
+    rmSync(strippedDir, { recursive: true, force: true });
+  }
+
+  // 5. Partial omission mutation: removing fastener_accessibility guidance causes only ab-05 to regress
+  const partialDir = mkdtempSync(join(tmpdir(), 'barocss-4843-partial-skills-'));
+  try {
+    cpSync(join(REPO_ROOT, 'skills'), partialDir, { recursive: true });
+    for (const rel of ['barocss-cad/domains/assemblies.md', 'barocss-cad/domains/checking.md']) {
+      const p = join(partialDir, rel);
+      const stripped = readFileSync(p, 'utf8')
+        .replace(/fastener_accessibility/gi, 'removed_rule')
+        .replace(/clearance cone/gi, 'removed_cone');
+      writeFileSync(p, stripped, 'utf8');
+    }
+    const partialReport = await runDesignRulesAbEval({ skillsRoot: partialDir, runtimeMod });
+    assert.equal(partialReport.skillChecklist.passed, false);
+    assert.equal(partialReport.skillChecklist.coveredRules, 5);
+    assert.equal(partialReport.summary.delta.improvedScenarios, 5);
+    const fastenerCase = partialReport.scenarios.find(s => s.id === 'ab-05-blocked-fastener-access');
+    assert.equal(fastenerCase?.skillCoversScenario, false);
+    assert.equal(fastenerCase?.checklistGuided.passed, false);
+    assert.equal(fastenerCase?.improved, false);
+  } finally {
+    rmSync(partialDir, { recursive: true, force: true });
   }
 });

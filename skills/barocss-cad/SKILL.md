@@ -19,13 +19,14 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
      - `modeling` — 3D solids, feature ordering, booleans, fillets/chamfers (`overflow: 'auto'`), pipe manifold shell, draft
      - `sketching` — 2D profiles, closure rules, selective 2D edge extrude (`edgeIndices`), constraints, revolve axis safety
      - `sheet-metal` — base/edge flanges, corner overlaps & miters, perforations, flat pattern DXF
-     - `assemblies` — instances, part-scoped edits, mates, interference & clearance
+     - `assemblies` — instances, part-scoped edits, mates, interference & clearance, and the 6-rule Mechanical Design Rules Checklist (`check_design_rules`)
      - `drawings` — multi-view HLR projections, curved-edge Break Views (`export_drawing`), `mm`/`in` units, PDF/DXF
      - `fea-cae` — `analyze_fea` & `analyze_thermal` closed-loop stress/thermal verification
      - `dfm-printing` — `analyze_dfm` for FDM/SLA/SLS 3D printing, CNC machining, injection molding
      - `tolerances` — `analyze_tolerance` worst-case & RSS stack-up, Cpk, datum chains
      - `exchange` — STEP, STL, GLB, DXF, SVG, PDF export/import & timeline script replay
-     - `checking` — strict `check` gate, `expectedRevision` safety, `compare_picture`, Safe Save
+     - `checking` — strict `check` / `check_design_rules` / `readiness` gates, `expectedRevision` safety, `compare_picture`, Safe Save
+     - `mechanical-verification` — end-to-end stage gates (design -> check -> tolerance -> FEA/thermal/fatigue/DFM -> assembly -> STEP cross-check) & pre-manufacturing revision re-run rules
 
 3. **Model Parametrically & Edit Directly (Never Hardcode Critical Dimensions)**
    - Define named design variables first using `parameter_set` (e.g., `width`, `depth`, `height`, `wall`, `hole_d`, `fillet_r`).
@@ -33,8 +34,8 @@ Use this skill whenever creating or modifying 3D CAD parts, assemblies, CAE anal
    - For Instant3D-style edits on an existing 3D face or edge, call `inspect_entity_provenance` then `edit_upstream_feature` to mutate the upstream feature or bound parameter **in place** without growing history. For direct push/pull, edge slide/tilt/fillet/chamfer (including `autoReblend`), or hole resizing, call `move_edge`, `move_face`, or `resize_cylinder`.
    - Call `commands_schemas` whenever you need exact input schemas for a modeling command.
 
-4. **Run the Strict B-rep & Manufacturing Gate (`check`)**
-   - After every modeling milestone, run `check` (or `barocss-cad check <file.bcad>`).
+4. **Run the Strict B-rep, Design-Rules & Manufacturing Gate (`check` / `check_design_rules`)**
+   - After every modeling milestone, run `check` (or `barocss-cad check <file.bcad>`). For multi-part assemblies, also run `check_design_rules` (or `barocss-cad check <file.bcad> --design-rules`) against the Mechanical Design Rules Checklist in `assemblies` / `checking`.
    - Never treat a part as complete until `check` reports `ok: true` with `exitCode: 0` (closed manifold B-rep, positive volume, zero self-intersections, zero hard requirement failures).
    - If a refusal or geometry error occurs, read the structured `refusal.code` and `refusal.hint`, fix the root cause (e.g., reduce fillet radius below wall/edge limit), and re-run `check`.
 
