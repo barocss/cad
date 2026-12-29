@@ -370,6 +370,24 @@ export function emitScopedBodyWithMirror(
     ? srcIdx
     : sliceCtx.applyTransforms(srcIdx, scope.instanceRot, scope.instanceAt, srcSide);
   const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
+  const hasInstRot = Boolean(
+    scope.instanceRot && (Math.abs(scope.instanceRot[0]) > 1e-9 || Math.abs(scope.instanceRot[1]) > 1e-9 || Math.abs(scope.instanceRot[2]) > 1e-9),
+  );
+  const remappedDecalOf = rec.decalOf
+    ? (scope.prefix && !rec.decalOf.startsWith(`${scope.prefix}.`)
+        ? `${scope.prefix}.${rec.decalOf.includes('.') ? rec.decalOf.slice(rec.decalOf.lastIndexOf('.') + 1) : rec.decalOf}`
+        : rec.decalOf)
+    : undefined;
+  const hostEmitted = remappedDecalOf ? emittedBodies.get(remappedDecalOf) : undefined;
+  const decalTargetNodeIdx = hostEmitted ? hostEmitted.nodeIdx : rec.decalTargetNodeIdx;
+  const decalScaleTicks = !scope.instanceMirror && rec.decalScaleTicks
+    ? (hasInstRot && rec.decalScaleTicks.face === 'planar'
+        ? undefined
+        : hasInstRot && rec.decalScaleTicks.axis
+          ? { ...rec.decalScaleTicks, axis: undefined }
+          : rec.decalScaleTicks)
+    : undefined;
+  const decalText = !scope.instanceMirror && !hasInstRot ? rec.decalText : undefined;
   emittedBodies.set(fullName, {
     nodeIdx: finalIdx,
     rootIdx: rec.rootIdx,
@@ -379,9 +397,9 @@ export function emitScopedBodyWithMirror(
     ...(!scope.instanceMirror && rec.faceColors ? { faceColors: { ...rec.faceColors } } : {}),
     ...(!scope.instanceMirror && rec.faceMaterials ? { faceMaterials: { ...rec.faceMaterials } } : {}),
     ...(rec.partCount ? { partCount: rec.partCount } : {}),
-    ...(rec.decalOf ? { decalOf: rec.decalOf } : {}),
-    ...(rec.decalTargetNodeIdx !== undefined ? { decalTargetNodeIdx: rec.decalTargetNodeIdx } : {}),
-    ...(rec.decalScaleTicks ? { decalScaleTicks: rec.decalScaleTicks } : {}),
-    ...(rec.decalText ? { decalText: rec.decalText } : {}),
+    ...(remappedDecalOf ? { decalOf: remappedDecalOf } : {}),
+    ...(decalTargetNodeIdx !== undefined ? { decalTargetNodeIdx } : {}),
+    ...(decalScaleTicks ? { decalScaleTicks } : {}),
+    ...(decalText ? { decalText } : {}),
   });
 }

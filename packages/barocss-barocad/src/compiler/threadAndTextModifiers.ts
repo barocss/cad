@@ -865,13 +865,18 @@ export function tryEmitThreadOrTextModifier(
           );
         } else {
           const sizeHint = canReduceSize ? ` or reduce size<=${suggestedSize.toFixed(1)}` : '';
-          const boundsDesc = isPlanarTrimmed
-            ? `planar face bounds (u∈[${fMinU.toFixed(1)}, ${fMaxU.toFixed(1)}], v∈[${fMinV.toFixed(1)}, ${fMaxV.toFixed(1)}])`
-            : outsidePlanarLoop
-              ? `planar face boundary (corner fillet / cutout)`
+          const boundsDesc = outsidePlanarLoop
+            ? (isPlanarTrimmed
+                ? `planar face boundary (corner fillet / cutout; face AABB u∈[${fMinU.toFixed(1)}, ${fMaxU.toFixed(1)}], v∈[${fMinV.toFixed(1)}, ${fMaxV.toFixed(1)}])`
+                : `planar face boundary (corner fillet / cutout)`)
+            : isPlanarTrimmed
+              ? `planar face bounds (u∈[${fMinU.toFixed(1)}, ${fMaxU.toFixed(1)}], v∈[${fMinV.toFixed(1)}, ${fMaxV.toFixed(1)}])`
               : `face bounds (±${(effFaceW * 0.5).toFixed(1)}×±${(effFaceH * 0.5).toFixed(1)} mm)`;
+          const shiftHint = outsidePlanarLoop
+            ? 'shift at=[u,v] away from the cutout/hole onto the solid face region'
+            : 'shift at=[u,v] toward face center';
           ctx.warnings.push(
-            `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} ${boundsDesc}; shift at=[u,v] toward face center${sizeHint}`,
+            `${op} text "${label}" at=[${offset2D[0]}, ${offset2D[1]}] (${textW.toFixed(1)}×${textH.toFixed(1)} mm) extends past "${targetId}" ${faceRaw} ${boundsDesc}; ${shiftHint}${sizeHint}`,
           );
         }
       }
