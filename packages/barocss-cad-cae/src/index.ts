@@ -983,3 +983,25 @@ export {
   type FiveAxisReplaySample,
   type FiveAxisSwarfPresetReplayOptions,
 } from './cam/five-axis-replay.js';
+
+export {
+  OCTREE_ADAPTIVE_MESH_SCHEMA,
+  OCTREE_ADAPTIVE_MESH_VERSION,
+  DEFAULT_OCTREE_QUALITY_LIMITS,
+  OctreeMeshingError,
+  generateOctreeAdaptiveMesh,
+  attachOctreeMeshStats,
+  type OctreeMeshingErrorCode,
+  type OctreeSurfaceMeshInput,
+  type OctreeDomainMode,
+  type OctreeQualityLimits,
+  type OctreeAdaptiveMeshInput,
+  type OctreeMetricDistribution,
+  type OctreeQualityMetrics,
+  type OctreeQualityFailure,
+  type OctreeQualityRemediationPass,
+  type OctreeQualityGateReport,
+  type OctreeMeshStats,
+  type OctreeAdaptiveMeshResult,
+  type ReproducibleAnalysisWithMesh,
+} from './analysis/octree-adaptive-meshing.js';
