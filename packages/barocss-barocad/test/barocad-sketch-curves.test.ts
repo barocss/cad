@@ -1894,3 +1894,182 @@ test('#6062 & #6051: line+arc U-band sweep round-trips to <= 1e-8 and open 2-poi
   assert.ok(Math.abs((vOpenExt.totalVolumeMm3 ?? 0) - 1200) < 1e-3, `expected 1200 mm^3, got ${vOpenExt.totalVolumeMm3}`);
   assert.ok((vOpenExt.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6051 surface_extrude rtErr=${vOpenExt.roundTripVolRelErr}`);
 });
+
+test('#6096: closed 4-Bezier & mixed-curve loft/surface_loft/revolve/extrude sections preserve c1/c2 handles with exact round-trip parity', () => {
+  // 1. Exact #6096 repro: 4-Bezier closed loop yz loft smooth=true (previously degraded to 4-pt spline with rtErr=1.29e-1)
+  const exact6096Src = [
+    'part p:',
+    '  sketch s0 on yz at=[-20, 0, 0]:',
+    '    move [0, 40]',
+    '    bezier c1=[18, 40] c2=[32, 22] to=[32, 0]',
+    '    bezier c1=[32, -22] c2=[18, -40] to=[0, -40]',
+    '    bezier c1=[-18, -40] c2=[-32, -22] to=[-32, 0]',
+    '    bezier c1=[-32, 22] c2=[-18, 40] to=[0, 40]',
+    '    close',
+    '  sketch s1 on yz at=[0, 0, 0]:',
+    '    move [0, 48]',
+    '    bezier c1=[22, 48] c2=[40, 27] to=[40, 0]',
+    '    bezier c1=[40, -27] c2=[22, -48] to=[0, -48]',
+    '    bezier c1=[-22, -48] c2=[-40, -27] to=[-40, 0]',
+    '    bezier c1=[-40, 27] c2=[-22, 48] to=[0, 48]',
+    '    close',
+    '  loft cup from [s0, s1] smooth=true',
+  ].join('\n');
+  const cExact = compileBarocad(exact6096Src);
+  assert.equal(cExact.ok, true, cExact.ok ? '' : cExact.errors.join('; '));
+  if (cExact.ok) {
+    const dec = decompileStudioDocToBarocad(cExact.doc);
+    assert.match(dec, /bezier c1=\[18, 40\] c2=\[32, 22\] to=\[32, 0\]/, `lost c1/c2 handles in:\n${dec}`);
+    assert.equal(/spline \[/.test(dec), false, `must not degrade 4-Bezier loop to spline:\n${dec}`);
+  }
+  const vExact = verifyBarocadScript(exact6096Src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vExact.ok, true, `#6096 exact repro failed: ${vExact.errors.join('; ')}`);
+  assert.ok((vExact.roundTripVolRelErr ?? Infinity) <= 1e-12, `#6096 expected rtErr <= 1e-12, got ${vExact.roundTripVolRelErr}`);
+  const fpExact = verifyBarocadRoundTripFixedPoint(exact6096Src);
+  assert.equal(fpExact.ok, true, `#6096 fixed-point RT failed: ${fpExact.errors.join('; ')}`);
+
+  // 2. 3-station loft smooth=true on xy, xz, yz, and oblique rotated plane with mixed line + bezier + arc closed loops
+  for (const [planeHeader0, planeHeader1, planeHeader2, label] of [
+    ['on xy at=[0, 0, 0]', 'on xy at=[0, 0, 20]', 'on xy at=[0, 0, 40]', 'xy'],
+    ['on xz at=[0, 40, 0]', 'on xz at=[0, 20, 0]', 'on xz at=[0, 0, 0]', 'xz'],
+    ['on yz at=[0, 0, 0]', 'on yz at=[20, 0, 0]', 'on yz at=[40, 0, 0]', 'yz'],
+    ['on xy at=[0, 0, 0] rot=[0, 25, 0]', 'on xy at=[8.452365, 0, 18.126156] rot=[0, 25, 0]', 'on xy at=[16.90473, 0, 36.252311] rot=[0, 25, 0]', 'oblique'],
+  ] as const) {
+    const mixedSrc = [
+      `sketch m0 ${planeHeader0}:`,
+      '  move [-12, -8]',
+      '  line [12, -8]',
+      '  arc to=[12, 8] via=[16, 0]',
+      '  bezier c1=[6, 15] c2=[-6, 15] to=[-12, 8]',
+      '  close',
+      `sketch m1 ${planeHeader1}:`,
+      '  move [-16, -10]',
+      '  line [16, -10]',
+      '  arc to=[16, 10] via=[21, 0]',
+      '  bezier c1=[8, 19] c2=[-8, 19] to=[-16, 10]',
+      '  close',
+      `sketch m2 ${planeHeader2}:`,
+      '  move [-10, -7]',
+      '  line [10, -7]',
+      '  arc to=[10, 7] via=[14, 0]',
+      '  bezier c1=[5, 13] c2=[-5, 13] to=[-10, 7]',
+      '  close',
+      'loft body from [m0, m1, m2] smooth=true',
+    ].join('\n');
+    const vMix = verifyBarocadScript(mixedSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vMix.ok, true, `#6096 mixed ${label} loft failed: ${vMix.errors.join('; ')}`);
+    assert.ok((vMix.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6096 mixed ${label} rtErr=${vMix.roundTripVolRelErr}`);
+  }
+
+  // 3. Guided loft with 4-Bezier sections
+  const guidedSrc = [
+    'sketch g0 on yz at=[-20, 0, 0]:',
+    '  move [0, 16]',
+    '  bezier c1=[8, 16] c2=[14, 9] to=[14, 0]',
+    '  bezier c1=[14, -9] c2=[8, -16] to=[0, -16]',
+    '  bezier c1=[-8, -16] c2=[-14, -9] to=[-14, 0]',
+    '  bezier c1=[-14, 9] c2=[-8, 16] to=[0, 16]',
+    '  close',
+    'sketch g1 on yz at=[20, 0, 0]:',
+    '  move [0, 16]',
+    '  bezier c1=[8, 16] c2=[14, 9] to=[14, 0]',
+    '  bezier c1=[14, -9] c2=[8, -16] to=[0, -16]',
+    '  bezier c1=[-8, -16] c2=[-14, -9] to=[-14, 0]',
+    '  bezier c1=[-14, 9] c2=[-8, 16] to=[0, 16]',
+    '  close',
+    'loft guided_cup from [g0, g1] smooth=true guide=[[-20, 0, 16], [0, 0, 24], [20, 0, 16]]',
+  ].join('\n');
+  const vGuided = verifyBarocadScript(guidedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vGuided.ok, true, `#6096 guided bezier loft failed: ${vGuided.errors.join('; ')}`);
+  assert.ok((vGuided.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6096 guided rtErr=${vGuided.roundTripVolRelErr}`);
+
+  // 4. surface_loft with open AND closed custom Bezier chains (+ thicken for exact volume RT)
+  const openSurfLoftSrc = [
+    'sketch o0 on yz at=[-15, 0, 0]:',
+    '  move [-20, 0]',
+    '  bezier c1=[-12, 18] c2=[12, 18] to=[20, 0]',
+    'sketch o1 on yz at=[15, 0, 0]:',
+    '  move [-24, 0]',
+    '  bezier c1=[-14, 24] c2=[14, 24] to=[24, 0]',
+    'surface_loft hood from [o0, o1] smooth=true',
+    'thicken hood t=2 dir=both as solid_hood',
+  ].join('\n');
+  const cOpenSurf = compileBarocad(openSurfLoftSrc);
+  assert.equal(cOpenSurf.ok, true, cOpenSurf.ok ? '' : cOpenSurf.errors.join('; '));
+  if (cOpenSurf.ok) {
+    const decOpen = decompileStudioDocToBarocad(cOpenSurf.doc);
+    assert.match(decOpen, /bezier c1=\[-12, 18\] c2=\[12, 18\] to=\[20, 0\]/, `open surface_loft lost bezier:\n${decOpen}`);
+  }
+  const vOpenSurf = verifyBarocadScript(openSurfLoftSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vOpenSurf.ok, true, `#6096 open surface_loft failed: ${vOpenSurf.errors.join('; ')}`);
+  assert.ok((vOpenSurf.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6096 open surface_loft rtErr=${vOpenSurf.roundTripVolRelErr}`);
+
+  const closedSurfLoftSrc = [
+    'sketch cs0 on xy at=[0, 0, 0]:',
+    '  move [0, 20]',
+    '  bezier c1=[10, 20] c2=[16, 11] to=[16, 0]',
+    '  bezier c1=[16, -11] c2=[10, -20] to=[0, -20]',
+    '  bezier c1=[-10, -20] c2=[-16, -11] to=[-16, 0]',
+    '  bezier c1=[-16, 11] c2=[-10, 20] to=[0, 20]',
+    '  close',
+    'sketch cs1 on xy at=[0, 0, 25]:',
+    '  move [0, 14]',
+    '  bezier c1=[7, 14] c2=[11, 8] to=[11, 0]',
+    '  bezier c1=[11, -8] c2=[7, -14] to=[0, -14]',
+    '  bezier c1=[-7, -14] c2=[-11, -8] to=[-11, 0]',
+    '  bezier c1=[-11, 8] c2=[-7, 14] to=[0, 14]',
+    '  close',
+    'surface_loft sleeve from [cs0, cs1] smooth=true',
+    'thicken sleeve t=1.8 dir=both as solid_sleeve',
+  ].join('\n');
+  const vClosedSurf = verifyBarocadScript(closedSurfLoftSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vClosedSurf.ok, true, `#6096 closed surface_loft failed: ${vClosedSurf.errors.join('; ')}`);
+  assert.ok((vClosedSurf.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6096 closed surface_loft rtErr=${vClosedSurf.roundTripVolRelErr}`);
+
+  // 5. revolve & extrude closed 4-Bezier chains preserve c1/c2 with exact RT parity
+  const revExtSrc = [
+    'sketch ext_sk on xy:',
+    '  move [0, 20]',
+    '  bezier c1=[10, 20] c2=[16, 11] to=[16, 0]',
+    '  bezier c1=[16, -11] c2=[10, -20] to=[0, -20]',
+    '  bezier c1=[-10, -20] c2=[-16, -11] to=[-16, 0]',
+    '  bezier c1=[-16, 11] c2=[-10, 20] to=[0, 20]',
+    '  close',
+    'extrude ext_body from ext_sk depth=12',
+    'sketch rev_sk on xz:',
+    '  move [10, 0]',
+    '  bezier c1=[18, 0] c2=[22, 6] to=[22, 12]',
+    '  bezier c1=[22, 18] c2=[16, 22] to=[10, 22]',
+    '  line [10, 0]',
+    '  close',
+    'revolve rev_body from rev_sk axis=z at=[60, 0, 0]',
+  ].join('\n');
+  const vRevExt = verifyBarocadScript(revExtSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRevExt.ok, true, `#6096 revolve/extrude bezier failed: ${vRevExt.errors.join('; ')}`);
+  assert.ok((vRevExt.roundTripVolRelErr ?? Infinity) <= 1e-12, `#6096 revExt rtErr=${vRevExt.roundTripVolRelErr}`);
+
+  // 6. Regular spline, polygon, circle, and rect r= loft sections stay compact and round-trip cleanly
+  const compactSplineLoftSrc = [
+    'sketch sp0 on yz at=[-20, 0, 0]:',
+    '  spline [[0, 20], [16, 0], [0, -20], [-16, 0]] closed=true',
+    'sketch sp1 on yz at=[20, 0, 0]:',
+    '  spline [[0, 26], [20, 0], [0, -26], [-20, 0]] closed=true',
+    'loft sp_loft from [sp0, sp1] smooth=true',
+    'sketch rc0 on xy at=[0, 60, 0]:',
+    '  rect w=24 h=18 r=4',
+    'sketch rc1 on xy at=[0, 60, 20]:',
+    '  circle r=10',
+    'loft rc_loft from [rc0, rc1] smooth=true',
+  ].join('\n');
+  const cCompact = compileBarocad(compactSplineLoftSrc);
+  assert.equal(cCompact.ok, true, cCompact.ok ? '' : cCompact.errors.join('; '));
+  if (cCompact.ok) {
+    const decCompact = decompileStudioDocToBarocad(cCompact.doc);
+    assert.match(decCompact, /spline \[\[0, 20\], \[16, 0\], \[0, -20\], \[-16, 0\]\]/, `genuine Catmull-Rom spline must stay compact:\n${decCompact}`);
+    assert.match(decCompact, /rect w=24 h=18 r=4/);
+    assert.match(decCompact, /circle r=10/);
+  }
+  const vCompact = verifyBarocadScript(compactSplineLoftSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vCompact.ok, true, `#6096 compact spline/rect/circle loft failed: ${vCompact.errors.join('; ')}`);
+  assert.ok((vCompact.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6096 compact rtErr=${vCompact.roundTripVolRelErr}`);
+});
