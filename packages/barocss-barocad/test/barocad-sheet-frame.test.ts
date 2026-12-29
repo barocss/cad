@@ -1874,10 +1874,10 @@ test('batch polish: centered sheet_bead, inline pulley row hash, sheet_lofted_fl
     assert.ok((rep.roundTripVolRelErr ?? 1) <= 1e-6, `#5864 ${label} rtErr=${rep.roundTripVolRelErr}`);
   }
 
-  // #5943: yz/xz/xy loft reversed sections report exact plane normal axis and classify as invalid_params.
+  // #5943 / #6088: yz/xy reversed sections refuse with exact plane normal axis (`invalid_params`),
+  // while xz accepts monotonic ascending +Y (#6088) and refuses non-monotonic y stacks with `invalid_params`.
   for (const [plane, a, b, axis] of [
     ['yz', '[-18, 0, 86]', '[-106, 0, 86]', 'x'],
-    ['xz', '[0, -10, 0]', '[0, 50, 0]', 'y'],
     ['xy', '[0, 0, 40]', '[0, 0, 10]', 'z'],
   ] as const) {
     const loftSrc = `sketch s1 on ${plane} at=${a}:\n  circle r=26\nsketch s2 on ${plane} at=${b}:\n  circle r=22\nloft body from [s1, s2] smooth=true`;
@@ -1889,6 +1889,17 @@ test('batch polish: centered sheet_bead, inline pulley row hash, sheet_lofted_fl
       assert.equal(diag.kind, 'invalid_params');
       assert.equal(diag.remediation?.action, 'adjust_value');
     }
+  }
+  const xzAscOk = compileBarocad('sketch s1 on xz at=[0, -10, 0]:\n  circle r=26\nsketch s2 on xz at=[0, 50, 0]:\n  circle r=22\nloft body from [s1, s2] smooth=true');
+  assert.equal(xzAscOk.ok, true, `#6088 xz ascending +Y should compile cleanly`);
+  const xzNonMonoSrc = 'sketch s1 on xz at=[0, -10, 0]:\n  circle r=26\nsketch s2 on xz at=[0, 50, 0]:\n  circle r=22\nsketch s3 on xz at=[0, 20, 0]:\n  circle r=18\nloft body from [s1, s2, s3] smooth=true';
+  const xzNonMono = compileBarocad(xzNonMonoSrc);
+  assert.equal(xzNonMono.ok, false, '#6088 xz non-monotonic order should fail');
+  if (!xzNonMono.ok) {
+    assert.match(xzNonMono.errors[0], /\(y /, `#6088 xz wrong axis label: ${xzNonMono.errors[0]}`);
+    const diag = classifyBarocadError(xzNonMono.errors[0], { source: xzNonMonoSrc });
+    assert.equal(diag.kind, 'invalid_params');
+    assert.equal(diag.remediation?.action, 'adjust_value');
   }
 });
 

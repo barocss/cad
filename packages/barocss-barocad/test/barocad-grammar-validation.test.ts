@@ -4829,4 +4829,79 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     assert.equal(wideGapSplit.diagnostic?.kind, 'geometry_refused', JSON.stringify(wideGapSplit.diagnostic));
     assert.equal(wideGapSplit.diagnostic?.remediation?.parameter, 'gap');
   }
+
+  // 11. #6089: narrow annular ring (< 0.25mm) and explicit bore spill classify as geometry_refused
+  for (const [label, src, expectedParam] of [
+    [
+      'narrow annular ring',
+      'sketch bz on xz:\n  polygon [[15.9, 0], [16.0, 0], [16.0, 2.5], [15.9, 2.5]]\nrevolve bezel from bz axis=z angle=360\nscale_ticks bezel face=planar side=top count=12 mode=engrave',
+      'r',
+    ],
+    [
+      'explicit h spills into bore',
+      'sketch bz on xz:\n  polygon [[14.8, 0], [16.0, 0], [16.0, 2.5], [14.8, 2.5]]\nrevolve bezel from bz axis=z angle=360\nscale_ticks bezel face=planar side=top r=15.8 h=2.0 count=12 mode=engrave',
+      'h',
+    ],
+  ] as const) {
+    const r = compileBarocad(src);
+    assert.equal(r.ok, false, `#6089 [${label}] must fail`);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, 'geometry_refused', `#6089 [${label}]: ${JSON.stringify(r.diagnostic)}`);
+      assert.equal(r.diagnostic?.remediation?.parameter, expectedParam);
+    }
+  }
+
+  // 12. #6088: genuinely non-monotonic XZ loft emits clean world-coordinate error without double parens + aligned hint
+  const nonMonoXz = compileBarocad([
+    'sketch s0 on xz at=[0, -20, 0]:',
+    '  circle r=12',
+    'sketch s1 on xz at=[0, 20, 0]:',
+    '  circle r=10',
+    'sketch s2 on xz at=[0, 0, 0]:',
+    '  circle r=16',
+    'loft hull from [s0, s1, s2] smooth=true',
+  ].join('\n'));
+  assert.equal(nonMonoXz.ok, false);
+  if (!nonMonoXz.ok) {
+    assert.equal(nonMonoXz.diagnostic?.kind, 'invalid_params');
+    assert.doesNotMatch(nonMonoXz.errors[0]!, /\(\(/);
+    assert.match(nonMonoXz.errors[0]!, /strictly monotonic y \(ascending or descending\)/);
+    assert.match(nonMonoXz.diagnostic?.remediation?.hint ?? '', /ascending or descending y for xz/i);
+  }
+
+  // 13. #6093: unknown plane in split classifies as unknown_reference with defined plane candidates
+  const unkSplitPlane = compileBarocad([
+    'box b size=[30, 30, 30] at=[0, 0, 15]',
+    'offset_plane p1 from=xy offset=10',
+    'split b plane=p2 keep=positive',
+  ].join('\n'));
+  assert.equal(unkSplitPlane.ok, false);
+  if (!unkSplitPlane.ok) {
+    assert.equal(unkSplitPlane.diagnostic?.kind, 'unknown_reference');
+    assert.equal(unkSplitPlane.diagnostic?.brokenRef?.refKind, 'plane');
+    assert.equal(unkSplitPlane.diagnostic?.remediation?.suggestedReference, 'p1');
+    assert.deepEqual(unkSplitPlane.diagnostic?.brokenRef?.candidates, ['p1']);
+  }
+
+  // 14. #6094: bezier and arc 360-degree revolve draft classify as geometry_refused (not syntax_error)
+  for (const [label, profileLine] of [
+    ['bezier revolve', 'bezier c1=[15, 10] c2=[12, 20] to=[8, 30]'],
+    ['arc revolve', 'arc to=[10, 30] via=[14, 15]'],
+  ] as const) {
+    const r = compileBarocad([
+      'sketch p on xz:',
+      '  move [10, 0]',
+      `  ${profileLine}`,
+      '  line [0, 30]',
+      '  line [0, 0]',
+      '  close',
+      'revolve cup from p axis=z angle=360',
+      'draft cup angle=3 axis=z',
+    ].join('\n'));
+    assert.equal(r.ok, false, `#6094 [${label}] must fail`);
+    if (!r.ok) {
+      assert.equal(r.diagnostic?.kind, 'geometry_refused', `#6094 [${label}]: ${JSON.stringify(r.diagnostic)}`);
+      assert.equal(r.diagnostic?.remediation?.parameter, 'angle');
+    }
+  }
 });

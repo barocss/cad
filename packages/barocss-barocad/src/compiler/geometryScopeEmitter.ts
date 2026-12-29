@@ -663,13 +663,19 @@ export function emitGeometryLines(
             allAnalytic = false;
           }
         }
+        if (planeName === 'xz' && !isTilted && seenZ.length >= 2 && seenZ.every((z, idx) => idx === 0 || z < seenZ[idx - 1])) {
+          sections.reverse();
+          analyticSections.reverse();
+          seenZ.reverse();
+          records.reverse();
+        }
         for (let si = 1; si < seenZ.length; si++) {
           if (!(seenZ[si] > seenZ[si - 1])) {
             const axisLabel = isTilted ? 'offset' : planeName === 'yz' ? 'x' : planeName === 'xz' ? 'y' : 'z';
             const detail = planeName === 'xz' && !isTilted
-              ? `y ${seenZ[si]} ≤ ${seenZ[si - 1]} along -Y normal (y ${records[si].origin[1]} ≥ ${records[si - 1].origin[1]})`
+              ? `y ${records[si].origin[1]} breaks monotonic order after y ${records[si - 1].origin[1]}`
               : `${axisLabel} ${seenZ[si]} ≤ ${seenZ[si - 1]}`;
-            const orderNote = planeName === 'xz' && !isTilted ? 'descending y (along -Y normal)' : `ascending ${axisLabel}`;
+            const orderNote = planeName === 'xz' && !isTilted ? 'strictly monotonic y (ascending or descending)' : `ascending ${axisLabel}`;
             throw new Error(`sections[${si}] must lie above sections[${si - 1}] (${detail}); reorder loft sections in ${orderNote} order`);
           }
         }
@@ -883,7 +889,7 @@ export function emitGeometryLines(
       if (tryEmitSheetAndFrameExtStatement(text, env, scope, sliceCtx, localBodies, sketches)) {
         continue;
       }
-      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches)) {
+      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches, planes)) {
         continue;
       }
       if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies, scope)) {

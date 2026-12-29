@@ -2131,3 +2131,99 @@ test('#6077: loft and surface_loft guide= accept open move+bezier and move+arc c
   assert.equal(vSurf.ok, true, `#6077 surface_loft move+bezier failed: ${vSurf.errors.join('; ')}`);
   assert.ok((vSurf.roundTripVolRelErr ?? Infinity) <= 1e-6, `surf rtErr=${vSurf.roundTripVolRelErr}`);
 });
+
+test('#6088 & #6093: XZ loft accepts ascending +Y sections (matching descending -Y parity) and split plane= resolves named construction planes', () => {
+  // 1. #6088: XZ loft smooth=true ascending +Y (-20 -> 0 -> +20) matches descending -Y (+20 -> 0 -> -20) identically
+  const xzAsc = [
+    'sketch s0 on xz at=[0, -20, 0]:',
+    '  circle r=12',
+    'sketch s1 on xz at=[0, 0, 0]:',
+    '  circle r=16',
+    'sketch s2 on xz at=[0, 20, 0]:',
+    '  circle r=10',
+    'loft hull from [s0, s1, s2] smooth=true',
+  ].join('\n');
+  const xzDesc = [
+    'sketch s0 on xz at=[0, 20, 0]:',
+    '  circle r=10',
+    'sketch s1 on xz at=[0, 0, 0]:',
+    '  circle r=16',
+    'sketch s2 on xz at=[0, -20, 0]:',
+    '  circle r=12',
+    'loft hull from [s0, s1, s2] smooth=true',
+  ].join('\n');
+  const vAsc = verifyBarocadScript(xzAsc, { strictBrep: true, checkRoundTrip: true });
+  const vDesc = verifyBarocadScript(xzDesc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vAsc.ok, true, `#6088 ascending XZ loft failed: ${vAsc.errors.join('; ')}`);
+  assert.equal(vDesc.ok, true, `#6088 descending XZ loft failed: ${vDesc.errors.join('; ')}`);
+  assert.ok(Math.abs((vAsc.totalVolumeMm3 ?? 0) - (vDesc.totalVolumeMm3 ?? 0)) <= 1e-6);
+  assert.ok((vAsc.roundTripVolRelErr ?? Infinity) <= 1e-6, `xzAsc rtErr=${vAsc.roundTripVolRelErr}`);
+
+  // Linear + guided XZ ascending +Y also compile and round-trip cleanly
+  const xzGuidedAsc = [
+    'sketch s0 on xz at=[0, -20, 0]:',
+    '  circle r=12',
+    'sketch s1 on xz at=[0, 20, 0]:',
+    '  circle r=8',
+    'sketch g on xy:',
+    '  move [12, -20]',
+    '  bezier c1=[22, -12] c2=[6, 10] to=[8, 20]',
+    'loft hull from [s0, s1] guide=g smooth=true',
+  ].join('\n');
+  const vGuidedAsc = verifyBarocadScript(xzGuidedAsc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vGuidedAsc.ok, true, `#6088 guided ascending XZ loft failed: ${vGuidedAsc.errors.join('; ')}`);
+  assert.ok((vGuidedAsc.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 2. #6093: split plane=<namedPlaneId> across plane_at_angle, offset_plane (+at/gap), three_point_plane, tangent_plane
+  const splitCases: readonly (readonly [string, string, number, number])[] = [
+    [
+      'plane_at_angle keep=both',
+      [
+        'box b size=[30, 30, 30] at=[0, 0, 15]',
+        'plane_at_angle p1 ref=xy origin=[0, 0, 15] dir=[1, 0, 0] angle=45',
+        'split b plane=p1 keep=both as [b_pos, b_neg]',
+      ].join('\n'),
+      2,
+      27_000,
+    ],
+    [
+      'offset_plane at+gap keep=both',
+      [
+        'box b size=[30, 30, 30] at=[0, 0, 15]',
+        'offset_plane p1 from=xy offset=10',
+        'split b plane=p1 at=5 gap=0.5 keep=both as [top_half, bot_half]',
+      ].join('\n'),
+      2,
+      26_550,
+    ],
+    [
+      'three_point_plane keep=positive',
+      [
+        'box b size=[30, 30, 30] at=[0, 0, 15]',
+        'three_point_plane p1 p1=[-10, -10, 10] p2=[10, -10, 15] p3=[0, 10, 20]',
+        'split b plane=p1 keep=positive',
+      ].join('\n'),
+      1,
+      12_375,
+    ],
+    [
+      'tangent_plane keep=negative',
+      [
+        'cylinder c r=10 h=30',
+        'tangent_plane p1 on=c face=curved angle=45',
+        'box b size=[30, 30, 30] at=[0, 0, 15]',
+        'split b plane=p1 keep=negative',
+      ].join('\n'),
+      2,
+      Math.PI * 100 * 30 + 23_227.92206,
+    ],
+  ];
+  for (const [label, src, expectedBodies, expectedVol] of splitCases) {
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6093 [${label}] failed: ${v.errors.join('; ')}`);
+    assert.equal(v.bodyCount, expectedBodies, `#6093 [${label}] bodyCount`);
+    const relErr = Math.abs((v.totalVolumeMm3 ?? 0) - expectedVol) / expectedVol;
+    assert.ok(relErr <= 1e-4, `#6093 [${label}] vol=${v.totalVolumeMm3} expected=${expectedVol} relErr=${relErr}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6093 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});

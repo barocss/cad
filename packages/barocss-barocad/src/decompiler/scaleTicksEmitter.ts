@@ -11,9 +11,9 @@ interface DecalScaleTickEntry {
   readonly r?: number;
   readonly count: number;
   readonly majorEvery: number;
-  readonly h: number;
-  readonly width: number;
-  readonly depth: number;
+  readonly h?: number;
+  readonly width?: number;
+  readonly depth?: number;
   readonly axis?: 'x' | 'y' | 'z';
   readonly color?: string;
   readonly materialName?: string;
@@ -88,9 +88,9 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
   const rArg = spec.r !== undefined ? ` r=${fmtNum(spec.r)}` : '';
   const omitMajor = spec.majorEvery === 5 && defaultScaleTicksMajorEvery(spec.count) === 5;
   const majorArg = omitMajor ? '' : ` major_every=${spec.majorEvery}`;
-  const hArg = ` h=${fmtNum(spec.h)}`;
-  const widthArg = ` width=${fmtNum(spec.width)}`;
-  const depthArg = ` depth=${fmtNum(spec.depth)}`;
+  const hArg = spec.h !== undefined ? ` h=${fmtNum(spec.h)}` : '';
+  const widthArg = spec.width !== undefined ? ` width=${fmtNum(spec.width)}` : '';
+  const depthArg = spec.depth !== undefined ? ` depth=${fmtNum(spec.depth)}` : '';
   const modeArg = mode === 'engrave' ? ' mode=engrave' : '';
   const axisArg = spec.axis ? ` axis=${spec.axis}` : '';
   const colorArg = mode === 'decal' && spec.color ? ` color="${spec.color}"` : '';
@@ -193,10 +193,16 @@ export function prepareDecompiledScaleTicks(
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         const count = Number(parsed.count);
         const majorEvery = Number(parsed.majorEvery);
-        const h = Number(parsed.h);
-        const width = Number(parsed.width);
-        const depth = Number(parsed.depth);
-        if (![count, majorEvery, h, width, depth].every(Number.isFinite)) continue;
+        const h = parsed.h !== undefined ? Number(parsed.h) : undefined;
+        const width = parsed.width !== undefined ? Number(parsed.width) : undefined;
+        const depth = parsed.depth !== undefined ? Number(parsed.depth) : undefined;
+        if (
+          !Number.isFinite(count) ||
+          !Number.isFinite(majorEvery) ||
+          (h !== undefined && !Number.isFinite(h)) ||
+          (width !== undefined && !Number.isFinite(width)) ||
+          (depth !== undefined && !Number.isFinite(depth))
+        ) continue;
         const targetKey = typeof parsed.targetKey === 'string' ? parsed.targetKey : undefined;
         const face = parsed.face === 'conical' || parsed.face === 'planar' ? parsed.face : undefined;
         const validSides = new Set(['top', 'bottom', 'front', 'back', 'left', 'right', 'inward', 'outward']);
@@ -228,9 +234,9 @@ export function prepareDecompiledScaleTicks(
           ...(r !== undefined ? { r } : {}),
           count,
           majorEvery,
-          h,
-          width,
-          depth,
+          ...(h !== undefined ? { h } : {}),
+          ...(width !== undefined ? { width } : {}),
+          ...(depth !== undefined ? { depth } : {}),
           ...(axis ? { axis } : {}),
           ...(color ? { color } : {}),
           ...(materialName ? { materialName } : {}),
@@ -255,10 +261,16 @@ export function prepareDecompiledScaleTicks(
     const v = n.made.values;
     const count = Number(v.count);
     const majorEvery = Number(v.majorEvery);
-    const h = Number(v.h);
-    const width = Number(v.width);
-    const depth = Number(v.depth);
-    if (![count, majorEvery, h, width, depth].every(Number.isFinite)) continue;
+    const h = v.h !== undefined ? Number(v.h) : undefined;
+    const width = v.width !== undefined ? Number(v.width) : undefined;
+    const depth = v.depth !== undefined ? Number(v.depth) : undefined;
+    if (
+      !Number.isFinite(count) ||
+      !Number.isFinite(majorEvery) ||
+      (h !== undefined && !Number.isFinite(h)) ||
+      (width !== undefined && !Number.isFinite(width)) ||
+      (depth !== undefined && !Number.isFinite(depth))
+    ) continue;
     const face = v.face === 'conical' || v.face === 'planar' ? v.face : undefined;
     const validSides = new Set(['top', 'bottom', 'front', 'back', 'left', 'right', 'inward', 'outward']);
     const side = typeof v.side === 'string' && validSides.has(v.side)
@@ -273,9 +285,9 @@ export function prepareDecompiledScaleTicks(
       ...(r !== undefined ? { r } : {}),
       count,
       majorEvery,
-      h,
-      width,
-      depth,
+      ...(h !== undefined ? { h } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(depth !== undefined ? { depth } : {}),
       ...(axis ? { axis } : {}),
     });
     for (const u of collectExclusiveUpstream(nodes, n.tool.node, refCounts)) folded.add(u);

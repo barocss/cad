@@ -448,9 +448,9 @@ export interface DecalScaleTicksMeta {
   readonly r?: number;
   readonly count: number;
   readonly majorEvery: number;
-  readonly h: number;
-  readonly width: number;
-  readonly depth: number;
+  readonly h?: number;
+  readonly width?: number;
+  readonly depth?: number;
   readonly axis?: 'x' | 'y' | 'z';
   readonly color?: string;
   readonly materialName?: string;

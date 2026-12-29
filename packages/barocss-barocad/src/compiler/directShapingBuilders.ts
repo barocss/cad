@@ -7,7 +7,7 @@ import {
 import { resolvePersistentFaceToken } from './edgeKeyMatching.js';
 import { formatFaceNotFoundHint, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
-import { SHELL_OPEN_DIRS, type BodyRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
+import { SHELL_OPEN_DIRS, type BodyRecord, type PlaneRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
 const VALID_SPLIT_KEYS: ReadonlySet<string> = new Set(['plane', 'axis', 'normal', 'at', 'tool', 'gap', 'keep', 'as']);
 const VALID_OFFSET_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'd', 'distance', 'as']);
@@ -569,6 +569,7 @@ function emitSplit(
   env: Readonly<Record<string, number>>,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  planes: ReadonlyMap<string, PlaneRecord> = new Map(),
 ): void {
   let tupleAlias: [string, string] | undefined;
   let effectiveHeader = rawHeader;
@@ -730,12 +731,27 @@ function emitSplit(
   let axis: 'x' | 'y' | 'z' = 'z';
   let normal: [number, number, number] | undefined;
   let normalLen = 1;
+  let planeBaseAt = 0;
+  const axisOfNormal = (v: readonly [number, number, number]): 'x' | 'y' | 'z' =>
+    Math.abs(v[0]) >= Math.abs(v[1]) && Math.abs(v[0]) >= Math.abs(v[2]) ? 'x' : Math.abs(v[1]) >= Math.abs(v[2]) ? 'y' : 'z';
   if (kv.plane !== undefined) {
-    const p = unquote(kv.plane).toLowerCase();
+    const rawPlane = unquote(kv.plane);
+    const p = rawPlane.toLowerCase();
     if (p === 'xy') axis = 'z';
     else if (p === 'xz') axis = 'y';
     else if (p === 'yz') axis = 'x';
-    else throw new Error(`Invalid split plane "${kv.plane}" (expected xy | xz | yz)`);
+    else {
+      const pRec = planes.get(rawPlane);
+      if (!pRec) {
+        const cands = [...planes.keys()];
+        throw new Error(`Unknown plane "${rawPlane}" in split (expected xy | xz | yz or a defined construction plane${cands.length > 0 ? `; candidates: ${cands.join(', ')}` : ''})`);
+      }
+      const pn = pRec.plane.normal;
+      const len = Math.hypot(pn[0], pn[1], pn[2]) || 1;
+      normal = [pn[0] / len, pn[1] / len, pn[2] / len];
+      axis = axisOfNormal(normal);
+      planeBaseAt = dot3(pRec.plane.origin, normal);
+    }
   } else if (kv.axis !== undefined) {
     const a = unquote(kv.axis).toLowerCase();
     if (a === 'x' || a === 'y' || a === 'z') axis = a;
@@ -743,16 +759,10 @@ function emitSplit(
   } else if (kv.normal !== undefined) {
     normal = parseVec3(kv.normal, env, [0, 0, 1], 'scalar', 'split normal');
     normalLen = Math.hypot(normal[0], normal[1], normal[2]);
-    if (!Number.isFinite(normalLen) || normalLen <= 1e-9) {
-      throw new Error('split normal must be a non-zero vector');
-    }
-    axis = Math.abs(normal[0]) >= Math.abs(normal[1]) && Math.abs(normal[0]) >= Math.abs(normal[2])
-      ? 'x'
-      : Math.abs(normal[1]) >= Math.abs(normal[2])
-        ? 'y'
-        : 'z';
+    if (!Number.isFinite(normalLen) || normalLen <= 1e-9) throw new Error('split normal must be a non-zero vector');
+    axis = axisOfNormal(normal);
   }
-  const at = kv.at !== undefined ? evalLengthExpr(kv.at, env, 'split at') : 0;
+  const at = planeBaseAt + (kv.at !== undefined ? evalLengthExpr(kv.at, env, 'split at') : 0);
   if (!Number.isFinite(at)) throw new Error(`Invalid split at "${kv.at}"`);
   const keepRaw = kv.keep !== undefined ? unquote(kv.keep).toLowerCase() : 'positive';
   if (keepRaw !== 'both' && keepRaw !== 'positive' && keepRaw !== 'negative') {
@@ -862,9 +872,7 @@ function emitOffsetFace(
     sigs,
   } as ModelNode;
   const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) {
-    throw new Error(`offset_face failed on "${targetId}": ${probe.errorMessage}`);
-  }
+  if (!probe.ok) throw new Error(`offset_face failed on "${targetId}": ${probe.errorMessage}`);
   const nodeIdx = ctx.pushNode(node);
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;
@@ -888,20 +896,14 @@ function emitDeleteFace(
   assertAllowedKvKeys(kv, VALID_DELETE_FACE_KEYS, 'delete_face');
   const targetRec = localBodies.get(targetId);
   if (!targetRec) throw new Error(`Unknown body "${targetId}" in delete_face`);
-  if ((kv.face === undefined) === (kv.faces === undefined)) {
-    throw new Error('delete_face requires exactly one of face=<name> or faces=["<k1>", ...]');
-  }
+  if ((kv.face === undefined) === (kv.faces === undefined)) throw new Error('delete_face requires exactly one of face=<name> or faces=["<k1>", ...]');
   const generalized = parseStrictBool(kv.generalized, 'generalized', false);
-  const expandCoaxial = kv.expand_coaxial !== undefined
-    ? parseStrictBool(kv.expand_coaxial, 'expand_coaxial', false)
-    : undefined;
+  const expandCoaxial = kv.expand_coaxial !== undefined ? parseStrictBool(kv.expand_coaxial, 'expand_coaxial', false) : undefined;
   const rawList: string[] = kv.face !== undefined
     ? [kv.face]
     : (() => {
         const trimmed = kv.faces.trim();
-        if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
-          throw new Error(`Invalid delete_face faces "${kv.faces}" (expected ["<k1>", ...])`);
-        }
+        if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) throw new Error(`Invalid delete_face faces "${kv.faces}" (expected ["<k1>", ...])`);
         const items = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => s.trim()).filter(Boolean);
         if (items.length === 0) throw new Error('delete_face faces list must contain at least one face');
         return items;
@@ -913,9 +915,7 @@ function emitDeleteFace(
   for (const item of rawList) {
     const sem = resolveSemanticCurvedOrFilletFaces(slice.body, item, targetId, 'delete_face', { allowMultiple: true });
     const names = sem.matched ? sem.names : [resolveFaceNameOnBody(slice.body, item, targetId, 'delete_face')];
-    for (const nm of names) {
-      if (!resolvedFaces.includes(nm)) resolvedFaces.push(nm);
-    }
+    for (const nm of names) if (!resolvedFaces.includes(nm)) resolvedFaces.push(nm);
   }
   const useGeneralized = generalized || resolvedFaces.length > 1 || expandCoaxial !== undefined;
   const sigs = useGeneralized ? undefined : buildFaceSigMap(slice.body, resolvedFaces);
@@ -928,9 +928,7 @@ function emitDeleteFace(
     ...(sigs && Object.keys(sigs).length > 0 ? { sigs } : {}),
   } as ModelNode;
   const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) {
-    throw new Error(`delete_face failed on "${targetId}": ${probe.errorMessage}`);
-  }
+  if (!probe.ok) throw new Error(`delete_face failed on "${targetId}": ${probe.errorMessage}`);
   const nodeIdx = ctx.pushNode(node);
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;
@@ -949,27 +947,13 @@ export function tryEmitDirectShapingStatement(
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord> = new Map(),
   failedSketches: ReadonlySet<string> = new Set(),
+  planes: ReadonlyMap<string, PlaneRecord> = new Map(),
 ): boolean {
   let m: RegExpMatchArray | null;
-  if ((m = text.match(/^split_face\s+(.+)$/i))) {
-    emitSplitFace(m[1], env, ctx, localBodies, sketches, failedSketches);
-    return true;
-  }
-  if ((m = text.match(/^paint_face\s+(.+)$/i))) {
-    emitPaintFace(m[1], ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^split\s+(.+)$/i))) {
-    emitSplit(m[1], env, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^offset_face\s+(.+)$/i))) {
-    emitOffsetFace(m[1], env, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^delete_face\s+(.+)$/i))) {
-    emitDeleteFace(m[1], env, ctx, localBodies);
-    return true;
-  }
+  if ((m = text.match(/^split_face\s+(.+)$/i))) { emitSplitFace(m[1], env, ctx, localBodies, sketches, failedSketches); return true; }
+  if ((m = text.match(/^paint_face\s+(.+)$/i))) { emitPaintFace(m[1], ctx, localBodies); return true; }
+  if ((m = text.match(/^split\s+(.+)$/i))) { emitSplit(m[1], env, ctx, localBodies, planes); return true; }
+  if ((m = text.match(/^offset_face\s+(.+)$/i))) { emitOffsetFace(m[1], env, ctx, localBodies); return true; }
+  if ((m = text.match(/^delete_face\s+(.+)$/i))) { emitDeleteFace(m[1], env, ctx, localBodies); return true; }
   return false;
 }
