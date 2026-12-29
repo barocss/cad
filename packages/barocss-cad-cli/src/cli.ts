@@ -101,6 +101,27 @@ import {
   executeAssemblyRobotCli,
 } from './assemblyRobotLifecycle.ts';
 import { createStudioDocAssemblyRobotSession } from './assemblyRobotEvaluator.ts';
+import {
+  OPERATOR_TICKET_REFUSAL_CODES,
+  loadOperatorTicketStore,
+  readOperatorCollectionFile,
+  runCollectOperatorTicket,
+  runGetOperatorTicket,
+  runIssueOperatorTicket,
+  runListOperatorTickets,
+  runTransitionOperatorTicket,
+  saveOperatorTicketStore,
+  toOperatorTicketRefusal,
+  writeOperatorCollectionTemplate,
+  type OperatorAttachment,
+  type OperatorExecutionOutcome,
+  type OperatorExpectedInput,
+  type OperatorMeasurementPoint,
+  type OperatorOperatingParams,
+  type OperatorTicketActionKind,
+  type OperatorTicketStatus,
+  type OperatorTicketTransitionKind,
+} from './operatorTicketLifecycle.ts';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -137,6 +158,15 @@ Usage:
   barocss-cad pcb fit-check <doc.bcad|json> <fit-spec.json> [--evaluate] [--out <report.json>]
   barocss-cad pcb diff <current.bcad|json> <candidate.bcad|json> [--current-rev <rev>] [--candidate-rev <rev>] [--tolerance <mm>] [--out <report.json>]
       Import KiCad .kicad_pcb files, verify PCB-to-enclosure mechanical fit (keeping untested items distinct from pass), and compare PCB revisions.
+
+  barocss-cad ticket issue <file.bcad> --action <print|measure|assemble|probe> --point <id> --instruction <text> --expected <val> [--unit <mm>] [--tolerance <tol> | --min <n> --max <n>] [--part <id>] [--instance <id>] [--datum <ref>] [--face <ref>] [--coords <x,y,z>] [--due <iso>] [--temp-c <n>] [--force-n <n>] [--torque-nm <n>] [--speed-mms <n>] [--store <tickets.json>] [--template-out <collect.json>] [--out <out.bcad>]
+  barocss-cad ticket list <file.bcad> [--store <tickets.json>] [--status <st>] [--action <act>] [--part <id>] [--overdue] [--stale] [--now <iso>]
+  barocss-cad ticket get <file.bcad> --id <ticketId> [--store <tickets.json>] [--now <iso>]
+  barocss-cad ticket template <file.bcad> --id <ticketId> [--store <tickets.json>] [--out <collect.json>]
+  barocss-cad ticket collect <file.bcad> [--id <ticketId>] (--input <measurement.json> | --measured <val> [--unit <mm>] [--outcome completed|failed] [--by <operatorId>] [--note <text>] [--instrument <name>]) [--store <tickets.json>] [--out <out.bcad>]
+  barocss-cad ticket verdict <file.bcad> --id <ticketId> [--store <tickets.json>] [--now <iso>] [--strict]
+  barocss-cad ticket <start|overdue|expire|cancel> <file.bcad> --id <ticketId> [--by <id>] [--reason <text>] [--note <text>] [--at <iso>] [--store <tickets.json>] [--out <out.bcad>]
+      Delegate physical human actions pinned to design revisions, collect real measurements (CLI or JSON file), and evaluate deterministic verdicts and hash-chained traces.
 
   barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <step-ap242|urdf|mjcf|sdf|usd>] [--factor <f>] [--summary] [--dof-free-only] [--out <path>]
       Evaluate B-Rep assembly occurrences, pairwise interference/clearance (3-state PASS/FAIL/NOT_RUN), kinematic reach, BOM, and multi-format export.
@@ -2510,6 +2540,354 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return 0;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, ASSEMBLY_ROBOT_REFUSAL_CODES.CLI_MISSING_ARG) });
+      return 1;
+    }
+  }
+
+  if (sub === 'ticket') {
+    const ticketSub = rest[0];
+    if (!ticketSub) {
+      writeOut({
+        ok: false,
+        refusal: {
+          code: OPERATOR_TICKET_REFUSAL_CODES.CLI_MISSING_ARG,
+          message: 'ticket requires a subcommand (issue, list, get, template, start, collect, verdict, overdue, expire, cancel).',
+        },
+      });
+      return 2;
+    }
+    const tRest = rest.slice(1);
+    const valueFlags = new Set([
+      '--doc', '--store', '--out', '-o', '--template-out', '--id', '--action', '--part', '--instance',
+      '--point', '--datum', '--face', '--edge', '--feature', '--axis', '--coords', '--instruction',
+      '--expected', '--unit', '--tolerance', '--min', '--max', '--due', '--issued-at', '--by',
+      '--temp-c', '--bed-temp-c', '--force-n', '--torque-nm', '--speed-mms', '--voltage-v', '--pressure-bar',
+      '--status', '--effective-status', '--verdict', '--now', '--input', '--measured', '--outcome',
+      '--note', '--reason', '--instrument', '--at',
+    ]);
+    const docArg = getFlagValue(tRest, ['--doc']) ?? firstPositional(tRest, valueFlags);
+    const storeFlag = getFlagValue(tRest, ['--store']);
+    const outPath = getFlagValue(tRest, ['--out', '-o']);
+    try {
+      let doc: StudioDoc | undefined;
+      let resolvedDocPath: string | undefined;
+      if (docArg) {
+        resolvedDocPath = resolve(docArg);
+        const loaded = await loadBcadDocument(resolvedDocPath, { writeBackupOnMigrate: false });
+        if (!loaded.ok) {
+          writeOut(loaded);
+          return 1;
+        }
+        doc = loaded.doc;
+      }
+      const tickets = storeFlag
+        ? loadOperatorTicketStore(storeFlag)
+        : doc?.operatorTickets ?? [];
+
+      const persistUpdate = async (
+        nextDoc: StudioDoc | undefined,
+        nextTickets: readonly import('@barocss/cad-model/api').OperatorTicket[],
+      ): Promise<{ savedPath: string | null; storePath: string | null }> => {
+        if (storeFlag) {
+          return { savedPath: null, storePath: saveOperatorTicketStore(storeFlag, nextTickets) };
+        }
+        const dest = outPath ? resolve(outPath) : resolvedDocPath;
+        if (nextDoc && dest) {
+          await saveBcadDocumentSafe(dest, nextDoc);
+          return { savedPath: dest, storePath: null };
+        }
+        return { savedPath: null, storePath: null };
+      };
+
+      if (ticketSub === 'issue') {
+        const action = getFlagValue(tRest, ['--action']) as OperatorTicketActionKind | undefined;
+        const pointId = getFlagValue(tRest, ['--point']);
+        const instruction = getFlagValue(tRest, ['--instruction']);
+        const expectedRaw = getFlagValue(tRest, ['--expected']);
+        if (!action || !pointId || !instruction || expectedRaw === undefined) {
+          writeOut({
+            ok: false,
+            refusal: {
+              code: OPERATOR_TICKET_REFUSAL_CODES.CLI_MISSING_ARG,
+              message: 'ticket issue requires --action, --point, --instruction, and --expected.',
+            },
+          });
+          return 2;
+        }
+        let expected: OperatorExpectedInput;
+        if (expectedRaw === 'true' || expectedRaw === 'false') {
+          expected = { kind: 'boolean', value: expectedRaw === 'true' };
+        } else {
+          const tolRaw = getFlagValue(tRest, ['--tolerance']);
+          const minRaw = getFlagValue(tRest, ['--min']);
+          const maxRaw = getFlagValue(tRest, ['--max']);
+          expected = {
+            kind: 'numeric',
+            value: Number(expectedRaw),
+            unit: getFlagValue(tRest, ['--unit']) ?? 'mm',
+            ...(tolRaw !== undefined ? { tolerance: Number(tolRaw) } : {}),
+            ...(minRaw !== undefined ? { min: Number(minRaw) } : {}),
+            ...(maxRaw !== undefined ? { max: Number(maxRaw) } : {}),
+          };
+        }
+        const coordsRaw = getFlagValue(tRest, ['--coords']);
+        const point: OperatorMeasurementPoint = {
+          id: pointId,
+          ...(getFlagValue(tRest, ['--datum']) ? { datum: getFlagValue(tRest, ['--datum'])! } : {}),
+          ...(getFlagValue(tRest, ['--face']) ? { face: getFlagValue(tRest, ['--face'])! } : {}),
+          ...(getFlagValue(tRest, ['--edge']) ? { edge: getFlagValue(tRest, ['--edge'])! } : {}),
+          ...(getFlagValue(tRest, ['--feature']) ? { featureId: getFlagValue(tRest, ['--feature'])! } : {}),
+          ...(getFlagValue(tRest, ['--axis']) ? { axis: getFlagValue(tRest, ['--axis']) as 'x' | 'y' | 'z' } : {}),
+          ...(coordsRaw
+            ? {
+                coordinatesMM: coordsRaw.split(',').map(s => Number(s.trim())) as unknown as [number, number, number],
+              }
+            : {}),
+        };
+        const opParams: Record<string, number> = {};
+        const optNum = (flag: string, key: keyof OperatorOperatingParams) => {
+          const raw = getFlagValue(tRest, [flag]);
+          if (raw !== undefined) opParams[key] = Number(raw);
+        };
+        optNum('--temp-c', 'temperatureC');
+        optNum('--bed-temp-c', 'bedTemperatureC');
+        optNum('--force-n', 'forceN');
+        optNum('--torque-nm', 'torqueNm');
+        optNum('--speed-mms', 'probeSpeedMmS');
+        optNum('--voltage-v', 'voltageV');
+        optNum('--pressure-bar', 'pressureBar');
+
+        const byId = getFlagValue(tRest, ['--by']);
+        const issued = runIssueOperatorTicket({
+          ...(doc ? { doc } : {}),
+          existingTickets: tickets,
+          input: {
+            ...(getFlagValue(tRest, ['--id']) ? { id: getFlagValue(tRest, ['--id'])! } : {}),
+            action,
+            ...(doc ? { doc } : {}),
+            ...(getFlagValue(tRest, ['--part']) ? { partId: getFlagValue(tRest, ['--part'])! } : {}),
+            ...(getFlagValue(tRest, ['--instance']) ? { instanceId: getFlagValue(tRest, ['--instance'])! } : {}),
+            measurementPoint: point,
+            instruction,
+            expected,
+            ...(Object.keys(opParams).length > 0 ? { operatingParams: opParams as OperatorOperatingParams } : {}),
+            ...(getFlagValue(tRest, ['--due']) ? { dueAt: getFlagValue(tRest, ['--due'])! } : {}),
+            ...(getFlagValue(tRest, ['--issued-at']) ? { issuedAt: getFlagValue(tRest, ['--issued-at'])! } : {}),
+            ...(byId ? { issuedBy: { kind: 'agent', id: byId } } : {}),
+          },
+        });
+        const saved = await persistUpdate(issued.nextDoc, issued.nextTickets);
+        const templateOut = getFlagValue(tRest, ['--template-out']);
+        const templatePath = templateOut
+          ? writeOperatorCollectionTemplate(templateOut, issued.ticket).path
+          : null;
+        writeOut({
+          ok: true,
+          ticket: issued.ticket,
+          template: issued.template,
+          ...saved,
+          templatePath,
+        });
+        return 0;
+      }
+
+      if (ticketSub === 'list') {
+        const res = runListOperatorTickets({
+          tickets,
+          ...(doc ? { currentDoc: doc } : {}),
+          ...(getFlagValue(tRest, ['--status'])
+            ? { status: getFlagValue(tRest, ['--status']) as OperatorTicketStatus }
+            : {}),
+          ...(getFlagValue(tRest, ['--effective-status'])
+            ? { effectiveStatus: getFlagValue(tRest, ['--effective-status']) as OperatorTicketStatus }
+            : {}),
+          ...(getFlagValue(tRest, ['--action'])
+            ? { action: getFlagValue(tRest, ['--action']) as OperatorTicketActionKind }
+            : {}),
+          ...(getFlagValue(tRest, ['--part']) ? { partId: getFlagValue(tRest, ['--part'])! } : {}),
+          ...(getFlagValue(tRest, ['--instance']) ? { instanceId: getFlagValue(tRest, ['--instance'])! } : {}),
+          ...(getFlagValue(tRest, ['--verdict'])
+            ? { verdictStatus: getFlagValue(tRest, ['--verdict']) as never }
+            : {}),
+          ...(tRest.includes('--overdue') ? { overdueOnly: true } : {}),
+          ...(tRest.includes('--stale') ? { staleOnly: true } : {}),
+          ...(getFlagValue(tRest, ['--now']) ? { now: getFlagValue(tRest, ['--now'])! } : {}),
+        });
+        writeOut(res);
+        return 0;
+      }
+
+      if (ticketSub === 'get' || ticketSub === 'template' || ticketSub === 'verdict') {
+        const ticketId = getFlagValue(tRest, ['--id']);
+        if (!ticketId) {
+          writeOut({
+            ok: false,
+            refusal: {
+              code: OPERATOR_TICKET_REFUSAL_CODES.CLI_MISSING_ARG,
+              message: `ticket ${ticketSub} requires --id <ticketId>.`,
+            },
+          });
+          return 2;
+        }
+        const res = runGetOperatorTicket({
+          tickets,
+          ticketId,
+          ...(doc ? { currentDoc: doc } : {}),
+          ...(getFlagValue(tRest, ['--now']) ? { now: getFlagValue(tRest, ['--now'])! } : {}),
+          includeTemplate: ticketSub === 'template',
+        });
+        if (ticketSub === 'template') {
+          const templatePath = outPath
+            ? writeOperatorCollectionTemplate(outPath, res.ticket).path
+            : null;
+          writeOut({ ok: true, template: res.template, templatePath });
+          return 0;
+        }
+        if (ticketSub === 'verdict') {
+          const payload = { ok: true, verdictReport: res.verdictReport, trace: res.trace };
+          if (outPath) {
+            writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(payload, null, 2) + '\n', 'utf8'));
+          }
+          writeOut(payload);
+          const vs = res.verdictReport.verdictStatus;
+          if (vs === 'fail' || vs === 'out_of_tolerance') return 1;
+          if (tRest.includes('--strict') && vs !== 'pass') return 1;
+          return 0;
+        }
+        writeOut(res);
+        return 0;
+      }
+
+      if (ticketSub === 'collect') {
+        const inputPath = getFlagValue(tRest, ['--input']);
+        let ticketId = getFlagValue(tRest, ['--id']) ?? '';
+        let collectInput: Parameters<typeof runCollectOperatorTicket>[0]['input'];
+        if (inputPath) {
+          const submission = readOperatorCollectionFile(inputPath);
+          if (!ticketId) ticketId = submission.ticketId;
+          else if (ticketId !== submission.ticketId) {
+            writeOut({
+              ok: false,
+              refusal: {
+                code: OPERATOR_TICKET_REFUSAL_CODES.PIN_MISMATCH,
+                message: `--id ("${ticketId}") does not match collection file ticketId ("${submission.ticketId}").`,
+              },
+            });
+            return 1;
+          }
+          collectInput = {
+            collectedBy: submission.collectedBy,
+            ...(submission.collectedAt ? { collectedAt: submission.collectedAt } : {}),
+            executionOutcome: submission.executionOutcome,
+            ...(submission.measuredValue !== undefined ? { measuredValue: submission.measuredValue } : {}),
+            ...(submission.measuredUnit ? { measuredUnit: submission.measuredUnit } : {}),
+            ...(submission.instrument ? { instrument: submission.instrument } : {}),
+            ...(submission.notes ? { notes: submission.notes } : {}),
+            attachments: submission.attachments,
+            ...(submission.pinnedDesignRevision
+              ? { pinnedDesignRevision: submission.pinnedDesignRevision }
+              : {}),
+            ...(submission.pinDigest ? { pinDigest: submission.pinDigest } : {}),
+          };
+        } else {
+          const measuredRaw = getFlagValue(tRest, ['--measured']);
+          const outcome = (getFlagValue(tRest, ['--outcome']) ?? 'completed') as OperatorExecutionOutcome;
+          if (!ticketId || (outcome === 'completed' && measuredRaw === undefined)) {
+            writeOut({
+              ok: false,
+              refusal: {
+                code: OPERATOR_TICKET_REFUSAL_CODES.CLI_MISSING_ARG,
+                message: 'ticket collect requires --input <measurement.json> OR (--id <ticketId> and --measured <value>).',
+              },
+            });
+            return 2;
+          }
+          const measuredValue =
+            measuredRaw === undefined
+              ? undefined
+              : measuredRaw === 'true' || measuredRaw === 'false'
+                ? measuredRaw === 'true'
+                : Number(measuredRaw);
+          const attachments: OperatorAttachment[] = [];
+          for (let i = 0; i < tRest.length; i++) {
+            if (tRest[i] === '--attach' && tRest[i + 1]) {
+              const p = tRest[i + 1];
+              attachments.push({ name: p.split('/').pop() || p, kind: 'file', path: p });
+              i += 1;
+            }
+          }
+          collectInput = {
+            collectedBy: { kind: 'human', id: getFlagValue(tRest, ['--by']) ?? 'operator' },
+            ...(getFlagValue(tRest, ['--at']) ? { collectedAt: getFlagValue(tRest, ['--at'])! } : {}),
+            executionOutcome: outcome,
+            ...(measuredValue !== undefined ? { measuredValue } : {}),
+            ...(getFlagValue(tRest, ['--unit']) ? { measuredUnit: getFlagValue(tRest, ['--unit'])! } : {}),
+            ...(getFlagValue(tRest, ['--instrument']) ? { instrument: getFlagValue(tRest, ['--instrument'])! } : {}),
+            ...(getFlagValue(tRest, ['--note']) ? { notes: getFlagValue(tRest, ['--note'])! } : {}),
+            attachments,
+          };
+        }
+        const res = runCollectOperatorTicket({
+          ...(doc ? { doc } : {}),
+          tickets,
+          ticketId,
+          input: collectInput,
+        });
+        const saved = await persistUpdate(res.nextDoc, res.nextTickets);
+        writeOut({
+          ok: true,
+          ticket: res.ticket,
+          verdictReport: res.verdictReport,
+          trace: res.trace,
+          ...saved,
+        });
+        return 0;
+      }
+
+      if (ticketSub === 'start' || ticketSub === 'overdue' || ticketSub === 'expire' || ticketSub === 'cancel') {
+        const ticketId = getFlagValue(tRest, ['--id']);
+        if (!ticketId) {
+          writeOut({
+            ok: false,
+            refusal: {
+              code: OPERATOR_TICKET_REFUSAL_CODES.CLI_MISSING_ARG,
+              message: `ticket ${ticketSub} requires --id <ticketId>.`,
+            },
+          });
+          return 2;
+        }
+        const byId = getFlagValue(tRest, ['--by']);
+        const res = runTransitionOperatorTicket({
+          ...(doc ? { doc } : {}),
+          tickets,
+          ticketId,
+          transition: ticketSub as OperatorTicketTransitionKind,
+          ...(byId ? { actor: { kind: ticketSub === 'start' ? 'human' : 'agent', id: byId } } : {}),
+          ...(getFlagValue(tRest, ['--reason']) ? { reason: getFlagValue(tRest, ['--reason'])! } : {}),
+          ...(getFlagValue(tRest, ['--note']) ? { note: getFlagValue(tRest, ['--note'])! } : {}),
+          ...(getFlagValue(tRest, ['--at']) ? { at: getFlagValue(tRest, ['--at'])! } : {}),
+        });
+        const saved = await persistUpdate(res.nextDoc, res.nextTickets);
+        writeOut({
+          ok: true,
+          ticket: res.ticket,
+          verdictReport: res.verdictReport,
+          trace: res.trace,
+          ...saved,
+        });
+        return 0;
+      }
+
+      writeOut({
+        ok: false,
+        refusal: {
+          code: OPERATOR_TICKET_REFUSAL_CODES.CLI_UNKNOWN_SUBCOMMAND,
+          message: `Unknown ticket subcommand "${ticketSub}".`,
+        },
+      });
+      return 2;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toOperatorTicketRefusal(err) });
       return 1;
     }
   }
