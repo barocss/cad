@@ -28,8 +28,6 @@ const PACKAGE_TEST_FILE_RE = /^packages\/([^/]+)\/(tests?)\/([^/]+\.test\.(?:ts|
 export const FULL_SUITE_COVERED_PACKAGES = Object.freeze({
   barocad: ['barocss-barocad'],
   'cad-separated-packages': ['barocss-cad-solver', 'barocss-cad-drawing', 'barocss-cad-agent'],
-  viewer: ['barocss-viewer'],
-  'cad-react': ['barocss-cad-react'],
   physics: ['barocss-physics'],
   'plugin-convergent-mesh': ['barocss-plugin-convergent-mesh'],
   'plugin-lattice-3mf': ['barocss-plugin-lattice-3mf'],

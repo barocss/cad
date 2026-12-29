@@ -150,22 +150,28 @@ test('planChangedTestRuns skips packages already covered in full by AFFECTED_TES
     'packages/barocss-barocad/test/barocad-compiler.test.ts',
     'packages/barocss-cad/scripts/test.mjs',
     'packages/barocss-cad/test/oriented-loft.test.mjs',
+    'packages/barocss-cad-react/scripts/test.mjs',
+    'packages/barocss-cad-react/test/assembly-dsl-4419.test.ts',
+    'packages/barocss-viewer/tests/viewer-browser.test.mjs',
   ];
   const skipPackages = resolveCoveredPackagesFromEnv({
     EVENT_NAME: 'pull_request',
-    AFFECTED_TEST_SUITES: 'cad-api-and-step,barocad,ci-scripts',
+    AFFECTED_TEST_SUITES: 'cad-api-and-step,barocad,cad-react,viewer,ci-scripts',
   });
   assert.equal(skipPackages.has('barocss-barocad'), true);
   assert.equal(skipPackages.has('barocss-cad'), false);
+  assert.equal(skipPackages.has('barocss-cad-react'), false);
+  assert.equal(skipPackages.has('barocss-viewer'), false);
 
   const plans = planChangedTestRuns(
     [
       'packages/barocss-barocad/test/barocad-compiler.test.ts',
       'packages/barocss-cad/test/oriented-loft.test.mjs',
+      'packages/barocss-cad-react/test/assembly-dsl-4419.test.ts',
+      'packages/barocss-viewer/tests/viewer-browser.test.mjs',
     ],
     { repoRoot: FAKE_ROOT, exists: makeExists(existing), nodeBin: 'node', skipPackages },
   );
-  assert.equal(plans.length, 1);
-  assert.equal(plans[0].pkgDir, 'barocss-cad');
-  assert.deepEqual(plans[0].args, ['scripts/test.mjs', 'oriented-loft.test.mjs']);
+  assert.equal(plans.length, 3);
+  assert.deepEqual(plans.map(p => p.pkgDir).sort(), ['barocss-cad', 'barocss-cad-react', 'barocss-viewer']);
 });
