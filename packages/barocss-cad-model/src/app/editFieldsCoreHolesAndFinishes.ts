@@ -1,10 +1,11 @@
 // Core feature-editor fields for holes, fillets, chamfers, threads, faces, drafts, meshes, and shells.
+import { CadPartLimits } from '@barocss/cad';
 import { dimNumber, HOLE_PLANE, type Dim, type HolePattern, type ModelNode } from '../doc/types';
 import { SEW_TOLERANCE_LABEL, sewTolerance } from '../engine/sew';
 import { boxShellWalls, perFaceWallKey, perFaceWallLabel, sameWallNormal } from '../engine/shellWalls';
 import { makeNumberAdder, replace, type EditScope, type Nodes, type RawEditField } from './editFieldContext';
-import { editableHoleEnd, filletSection, filletSectionField, holeEndField, holeThreadField, shellCornerField, shellOpening, shellOpeningField, sketchFields } from './editFieldHelpers';
-import { filletRadiusMode, setFilletRadiusMode } from './filletRadiusMode';
+import { diagnoseFilletSection, editableHoleEnd, filletSectionField, holeEndField, holeThreadField, shellCornerField, shellOpening, shellOpeningField, sketchFields, validateConicRho } from './editFieldHelpers';
+import { diagnoseFilletRadiusMode, filletRadiusMode, setFilletRadiusMode } from './filletRadiusMode';
 import { canSetShellCorner, shellCornerOptions } from './shellCorner';
 
 const FILLET_RADIUS_MODE_OPTIONS = [{ value: 'constant', label: 'Constant' }, { value: 'varying', label: 'Varying' }] as const;
@@ -209,38 +210,44 @@ export function editFieldsCoreHolesAndFinishes(
           }));
       }
       break;
-    case 'fillet':
-      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletRadiusMode(nodes, i)) out.push({ kind: 'choice', key: 'filletRadiusMode', label: 'Radius mode', options: FILLET_RADIUS_MODE_OPTIONS, get: ns => filletRadiusMode(ns, i)?.mode ?? '', set: (ns, value) => setFilletRadiusMode(ns, i, value) });
-      if (scope?.doc?.direct === undefined && !scope?.doc?.instances?.length && filletSection(nodes, i)) out.push(filletSectionField(i));
+    case 'fillet': {
+      const filletOpts = { scope, parameters };
+      const validFilletRadius = (v: number) => Number.isFinite(v) && v > 0 && v <= CadPartLimits.length;
+      const validFilletPercent = (v: number) => Number.isFinite(v) && v > 0 && v < 100;
+      const validG2Tension = (v: number) => Number.isFinite(v) && v > 0 && v < 1;
+      if (diagnoseFilletRadiusMode(nodes, i, filletOpts).eligible) {
+        out.push({ kind: 'choice', key: 'filletRadiusMode', label: 'Radius mode', options: FILLET_RADIUS_MODE_OPTIONS, get: ns => filletRadiusMode(ns, i, filletOpts)?.mode ?? '', set: (ns, value) => setFilletRadiusMode(ns, i, value, filletOpts) });
+      }
+      if (diagnoseFilletSection(nodes, i, { scope }).eligible) out.push(filletSectionField(i, { scope }));
       if (node.radii) {
         const k = (n: ModelNode) => n as typeof node, last = node.radii.length - 1;
         const hasPositionedRadii = node.edges.length >= 3 && node.radii.length === node.edges.length && node.radii.every(p => !p.atEnd && p.fraction === undefined);
         if (hasPositionedRadii) {
           node.radii.forEach((point, idx) => {
-            number(`r${idx}`, `Radius at ${point.at.join(', ')}`, 'mm', (n, ctx) => ctx.num(k(n).radii![idx].radius), (n, v) => ({
+            number(`r${idx}`, `Radius at ${point.at.join(', ')}`, 'mm', (n, ctx) => ctx.num(k(n).radii![idx].radius), (n, v) => validFilletRadius(v) ? ({
               ...k(n), radii: k(n).radii!.map((p, j) => j === idx ? { ...p, radius: v } : p),
-            }));
+            }) : n);
           });
         } else {
-          number('r', 'Start radius', 'mm', (n, ctx) => ctx.num(k(n).radii![0].radius), (n, v) => ({ ...k(n), radius: v, radii: k(n).radii!.map((p, idx) => idx === 0 ? { ...p, radius: v } : p) }));
-          number('r1', 'End radius', 'mm', (n, ctx) => ctx.num(k(n).radii![last].radius), (n, v) => ({ ...k(n), radii: k(n).radii!.map((p, idx) => idx === last ? { ...p, radius: v } : p) }));
+          number('r', 'Start radius', 'mm', (n, ctx) => ctx.num(k(n).radii![0].radius), (n, v) => validFilletRadius(v) ? ({ ...k(n), radius: v, radii: k(n).radii!.map((p, idx) => idx === 0 ? { ...p, radius: v } : p) }) : n);
+          number('r1', 'End radius', 'mm', (n, ctx) => ctx.num(k(n).radii![last].radius), (n, v) => validFilletRadius(v) ? ({ ...k(n), radii: k(n).radii!.map((p, idx) => idx === last ? { ...p, radius: v } : p) }) : n);
           const interior = node.radii.slice(1, last);
           if ((interior.length === 1 || interior.length === 2) && interior.every(point => point.fraction !== undefined)) {
             interior.forEach((_, index) => {
               const station = index + 1, key = index === 0 ? 'station' : 'station2';
               const label = interior.length === 1 ? 'Interior' : `Interior ${station}`;
-              number(key + 'At', label + ' position (%)', undefined, n => k(n).radii![station].fraction! * 100, (n, v) => ({
+              number(key + 'At', label + ' position (%)', undefined, n => k(n).radii![station].fraction! * 100, (n, v) => validFilletPercent(v) ? ({
                 ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, fraction: v / 100 } : p),
-              }));
-              number(key + 'Radius', label + ' radius', 'mm', (n, ctx) => ctx.num(k(n).radii![station].radius), (n, v) => ({
+              }) : n);
+              number(key + 'Radius', label + ' radius', 'mm', (n, ctx) => ctx.num(k(n).radii![station].radius), (n, v) => validFilletRadius(v) ? ({
                 ...k(n), radii: k(n).radii!.map((p, idx) => idx === station ? { ...p, radius: v } : p),
-              }));
+              }) : n);
             });
           }
         }
-      } else number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => ({ ...(n as typeof node), radius: v }));
-      if (node.section?.kind === 'conic') number('rho', 'Rho', undefined, n => ((n as typeof node).section as { rho: number }).rho, (n, v) => ({ ...(n as typeof node), section: { kind: 'conic', rho: v } }));
-      if (node.section?.kind === 'g2') number('tension', 'Tension', undefined, n => ((n as typeof node).section as { tension?: number }).tension ?? 0.5, (n, v) => ({ ...(n as typeof node), section: { kind: 'g2', tension: v } }));
+      } else number('r', 'Radius', 'mm', (n, ctx) => ctx.num((n as typeof node).radius), (n, v) => validFilletRadius(v) ? ({ ...(n as typeof node), radius: v }) : n);
+      if (node.section?.kind === 'conic') number('rho', 'Rho', undefined, n => ((n as typeof node).section as { rho: number }).rho, (n, v) => validateConicRho(v).ok ? ({ ...(n as typeof node), section: { kind: 'conic', rho: v } }) : n);
+      if (node.section?.kind === 'g2') number('tension', 'Tension', undefined, n => ((n as typeof node).section as { tension?: number }).tension ?? 0.5, (n, v) => validG2Tension(v) ? ({ ...(n as typeof node), section: { kind: 'g2', tension: v } }) : n);
       out.push({
         kind: 'choice', key: 'rollOver', label: 'Step roll-over',
         options: OVERFLOW_ROLL_OPTIONS,
@@ -282,6 +289,7 @@ export function editFieldsCoreHolesAndFinishes(
         },
       });
       break;
+    }
     case 'keyway': {
       const k = (n: ModelNode) => n as typeof node;
       number('b', 'Width', 'mm', (n, ctx) => ctx.num(k(n).width), (n, v) => ({ ...k(n), width: v }));

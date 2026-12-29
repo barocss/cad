@@ -66,10 +66,10 @@ test('explicit positive endpoints retain the existing open-chain requirement for
   }
   const scalar = build({ ...ctx, selection: { ...ctx.selection, edges: top } }, 0).nodes[2]; assert.ok(scalar.kind === 'fillet'); assert.equal(scalar.radii, undefined);
 });
-test('End0 scalar sentinel remains unchanged; native still refuses invalid start radii', () => {
+test('End0 scalar sentinel remains unchanged; invalid start radii are refused immediately at build time', () => {
   const ctx = context(), scalar = build(ctx, 0);
   assert.ok(scalar.nodes[2].kind === 'fillet' && !scalar.nodes[2].radii);
-  for (const radius of [0, -1, NaN, Infinity]) assert.equal(evaluateDoc(build(ctx, 1, radius), 1).ok, false);
+  for (const radius of [0, -1, NaN, Infinity, -Infinity]) assert.throws(() => build(ctx, 1, radius), /finite number greater than 0/);
 });
 
 test('negative and nonfinite end radii cannot silently become constant fillets', () => {
