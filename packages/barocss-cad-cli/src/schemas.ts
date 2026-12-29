@@ -1113,6 +1113,41 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
     annotations: { title: 'Validate Assembly Design Rules', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
+    name: 'bom_sourcing',
+    title: 'BOM Sourcing Records & Substitute Approval Status',
+    description:
+      'Attach vendor sourcing listings (price, pack size, currency, FX rate+asOf, stated specs, capturedAt), compare listing specs against row requirements (unspecified items are never treated as matches), query substitute approval status & pack-rounded totals (unapproved substitutes are strictly excluded), and export purchase CSV matching the exact rollup state. Approval/rejection itself is a user-only action and cannot be performed by agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['add_record', 'compare_specs', 'status', 'export_csv'],
+          description: 'Agent operation: add_record | compare_specs | status | export_csv. Note: substitute approval/rejection is a user-only action.',
+        },
+        ledgerPath: { type: 'string', description: 'Optional path to a JSON sourcing ledger file inside the workspace.' },
+        record: { type: 'object', description: 'Sourcing listing payload for action="add_record".' },
+        partId: { type: 'string', description: 'Optional BOM partId filter for action="compare_specs".' },
+        requiredSpecs: { type: 'object', description: 'Required BOM row spec key-value map for action="compare_specs".' },
+        statedSpecs: { type: 'object', description: 'Optional candidate listing stated spec map for direct compare_specs.' },
+        lines: { type: 'array', items: { type: 'object' }, description: 'BOM purchase line inputs ({ partId, item?, qty, currency?, requiredSpecs?, selectedRecordId? }) for status / export_csv.' },
+        targetCurrency: { type: 'string', description: 'Optional rollup target currency (e.g. USD, KRW). Foreign listings without explicit fxRate+asOf are reported separately.' },
+        budgetLimit: { type: 'object', description: 'Optional budget limit ({ amount, currency }) evaluated only against approved committed totals.' },
+        now: { type: 'string', description: 'Optional ISO-8601 reference timestamp for future-date rejection and staleness checks.' },
+        staleAfterDays: { type: 'number', minimum: 1, description: 'Staleness warning threshold in days (default: 30).' },
+        outCsvPath: { type: 'string', description: 'Optional workspace path to write purchase CSV when action="export_csv".' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    outputSchema: wrapOutput({
+      action: { type: 'string' },
+      approvalPolicy: { type: 'string', const: 'user_only' },
+      approvalNotice: { type: 'string' },
+    }, ['action', 'approvalPolicy', 'approvalNotice']),
+    annotations: { title: 'BOM Sourcing Records & Approval Status', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
     name: 'move_edge',
     title: 'Direct Edge Manipulation (Move / Slide / Tilt / Fillet / Chamfer)',
     description:

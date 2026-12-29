@@ -59,6 +59,15 @@ export {
   type FileReadinessReport,
 } from './readiness.ts';
 export {
+  BOM_SOURCING_USER_APPROVAL_NOTICE,
+  loadSourcingLedgerFile,
+  saveSourcingLedgerFile,
+  executeBomSourcingAction,
+  type BomSourcingAction,
+  type BomSourcingRequest,
+  type BomSourcingResult,
+} from './bomSourcing.ts';
+export {
   comparePictureAgainstModel,
   decodePreAlignmentMask,
   extractForegroundSilhouette,

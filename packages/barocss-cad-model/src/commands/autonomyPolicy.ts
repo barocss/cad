@@ -609,6 +609,7 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'optimize_multivariate', riskTier: 'mutate_doc', description: 'Update multiple parameters via constrained optimization' },
   { name: 'manufacturing_generate', riskTier: 'mutate_doc', description: 'Generate manufacturing setup or print bed layout in the document' },
   { name: 'set_pose', riskTier: 'mutate_doc', description: 'Set robot joint configuration in the active simulation document' },
+  { name: 'bom_sourcing', riskTier: 'mutate_doc', description: 'Attach BOM vendor sourcing records, compare specs, query substitute approval status, and export purchase CSV' },
 
   // Consequential actions (manufacturing output, file export, save, delete, plugin exec/install, external transfer)
   { name: 'doc_save', riskTier: 'consequential', consequentialKind: 'file_export', description: 'Persist document file to disk' },
