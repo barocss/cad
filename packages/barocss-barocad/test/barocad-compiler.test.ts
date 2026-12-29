@@ -13512,6 +13512,110 @@ transform dial rot=[0, 30, 0] at=[100, 20, 10]
   }
 });
 
+test('scale_ticks labels=deg uses single-contour digits (#5848), custom label_min/label_max & disjoint tick-label bands (#5831)', () => {
+  // 1. #5848: 6 degree labels on conical dial emit single-contour digits (<= 65 nodes vs legacy 264) & round-trip 0 err.
+  const src5848 = `
+material mat_cone base="#4f545a" roughness=0.38 metalness=0.82
+part dial_test:
+  cone dial_cone r1=44 r2=30 h=18 at=[0, 0, 9] material=mat_cone
+  scale_ticks dial_cone face=conical count=36 major_every=3 mode=decal labels=deg label_every=6 label_size=2.6 h=5.5 width=0.45 depth=0.15 color="#e6eaf0"
+`;
+  const c5848 = compileBarocad(src5848);
+  assert.equal(c5848.ok, true, c5848.ok ? '' : c5848.errors.join('; '));
+  if (!c5848.ok) return;
+  assert.ok(c5848.doc.nodes.length <= 65, `expected <= 65 nodes with single-contour glyphs, got ${c5848.doc.nodes.length}`);
+  assert.equal(c5848.evalResult!.bodies.length, 2);
+  assert.equal(analyzeBarocadAssemblyClearance(c5848).hasInterference, false);
+  const v5848 = verifyBarocadScript(src5848, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v5848.ok, true, v5848.errors.join('; '));
+  assert.ok(v5848.roundTripVolRelErr !== null && v5848.roundTripVolRelErr <= 1e-6, `rtErr=${v5848.roundTripVolRelErr}`);
+
+  // 2. #5831: axis=x conical revolve with label_min=-90 label_max=90 preserves range & guarantees strict slant separation.
+  const src5831 = `
+material dial_mat base="#1c2026" metalness=0.70 roughness=0.32
+material tick_mat base="#f0f4f8" metalness=0.0 roughness=0.25
+sketch dial_sk on xy:
+  polygon [[-14,20],[0,20],[0,24],[-10,28],[-14,28]]
+revolve angle_dial from dial_sk axis=x material=dial_mat
+scale_ticks angle_dial face=conical count=36 major_every=3 h=4.0 width=0.4 depth=0.15 mode=decal material=tick_mat labels=deg label_min=-90 label_max=90
+`;
+  const c5831 = compileBarocad(src5831);
+  assert.equal(c5831.ok, true, c5831.ok ? '' : c5831.errors.join('; '));
+  if (!c5831.ok) return;
+  assert.equal(c5831.evalResult!.bodies.length, 2);
+  assert.equal(analyzeBarocadAssemblyClearance(c5831).hasInterference, false);
+  // Check strict axial separation between tick sketches (rectangle) and label sketches (loop) on axis=x cone.
+  const tickSketches = c5831.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'rectangle' && n.plane);
+  const labelSketches = c5831.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+  assert.ok(tickSketches.length > 0 && labelSketches.length > 0);
+  // Cone slant goes from x=0 (r=24) to x=-10 (r=28), cosA = 10 / hypot(10, 4).
+  const cosA = 10 / Math.hypot(10, 4);
+  const tickStartX = Math.max(...tickSketches.map((s) => s.plane!.origin[0]));
+  const tickEndX = tickStartX - 4.0 * cosA;
+  const labelXs = labelSketches.map((s) => s.plane!.origin[0]);
+  const labelHalfX = 0.5 * 2.6 * cosA;
+  const labelMinX = Math.min(...labelXs) - labelHalfX;
+  assert.ok(labelMinX - tickStartX >= 0.70 * cosA, `expected clean gap between labels (${labelMinX.toFixed(3)}) and ticks ([${tickEndX.toFixed(3)}, ${tickStartX.toFixed(3)}])`);
+  const dsl5831 = decompileStudioDocToBarocad(c5831.doc);
+  assert.match(dsl5831, /\blabel_min=-90\b/);
+  assert.match(dsl5831, /\blabel_max=90\b/);
+  const v5831 = verifyBarocadScript(src5831, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v5831.ok, true, v5831.errors.join('; '));
+  assert.ok(v5831.roundTripVolRelErr !== null && v5831.roundTripVolRelErr <= 1e-6, `rtErr=${v5831.roundTripVolRelErr}`);
+
+  // 3. Disjoint bands on tight cone (h=9.0, slantLen=10.77, label_size auto-clamped) + axis=y/z + transform preservation.
+  for (const [label, script, axisIdx, minGap] of [
+    [
+      'tight_cone_x',
+      `sketch p on xy:\n  polygon [[-14,20],[0,20],[0,24],[-10,28],[-14,28]]\nrevolve d from p axis=x\nscale_ticks d face=conical count=24 major_every=4 h=9.0 width=0.4 depth=0.15 mode=decal labels=deg label_every=6 label_size=2.6 label_min=-90 label_max=90`,
+      0,
+      0.15,
+    ],
+    [
+      'cyl_y',
+      `cylinder d r=20 h=16 axis=y at=[0, 0, 0]\nscale_ticks d face=curved count=24 major_every=4 h=6.0 width=0.4 depth=0.15 mode=decal axis=y labels=deg label_every=6 label_size=2.4 label_min=90 label_max=-90`,
+      1,
+      0.5,
+    ],
+    [
+      'cyl_z_all_glyphs',
+      `cylinder d r=30 h=16 axis=z at=[0, 0, 8]\nscale_ticks d face=curved count=12 major_every=2 h=6.0 width=0.4 depth=0.15 mode=decal labels=deg label_every=1 label_size=2.2 label_min=-123.5 label_max=468.9`,
+      2,
+      0.5,
+    ],
+  ] as const) {
+    const res = compileBarocad(script);
+    assert.equal(res.ok, true, `${label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    const tSk = res.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'rectangle' && n.plane);
+    const lSk = res.doc.nodes.filter((n) => n.kind === 'sketch' && n.profile === 'loop' && n.plane);
+    assert.ok(tSk.length > 0 && lSk.length > 0, `${label}: expected tick and label sketches`);
+    const tPos = tSk[0].plane!.origin[axisIdx];
+    const lPos = lSk[0].plane!.origin[axisIdx];
+    assert.ok(Math.abs(lPos - tPos) >= minGap, `${label}: expected ticks & labels separated along axis ${axisIdx} (|${lPos} - ${tPos}| >= ${minGap})`);
+    const vr = verifyBarocadScript(script, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vr.ok, true, `${label}: ${vr.errors.join('; ')}`);
+    assert.ok(vr.roundTripVolRelErr !== null && vr.roundTripVolRelErr <= 1e-6, `${label}: rtErr=${vr.roundTripVolRelErr}`);
+  }
+
+  // 4. Trailing transform preserves label_min/label_max across round-trip.
+  const tfSrc = `
+cylinder dial r=22 h=16 at=[0, 0, 8]
+scale_ticks dial count=24 major_every=4 h=6.0 mode=decal labels=deg label_every=6 label_size=2.4 label_min=-90 label_max=90
+transform dial rot=[0, 30, 0] at=[40, -10, 5]
+`;
+  const tfC = compileBarocad(tfSrc);
+  assert.equal(tfC.ok, true, tfC.ok ? '' : tfC.errors.join('; '));
+  if (tfC.ok) {
+    const tfDsl = decompileStudioDocToBarocad(tfC.doc);
+    assert.match(tfDsl, /\blabel_min=-90\b/);
+    assert.match(tfDsl, /\blabel_max=90\b/);
+    const tfVr = verifyBarocadScript(tfSrc, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(tfVr.ok, true, tfVr.errors.join('; '));
+    assert.ok(tfVr.roundTripVolRelErr !== null && tfVr.roundTripVolRelErr <= 1e-6);
+  }
+});
+
 test('analyzeBarocadAssemblyClearance detects exact volume for overlapping disjoint multi-shell bodies and clears staggered gaps', () => {
   const overlapSrc = `
 box a1 at=[0, 0, 2.5] size=[4, 10, 5]
