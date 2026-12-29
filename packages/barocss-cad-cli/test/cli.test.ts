@@ -383,9 +383,13 @@ test('barocss-cad CLI audit and check --audit gate structural assembly mistakes 
     assert.equal(checkFixedJson.structureAudit.passed, true);
     assert.deepEqual(checkFixedJson.structureAudit.findings, []);
 
-    // 5. Invalid CLI flag returns POSIX exit code 2
+    // 5. Invalid CLI flag or empty tolerance returns POSIX exit code 2
     const badFlag = runBin(['audit', fixedPath, '--fail-on', 'critical']);
     assert.equal(badFlag.status, 2);
+    const emptyPosTol = runBin(['audit', fixedPath, '--pos-tol', '']);
+    assert.equal(emptyPosTol.status, 2);
+    const emptyRotTol = runBin(['audit', fixedPath, '--rot-tol', '   ']);
+    assert.equal(emptyRotTol.status, 2);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

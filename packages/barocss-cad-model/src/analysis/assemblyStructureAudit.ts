@@ -107,8 +107,10 @@ const DEFAULT_PLACEHOLDER_PATTERNS: readonly { readonly label: string; readonly 
   { label: 'default_part_number', re: /^(?:part|body|component|instance|solid|object|item|assembly|subassembly|mesh|box|cylinder|sphere|extrude)[\s_-]*\d*$/i },
   { label: 'untitled_or_new', re: /^(?:untitled|unnamed|new[\s_-]*(?:part|body|component|assembly|document)|default)[\s_-]*\d*$/i },
   { label: 'scratch_or_todo', re: /^(?:temp|tmp|foo|bar|baz|qux|test(?:[\s_-]*part|[\s_-]*body)?|dummy|placeholder|sample|todo|tbd|wip|xxx)[\s_-]*\d*$/i },
+  { label: 'scratch_prefix', re: /^(?:temp|tmp|dummy|placeholder|todo|tbd|wip|xxx|test)[\s_-]+\S/i },
   { label: 'copy_prefix', re: /^copy[\s_-]+of[\s_-]+/i },
   { label: 'korean_placeholder', re: /^(?:부품|바디|컴포넌트|임시|테스트|제목[\s_-]*없음|미지정)[\s_-]*\d*$/i },
+  { label: 'korean_scratch_prefix', re: /^(?:임시|테스트)[\s_-]+\S/ },
 ];
 
 const DEFAULT_FIXTURE_PATTERNS: readonly RegExp[] = [
@@ -209,16 +211,36 @@ function rotationDeltaDeg(a: Mat3, b: Mat3): number {
   return Math.acos(cosTheta) / DEG;
 }
 
+function canonicalOverridesKey(
+  instOverrides?: Readonly<Record<string, number>>,
+  linkedOverrides?: Readonly<Record<string, number>>,
+): string {
+  const merged: Record<string, number> = {
+    ...(linkedOverrides ?? {}),
+    ...(instOverrides ?? {}),
+  };
+  const keys = Object.keys(merged).sort();
+  if (keys.length === 0) return '';
+  return `|ov:${keys.map(k => `${k}=${merged[k]}`).join(',')}`;
+}
+
 function definitionKeyOf(inst: PartInstance): string {
+  const ov = canonicalOverridesKey(inst.parameterOverrides, inst.linkedDesign?.parameterOverrides);
   if (inst.linkedDesign?.sourceId) {
     const cfg = inst.configuration ?? inst.configurationRowId ?? inst.linkedDesign.configurationId ?? '';
-    return `linked:${inst.linkedDesign.sourceId}@${cfg}`;
+    return `linked:${inst.linkedDesign.sourceId}@${cfg}${ov}`;
   }
   if (inst.part?.id) {
     const cfg = inst.configuration ?? inst.configurationRowId ?? '';
-    return `part:${inst.part.id}@${inst.part.rev}@${cfg}`;
+    return `part:${inst.part.id}@${inst.part.rev}@${cfg}${ov}`;
   }
-  return `doc:${revisionOf(inst.doc)}`;
+  return `doc:${revisionOf(inst.doc)}${ov}`;
+}
+
+function splitCamelCase(text: string): string {
+  return text
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
 }
 
 function matchesFixture(
@@ -231,8 +253,9 @@ function matchesFixture(
   const haystacks = [inst.name, inst.id, inst.partNumber ?? '', inst.part?.id ?? ''];
   for (const text of haystacks) {
     if (!text) continue;
+    const expanded = splitCamelCase(text);
     for (const re of fixtureRegexes) {
-      if (re.test(text)) return true;
+      if (re.test(text) || re.test(expanded)) return true;
     }
   }
   return false;
@@ -316,7 +339,13 @@ function evaluateLocalAabb(
     let maxZ = -Infinity;
     for (const body of ev.bodies) {
       const b = body.mesh.bounds;
-      if (!b || !Number.isFinite(b.min[0]) || !Number.isFinite(b.max[0])) continue;
+      if (
+        !b
+        || !Number.isFinite(b.min[0]) || !Number.isFinite(b.min[1]) || !Number.isFinite(b.min[2])
+        || !Number.isFinite(b.max[0]) || !Number.isFinite(b.max[1]) || !Number.isFinite(b.max[2])
+      ) {
+        continue;
+      }
       if (b.min[0] < minX) minX = b.min[0];
       if (b.min[1] < minY) minY = b.min[1];
       if (b.min[2] < minZ) minZ = b.min[2];

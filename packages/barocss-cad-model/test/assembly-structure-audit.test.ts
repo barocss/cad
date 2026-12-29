@@ -201,3 +201,78 @@ test('parseAuditAllowlistJson validates array and object forms and rejects inval
   assert.throws(() => parseAuditAllowlistJson([{ rule: 'unknown_rule', reason: 'x' }]));
   assert.throws(() => parseAuditAllowlistJson([{ reason: 'no matcher specified' }]));
 });
+
+test('auditAssemblyStructure R2 hardening: suffixed scratch/TODO placeholders, CamelCase fixture names with neutral IDs, and parameterOverrides differentiation', () => {
+  const sharedDoc = makeBoxPart(20, 20, 10);
+  const doc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      makeInst('base_1', 'MainChassis', [0, 0, 0], { doc: makeBoxPart(100, 80, 12), grounded: true }),
+      // 1. Suffixed scratch/TODO names MUST be caught as placeholder_name
+      makeInst('p_todo', 'TODO_bracket', [10, 10, 12], { grounded: true }),
+      makeInst('p_wip', 'WIP_cover', [35, 10, 12], { grounded: true }),
+      makeInst('p_temp', 'temp_plate', [60, 10, 12], { grounded: true }),
+      makeInst('p_test', 'test_bracket', [85, 10, 12], { grounded: true }),
+      // Non-placeholder word-prefix names MUST NOT false-positive!
+      makeInst('p_tpl', 'template_plate', [10, 40, 12], { grounded: true }),
+      makeInst('p_tmpg', 'temporary_guard', [35, 40, 12], { grounded: true }),
+      // 2. PascalCase / CamelCase fixture names with neutral IDs MUST be caught as overlapping_fixture
+      makeInst('inst_fx1', 'LeftClampFixture', [5, 5, 2], { doc: makeBoxPart(24, 24, 20), grounded: true }),
+      makeInst('inst_fx2', 'TopJig', [50, 20, 2], { doc: makeBoxPart(20, 20, 20), grounded: true }),
+      // Non-fixture names overlapping base MUST NOT be tagged as fixtures ("adjusted_cover", "nested_ring")
+      makeInst('inst_nf1', 'adjusted_cover', [70, 50, 2], { doc: makeBoxPart(10, 10, 10), grounded: true }),
+      makeInst('inst_nf2', 'nested_ring', [82, 50, 2], { doc: makeBoxPart(10, 10, 10), grounded: true }),
+      // 3. Same part.id at identical pose with DISTINCT parameterOverrides MUST NOT trigger duplicate_instance
+      makeInst('cfg_short', 'RailShort', [150, 0, 0], {
+        doc: sharedDoc,
+        part: { id: 'linear-rail', rev: 'r1' },
+        parameterOverrides: { len: 10 },
+        grounded: true,
+      }),
+      makeInst('cfg_long', 'RailLong', [150, 0, 0], {
+        doc: sharedDoc,
+        part: { id: 'linear-rail', rev: 'r1' },
+        parameterOverrides: { len: 50 },
+        grounded: true,
+      }),
+      // Same linkedDesign with IDENTICAL parameterOverrides at identical pose MUST still trigger duplicate_instance
+      makeInst('ld_a', 'SpacerA', [200, 0, 0], {
+        doc: sharedDoc,
+        linkedDesign: { sourceId: 'spacer-lib', sourceDigest: 'd1', parameterOverrides: { h: 12 } },
+        grounded: true,
+      }),
+      makeInst('ld_b', 'SpacerB', [200, 0, 0], {
+        doc: sharedDoc,
+        linkedDesign: { sourceId: 'spacer-lib', sourceDigest: 'd1', parameterOverrides: { h: 12 } },
+        grounded: true,
+      }),
+    ],
+  };
+
+  const rep = auditAssemblyStructure(doc, { failOnSeverity: 'warning' });
+
+  const phTargets = new Set(rep.findings.filter(f => f.rule === 'placeholder_name').flatMap(f => f.targets));
+  for (const id of ['p_todo', 'p_wip', 'p_temp', 'p_test']) {
+    assert.ok(phTargets.has(id), `expected suffixed scratch name "${id}" to be flagged as placeholder_name`);
+  }
+  assert.equal(phTargets.has('p_tpl'), false, 'template_plate must not false-positive as placeholder_name');
+  assert.equal(phTargets.has('p_tmpg'), false, 'temporary_guard must not false-positive as placeholder_name');
+
+  const fxFindings = rep.findings.filter(f => f.rule === 'overlapping_fixture');
+  assert.ok(fxFindings.some(f => f.targets.includes('inst_fx1') && f.targets.includes('base_1')), 'expected LeftClampFixture overlap');
+  assert.ok(fxFindings.some(f => f.targets.includes('inst_fx2') && f.targets.includes('base_1')), 'expected TopJig overlap');
+  assert.equal(fxFindings.some(f => f.targets.includes('inst_nf1')), false, 'adjusted_cover must not be flagged as fixture');
+  assert.equal(fxFindings.some(f => f.targets.includes('inst_nf2')), false, 'nested_ring must not be flagged as fixture');
+
+  const dupFindings = rep.findings.filter(f => f.rule === 'duplicate_instance');
+  assert.equal(
+    dupFindings.some(f => f.targets.includes('cfg_short') && f.targets.includes('cfg_long')),
+    false,
+    'distinct parameterOverrides on same part.id must not false-positive as duplicate_instance',
+  );
+  assert.equal(
+    dupFindings.some(f => f.targets.includes('ld_a') && f.targets.includes('ld_b')),
+    true,
+    'identical linkedDesign + parameterOverrides at identical pose must still flag duplicate_instance',
+  );
+});

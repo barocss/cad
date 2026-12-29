@@ -395,8 +395,9 @@ function parseAuditCliFlags(
   const posTolRaw = getFlagValue(args, ['--pos-tol']);
   let posTolMm: number | undefined;
   if (posTolRaw !== undefined) {
-    const n = Number(posTolRaw);
-    if (!Number.isFinite(n) || n < 0) {
+    const trimmed = posTolRaw.trim();
+    const n = Number(trimmed);
+    if (trimmed.length === 0 || !Number.isFinite(n) || n < 0) {
       return { error: `invalid --pos-tol "${posTolRaw}" (expected finite number >= 0)` };
     }
     posTolMm = n;
@@ -404,8 +405,9 @@ function parseAuditCliFlags(
   const rotTolRaw = getFlagValue(args, ['--rot-tol']);
   let rotTolDeg: number | undefined;
   if (rotTolRaw !== undefined) {
-    const n = Number(rotTolRaw);
-    if (!Number.isFinite(n) || n < 0) {
+    const trimmed = rotTolRaw.trim();
+    const n = Number(trimmed);
+    if (trimmed.length === 0 || !Number.isFinite(n) || n < 0) {
       return { error: `invalid --rot-tol "${rotTolRaw}" (expected finite number >= 0)` };
     }
     rotTolDeg = n;
