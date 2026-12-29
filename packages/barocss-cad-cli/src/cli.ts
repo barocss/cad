@@ -122,6 +122,14 @@ import {
   type OperatorTicketStatus,
   type OperatorTicketTransitionKind,
 } from './operatorTicketLifecycle.ts';
+import {
+  COOPERATIVE_SEQUENCE_REFUSAL_CODES,
+  declareCooperativeSequence,
+  readRobot,
+  verifyCooperativeSequence,
+  type CooperativeTaskSequence,
+  type CooperativeWorkcellSpec,
+} from '@barocss/cad-model/robot';
 
 export const CLI_USAGE = `barocss-cad — Headless CAD CLI & Structured MCP Server
 
@@ -170,6 +178,9 @@ Usage:
 
   barocss-cad assembly <list|check-interference|joint-reach|bom|explode|export> <doc.bcad> [--min-clearance <mm>] [--target <x,y,z>] [--format <step-ap242|urdf|mjcf|sdf|usd>] [--factor <f>] [--summary] [--dof-free-only] [--out <path>]
       Evaluate B-Rep assembly occurrences, pairwise interference/clearance (3-state PASS/FAIL/NOT_RUN), kinematic reach, BOM, and multi-format export.
+
+  barocss-cad robot-sequence <declare|verify> <doc.bcad> [--sequence <sequence.json>] [--sequence-id <id>] [--workcell <workcell.json>] [--samples <n>] [--out <path>]
+      Declare and kinematically verify multi-robot cooperative task sequences with rigid grasp attachment tracking, synchronization checks, and swept mesh interference verdicts.
 
   barocss-cad procurement <export|summary|sync> <doc.bcad> [manifest.json|csv|md] [--format json|csv|markdown] [--currency <ISO>] [--no-made] [--verify-digest] [--prune-orphaned] [--overwrite-newer] [--fail-on-conflict] [-o|--out <path>] [--dry-run]
       Export, summarize, and round-trip synchronize BOM procurement progress manifests (JSON / CSV / Markdown) with SHA-256 receipts and conflict detection.
@@ -2888,6 +2899,144 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return 2;
     } catch (err) {
       writeOut({ ok: false, refusal: toOperatorTicketRefusal(err) });
+      return 1;
+    }
+  }
+
+  if (sub === 'robot-sequence') {
+    const seqSub = rest[0];
+    if (seqSub !== 'declare' && seqSub !== 'verify') {
+      writeOut({
+        ok: false,
+        refusal: {
+          code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE,
+          message: 'robot-sequence requires a subcommand: declare | verify.',
+        },
+      });
+      return 2;
+    }
+    const seqRest = rest.slice(1);
+    const valueFlags = new Set(['--sequence', '--sequence-id', '--workcell', '--samples', '--out', '-o']);
+    const positionals: string[] = [];
+    for (let i = 0; i < seqRest.length; i++) {
+      const tok = seqRest[i];
+      if (valueFlags.has(tok)) {
+        i += 1;
+        continue;
+      }
+      if (!tok.startsWith('-')) positionals.push(tok);
+    }
+    const outPath = getFlagValue(seqRest, ['--out', '-o']);
+    try {
+      if (seqSub === 'declare') {
+        const docPath = positionals[0];
+        const seqPath = getFlagValue(seqRest, ['--sequence']) ?? positionals[1];
+        if (!docPath || !seqPath) {
+          writeOut({
+            ok: false,
+            refusal: {
+              code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE,
+              message: 'robot-sequence declare requires <doc.bcad> <sequence.json> (or --sequence <sequence.json>).',
+            },
+          });
+          return 2;
+        }
+        const loaded = existsSync(resolve(docPath))
+          ? await loadBcadDocument(resolve(docPath), { writeBackupOnMigrate: false })
+          : { ok: true as const, doc: emptyDoc() };
+        if (!loaded.ok) {
+          writeOut(loaded);
+          return 1;
+        }
+        const sequence = JSON.parse(readFileSync(resolve(seqPath), 'utf8')) as CooperativeTaskSequence;
+        const declared = declareCooperativeSequence(loaded.doc, sequence);
+        if (!declared.ok) {
+          writeOut({ ok: false, refusal: declared.refusal });
+          return 1;
+        }
+        const targetPath = resolve(outPath ?? docPath);
+        await saveBcadDocumentSafe(targetPath, declared.doc);
+        writeOut({
+          ok: true,
+          sequenceId: declared.sequence.id,
+          stepCount: declared.sequence.steps.length,
+          robots: [...new Set(declared.sequence.steps.map(s => s.robot))],
+          revision: revisionOf(declared.doc),
+          out: targetPath,
+        });
+        return 0;
+      }
+
+      // verify
+      const docPath = positionals[0];
+      const seqPath = getFlagValue(seqRest, ['--sequence']);
+      const seqId = getFlagValue(seqRest, ['--sequence-id']);
+      const workcellPath = getFlagValue(seqRest, ['--workcell']);
+      if (!workcellPath) {
+        writeOut({
+          ok: false,
+          refusal: {
+            code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE,
+            message: 'robot-sequence verify requires --workcell <workcell.json>.',
+          },
+        });
+        return 2;
+      }
+      let sequence: CooperativeTaskSequence | undefined;
+      if (seqPath) {
+        sequence = JSON.parse(readFileSync(resolve(seqPath), 'utf8')) as CooperativeTaskSequence;
+      } else if (docPath) {
+        const loaded = await loadBcadDocument(resolve(docPath), { writeBackupOnMigrate: false });
+        if (!loaded.ok) {
+          writeOut(loaded);
+          return 1;
+        }
+        const stored = readRobot(loaded.doc.robot).cooperativeSequences ?? [];
+        sequence = seqId ? stored.find(s => s.id === seqId) : stored[0];
+        if (!sequence) {
+          writeOut({
+            ok: false,
+            refusal: {
+              code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.SEQUENCE_NOT_FOUND,
+              message: `No cooperative sequence ${seqId ? `"${seqId}"` : ''} found in ${docPath}.`,
+            },
+          });
+          return 1;
+        }
+      } else {
+        writeOut({
+          ok: false,
+          refusal: {
+            code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE,
+            message: 'robot-sequence verify requires <doc.bcad> (with declared sequence) or --sequence <sequence.json>.',
+          },
+        });
+        return 2;
+      }
+      const workcell = JSON.parse(readFileSync(resolve(workcellPath), 'utf8')) as CooperativeWorkcellSpec;
+      const samplesRaw = getFlagValue(seqRest, ['--samples']);
+      const samplesPerStep = samplesRaw !== undefined ? Number(samplesRaw) : undefined;
+      if (samplesPerStep !== undefined && (!Number.isInteger(samplesPerStep) || samplesPerStep < 2 || samplesPerStep > 64)) {
+        writeOut({
+          ok: false,
+          refusal: {
+            code: COOPERATIVE_SEQUENCE_REFUSAL_CODES.NON_FINITE_VALUE,
+            message: `--samples must be an integer between 2 and 64 (got "${samplesRaw}").`,
+          },
+        });
+        return 2;
+      }
+      const report = verifyCooperativeSequence(sequence, workcell, {
+        ...(samplesPerStep !== undefined ? { samplesPerStep } : {}),
+        ...(seqRest.includes('--concurrent') ? { allowConcurrentIndependentSteps: true } : {}),
+      });
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+      }
+      writeOut({ ...report, ...(outPath ? { out: resolve(outPath) } : {}) });
+      return report.ok ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE) });
       return 1;
     }
   }

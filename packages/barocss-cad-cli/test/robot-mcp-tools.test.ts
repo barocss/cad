@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import {
+  CORE_MCP_TOOL_NAMES,
+  STRUCTURED_MCP_TOOLS,
+  buildCommandsSchemas,
+  createMcpDispatcher,
+  runCli,
+} from '../src/index.ts';
 import {
   ROBOT_MCP_REFUSAL_CODES,
   ROBOT_MCP_REPORT_SCHEMA,
@@ -101,4 +109,156 @@ test('handleRobotMcpTool returns structured refusals for invalid inputs, unknown
   const limitRefusal = await handleRobotMcpTool('set_pose', { values: { 'base~arm': 999 } }, deps);
   assert.equal(limitRefusal.ok, false);
   assert.equal(limitRefusal.refusal.code, ROBOT_MCP_REFUSAL_CODES.JOINT_LIMIT);
+});
+
+test('structured MCP and CLI expose robot_sequence_declare & robot_sequence_verify with profile gating (#4910)', async () => {
+  // 10-tool core budget remains untouched; both sequence tools are full-profile only
+  assert.equal(CORE_MCP_TOOL_NAMES.size, 10);
+  for (const name of ['robot_sequence_declare', 'robot_sequence_verify']) {
+    assert.equal(CORE_MCP_TOOL_NAMES.has(name), false);
+    assert.ok(STRUCTURED_MCP_TOOLS.some(t => t.name === name), `missing ${name} in STRUCTURED_MCP_TOOLS`);
+    assert.ok(buildCommandsSchemas().mcpStructuredTools.some(t => t.name === name), `missing ${name} in commands --schemas`);
+  }
+
+  // Core profile blocks direct calls
+  const coreMcp = await createMcpDispatcher({ toolExposure: 'core' });
+  try {
+    const blocked = await coreMcp.handleMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'robot_sequence_declare', arguments: { sequence: { version: 1, id: 's', steps: [] } } },
+    });
+    const res = blocked?.result as { isError: boolean; structuredContent: { refusal?: { code?: string } } };
+    assert.equal(res.isError, true);
+    assert.equal(res.structuredContent.refusal?.code, 'PROFILE_RESTRICTED');
+  } finally {
+    coreMcp.dispose();
+  }
+
+  const workcell = {
+    robots: [
+      { id: 'robot_a', tool: 'gripper_a', initialPose: { position: [0, 0, 80] }, box: { size: [14, 14, 14] } },
+      { id: 'robot_b', tool: 'clamp_b', initialPose: { position: [140, 20, 40] }, box: { size: [14, 14, 14] } },
+    ],
+    parts: [
+      { id: 'block', initialPose: { position: [0, 0, 20] }, massKg: 0.4, box: { size: [20, 20, 20] } },
+    ],
+  };
+  const validSequence = {
+    version: 1,
+    id: 'dual-arm-handoff',
+    robots: ['robot_a', 'robot_b'],
+    steps: [
+      {
+        id: 'pick',
+        robot: 'robot_a',
+        targetPose: { position: [0, 0, 40] },
+        graspEvents: [{ action: 'attach', part: 'block', gripForceN: 40, frictionCoeff: 0.35, minSafetyMargin: 2.0 }],
+      },
+      {
+        id: 'carry',
+        robot: 'robot_a',
+        dependsOn: ['pick'],
+        targetPose: { position: [80, 0, 60] },
+        sync: { emitSignals: ['ready_handoff'] },
+      },
+      {
+        id: 'clamp',
+        robot: 'robot_b',
+        dependsOn: ['carry'],
+        sync: { waitForSignals: ['ready_handoff'] },
+        targetPose: { position: [80, 20, 40] },
+        graspEvents: [{ action: 'attach', part: 'block', gripForceN: 45, frictionCoeff: 0.35, minSafetyMargin: 2.0 }],
+      },
+      {
+        id: 'release_a',
+        robot: 'robot_a',
+        dependsOn: ['clamp'],
+        targetPose: { position: [80, 0, 60] },
+        graspEvents: [{ action: 'detach', part: 'block' }],
+      },
+    ],
+  };
+
+  // Full profile E2E: declare -> verify PASS -> verify misaligned FAIL -> refuse out-of-order prerequisite
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-coop-seq-4910-'));
+  const docPath = join(dir, 'workcell.bcad');
+  const seqPath = join(dir, 'seq.json');
+  const workcellPath = join(dir, 'workcell.json');
+  const reportPath = join(dir, 'report.json');
+  const mcp = await createMcpDispatcher({ workspaceDir: dir, toolExposure: 'full', paramCheck: 'strict' });
+  const call = async (id: number, name: string, args: Record<string, unknown>) => {
+    const resp = await mcp.handleMessage({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
+    assert.ok(resp && resp.result);
+    return resp.result as { isError: boolean; structuredContent: Record<string, unknown> };
+  };
+
+  try {
+    assert.equal((await call(1, 'doc_create', { path: docPath })).isError, false);
+    const rev0 = mcp.getSessionState().revision;
+
+    // Out-of-order prerequisite refused atomically with zero doc mutation
+    const badDeclare = await call(2, 'robot_sequence_declare', {
+      expectedRevision: rev0,
+      sequence: {
+        version: 1,
+        id: 'bad-order',
+        steps: [
+          { id: 's2', robot: 'robot_b', dependsOn: ['s1'], targetPose: { position: [80, 0, 20] } },
+          { id: 's1', robot: 'robot_a', targetPose: { position: [0, 0, 40] } },
+        ],
+      },
+    });
+    assert.equal(badDeclare.isError, true);
+    assert.equal((badDeclare.structuredContent.refusal as { code?: string }).code, 'COOP_PREREQUISITE_ORDER_VIOLATION');
+    assert.equal(mcp.getSessionState().revision, rev0);
+
+    // Valid declare commits cleanly
+    const declared = await call(3, 'robot_sequence_declare', { sequence: validSequence, expectedRevision: rev0 });
+    assert.equal(declared.isError, false, JSON.stringify(declared.structuredContent));
+    assert.equal(declared.structuredContent.sequenceId, 'dual-arm-handoff');
+    assert.equal(declared.structuredContent.stepCount, 4);
+
+    // Verify stored sequence by sequenceId -> PASS
+    const verified = await call(4, 'robot_sequence_verify', { sequenceId: 'dual-arm-handoff', workcell });
+    assert.equal(verified.isError, false, JSON.stringify(verified.structuredContent));
+    assert.equal(verified.structuredContent.status, 'PASS');
+    assert.equal(verified.structuredContent.passedSteps, 4);
+    assert.equal(verified.structuredContent.failedSteps, 0);
+
+    // Verify misaligned inline sequence -> FAIL at exact step
+    const misaligned = {
+      ...validSequence,
+      steps: validSequence.steps.map(s =>
+        s.id === 'carry'
+          ? { ...s, commandPose: { position: [85, 0, 60] }, criteria: { maxPositionErrorMm: 1.0 } }
+          : s,
+      ),
+    };
+    const failedVerify = await call(5, 'robot_sequence_verify', { sequence: misaligned, workcell });
+    assert.equal(failedVerify.isError, false);
+    assert.equal(failedVerify.structuredContent.status, 'FAIL');
+    assert.equal(failedVerify.structuredContent.firstFailedStepId, 'carry');
+
+    // CLI E2E: robot-sequence declare + verify
+    writeFileSync(seqPath, JSON.stringify(validSequence, null, 2), 'utf8');
+    writeFileSync(workcellPath, JSON.stringify(workcell, null, 2), 'utf8');
+    const cliDocPath = join(dir, 'cli-workcell.bcad');
+    const cliDeclareCode = await runCli(['robot-sequence', 'declare', cliDocPath, seqPath]);
+    assert.equal(cliDeclareCode, 0);
+    const cliVerifyCode = await runCli([
+      'robot-sequence', 'verify', cliDocPath,
+      '--sequence-id', 'dual-arm-handoff',
+      '--workcell', workcellPath,
+      '--out', reportPath,
+    ]);
+    assert.equal(cliVerifyCode, 0);
+    const reportJson = JSON.parse(readFileSync(reportPath, 'utf8')) as { status: string; passedSteps: number };
+    assert.equal(reportJson.status, 'PASS');
+    assert.equal(reportJson.passedSteps, 4);
+  } finally {
+    mcp.dispose();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

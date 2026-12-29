@@ -1,8 +1,8 @@
 // Pure robot settings and saved-motion readers extracted from robot/joints.ts and robot/motion.ts.
-import type { JointSettings, Motion, MotionLimits, ParallelMechanismSpec, RobotSettings } from '../doc/domainTypes';
+import type { CooperativeTaskSequence, JointSettings, Motion, MotionLimits, ParallelMechanismSpec, RobotSettings } from '../doc/domainTypes';
 import { readFrames } from './frames';
 
-export type { JointSettings, Motion, MotionLimits, ParallelMechanismSpec, RobotSettings };
+export type { CooperativeTaskSequence, JointSettings, Motion, MotionLimits, ParallelMechanismSpec, RobotSettings };
 
 function readParallel(raw: unknown): ParallelMechanismSpec | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -28,6 +28,26 @@ export function readMotions(raw: unknown): Motion[] | undefined {
   return out.length ? out : undefined;
 }
 
+/** Cooperative multi-robot task sequences as read from a document's robot settings (#4910). */
+export function readCooperativeSequences(raw: unknown): CooperativeTaskSequence[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: CooperativeTaskSequence[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const seq = item as Partial<CooperativeTaskSequence>;
+    if (typeof seq.id !== 'string' || !seq.id.trim() || !Array.isArray(seq.steps)) continue;
+    out.push({
+      version: 1,
+      id: seq.id.trim(),
+      ...(typeof seq.name === 'string' ? { name: seq.name } : {}),
+      ...(typeof seq.description === 'string' ? { description: seq.description } : {}),
+      ...(Array.isArray(seq.robots) ? { robots: seq.robots.filter((r): r is string => typeof r === 'string' && r.trim().length > 0) } : {}),
+      steps: seq.steps.map(s => ({ ...s })),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
 /** The settings as read from a document (absent: none; anything malformed dropped, the rest kept). */
 export function readRobot(raw: unknown): RobotSettings {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Partial<RobotSettings>, joints: Record<string, JointSettings> = {};
@@ -38,7 +58,7 @@ export function readRobot(raw: unknown): RobotSettings {
     for (const f of ['lower', 'upper', 'effort', 'velocity'] as const) if (num((s as JointSettings)[f])) j[f] = (s as JointSettings)[f];
     if (Object.keys(j).length) joints[k] = j;
   }
-  const frames = readFrames(r.frames), motions = readMotions(r.motions), parallel = readParallel(r.parallel);
+  const frames = readFrames(r.frames), motions = readMotions(r.motions), parallel = readParallel(r.parallel), cooperativeSequences = readCooperativeSequences(r.cooperativeSequences);
   return {
     version: 1,
     ...(typeof r.base === 'string' && r.base ? { base: r.base } : {}),
@@ -46,5 +66,6 @@ export function readRobot(raw: unknown): RobotSettings {
     ...(frames ? { frames } : {}),
     ...(motions ? { motions } : {}),
     ...(parallel ? { parallel } : {}),
+    ...(cooperativeSequences ? { cooperativeSequences } : {}),
   };
 }

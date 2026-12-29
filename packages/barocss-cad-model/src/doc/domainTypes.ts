@@ -182,6 +182,69 @@ export interface ParallelMechanismSpec {
   legs: ParallelLegSpec[];
 }
 
+export type CooperativeGraspActionKind = 'attach' | 'detach';
+
+export interface CooperativeGraspEvent {
+  readonly action: CooperativeGraspActionKind;
+  readonly part: string;
+  readonly gripper?: string;
+  readonly gripForceN?: number;
+  readonly partMassKg?: number;
+  readonly frictionCoeff?: number;
+  readonly peakAccelMs2?: number;
+  readonly minSafetyMargin?: number;
+}
+
+export interface CooperativeSyncCondition {
+  readonly waitForSignals?: readonly string[];
+  readonly emitSignals?: readonly string[];
+  readonly barrier?: string;
+}
+
+export interface CooperativeTargetPose {
+  readonly position: readonly [number, number, number];
+  readonly rotationDeg?: readonly [number, number, number];
+  readonly frame?: string;
+}
+
+export interface CooperativeStepSuccessCriteria {
+  readonly maxPositionErrorMm?: number;
+  readonly maxOrientationErrorDeg?: number;
+  readonly zeroInterference?: boolean;
+  readonly minClearanceMm?: number;
+  readonly maintainGrasp?: boolean;
+  readonly minGraspSafetyMargin?: number;
+}
+
+export interface CooperativeTaskStep {
+  readonly id: string;
+  readonly label?: string;
+  readonly robot: string;
+  readonly tool?: string;
+  readonly dependsOn?: readonly string[];
+  readonly startTimeSec?: number;
+  readonly durationSec?: number;
+  readonly joints?: Readonly<Record<string, number>>;
+  readonly motion?: string;
+  readonly targetPose?: CooperativeTargetPose;
+  readonly commandPose?: {
+    readonly position: readonly [number, number, number];
+    readonly rotationDeg?: readonly [number, number, number];
+  };
+  readonly graspEvents?: readonly CooperativeGraspEvent[];
+  readonly sync?: CooperativeSyncCondition;
+  readonly criteria?: CooperativeStepSuccessCriteria;
+}
+
+export interface CooperativeTaskSequence {
+  readonly version: 1;
+  readonly id: string;
+  readonly name?: string;
+  readonly description?: string;
+  readonly robots?: readonly string[];
+  readonly steps: readonly CooperativeTaskStep[];
+}
+
 export interface RobotSettings {
   version: 1;
   base?: string;
@@ -189,6 +252,7 @@ export interface RobotSettings {
   frames?: Record<string, FrameSettings>;
   motions?: Motion[];
   parallel?: ParallelMechanismSpec;
+  cooperativeSequences?: CooperativeTaskSequence[];
 }
 
 // --- References & keep-outs ---
