@@ -588,6 +588,7 @@ export const BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS: readonly ToolRiskDescriptor[] =
   { name: 'inverse_edit', riskTier: 'mutate_doc', description: 'Route a direct face/edge delta through InverseEditResolver' },
   { name: 'delete_face_heal', riskTier: 'mutate_doc', description: 'Remove solid faces and analytically heal adjacent surfaces in the document' },
   { name: 'run_command_script', riskTier: 'mutate_doc', description: 'Execute a declarative JSON Command Script against the session document' },
+  { name: 'run_script', riskTier: 'mutate_doc', description: 'Execute sandboxed BaroCAD modeling script with read-only geometry queries' },
   { name: 'render_job_start', riskTier: 'mutate_doc', description: 'Start an asynchronous headless PNG render job in session state' },
   { name: 'render_job_cancel', riskTier: 'mutate_doc', description: 'Cancel a queued or running asynchronous render job' },
   { name: 'apply_design_form', riskTier: 'mutate_doc', description: 'Validate and apply design form parameter values to the document' },
