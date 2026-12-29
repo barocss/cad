@@ -253,9 +253,14 @@ function buildConstraintEvidence(
   const tables = assemblyRuntime.tablesFor(solvedDoc);
   const mateById = new Map(mates.map((m) => [m.id, m]));
 
-  // Map solver problems to moving part IDs
+  // Map solver problems to moving part IDs and track already-recorded mate IDs to avoid double-counting
   const redundantReasonsByPart = new Map<string, string[]>();
-  const addRedundant = (partId: string, reason: string) => {
+  const recordedMateIds = new Set<string>();
+  const addRedundant = (partId: string, reason: string, mateId?: string) => {
+    if (mateId !== undefined) {
+      if (recordedMateIds.has(mateId)) return;
+      recordedMateIds.add(mateId);
+    }
     let list = redundantReasonsByPart.get(partId);
     if (!list) {
       list = [];
@@ -273,13 +278,14 @@ function buildConstraintEvidence(
       isLoop
         ? `closed_loop_mate:${prob.mate}(${prob.reason})`
         : `mate_conflict:${prob.mate}(${prob.reason})`,
+      prob.mate,
     );
   }
 
   // Group mates by moving part `hostPartId(m.b.part)` to detect deterministic redundancies:
   // 1. Mates targeting a grounded instance as moving part
   // 2. Duplicate mates on identical face pairs
-  // 3. Extra locating mates on a part already locked by `fastened` / `lock`
+  // 3. Extra locating mates on a part locked by an active `fastened` / `lock` mate (order-independent!)
   // 4. Parallel same-axis planar (`coincident` / `distance`) mates on the same moving part
   // 5. Collinear duplicate `concentric` mates on the same moving part
   const matesByMoving = new Map<string, Mate[]>();
@@ -298,13 +304,18 @@ function buildConstraintEvidence(
     const inst = instById.get(partId);
     if (inst?.grounded) {
       for (const m of partMates) {
-        addRedundant(partId, `grounded_part_mated:${m.id}`);
+        addRedundant(partId, `grounded_part_mated:${m.id}`, m.id);
       }
       continue;
     }
 
+    // Pre-scan for the primary active (non-conflicting) rigid lock mate so order ([distance, lock] vs [lock, distance]) is invariant
+    const primaryRigidMate =
+      partMates.find(
+        (m) => !recordedMateIds.has(m.id) && (m.kind === 'fastened' || m.kind === 'lock'),
+      ) ?? null;
+
     const seenExact = new Set<string>();
-    let rigidLockMateId: string | null = null;
     const planarNormals: Array<{ mateId: string; dir: [number, number, number] }> = [];
     const concentricAxes: Array<{
       mateId: string;
@@ -313,24 +324,32 @@ function buildConstraintEvidence(
     }> = [];
 
     for (const m of partMates) {
+      if (recordedMateIds.has(m.id)) continue;
+
       const exactKey = `${m.kind}|${m.a.part}:${m.a.face}|${m.b.part}:${m.b.face}`;
       if (seenExact.has(exactKey)) {
-        addRedundant(partId, `duplicate_mate:${m.id}`);
+        addRedundant(partId, `duplicate_mate:${m.id}`, m.id);
         continue;
       }
       seenExact.add(exactKey);
 
       if (m.kind === 'fastened' || m.kind === 'lock') {
-        if (rigidLockMateId !== null) {
-          addRedundant(partId, `duplicate_rigid_mate:${m.id}(already_locked_by=${rigidLockMateId})`);
-        } else {
-          rigidLockMateId = m.id;
+        if (primaryRigidMate !== null && m.id !== primaryRigidMate.id) {
+          addRedundant(
+            partId,
+            `duplicate_rigid_mate:${m.id}(already_locked_by=${primaryRigidMate.id})`,
+            m.id,
+          );
         }
         continue;
       }
 
-      if (rigidLockMateId !== null) {
-        addRedundant(partId, `redundant_with_rigid_mate:${m.id}(locked_by=${rigidLockMateId})`);
+      if (primaryRigidMate !== null) {
+        addRedundant(
+          partId,
+          `redundant_with_rigid_mate:${m.id}(locked_by=${primaryRigidMate.id})`,
+          m.id,
+        );
         continue;
       }
 
@@ -344,6 +363,7 @@ function buildConstraintEvidence(
           addRedundant(
             partId,
             `redundant_parallel_planar_mate:${m.id}(parallel_to=${dupParallel.mateId})`,
+            m.id,
           );
         } else {
           planarNormals.push({ mateId: m.id, dir: worldA.dir });
@@ -358,6 +378,7 @@ function buildConstraintEvidence(
           addRedundant(
             partId,
             `redundant_collinear_concentric_mate:${m.id}(collinear_with=${dupAxis.mateId})`,
+            m.id,
           );
         } else {
           concentricAxes.push({ mateId: m.id, dir: worldA.dir, point: worldA.point });

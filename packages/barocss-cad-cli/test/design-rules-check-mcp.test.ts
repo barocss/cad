@@ -149,7 +149,69 @@ describe('Assembly Design-Rules Validator integration with check, CLI, and MCP (
       `expected closed_loop_mate reason, got ${JSON.stringify(redundantParts)}`,
     );
 
-    // 5. Valid 3-2-1 orthogonal planar mates -> 0 DOF, 0 over-constraint -> PASS!
+    // 5. Mate-order invariance & zero double-counting: [distance, lock] and [lock, distance] produce identical count=1
+    const basePair = makeFloatingAssemblyDoc();
+    const pid = basePair.instances![0].id;
+    const distMate = {
+      id: 'm_dist',
+      kind: 'distance' as const,
+      a: { part: 'base', face: 'n1.top' },
+      b: { part: pid, face: 'n1.bottom' },
+      distance: 0.2,
+    };
+    const lockMate = {
+      id: 'm_lock',
+      kind: 'lock' as const,
+      a: { part: 'base', face: 'n1.top' },
+      b: { part: pid, face: 'n1.bottom' },
+    };
+    const distThenLock = evaluateDocDesignRules(
+      { ...basePair, mates: [distMate, lockMate] },
+      { defaultToleranceStackMm: 0.05, fasteners: [] },
+    );
+    const lockThenDist = evaluateDocDesignRules(
+      { ...basePair, mates: [lockMate, distMate] },
+      { defaultToleranceStackMm: 0.05, fasteners: [] },
+    );
+    const ocDistLock = distThenLock.checks.find((c) => c.ruleId === 'over_constraint');
+    const ocLockDist = lockThenDist.checks.find((c) => c.ruleId === 'over_constraint');
+    assert.equal(ocDistLock?.verdict, 'FAIL');
+    assert.equal(ocLockDist?.verdict, 'FAIL');
+    assert.deepEqual(ocDistLock?.details, [`redundant:${pid}(count=1)`]);
+    assert.deepEqual(ocLockDist?.details, [`redundant:${pid}(count=1)`]);
+
+    // Also verify conflicting [distance(5mm), fastened(0mm)] vs [fastened(0mm), distance(5mm)] never double-counts
+    const clashDistMate = {
+      id: 'm_clash_dist',
+      kind: 'distance' as const,
+      a: { part: 'base', face: 'n1.top' },
+      b: { part: pid, face: 'n1.bottom' },
+      distance: 5.0,
+    };
+    const fastenedMate = {
+      id: 'm_fastened',
+      kind: 'fastened' as const,
+      a: { part: 'base', face: 'n1.top' },
+      b: { part: pid, face: 'n1.bottom' },
+    };
+    const clashDistThenFastened = evaluateDocDesignRules(
+      { ...basePair, mates: [clashDistMate, fastenedMate] },
+      { defaultToleranceStackMm: 0.05, fasteners: [] },
+    );
+    const clashFastenedThenDist = evaluateDocDesignRules(
+      { ...basePair, mates: [fastenedMate, clashDistMate] },
+      { defaultToleranceStackMm: 0.05, fasteners: [] },
+    );
+    assert.deepEqual(
+      clashDistThenFastened.checks.find((c) => c.ruleId === 'over_constraint')?.details,
+      [`redundant:${pid}(count=1)`],
+    );
+    assert.deepEqual(
+      clashFastenedThenDist.checks.find((c) => c.ruleId === 'over_constraint')?.details,
+      [`redundant:${pid}(count=1)`],
+    );
+
+    // 6. Valid 3-2-1 orthogonal planar mates -> 0 DOF, 0 over-constraint -> PASS!
     const orthoDoc = makeConstrainedClearAssemblyDoc();
     const orthoReport = evaluateDocDesignRules(orthoDoc, {
       defaultToleranceStackMm: 0.1,
