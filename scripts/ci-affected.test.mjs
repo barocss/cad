@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
   ALL_TEST_SUITES,
   BAROCAD_TEST_SUITES,
@@ -23,6 +24,11 @@ import {
   getCliTestWeight,
   partitionCliTestsLpt,
 } from '../packages/barocss-cad-cli/scripts/test.mjs';
+import {
+  BAROCAD_TEST_WEIGHTS_SEC,
+  getBarocadTestWeight,
+  partitionBarocadTestsLpt,
+} from '../packages/barocss-barocad/scripts/test.mjs';
 import {
   normalizePackageJsonForHash,
   parseArgs as parseBuildLibraryArgs,
@@ -471,6 +477,8 @@ test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml parallel runner ci-p
 
   // Verify the lightweight `test` gate job aggregates all 3 parallel runners with `always()`.
   assert.match(workflow, /\n {2}test:\n {4}needs: \[changes, test-barocad, test-cli, test-sdk\]\n {4}if: "always\(\) && /);
+  // Verify `test-barocad` runs a 2-shard matrix with TEST_CONCURRENCY=2 to avoid 4-way CPU contention.
+  assert.match(workflow, /test-barocad:[\s\S]*?matrix:\n {8}shard: \[1, 2\][\s\S]*?TEST_CONCURRENCY: "2"[\s\S]*?--shard=\$\{\{ matrix\.shard \}\}\/2/);
 });
 
 test('cad-cli test runner --shard=1/4..4/4 partitions all 76 tests LPT-balanced, disjointly, and completely', () => {
@@ -544,5 +552,78 @@ test('cad-cli test runner --shard=1/4..4/4 partitions all 76 tests LPT-balanced,
       encoding: 'utf8',
     });
     assert.notEqual(res.status, 0, `expected non-zero exit for ${badArgs.join(' ')}`);
+  }
+});
+
+test('barocad test runner --shard=1/2 and 2/2 partition all 9 test files LPT-balanced, disjointly, and completely', () => {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const barocadScript = resolve(repoRoot, 'packages/barocss-barocad/scripts/test.mjs');
+  const list = args => {
+    const res = spawnSync(process.execPath, [barocadScript, '--list', ...args], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim().split('\n').filter(Boolean);
+  };
+
+  const all = list([]);
+  assert.equal(all.length, 9, `expected 9 barocad test files, got ${all.length}`);
+
+  const shards2 = [list(['--shard=1/2']), list(['--shard=2/2'])];
+  assert.ok(shards2[0].length > 0 && shards2[1].length > 0);
+
+  // Pairwise intersection === 0
+  const set0 = new Set(shards2[0]);
+  for (const name of shards2[1]) {
+    assert.ok(!set0.has(name), `duplicate barocad test ${name} across shards 1 and 2`);
+  }
+
+  // Union === all 9 tests (0 dropped, 0 duplicated)
+  const union2 = shards2.flat().sort();
+  assert.equal(union2.length, all.length);
+  assert.deepEqual(union2, [...all].sort());
+
+  // Top 2 heaviest files lead distinct shards with near-equal LPT load (<= 5% skew)
+  assert.equal(shards2[0][0], 'barocad-hardware-drive.test.ts');
+  assert.equal(shards2[1][0], 'barocad-solid-blends.test.ts');
+  const loads2 = shards2.map(s => s.reduce((acc, f) => acc + getBarocadTestWeight(f), 0));
+  assert.ok(
+    Math.max(...loads2) / Math.min(...loads2) <= 1.05,
+    `expected balanced 2-shard barocad LPT loads, got ${JSON.stringify(loads2)}`,
+  );
+  assert.deepEqual(partitionBarocadTestsLpt(all, 2), shards2);
+  assert.ok(BAROCAD_TEST_WEIGHTS_SEC['barocad-hardware-drive.test.ts'] > 60);
+
+  // Invalid shard and concurrency arguments exit 1
+  for (const badArgs of [
+    ['--shard=0/2'],
+    ['--shard=3/2'],
+    ['--shard=1/0'],
+    ['--shard=abc'],
+    ['--test-concurrency=0'],
+  ]) {
+    const res = spawnSync(process.execPath, [barocadScript, '--list', ...badArgs], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    });
+    assert.notEqual(res.status, 0, `expected non-zero exit for ${badArgs.join(' ')}`);
+  }
+
+  // Symlinked entry-point invocation must still execute (never silently no-op on /tmp vs /private/tmp).
+  const tmpDir = mkdtempSync(join(tmpdir(), 'ci-symlink-entry-'));
+  try {
+    const cliLink = join(tmpDir, 'cli-test-link.mjs');
+    const barocadLink = join(tmpDir, 'barocad-test-link.mjs');
+    symlinkSync(resolve(repoRoot, 'packages/barocss-cad-cli/scripts/test.mjs'), cliLink);
+    symlinkSync(barocadScript, barocadLink);
+    const cliRes = spawnSync(process.execPath, [cliLink, '--list', '--shard=1/4'], { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(cliRes.status, 0, cliRes.stderr);
+    assert.ok(cliRes.stdout.trim().split('\n').filter(Boolean).length > 0, 'symlinked cad-cli runner must emit tests');
+    const barocadRes = spawnSync(process.execPath, [barocadLink, '--list', '--shard=1/2'], { cwd: repoRoot, encoding: 'utf8' });
+    assert.equal(barocadRes.status, 0, barocadRes.stderr);
+    assert.ok(barocadRes.stdout.trim().split('\n').filter(Boolean).length > 0, 'symlinked barocad runner must emit tests');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 });
