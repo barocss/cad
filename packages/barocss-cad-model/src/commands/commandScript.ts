@@ -18,6 +18,17 @@ import {
   type CadCommandRefusal,
   type CadCommandRegistry,
 } from './commandRegistry';
+import {
+  buildEffectContractRefusal,
+  captureGeometryEffectSnapshot,
+  validateGeometryEffectContract,
+  verifyGeometryEffectContract,
+  type GeometryEffectContract,
+  type GeometryEffectMetrics,
+  type GeometryEffectSnapshot,
+  type GeometryEffectViolation,
+  type RequirementSnapshotEvaluator,
+} from './geometryEffectContract';
 
 export const COMMAND_SCRIPT_SCHEMA = 'barocss-cad-command-script' as const;
 export const COMMAND_SCRIPT_VERSION = 1 as const;
@@ -33,6 +44,8 @@ export interface CommandScriptDocument {
   readonly schemaVersion: typeof COMMAND_SCRIPT_VERSION;
   readonly name?: string;
   readonly commands: readonly CommandScriptStep[];
+  /** Optional declarative geometry effect contract enforced atomically across the whole script (#4856). */
+  readonly effectContract?: GeometryEffectContract;
 }
 
 export interface CommandScriptStepReceipt {
@@ -59,6 +72,10 @@ export interface RunCommandScriptOptions {
   readonly dryRun?: boolean;
   /** Optional artifact hook invoked whenever a step emits a STEP/STL artifact (skipped on rollback). */
   readonly onArtifact?: (artifact: CadCommandArtifact, stepIndex: number) => void;
+  /** Optional declarative geometry effect contract (overrides `script.effectContract` when supplied). */
+  readonly effectContract?: GeometryEffectContract;
+  /** Optional custom requirement evaluator used when `effectContract.noRequirementRegression` is enabled. */
+  readonly requirementEvaluator?: RequirementSnapshotEvaluator;
 }
 
 export interface RunCommandScriptResult {
@@ -77,6 +94,12 @@ export interface RunCommandScriptResult {
   readonly steps: readonly CommandScriptStepReceipt[];
   readonly artifacts: readonly CadCommandArtifact[];
   readonly refusal: CadCommandRefusal | null;
+  /** Present only when a `GeometryEffectContract` was evaluated. */
+  readonly contractVerified?: boolean;
+  /** Structured violations emitted when a `GeometryEffectContract` triggered rollback. */
+  readonly contractViolations?: readonly GeometryEffectViolation[];
+  /** Pre/post geometric metrics captured when a `GeometryEffectContract` was evaluated. */
+  readonly effectMetrics?: GeometryEffectMetrics;
 }
 
 export interface ExportCommandScriptOptions {
@@ -190,6 +213,39 @@ export function runCommandScript(
     };
   }
 
+  const rawContract = options.effectContract !== undefined ? options.effectContract : scriptObj.effectContract;
+  let validatedContract: GeometryEffectContract | undefined;
+  let beforeEffectSnapshot: GeometryEffectSnapshot | undefined;
+  if (rawContract !== undefined) {
+    const check = validateGeometryEffectContract(rawContract);
+    if (!check.ok) {
+      const baseStats = totalSolidVolume(initialDoc);
+      return {
+        ok: false,
+        dryRun,
+        rolledBack: true,
+        totalSteps: scriptObj.commands.length,
+        completedSteps: 0,
+        failedStepIndex: null,
+        failedCommandId: null,
+        revisionBefore,
+        revisionAfter: revisionBefore,
+        bodyCount: baseStats.bodyCount,
+        volumeMm3: baseStats.volumeMm3,
+        doc: initialDoc,
+        steps: [],
+        artifacts: [],
+        refusal: check.refusal,
+        contractVerified: false,
+        contractViolations: [],
+      };
+    }
+    validatedContract = check.contract;
+    beforeEffectSnapshot = captureGeometryEffectSnapshot(initialDoc, validatedContract, {
+      ...(options.requirementEvaluator ? { requirementEvaluator: options.requirementEvaluator } : {}),
+    });
+  }
+
   let currentDoc = initialDoc;
   const stepReceipts: CommandScriptStepReceipt[] = [];
   const artifacts: CadCommandArtifact[] = [];
@@ -293,6 +349,50 @@ export function runCommandScript(
     });
   }
 
+  let contractResultExtras:
+    | {
+        readonly contractVerified: true;
+        readonly effectMetrics: GeometryEffectMetrics;
+      }
+    | undefined;
+  if (validatedContract !== undefined && beforeEffectSnapshot !== undefined) {
+    const afterEffectSnapshot = captureGeometryEffectSnapshot(currentDoc, validatedContract, {
+      ...(options.requirementEvaluator ? { requirementEvaluator: options.requirementEvaluator } : {}),
+    });
+    const verification = verifyGeometryEffectContract(
+      validatedContract,
+      beforeEffectSnapshot,
+      afterEffectSnapshot,
+    );
+    if (!verification.ok) {
+      const baseStats = totalSolidVolume(initialDoc);
+      return {
+        ok: false,
+        dryRun,
+        rolledBack: true,
+        totalSteps: scriptObj.commands.length,
+        completedSteps: scriptObj.commands.length,
+        failedStepIndex: null,
+        failedCommandId: null,
+        revisionBefore,
+        revisionAfter: revisionBefore,
+        bodyCount: baseStats.bodyCount,
+        volumeMm3: baseStats.volumeMm3,
+        doc: initialDoc,
+        steps: stepReceipts,
+        artifacts: [],
+        refusal: buildEffectContractRefusal(verification),
+        contractVerified: false,
+        contractViolations: verification.violations,
+        effectMetrics: verification.metrics,
+      };
+    }
+    contractResultExtras = {
+      contractVerified: true,
+      effectMetrics: verification.metrics,
+    };
+  }
+
   if (!dryRun && options.onArtifact) {
     for (const step of stepReceipts) {
       if (step.artifact) {
@@ -318,6 +418,7 @@ export function runCommandScript(
     steps: stepReceipts,
     artifacts,
     refusal: null,
+    ...(contractResultExtras ?? {}),
   };
 }
 

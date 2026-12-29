@@ -38,3 +38,8 @@ export * from './chat/webMcpPolicyQualification';
 export * from './team/multiAgentDelivery';
 export * from './chat/agentBenchmarkQualification';
 export * from './chat/localVlmVisualReview';
+export {
+  createSpecRequirementEvaluator,
+  runWorkflowOpsWithContract,
+  type WorkflowOpsContractResult,
+} from './chat/effectContractWorkflow';
