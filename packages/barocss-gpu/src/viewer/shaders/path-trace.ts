@@ -639,7 +639,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let gEm = max(object.emissive.rgb, vec3f(0.0));
       let gIsEm = object.emissive.w > 0.0 && any(gEm > vec3f(0.0));
       guide = vec4f(gLayer.n, h.t);
-      let gGuideRgb = select(gRawBase * gLayer.albedoScale, gEm, gIsEm);
+      let gGuideRgb = select(gRawBase * gLayer.albedoScale * mix(0.45, 1.0, gLayer.specOcc), gEm, gIsEm);
       let gTag = select(select(0.0, 0.5, guideGlassSteps > 0), 1.0, object.finish.x > 0.5 || gIsEm);
       guideAlb = vec4f(sqrt(clamp(gGuideRgb, vec3f(0.0), vec3f(1.0))), gTag);
     }

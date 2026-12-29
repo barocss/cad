@@ -1529,6 +1529,51 @@ box bar size=[30, 8, 6] at=[0, 0, 3] rot=[0, 0, rot_angle]
     assert.throws(() => parseViewsJson('/nonexistent/views.json'), /not found/);
     assert.throws(() => parseCliArgs(['part.barocad', '--views', 'iso', '--views-json', '[{"name":"a","dir":[1,0,0]}]']), /Cannot combine/);
     assert.throws(() => parseCliArgs(['part.barocad', '--motion-view', 'nonexistent']), /Unknown --motion-view/);
+    // #6127: target & dist validation (both --views-json and inline --views).
+    const parsedJsonTD = parseViewsJson(JSON.stringify([
+      { name: 'lens_lock', az: -78, el: 14, target: [0, -16, 0], dist: 72, fovY: 28 },
+      { name: 'origin_tgt', dir: [0, -1, 0], target: [0, 0, 0], dist: 120 },
+    ]));
+    assert.deepEqual(parsedJsonTD.viewSpecs.lens_lock.target, [0, -16, 0]);
+    assert.equal(parsedJsonTD.viewSpecs.lens_lock.dist, 72);
+    assert.deepEqual(parsedJsonTD.viewSpecs.origin_tgt.target, [0, 0, 0]);
+    assert.equal(parsedJsonTD.viewSpecs.origin_tgt.dist, 120);
+    assert.equal(parsedJsonTD.viewSpecs.lens_lock.pictureView, undefined);
+    const parsedInlineTD = parseViewSpecs('close:az=-75:el=12:target=0/-16/0:dist=68:fov=30,comma_tgt:az=-60:el=15:target=1,-3.5,2:dist=95');
+    assert.deepEqual(parsedInlineTD.viewSpecs.close.target, [0, -16, 0]);
+    assert.equal(parsedInlineTD.viewSpecs.close.dist, 68);
+    assert.deepEqual(parsedInlineTD.viewSpecs.comma_tgt.target, [1, -3.5, 2]);
+    assert.equal(parsedInlineTD.viewSpecs.comma_tgt.dist, 95);
+    // Preset with explicit target clears pictureView so explicit framing is never bypassed.
+    const presetTgt = parseViewSpecs('iso:target=1/2/3:dist=80');
+    assert.deepEqual(presetTgt.viewSpecs.iso.target, [1, 2, 3]);
+    assert.equal(presetTgt.viewSpecs.iso.dist, 80);
+    assert.equal(presetTgt.viewSpecs.iso.pictureView, undefined);
+    // Strict rejection of invalid target & dist values.
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"dist":0}]'), /Invalid dist/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"dist":-10}]'), /Invalid dist/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"dist":"abc"}]'), /Invalid dist/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"target":[1,2]}]'), /Invalid target/);
+    assert.throws(() => parseViewsJson('[{"name":"a","dir":[1,0,0],"target":[1,null,3]}]'), /Invalid target/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:dist=0'), /Invalid dist/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:dist=-5'), /Invalid dist/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:target=1/2'), /Invalid target/);
+    assert.throws(() => parseViewSpecs('bad:dir=1,0,0:target=1/NaN/3'), /Invalid target/);
+    // Verify serialized fitBoxToCamera honors explicit target and dist cleanly (both persp and ortho).
+    const overlaySrc = serializeCalloutOverlaySource();
+    const fitMatch = /export (function fitBoxToCamera[\s\S]*?\n\})/.exec(overlaySrc);
+    assert.ok(fitMatch, 'expected exported fitBoxToCamera in overlay source');
+    const fitBoxToCameraFn = new Function(`return (${fitMatch[1]});`)();
+    const camPersp = { projection: 'perspective', fovY: 30, up: [0, 0, 1], target: [0, 0, 0], position: [0, 0, 0], orthoHalfHeight: 5, basis() { return { right: [1, 0, 0], up: [0, 0, 1], forward: [0, 1, 0] }; } };
+    fitBoxToCameraFn(camPersp, { min: [-20, -40, -10], max: [20, 10, 10] }, [0, -1, 0], [0, 0, 1], 4 / 3, 0.84, [0, -16, 0], 72);
+    assert.deepEqual(camPersp.target, [0, -16, 0]);
+    assert.deepEqual(camPersp.position, [0, -88, 0]);
+    assert.equal(camPersp.orthoHalfHeight, undefined);
+    const camOrtho = { projection: 'orthographic', fovY: 30, up: [0, 0, 1], target: [0, 0, 0], position: [0, 0, 0], orthoHalfHeight: undefined, basis() { return { right: [1, 0, 0], up: [0, 0, 1], forward: [0, 1, 0] }; } };
+    fitBoxToCameraFn(camOrtho, { min: [-20, -40, -10], max: [20, 10, 10] }, [0, -1, 0], [0, 0, 1], 4 / 3, 0.78, [2, -16, 4], 100);
+    assert.deepEqual(camOrtho.target, [2, -16, 4]);
+    assert.deepEqual(camOrtho.position, [2, -116, 4]);
+    assert.ok(Math.abs(camOrtho.orthoHalfHeight - 100 * Math.tan((30 * Math.PI) / 360)) < 1e-9);
   });
 
   it('renders custom inline views and --views-json rigs end-to-end with distinct <name>.png outputs', () => {

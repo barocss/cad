@@ -206,9 +206,10 @@ function computeBodiesCameraAnchor(bodies) {
 function buildUnifiedCameraForViewSpec(viewSpec, anchor) {
   const [dx, dy, dz] = viewSpec.dir;
   const len = Math.hypot(dx, dy, dz) || 1;
-  const [cx, cy, cz] = anchor.center;
+  const [cx, cy, cz] = Array.isArray(viewSpec.target) ? viewSpec.target : anchor.center;
+  const dist = typeof viewSpec.dist === 'number' && Number.isFinite(viewSpec.dist) && viewSpec.dist > 0 ? viewSpec.dist : anchor.dist;
   return {
-    position: [cx + (dx / len) * anchor.dist, cy + (dy / len) * anchor.dist, cz + (dz / len) * anchor.dist],
+    position: [cx + (dx / len) * dist, cy + (dy / len) * dist, cz + (dz / len) * dist],
     target: [cx, cy, cz],
     up: viewSpec.up,
   };
@@ -500,6 +501,8 @@ export async function renderWithCpuMode({
         projection: spec.projection === 'orthographic' ? 'orthographic' : 'perspective',
         fovDeg: spec.fovY ?? 34,
         fill: resolveViewFill(spec),
+        ...(Array.isArray(spec.target) ? { target: spec.target } : {}),
+        ...(typeof spec.dist === 'number' ? { distance: spec.dist } : {}),
         groundShadow: true,
         edges: true,
         ...(section ? { section } : {}),
@@ -527,6 +530,8 @@ export async function renderWithCpuMode({
         up: spec.up,
         fovY: spec.fovY,
         ...(spec.fill !== undefined ? { fill: spec.fill } : {}),
+        ...(spec.target !== undefined ? { target: spec.target } : {}),
+        ...(spec.dist !== undefined ? { dist: spec.dist } : {}),
       });
       decodedTiles.push({ width: rendered.width, height: rendered.height, rgba: rendered.rgba });
       labels.push(spec.label);
@@ -595,6 +600,8 @@ export async function renderWithCpuMode({
       up: spec.up,
       fovY: spec.fovY,
       ...(spec.fill !== undefined ? { fill: spec.fill } : {}),
+      ...(spec.target !== undefined ? { target: spec.target } : {}),
+      ...(spec.dist !== undefined ? { dist: spec.dist } : {}),
     });
     decodedTiles.push({ width: decoded.width, height: decoded.height, rgba: decoded.rgba });
     labels.push(spec.label);

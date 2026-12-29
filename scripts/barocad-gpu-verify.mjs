@@ -360,7 +360,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         const unitDir = [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len];
         viewer.camera.projection = view.projection;
         viewer.camera.fovY = view.fovY;
-        fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, view.fill);
+        fitBoxToCamera(viewer.camera, bounds, unitDir, view.up, aspect, view.fill, view.target, view.dist);
         if (opts.dofAperture > 0 && view.projection === 'perspective') {
           const pos = viewer.camera.position, tgt = viewer.camera.target;
           const focusDistance = Math.max(1e-2, Math.hypot(pos[0] - tgt[0], pos[1] - tgt[1], pos[2] - tgt[2]));
@@ -402,7 +402,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
           drawCalloutOverlay(sctx, sceneData.callouts, { projection: viewer.camera.projection, position: viewer.camera.position, target: viewer.camera.target, up: viewer.camera.up, fovY: viewer.camera.fovY, orthoHalfHeight: viewer.camera.orthoHalfHeight }, opts.width, opts.height, Boolean(studio.isBright));
         }
         const dataUrl = scratch.toDataURL('image/png');
-        viewOutputs.push({ name: view.name, label: view.label, dataUrl, nonBackgroundRatio: ratio, projection: view.projection, dir: unitDir, up: view.up, fovY: view.fovY, ...(typeof view.explicitFill === 'number' ? { fill: view.explicitFill } : {}) });
+        viewOutputs.push({ name: view.name, label: view.label, dataUrl, nonBackgroundRatio: ratio, projection: view.projection, dir: unitDir, up: view.up, fovY: view.fovY, ...(typeof view.explicitFill === 'number' ? { fill: view.explicitFill } : {}), ...(Array.isArray(view.target) ? { target: view.target } : {}), ...(typeof view.dist === 'number' ? { dist: view.dist } : {}) });
       }
 
       if (opts.mask) {
@@ -413,7 +413,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         for (let vi = 0; vi < opts.views.length; vi++) {
           const view = opts.views[vi], len = Math.hypot(view.dir[0], view.dir[1], view.dir[2]) || 1;
           viewer.camera.projection = view.projection; viewer.camera.fovY = view.fovY;
-          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, view.fill);
+          fitBoxToCamera(viewer.camera, bounds, [view.dir[0] / len, view.dir[1] / len, view.dir[2] / len], view.up, aspect, view.fill, view.target, view.dist);
           const cap = await viewer.capture(), d = new Uint8ClampedArray(cap.data.buffer, cap.data.byteOffset, cap.data.byteLength);
           for (let i = 0; i < d.length; i += 4) { const v = d[i] >= 64 || d[i + 1] >= 64 || d[i + 2] >= 64 ? 255 : 0; d[i] = v; d[i + 1] = v; d[i + 2] = v; d[i + 3] = 255; }
           sctx.putImageData(new ImageData(d, cap.width, cap.height), 0, 0); viewOutputs[vi].maskDataUrl = scratch.toDataURL('image/png');
@@ -479,7 +479,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
         maskPath = join(outDir, `${vo.name}-mask.png`);
         writeFileSync(maskPath, Buffer.from(vo.maskDataUrl.slice(vo.maskDataUrl.indexOf(',') + 1), 'base64'));
       }
-      viewReports.push({ name: vo.name, path: outPath, ...(maskPath ? { maskPath } : {}), width, height, nonBackgroundRatio: Number(vo.nonBackgroundRatio.toFixed(6)), projection: vo.projection, dir: vo.dir, up: vo.up, fovY: vo.fovY, ...(vo.fill !== undefined ? { fill: vo.fill } : {}) });
+      viewReports.push({ name: vo.name, path: outPath, ...(maskPath ? { maskPath } : {}), width, height, nonBackgroundRatio: Number(vo.nonBackgroundRatio.toFixed(6)), projection: vo.projection, dir: vo.dir, up: vo.up, fovY: vo.fovY, ...(vo.fill !== undefined ? { fill: vo.fill } : {}), ...(vo.target !== undefined ? { target: vo.target } : {}), ...(vo.dist !== undefined ? { dist: vo.dist } : {}) });
     }
     const contactSheetPath = join(outDir, 'contact-sheet.png');
     const sheetB64 = rendered.contactSheetDataUrl.slice(rendered.contactSheetDataUrl.indexOf(',') + 1);

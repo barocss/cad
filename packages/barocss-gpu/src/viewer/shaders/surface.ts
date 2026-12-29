@@ -541,15 +541,16 @@ fn litColor(in: VOut, front: bool) -> vec4f {
 fn glassReflectance(nov: f32, ior: f32, film: f32, maxF: f32) -> vec4f {
   let f0Raw = (ior - 1.0) / (ior + 1.0);
   let f0 = max(f0Raw * f0Raw, 0.005);
-  let glassF = clamp((f0 + (1.0 - f0) * pow(1.0 - nov, 5.0)) * (1.0 - 0.80 * clamp(film, 0.0, 1.0)), 0.006, maxF);
+  let fc = clamp(film, 0.0, 1.0);
+  let glassF = clamp((f0 + (1.0 - f0) * pow(1.0 - nov, 5.0)) * (1.0 - 0.80 * smoothstep(0.0, 0.55, fc)), 0.006, maxF);
   var refl = vec3f(glassF);
-  if (film > 0.0) {
-    let airyR = thinFilmAiry(nov, film, ior);
+  if (fc > 0.0) {
+    let airyR = thinFilmAiry(nov, fc, ior);
     let airyPeak = max(max(airyR.r, airyR.g), max(airyR.b, 1e-4));
-    let airyNorm = clamp(airyR / airyPeak, vec3f(0.30), vec3f(1.0));
-    let fc = clamp(film, 0.0, 1.0);
-    let arTint = mix(vec3f(0.78, 0.88, 1.0), airyNorm, smoothstep(0.48, 0.80, fc));
-    refl = mix(vec3f(glassF) * arTint, airyR, smoothstep(0.48, 0.82, fc));
+    let airyNorm = clamp(airyR / airyPeak, vec3f(0.10), vec3f(1.0));
+    let arHue = mix(vec3f(0.78, 0.88, 1.0), airyNorm, smoothstep(0.20, 0.42, fc));
+    let chromaBlend = smoothstep(0.36, 0.72, fc);
+    refl = mix(vec3f(glassF) * arHue, max(airyR, vec3f(glassF) * airyNorm), chromaBlend);
   }
   return vec4f(refl, glassF);
 }
@@ -596,7 +597,7 @@ fn shadeLayered(world: vec3f, base: vec3f, metallicIn: f32, emissive: f32, recei
   }
   let nov = max(dot(n, v), 0.0);
   let tint = select(vec3f(1.0), filmTint(nov, layer.film, world), layer.film > 0.0);
-  let f0 = mix(vec3f(0.04), base, metallic) * tint;
+  let f0 = mix(vec3f(0.04) * layer.specOcc, base, metallic) * tint;
   var rn = n;
   if (layer.aniso > 0.0) {
     let b = cross(n, layer.along);
@@ -876,11 +877,31 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
   if (productStyle()) {
     crGlass = productStudioEnv(reflDir, roughness);
     envRefr = productStudioEnv(rDir, max(roughness, 0.12)) * 0.68;
-    if (warmStudioStyle()) { crGlass *= select(mix(0.62, 1.0, frost), mix(0.24, 1.0, frost), layer.film > 0.01); }
+    if (warmStudioStyle()) {
+      let arScale = mix(0.24, 1.05, smoothstep(0.35, 0.68, layer.film));
+      crGlass *= select(mix(0.62, 1.0, frost), mix(arScale, 1.0, frost), layer.film > 0.01);
+    }
   } else if (frame.up.w > 0.0) {
     crGlass = envReflect(reflDir, roughness) * frame.up.w;
     envRefr = envReflect(rDir, max(roughness, 0.12)) * frame.up.w * 0.65;
   }
+  var arDirect = vec3f(0.0);
+  if (layer.film > 0.35) {
+    let arA = max(roughness * roughness, 0.008);
+    for (var li = 0u; li < frame.counts.x; li++) {
+      let lg = frame.dirs[li];
+      let l = normalize(-lg.direction.xyz);
+      let nol = max(dot(cn, l), 0.0);
+      if (nol > 0.0) {
+        let hVec = normalize(v + l);
+        let specD = ggx(max(dot(cn, hVec), 0.0), arA) * smith(max(nov, 1e-4), nol, arA) * nol;
+        arDirect += lg.color.rgb * lg.color.w * min(specD, 8.0) * 0.48;
+      }
+    }
+  }
+  let basePeak = max(max(base.r, base.g), max(base.b, 1e-4));
+  let arBaseHue = mix(vec3f(1.0), clamp(pow(base / basePeak, vec3f(3.0)), vec3f(0.18), vec3f(1.0)), smoothstep(0.35, 0.70, layer.film) * 0.82);
+  let arRefl = glassRefl * arBaseHue;
   var backdropRgb = bgSample.rgb;
   let absStr = 1.0 - min(beer.r, min(beer.g, beer.b));
   if (bgSample.a > 0.5 && refractParams.optics.w <= 0.5) {
@@ -890,7 +911,7 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
   let frostScatter = base * glassFrostScatter(cn, frost) * 0.62;
   let transmitted = backdropRgb * beer * mix(1.0, 0.72, pow(1.0 - nov, 2.8) * smoothstep(1.15, 1.50, ior));
   let bodyCol = mix(transmitted, transmitted * 0.45 + frostScatter, frost * 0.72);
-  let outRgb = bodyCol * (vec3f(1.0) - glassRefl) + crGlass * glassRefl + object.emissive.rgb;
+  let outRgb = bodyCol * (vec3f(1.0) - glassRefl) + (crGlass + arDirect) * arRefl + object.emissive.rgb;
   let outAlpha = select(clamp(max(bgSample.a, max(glassF, (1.0 - trans) + frost * 0.65)), 0.08, 1.0), 1.0, refractParams.bgTop.w > 0.5);
   return vec4f(outRgb * select(1.0, outAlpha, refractParams.bgTop.w <= 0.5), outAlpha);
 }

@@ -246,10 +246,12 @@ export function layoutCalloutLabels(items, width, height, opts = {}) {
   return placed.sort((a, b) => a.idx - b.idx);
 }
 
-function fitBoxToCamera(camera, box, unitDir, up, aspect, fill = 0.8) {
-  const cx = 0.5 * (box.min[0] + box.max[0]);
-  const cy = 0.5 * (box.min[1] + box.max[1]);
-  const cz = 0.5 * (box.min[2] + box.max[2]);
+function fitBoxToCamera(camera, box, unitDir, up, aspect, fill = 0.8, explicitTarget = null, explicitDist = null) {
+  const hasTarget = Array.isArray(explicitTarget) && explicitTarget.length === 3 && explicitTarget.every(Number.isFinite);
+  const hasDist = typeof explicitDist === 'number' && Number.isFinite(explicitDist) && explicitDist > 0;
+  const cx = hasTarget ? explicitTarget[0] : 0.5 * (box.min[0] + box.max[0]);
+  const cy = hasTarget ? explicitTarget[1] : 0.5 * (box.min[1] + box.max[1]);
+  const cz = hasTarget ? explicitTarget[2] : 0.5 * (box.min[2] + box.max[2]);
   const dx = Math.max(1e-3, box.max[0] - box.min[0]);
   const dy = Math.max(1e-3, box.max[1] - box.min[1]);
   const dz = Math.max(1e-3, box.max[2] - box.min[2]);
@@ -257,13 +259,22 @@ function fitBoxToCamera(camera, box, unitDir, up, aspect, fill = 0.8) {
   const ux = unitDir[0], uy = unitDir[1], uz = unitDir[2];
   camera.up = up;
   camera.target = [cx, cy, cz];
-  camera.position = [cx + ux * diag * 2, cy + uy * diag * 2, cz + uz * diag * 2];
+  const probeDist = hasDist ? explicitDist : diag * 2;
+  camera.position = [cx + ux * probeDist, cy + uy * probeDist, cz + uz * probeDist];
+  if (hasDist) {
+    if (camera.projection === 'orthographic') {
+      camera.orthoHalfHeight = explicitDist * Math.tan((camera.fovY * Math.PI) / 360);
+    } else {
+      camera.orthoHalfHeight = undefined;
+    }
+    return;
+  }
   const b = camera.basis();
   let halfW = 1e-3, halfH = 1e-3, halfD = 1e-3;
-  for (const sx of [-0.5, 0.5]) {
-    for (const sy of [-0.5, 0.5]) {
-      for (const sz of [-0.5, 0.5]) {
-        const px = sx * dx, py = sy * dy, pz = sz * dz;
+  for (const bx of [box.min[0], box.max[0]]) {
+    for (const by of [box.min[1], box.max[1]]) {
+      for (const bz of [box.min[2], box.max[2]]) {
+        const px = bx - cx, py = by - cy, pz = bz - cz;
         halfW = Math.max(halfW, Math.abs(px * b.right[0] + py * b.right[1] + pz * b.right[2]));
         halfH = Math.max(halfH, Math.abs(px * b.up[0] + py * b.up[1] + pz * b.up[2]));
         halfD = Math.max(halfD, Math.abs(px * b.forward[0] + py * b.forward[1] + pz * b.forward[2]));

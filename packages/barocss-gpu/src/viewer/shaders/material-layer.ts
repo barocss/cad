@@ -1,8 +1,8 @@
 // G15a material evaluation shared by the raster surface and the G15c path tracer.
 // The caller provides PI, ggx, smith, schlick and its per-hit object (model and finish vectors).
 export const materialLayerWGSL = /* wgsl */ `
-struct Layer { n: vec3f, rough: f32, along: vec3f, aniso: f32, coatN: vec3f, coat: f32, coatRough: f32, film: f32, albedoScale: f32 }
-fn plainLayer(n: vec3f, rough: f32) -> Layer { return Layer(n, rough, vec3f(0.0), 0.0, n, 0.0, 0.0, 0.0, 1.0); }
+struct Layer { n: vec3f, rough: f32, along: vec3f, aniso: f32, coatN: vec3f, coat: f32, coatRough: f32, film: f32, albedoScale: f32, specOcc: f32 }
+fn plainLayer(n: vec3f, rough: f32) -> Layer { return Layer(n, rough, vec3f(0.0), 0.0, n, 0.0, 0.0, 0.0, 1.0, 1.0); }
 fn meshAxes() -> mat3x3f { return mat3x3f(object.model[0].xyz, object.model[1].xyz, object.model[2].xyz); }
 fn meshPoint(world: vec3f) -> vec3f {
   let r = meshAxes();
@@ -94,53 +94,57 @@ fn triplanarKnurl(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
   let d = knurlPlane(q.yz) * w.x + knurlPlane(q.xz) * w.y + knurlPlane(q.xy) * w.z;
   return mix(0.5, d, band(1.0, fp));
 }
-fn hash2v(p: vec2i) -> vec2f {
-  let h = bitcast<vec2u>(p) * vec2u(1597334673u, 3812015801u);
-  let kx = (h.x ^ h.y) * 2798796415u;
-  let ky = ((h.x * 3812015801u) ^ (h.y * 1597334673u)) * 1597334673u;
-  return vec2f(f32(kx >> 8u), f32(ky >> 8u)) / 16777216.0;
+fn hash3v(p: vec3i) -> vec3f {
+  let u = bitcast<vec3u>(p);
+  let h0 = ((u.x * 1597334673u) ^ (u.y * 3812015801u) ^ (u.z * 2798796415u)) * 1597334673u;
+  let h1 = ((u.x * 2798796415u) ^ (u.y * 1597334673u) ^ (u.z * 3812015801u)) * 3812015801u;
+  let h2 = ((u.x * 3812015801u) ^ (u.y * 2798796415u) ^ (u.z * 1597334673u)) * 2798796415u;
+  return vec3f(f32(h0 >> 8u), f32(h1 >> 8u), f32(h2 >> 8u)) / 16777216.0;
 }
-fn leatherPlane(uv: vec2f, fp: f32) -> vec2f {
-  let cell = vec2i(floor(uv));
-  let f = fract(uv);
+struct Leather3d { h: f32, crevice: f32, grad: vec3f }
+fn leather3d(p: vec3f, s: f32, fp: f32) -> Leather3d {
+  let q = p / s;
+  let cell = vec3i(floor(q));
+  let f = fract(q);
   var d1 = 8.0;
   var d2 = 8.0;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      let o = vec2i(dx, dy);
-      let pt = vec2f(o) + (0.15 + 0.70 * hash2v(cell + o));
-      let r = pt - f;
-      let d = dot(r, r);
-      if (d < d1) {
-        d2 = d1;
-        d1 = d;
-      } else if (d < d2) {
-        d2 = d;
+  var r1 = vec3f(0.0);
+  var r2 = vec3f(0.0);
+  for (var dz = -1; dz <= 1; dz++) {
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        let o = vec3i(dx, dy, dz);
+        let pt = vec3f(o) + (0.14 + 0.72 * hash3v(cell + o));
+        let r = pt - f;
+        let d = dot(r, r);
+        if (d < d1) {
+          d2 = d1; r2 = r1;
+          d1 = d; r1 = r;
+        } else if (d < d2) {
+          d2 = d; r2 = r;
+        }
       }
     }
   }
-  let r1 = sqrt(max(d1, 0.0));
-  let r2 = sqrt(max(d2, 0.0));
-  let crevice = smoothstep(0.0, 0.30, r2 - r1);
-  let dome = sqrt(clamp(1.0 - r1 * r1 * 1.65, 0.0, 1.0));
-  let micro = 1.0 + (vnoise(vec3f(uv * 5.2, 3.7)) - 0.5) * 0.10 * band(4.0, fp);
-  let coarse = vnoise(vec3f(uv * 0.45 + vec2f(11.3, 4.7), 2.1));
-  let hFine = clamp(dome * (0.42 + 0.58 * crevice) * micro, 0.0, 1.0);
-  let bf = band(1.0, fp);
-  let bfCoarse = band(0.45, fp);
-  let hCoarse = mix(0.56, 0.40 + 0.36 * coarse, bfCoarse);
-  let cCoarse = mix(0.72, 0.52 + 0.40 * coarse, bfCoarse);
-  return vec2f(mix(hCoarse, hFine, bf), mix(cCoarse, crevice, bf));
-}
-fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
-  let q = p / s;
-  let w = triplanarWeights(nl);
-  var acc = vec2f(0.0);
-  var ws = 0.0;
-  if (w.x > 1e-3) { acc += leatherPlane(q.yz, fp) * w.x; ws += w.x; }
-  if (w.y > 1e-3) { acc += leatherPlane(q.xz, fp) * w.y; ws += w.y; }
-  if (w.z > 1e-3) { acc += leatherPlane(q.xy, fp) * w.z; ws += w.z; }
-  return acc / max(ws, 1e-6);
+  let diff = r2 - r1;
+  let diffLen2 = dot(diff, diff);
+  let edgeDir = select(vec3f(0.0, 0.0, 1.0), diff * inverseSqrt(max(diffLen2, 1e-8)), diffLen2 > 1e-8);
+  let edgeDist = max(dot(0.5 * (r1 + r2), edgeDir), 0.0);
+  let crevW = 0.28;
+  let tC = clamp(edgeDist / crevW, 0.0, 1.0);
+  let crevice = tC * tC * (3.0 - 2.0 * tC);
+  let gradCrev = -edgeDir * ((6.0 * tC * (1.0 - tC)) / crevW);
+  let domeArg = clamp(1.0 - d1 * 1.35, 0.0, 1.0);
+  let dome = sqrt(domeArg);
+  let gradDome = select(vec3f(0.0), (1.35 * r1) / max(dome, 0.18), domeArg > 1e-4);
+  let hFine = clamp(dome * (0.36 + 0.64 * crevice), 0.0, 1.0);
+  let gradFine = gradDome * (0.36 + 0.64 * crevice) + dome * 0.64 * gradCrev;
+  let coarse = vnoise(q * 0.45 + vec3f(11.3, 4.7, 2.1));
+  let bf = band(0.75, fp);
+  let bfCoarse = band(0.40, fp);
+  let hCoarse = mix(0.54, 0.36 + 0.38 * coarse, bfCoarse);
+  let cCoarse = mix(0.58, 0.38 + 0.42 * coarse, bfCoarse);
+  return Leather3d(mix(hCoarse, hFine, bf), mix(cCoarse, crevice, bf), gradFine * bf);
 }
 fn triplanarBeadBlasted(p: vec3f, s: f32, fp: f32) -> f32 {
   let q = (p * 4.8) / s;
@@ -243,7 +247,7 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     case 8u: { return triplanarCarbon(p, nl, s, fp).x; }
     case 9u: { return triplanarBrushed(p, nl, a, s, fp); }
     case 10u: { return triplanarCastGrain(p, nl, s, fp); }
-    case 11u: { return triplanarLeather(p, nl, s, fp).x; }
+    case 11u: { return leather3d(p, s, fp).h; }
     case 12u: { return triplanarBeadBlasted(p, s, fp); }
     case 13u: { return straightKnurlEval(p, nl, a, o, s, fp * s).x; }
     case 14u: { return triplanarWireMesh(p, nl, s, fp).x; }
@@ -294,6 +298,28 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let fade = select(select(band(1.0, fp), band(0.45, fp), kind == 11u), 1.0 - smoothstep(0.18, 0.44, fp), kind == 4u);
   let r = meshAxes();
   let nl = normalize(transpose(r) * n);
+  if (kind == 11u) {
+    let leath = leather3d(local, s, fp);
+    let gt = leath.grad - dot(leath.grad, nl) * nl;
+    let nLoc = nl - look.x * k * gt;
+    let nLocLen2 = dot(nLoc, nLoc);
+    let nPert = select(nl, nLoc * inverseSqrt(max(nLocLen2, 1e-8)), nLocLen2 > 1e-8);
+    let nWRaw = r * nPert;
+    let nWLen2 = dot(nWRaw, nWRaw);
+    layer.n = select(n, nWRaw * inverseSqrt(max(nWLen2, 1e-8)), nWLen2 > 1e-8);
+    if (dot(layer.n, n) < 0.08) { layer.n = n; }
+    let cnRaw = mix(n, layer.n, 0.72);
+    let cnLen2 = dot(cnRaw, cnRaw);
+    layer.coatN = select(n, cnRaw * inverseSqrt(max(cnLen2, 1e-8)), cnLen2 > 1e-8);
+    let tone = clamp(leath.h * 0.55 + leath.crevice * 0.45, 0.0, 1.0);
+    let cav = clamp(leath.crevice * (0.35 + 0.65 * leath.h), 0.0, 1.0);
+    let cavEff = clamp(k * 1.65, 0.0, 1.0);
+    layer.albedoScale = mix(1.0, mix(0.74, 1.10, tone), k);
+    layer.specOcc = mix(1.0, mix(0.08, 0.56, cav), cavEff);
+    layer.coat *= mix(1.0, mix(0.05, 0.48, cav), cavEff);
+    layer.rough = clamp(rough0 + mix(0.24, -0.09, clamp(leath.h * 0.65 + leath.crevice * 0.35, 0.0, 1.0)) * k + (1.0 - fade) * 0.08 * k, 0.04, 1.0);
+    return layer;
+  }
   if (kind == 13u) {
     let kn = straightKnurlEval(local, nl, a, o, s, footprint);
     let knFade = kn.w;
@@ -344,11 +370,6 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   } else if (kind == 10u) {
     layer.albedoScale = mix(1.0, mix(0.91, 1.06, h0), fade * k);
     layer.rough = clamp(rough0 + (0.10 + (0.5 - h0) * 0.12) * k + (1.0 - fade) * 0.07 * k, 0.04, 1.0);
-  } else if (kind == 11u) {
-    let leath = triplanarLeather(local, nl, s, fp);
-    let tone = clamp(leath.x * 0.55 + leath.y * 0.45, 0.0, 1.0);
-    layer.albedoScale = mix(1.0, mix(0.74, 1.10, tone), fade * k);
-    layer.rough = clamp(rough0 + mix(0.24, -0.09, clamp(leath.x * 0.65 + leath.y * 0.35, 0.0, 1.0)) * k + (1.0 - fade) * 0.08 * k, 0.04, 1.0);
   } else if (kind == 12u) {
     layer.albedoScale = mix(1.0, mix(0.975, 1.025, h0), fade * k);
     layer.rough = clamp(rough0 + (0.045 + (0.5 - h0) * 0.065) * k + (1.0 - fade) * 0.025 * k, 0.04, 1.0);
@@ -455,7 +476,7 @@ fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: La
   let h = normalize(v + l);
   let nol = max(dot(n, l), 0.0);
   let nov = max(dot(n, v), 1e-4);
-  let f0 = mix(vec3f(0.04), base, metallic) * tint;
+  let f0 = mix(vec3f(0.04) * layer.specOcc, base, metallic) * tint;
   let f = schlick(f0, max(dot(v, h), 0.0));
   var dist = ggx(max(dot(n, h), 0.0), a);
   if (layer.aniso > 0.0) { dist = ggxAniso(n, h, layer.along, a, layer.aniso); }

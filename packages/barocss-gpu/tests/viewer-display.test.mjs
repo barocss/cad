@@ -264,7 +264,7 @@ test('triplanar procedural surfaceFinish encodes carbon_weave, brushed_metal, ca
   assert.throws(() => tri({ surfaceFinish: 'invalid_weave' }), /Unsupported surfaceFinish/);
   assert.match(materialLayerWGSL, /fn triplanarWireMesh/);
   assert.match(materialLayerWGSL, /case 14u:/);
-  assert.match(materialLayerWGSL, /fn triplanarLeather/);
+  assert.match(materialLayerWGSL, /fn leather3d/);
   assert.match(materialLayerWGSL, /case 11u:/);
   assert.match(materialLayerWGSL, /mix\(0\.74, 1\.10,/);
   assert.match(materialLayerWGSL, /fn triplanarBeadBlasted/);

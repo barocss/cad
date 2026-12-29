@@ -31,7 +31,7 @@ export const VIEW_SPECS = Object.freeze({
 
 const SAFE_VIEW_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const NUM_TOKEN_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const ALLOWED_JSON_KEYS = new Set(['name', 'label', 'dir', 'az', 'el', 'up', 'projection', 'fovY', 'fov', 'fill']);
+const ALLOWED_JSON_KEYS = new Set(['name', 'label', 'dir', 'az', 'el', 'up', 'projection', 'fovY', 'fov', 'fill', 'target', 'dist']);
 
 function cleanZero(v) {
   return v === 0 ? 0 : v;
@@ -169,6 +169,33 @@ function parseFov(raw, viewName) {
   return n;
 }
 
+function parsePoint3Value(raw, key, viewName) {
+  if (Array.isArray(raw)) {
+    if (raw.length !== 3 || raw.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+      throw new Error(`Invalid ${key} for view "${viewName}": expected [x, y, z] finite numbers.`);
+    }
+    return [cleanZero(raw[0]), cleanZero(raw[1]), cleanZero(raw[2])];
+  }
+  let s = String(raw ?? '').trim();
+  if ((s.startsWith('[') && s.endsWith(']')) || (s.startsWith('(') && s.endsWith(')'))) {
+    s = s.slice(1, -1).trim();
+  }
+  const parts = s.split(/[,/;]/).map((p) => p.trim()).filter((p) => p.length > 0);
+  if (parts.length !== 3) {
+    throw new Error(`Invalid ${key} "${raw}" for view "${viewName}": expected 3 finite numbers.`);
+  }
+  const nums = parts.map((p) => parseFiniteNum(p, key, viewName));
+  return [cleanZero(nums[0]), cleanZero(nums[1]), cleanZero(nums[2])];
+}
+
+function parseDist(raw, viewName) {
+  const n = typeof raw === 'number' ? raw : parseFiniteNum(raw, 'dist', viewName);
+  if (!Number.isFinite(n) || !(n > 0)) {
+    throw new Error(`Invalid dist "${raw}" for view "${viewName}": expected finite number > 0.`);
+  }
+  return n;
+}
+
 function parseFill(raw, viewName) {
   const n = typeof raw === 'number' ? raw : parseFiniteNum(raw, 'fill', viewName);
   if (!Number.isFinite(n) || n < 0.1 || n > 1.0) {
@@ -202,7 +229,7 @@ function splitViewEntries(raw) {
     }
     if (ch === '=') {
       const key = raw.slice(tokenStart, i).trim().toLowerCase();
-      vecMode = key === 'dir' || key === 'up';
+      vecMode = key === 'dir' || key === 'up' || key === 'target';
       vecCommas = 0;
       continue;
     }
@@ -265,6 +292,8 @@ function finalizeViewSpec(name, opts) {
     ? parseFov(opts.fovY, name)
     : (preset?.fovY ?? 32);
   const fill = opts.fill !== undefined ? parseFill(opts.fill, name) : undefined;
+  const target = opts.target !== undefined ? parsePoint3Value(opts.target, 'target', name) : undefined;
+  const dist = opts.dist !== undefined ? parseDist(opts.dist, name) : undefined;
   const label = typeof opts.label === 'string' && opts.label.trim()
     ? opts.label.trim().slice(0, 32)
     : (preset?.label ?? name.toUpperCase());
@@ -277,8 +306,10 @@ function finalizeViewSpec(name, opts) {
     projection,
     fovY,
     ...(fill !== undefined ? { fill } : {}),
+    ...(target !== undefined ? { target } : {}),
+    ...(dist !== undefined ? { dist } : {}),
   };
-  if (!hasDir && !hasAz && !hasEl && opts.up === undefined && preset?.pictureView) {
+  if (!hasDir && !hasAz && !hasEl && opts.up === undefined && target === undefined && dist === undefined && preset?.pictureView) {
     spec.pictureView = preset.pictureView;
   }
   return spec;
@@ -321,6 +352,8 @@ export function parseViewSpecs(raw) {
       else if (key === 'proj' || key === 'projection') opts.projection = val;
       else if (key === 'fov' || key === 'fovy') opts.fovY = val;
       else if (key === 'fill') opts.fill = val;
+      else if (key === 'target') opts.target = val;
+      else if (key === 'dist') opts.dist = val;
       else throw new Error(`Unknown view option "${key}" for view "${name}".`);
     }
     const spec = finalizeViewSpec(name, opts);
@@ -389,6 +422,8 @@ export function parseViewsJson(raw) {
       projection: item.projection,
       fovY: item.fovY !== undefined ? item.fovY : item.fov,
       fill: item.fill,
+      target: item.target,
+      dist: item.dist,
     });
     seen.add(name);
     views.push(name);
