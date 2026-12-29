@@ -68,6 +68,8 @@ import {
   offsetSketchToXYPlane,
 } from './sketchBuilders.js';
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
+import { applyGcsSketchCommand, flushGcsSketch, isGcsSketchCommand } from './sketchWave2Gcs.js';
+import { flushPendingRegionChain, tryHandleWave2SketchStatement } from './sketchWave2Helpers.js';
 import {
   buildEllipseSketchRecord,
   buildRectSketchRecord,
@@ -206,6 +208,21 @@ export function emitGeometryLines(
         const plane = activeSketch.plane;
         try {
           if (
+            tryHandleWave2SketchStatement(
+              text,
+              indent,
+              env,
+              activeSketch,
+              sketches,
+              failedSketches,
+              state.errors,
+              sliceCtx,
+              localBodies,
+              state.emittedBodies,
+            )
+          ) {
+            // handled by Wave 2 sketch helper (region:, smooth_corners, fillet/chamfer v=, project, union_2d/subtract_2d, text, svg_path)
+          } else if (
             tryHandleWave1SketchStatement(
               text,
               indent,
@@ -218,6 +235,8 @@ export function emitGeometryLines(
             )
           ) {
             // handled by Wave 1 sketch helper (ngon, equation_curve, offset, mirror, hole, hole_pattern)
+          } else if (isGcsSketchCommand(text)) {
+            applyGcsSketchCommand(text, env, activeSketch, sketches);
           } else if (isCurveChainSketchCommand(text)) {
             applyCurveChainCommand(text, env, activeSketch, sketches);
           } else if (activeSketch.curveChain) {
@@ -322,7 +341,9 @@ export function emitGeometryLines(
         continue;
       }
       flushPendingHoleChain(activeSketch, sketches, failedSketches, state.errors, state.paramEnv);
+      flushPendingRegionChain(activeSketch, sketches, failedSketches, state.errors);
       flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
+      flushGcsSketch(activeSketch, sketches, failedSketches, state.errors);
       activeSketch = null;
 
       if (
@@ -865,7 +886,9 @@ export function emitGeometryLines(
   }
 
   flushPendingHoleChain(activeSketch, sketches, failedSketches, state.errors);
+  flushPendingRegionChain(activeSketch, sketches, failedSketches, state.errors);
   flushCurveChainSketch(activeSketch, sketches, failedSketches, state.errors);
+  flushGcsSketch(activeSketch, sketches, failedSketches, state.errors);
   const tailLineNo = lines.length > 0 ? lines[lines.length - 1].lineNo : undefined;
   for (const [childId, rec] of localBodies) {
     if (rec.consumed) continue;

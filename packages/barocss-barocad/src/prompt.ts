@@ -61,8 +61,10 @@ BaroCAD v10 DSL Grammar:
     ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] [rot=<deg>] | ngon sides=<3..64> r=<e> [d=<e>] [flat=true] [corner_r=<e>] [cx=<e> cy=<e>] [rot=<deg>]
     polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
     equation_curve {x="<f(t)>" y="<g(t)>" t=[t0,t1] | y="<f(x)>" x=[x0,x1]} [unit=rad|deg|mm] [close=none|chord|x-axis|y-axis] [samples=<4..64>]
-    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close | mirror axis=x|y [at=<e>]
-    offset d=<e> [join=round|miter|bevel] | hole <circle|rect|slot|ellipse|ngon|polygon|offset> ... | hole: <indented move/line/arc/bezier/close>
+    move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | conic to=[x,y] via=[px,py] rho=<.05..95> | close | mirror axis=x|y [at=<e>]
+    smooth_corners r=<e> [g2=0..100] | fillet v=<i|[i,j]> r=<e> | chamfer v=<i> d1=<e> [d2=<e>] | project face=<b.sel> [offset=<e>]
+    union_2d|subtract_2d <shape> | text "<s>" size=<e> | svg_path "<d>" [scale=<e>] | pt/seg/circ/constrain
+    offset d=<e> [join=round|miter|bevel] | hole <shape|offset> ... | hole: <chain> | region: <chain>
     hole_pattern {circular count=<2..512> r=<e> [start=<deg>] [span=360] [align=true|false] | linear count=<2..512> step=[dx,dy]} [cx=<e> cy=<e>] <shape> ...
     # use rect ... r=<e> (analytic 4-line+4-arc) for rounded boxes/bezels instead of faceted polygons
 

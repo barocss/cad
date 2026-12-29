@@ -49,6 +49,11 @@ export interface Wave1SketchHost extends CurveChainSketchHost {
     readonly indent: number;
     readonly host: CurveChainSketchHost;
   };
+  regionChain?: {
+    readonly indent: number;
+    readonly host: CurveChainSketchHost;
+  };
+  gcsState?: unknown;
 }
 
 function rotatePt2(
@@ -423,7 +428,7 @@ export function sketchNodeToClosedLoopSegments(node: Extract<ModelNode, { kind: 
   throw new Error(`Cannot convert sketch profile "${node.profile}" to a hole loop`);
 }
 
-function sketchNodeToOffsettableShape(node: Extract<ModelNode, { kind: 'sketch' }>): SketchShape {
+export function sketchNodeToOffsettableShape(node: Extract<ModelNode, { kind: 'sketch' }>): SketchShape {
   if (node.profile === 'circle') {
     return { kind: 'circle', c: [Number(node.center[0]), Number(node.center[1])], r: Number(node.radius) };
   }
