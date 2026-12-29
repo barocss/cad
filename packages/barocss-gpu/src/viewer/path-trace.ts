@@ -12,7 +12,7 @@ import {
   TEMPORAL_REPROJECTION_WGSL,
 } from './path-trace-temporal.js';
 import { traceDataMapPixels, traceMapPixels, traceScene, traceSize } from './path-trace-scene.js';
-import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
+import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceBloomBlurWGSL, pathTraceBloomExtractWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from './shaders/path-trace.js';
 import { ViewerError } from './viewer-error.js';
 
 const SHARED_ENV_CDF_CACHE = new EnvImportanceCdfCache(8);
@@ -98,9 +98,17 @@ export class PathTraceSession {
   private params!: Buffer;
   private tracePipeline!: Pipeline;
   private atrousPipeline!: Pipeline;
+  private bloomExtractPipeline!: Pipeline;
+  private bloomBlurPipeline!: Pipeline;
   private displayPipeline!: Pipeline;
   private traceGroup!: BindGroup;
   private atrousSteps!: readonly { readonly group: BindGroup; readonly params: Buffer; readonly step: number }[];
+  private bloomEnabled = false;
+  private bloomWidth = 1;
+  private bloomHeight = 1;
+  private bloomExtractGroup!: BindGroup;
+  private bloomExtractDenoisedGroup!: BindGroup;
+  private bloomBlurGroups!: readonly BindGroup[];
   private displayGroup!: BindGroup;
   private displayDenoisedGroup!: BindGroup;
   private blitPipelines = new Map<string, Pipeline>();
@@ -238,23 +246,28 @@ export class PathTraceSession {
       session.temporalEnabled = temporalEnabled;
       const traceModule = device.createShaderModule({ code: pathTraceWGSL, label: 'path trace transport' });
       const atrousModule = device.createShaderModule({ code: pathTraceAtrousWGSL, label: 'path trace a-trous denoise' });
+      const bloomExtractModule = device.createShaderModule({ code: pathTraceBloomExtractWGSL, label: 'path trace bloom extract' });
+      const bloomBlurModule = device.createShaderModule({ code: pathTraceBloomBlurWGSL, label: 'path trace bloom blur' });
       const displayModule = device.createShaderModule({ code: pathTraceDisplayWGSL, label: 'path trace output' });
       const temporalModule = temporalEnabled
         ? device.createShaderModule({ code: TEMPORAL_REPROJECTION_WGSL, label: 'path trace temporal reprojection' })
         : null;
-      const modules = temporalModule ? [traceModule, atrousModule, displayModule, temporalModule] : [traceModule, atrousModule, displayModule];
+      const baseModules = [traceModule, atrousModule, bloomExtractModule, bloomBlurModule, displayModule];
+      const modules = temporalModule ? [...baseModules, temporalModule] : baseModules;
       const diagnostics = await Promise.all(modules.map(m => m.getCompilationInfo()));
       const errors = diagnostics.flatMap(info => info.messages.filter(m => m.type === 'error').map(m => `${m.lineNum}: ${m.message}`));
       if (errors.length) throw new ViewerError('SHADER', errors.join('\n'));
-      const [trace, atrous, display, temporal] = await Promise.all([
+      const [trace, atrous, bloomExtract, bloomBlur, display, temporal] = await Promise.all([
         device.createComputePipelineAsync({ label: 'viewer path trace', layout: 'auto', compute: { module: traceModule, entryPoint: 'trace' } }),
         device.createComputePipelineAsync({ label: 'viewer path trace a-trous', layout: 'auto', compute: { module: atrousModule, entryPoint: 'denoise' } }),
+        device.createComputePipelineAsync({ label: 'viewer path trace bloom extract', layout: 'auto', compute: { module: bloomExtractModule, entryPoint: 'extract' } }),
+        device.createComputePipelineAsync({ label: 'viewer path trace bloom blur', layout: 'auto', compute: { module: bloomBlurModule, entryPoint: 'blur' } }),
         device.createComputePipelineAsync({ label: 'viewer path trace denoise/output', layout: 'auto', compute: { module: displayModule, entryPoint: 'display' } }),
         temporalModule
           ? device.createComputePipelineAsync({ label: 'viewer path trace temporal reprojection', layout: 'auto', compute: { module: temporalModule, entryPoint: 'reproject' } })
           : Promise.resolve(null),
       ]);
-      session.tracePipeline = trace; session.atrousPipeline = atrous; session.displayPipeline = display; session.temporalPipeline = temporal;
+      session.tracePipeline = trace; session.atrousPipeline = atrous; session.bloomExtractPipeline = bloomExtract; session.bloomBlurPipeline = bloomBlur; session.displayPipeline = display; session.temporalPipeline = temporal;
       const storage = (data: ArrayBuffer | Float32Array | number, label: string, uniform = false, copySrc = false) => {
         const size = typeof data === 'number' ? data : data.byteLength;
         if (size > device.limits.maxBufferSize || (!uniform && size > device.limits.maxStorageBufferBindingSize)) throw new ViewerError('SIZE_INVALID', 'Path tracing data exceeds the device buffer limit');
@@ -384,12 +397,57 @@ export class PathTraceSession {
         makeAtrousStep(2, denoiseA, denoiseB),
         makeAtrousStep(4, denoiseB, denoiseA),
       ];
+      // Thresholded half-res HDR emissive bloom (default strictly 0 below exposed L=2.00 so non-emissives, white furnace & chrome stay crisp).
+      const bloomCfg = env.bloom === false
+        ? { strength: 0, threshold: 2.6, knee: 0.60 }
+        : {
+            strength: Math.max(0, env.bloom?.strength ?? 0.55),
+            threshold: Math.max(0, env.bloom?.threshold ?? 2.6),
+            knee: Math.max(1e-4, env.bloom?.knee ?? 0.60),
+          };
+      const bw = Math.max(1, Math.ceil(width / 2)), bh = Math.max(1, Math.ceil(height / 2));
+      session.bloomEnabled = bloomCfg.strength > 0;
+      session.bloomWidth = bw;
+      session.bloomHeight = bh;
+      const bloomA = storage(bw * bh * 16, 'trace bloom tight');
+      const bloomB = storage(bw * bh * 16, 'trace bloom scratch');
+      const bloomC = storage(bw * bh * 16, 'trace bloom wide');
+      const bloomExtractBuf = new ArrayBuffer(32);
+      new Uint32Array(bloomExtractBuf).set([width, height, bw, bh], 0);
+      new Float32Array(bloomExtractBuf).set([bloomCfg.threshold, bloomCfg.knee, env.exposure ?? 1, 0], 4);
+      const bloomExtractParams = storage(bloomExtractBuf, 'trace bloom extract params', true);
+      const bloomExtractLayout = bloomExtract.getBindGroupLayout(0);
+      const makeExtractGroup = (src: Buffer) => device.createBindGroup({ layout: bloomExtractLayout, entries: [
+        { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: bloomA } }, { binding: 2, resource: { buffer: bloomExtractParams } },
+      ] });
+      session.bloomExtractGroup = makeExtractGroup(displaySource);
+      session.bloomExtractDenoisedGroup = makeExtractGroup(denoiseA);
+      const blurLayout = bloomBlur.getBindGroupLayout(0);
+      const makeBlurGroup = (src: Buffer, dst: Buffer, dx: number, dy: number, label: string) => {
+        const buf = new ArrayBuffer(16);
+        const u32 = new Uint32Array(buf), i32 = new Int32Array(buf);
+        u32[0] = bw; u32[1] = bh; i32[2] = dx; i32[3] = dy;
+        const pBuf = storage(buf, label, true);
+        return device.createBindGroup({ layout: blurLayout, entries: [
+          { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: dst } }, { binding: 2, resource: { buffer: pBuf } },
+        ] });
+      };
+      session.bloomBlurGroups = [
+        makeBlurGroup(bloomA, bloomB, 1, 0, 'trace bloom H1'),
+        makeBlurGroup(bloomB, bloomA, 0, 1, 'trace bloom V1'),
+        makeBlurGroup(bloomA, bloomB, 3, 0, 'trace bloom H3'),
+        makeBlurGroup(bloomB, bloomC, 0, 3, 'trace bloom V3'),
+      ];
+      const bloomMeta = storage(new Uint32Array([session.bloomEnabled ? bw : 0, session.bloomEnabled ? bh : 0, 0, 0]).buffer, 'trace bloom meta', true);
       session.target = device.createTexture({ label: 'trace export', size: [width, height], format: 'rgba8unorm', usage: TextureUsage.STORAGE_BINDING | TextureUsage.COPY_SRC | TextureUsage.TEXTURE_BINDING });
-      const output = storage(packOutput(env, [], 0, snapshot.background), 'trace tone/grading', true);
+      const displayEnv = bloomCfg.strength > 0 ? { ...env, bloom: bloomCfg } : { ...env, bloom: false as const };
+      const output = storage(packOutput(displayEnv, [], 0, snapshot.background), 'trace tone/grading', true);
       const displayLayout = display.getBindGroupLayout(0);
       const makeDisplayGroup = (src: Buffer) => device.createBindGroup({ layout: displayLayout, entries: [
         { binding: 0, resource: { buffer: src } }, { binding: 1, resource: { buffer: output } },
         { binding: 2, resource: session.target.createView() },
+        { binding: 3, resource: { buffer: bloomA } }, { binding: 4, resource: { buffer: bloomC } },
+        { binding: 5, resource: { buffer: bloomMeta } },
       ] });
       session.displayGroup = makeDisplayGroup(displaySource);
       session.displayDenoisedGroup = makeDisplayGroup(denoiseA);
@@ -506,6 +564,20 @@ export class PathTraceSession {
     finally { if (this.epoch === epoch) this.active = false; }
   }
   stop(): void { this.active = false; this.epoch++; }
+  private enqueueBloomPasses(enc: ReturnType<Device['createCommandEncoder']>, denoise: boolean): void {
+    if (!this.bloomEnabled) return;
+    const bWgX = Math.ceil(this.bloomWidth / 8), bWgY = Math.ceil(this.bloomHeight / 8);
+    const ePass = enc.beginComputePass({ label: 'trace bloom extract' });
+    ePass.setPipeline(this.bloomExtractPipeline);
+    ePass.setBindGroup(0, denoise ? this.bloomExtractDenoisedGroup : this.bloomExtractGroup);
+    ePass.dispatchWorkgroups(bWgX, bWgY); ePass.end();
+    for (const grp of this.bloomBlurGroups) {
+      const bPass = enc.beginComputePass({ label: 'trace bloom blur' });
+      bPass.setPipeline(this.bloomBlurPipeline);
+      bPass.setBindGroup(0, grp);
+      bPass.dispatchWorkgroups(bWgX, bWgY); bPass.end();
+    }
+  }
   capture(denoise = true): Promise<PathTraceImage> {
     return this.enqueue(async () => {
       if (!this.count) throw new ViewerError('PATH_TRACE_BUSY', 'Sample the still before capturing it');
@@ -523,6 +595,7 @@ export class PathTraceSession {
             dPass.setPipeline(this.atrousPipeline); dPass.setBindGroup(0, s.group); dPass.dispatchWorkgroups(wgX, wgY); dPass.end();
           }
         }
+        this.enqueueBloomPasses(enc, denoise);
         const pass = enc.beginComputePass({ label: 'trace denoise and output' });
         pass.setPipeline(this.displayPipeline); pass.setBindGroup(0, denoise ? this.displayDenoisedGroup : this.displayGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
         enc.copyTextureToBuffer({ texture: this.target }, { buffer: read, bytesPerRow: row }, [this.width, this.height]); this.device.queue.submit([enc.finish()]);
@@ -581,6 +654,7 @@ export class PathTraceSession {
           dPass.setPipeline(this.atrousPipeline); dPass.setBindGroup(0, s.group); dPass.dispatchWorkgroups(wgX, wgY); dPass.end();
         }
       }
+      this.enqueueBloomPasses(enc, denoise);
       const pass = enc.beginComputePass({ label: 'trace denoise and output' });
       pass.setPipeline(this.displayPipeline); pass.setBindGroup(0, denoise ? this.displayDenoisedGroup : this.displayGroup); pass.dispatchWorkgroups(wgX, wgY); pass.end();
       const rPass = (enc as unknown as {

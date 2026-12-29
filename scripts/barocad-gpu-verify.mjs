@@ -258,7 +258,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
           { positions, ...(normals ? { normals } : {}), indices },
           {
             ...(sceneData.section ? { cap: true } : {}),
-            material: {
+            material: studio.clayOverride ? { color: '#9ea4ad', metallic: 0, roughness: 0.88, opacity: 1 } : {
               color: body.color,
               metallic: body.metallic,
               roughness: body.roughness,

@@ -2115,4 +2115,29 @@ part dark_housing:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('produces 5 distinct lighting/backdrop/clay rigs for all render: look presets (#5942)', () => {
+    const looks = ['dark-rim', 'matte-black', 'warm-hero', 'studio-white', 'cad-clay'];
+    const styles = looks.map((look) => resolveStudioStyle({ look }, 'cad'));
+    const rigs = styles.map((st) => buildViewerRigConfig(st));
+    const bgs = new Set(styles.map((st) => st.background.toLowerCase()));
+    assert.equal(bgs.size, 5, `expected 5 unique backgrounds across looks, got ${[...bgs].join(', ')}`);
+    const sigs = new Set(styles.map((st, i) => JSON.stringify({
+      bg: st.background,
+      env: st.envPreset,
+      exp: st.exposure,
+      clay: st.clayOverride,
+      tm: rigs[i].environment.toneMapping,
+      amb: rigs[i].environment.ambient,
+      lights: rigs[i].lights,
+      catcher: rigs[i].shadowCatcher,
+    })));
+    assert.equal(sigs.size, 5, 'every render: look preset must have a distinct rig configuration');
+    assert.equal(styles[4].clayOverride, true);
+    assert.equal(styles[0].clayOverride, false);
+    assert.equal(styles[1].clayOverride, false);
+    assert.equal(styles[2].clayOverride, false);
+    assert.equal(styles[3].clayOverride, false);
+    assert.equal(resolveStudioStyle({ look: 'cad-clay' }, 'studio-warm').clayOverride, false);
+  });
 });

@@ -11,7 +11,7 @@ import {
   packEnvCdfBuffer,
   sampleEnvImportanceCdf,
 } from '../dist/viewer/path-trace-env.js';
-import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
+import { pathTraceAtrousWGSL, pathTraceBlitWGSL, pathTraceBloomBlurWGSL, pathTraceBloomExtractWGSL, pathTraceDisplayWGSL, pathTraceWGSL } from '../dist/viewer/shaders/path-trace.js';
 import { surfaceWGSL } from '../dist/viewer/shaders/surface.js';
 import { materialLayerWGSL } from '../dist/viewer/shaders/material-layer.js';
 import { outputColorWGSL } from '../dist/viewer/shaders/output-color.js';
@@ -696,4 +696,48 @@ test('fine bead_blasted satin anodizing (#5874), energy-conserving Airy thin-fil
   assert.match(pathTraceWGSL, /minGuideT = cand\.t \+ max\(1e-5, abs\(cand\.t\) \* 4e-6\);/);
   assert.match(pathTraceWGSL, /if \(dot\(refrSplit, refrSplit\) < 1e-12 \|\| dot\(gn, refrSplit\) >= 0\.0\) \{ refrSplit = refract\(d, gn, eta\); \}/);
   assert.match(pathTraceWGSL, /if \(dot\(refr, refr\) < 1e-12 \|\| dot\(gn, refr\) >= 0\.0\) \{ refr = refract\(d, gn, eta\); \}/);
+});
+
+test('PathTraceSession HDR emissive bloom strictly zero below L=2.0 and studio-warm -Y front metal fill (#5965)', () => {
+  // Transport shader keeps <= 8 storage bindings untouched.
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceBloomExtractWGSL, /fn bloomBright\(c: vec3f\) -> vec3f/);
+  assert.match(pathTraceBloomBlurWGSL, /const BW = array<f32, 5>/);
+  assert.match(pathTraceDisplayWGSL, /sampleBloomTight\(uv, bloomMeta\.xy\) \* 0\.55 \+ sampleBloomWide\(uv, bloomMeta\.xy\) \* 0\.45/);
+
+  // Verify soft-knee bloom math numerically: strictly 0 for L <= 2.0 (white furnace 1.0 & non-emissive surfaces).
+  const bloomBright = (peak, threshold = 2.6, knee = 0.60) => {
+    const soft = Math.min(2 * knee, Math.max(0, peak - threshold + knee));
+    const w = Math.max((soft * soft) / (4 * knee + 1e-5), peak - threshold) / Math.max(peak, 1e-5);
+    return Math.min(12, peak * Math.max(w, 0));
+  };
+  assert.equal(bloomBright(0.0), 0);
+  assert.equal(bloomBright(1.0), 0);
+  assert.equal(bloomBright(1.99), 0);
+  assert.ok(bloomBright(9.36) > 6.5, `expected strong bloom excess on filament HDR 9.36, got ${bloomBright(9.36)}`);
+
+  // Verify studio-warm HDR -Y front fill is lifted while +Z irradiance stays controlled in (1.2, 2.6].
+  const hdr = studioEnvironmentHdr('studio-warm', 256);
+  const dPhi = (2 * Math.PI) / hdr.width;
+  const dTheta = Math.PI / hdr.height;
+  let irrZ = 0;
+  let irrNY = 0;
+  for (let y = 0; y < hdr.height; y++) {
+    const theta = ((y + 0.5) / hdr.height) * Math.PI;
+    const dw = Math.sin(theta) * dTheta * dPhi;
+    const dz = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    for (let x = 0; x < hdr.width; x++) {
+      const az = ((x + 0.5) / hdr.width) * 2 * Math.PI - Math.PI;
+      const r = hdr.data[(y * hdr.width + x) * 4];
+      if (dz > 0) irrZ += r * dz * dw;
+      const nY = -sinT * Math.sin(az);
+      if (nY > 0) irrNY += r * nY * dw;
+    }
+  }
+  const eZ = irrZ / Math.PI;
+  const eNY = irrNY / Math.PI;
+  assert.ok(eZ > 1.2 && eZ <= 2.6, `expected controlled studio-warm E/PI (+Z) in (1.2, 2.6], got ${eZ}`);
+  assert.ok(eNY > 1.2, `expected luminous studio-warm E/PI (-Y) front fill > 1.2, got ${eNY}`);
 });
