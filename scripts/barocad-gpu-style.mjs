@@ -84,6 +84,8 @@ export function buildViewerRigConfig(studio, opts = {}) {
   const aoConfig = aoStrength > 0
     ? (aoRadius !== undefined ? { radius: aoRadius, strength: aoStrength } : { strength: aoStrength })
     : false;
+  const rawBevel = typeof opts.edgeBevelMm === 'number' && Number.isFinite(opts.edgeBevelMm) ? Math.min(1.5, Math.max(0, opts.edgeBevelMm)) : 0;
+  const bevelField = rawBevel > 0 ? { edgeBevelMm: rawBevel } : {};
   if (isProduct) {
     return {
       environment: {
@@ -94,6 +96,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
         ambientOcclusion: aoConfig,
         contactShadows: { strength: isWarm ? 0.30 : 0.35 },
         vignette: { amount: isWarm ? 0.04 : 0.06, size: 0.48, softness: 0.72 },
+        ...bevelField,
       },
       lights: isWarm
         ? [
@@ -123,6 +126,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
         toneMapping: 'agx',
         ambientOcclusion: aoConfig,
         vignette: { amount: 0.18, size: 0.42, softness: 0.65 },
+        ...bevelField,
       },
       lights: [
         { kind: 'directional', direction: [-0.42, 0.52, -0.74], intensity: 1.45, color: '#e2e8f0', castShadow: true },
@@ -143,6 +147,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
         softShadows: 12,
         ambientOcclusion: aoConfig,
         vignette: { amount: 0.14, size: 0.45, softness: 0.70 },
+        ...bevelField,
       },
       lights: [
         { kind: 'directional', direction: [-0.46, 0.44, -0.77], intensity: 2.05, color: '#ffe8c2', castShadow: true },
@@ -163,6 +168,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
         toneMapping: 'aces',
         softShadows: 12,
         ambientOcclusion: aoConfig,
+        ...bevelField,
       },
       lights: [
         { kind: 'directional', direction: [-0.48, 0.52, -0.71], intensity: 1.55, color: '#f8fafc', castShadow: true },
@@ -181,6 +187,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
         exposure: studio.exposure,
         toneMapping: 'aces',
         ambientOcclusion: aoConfig,
+        ...bevelField,
       },
       lights: [
         { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },
@@ -199,6 +206,7 @@ export function buildViewerRigConfig(studio, opts = {}) {
       exposure: studio.exposure,
       toneMapping: 'aces',
       ambientOcclusion: aoConfig,
+      ...bevelField,
     },
     lights: [
       { kind: 'directional', direction: [-0.52, 0.58, -0.78], intensity: 2.35, color: '#ffffff', castShadow: true },

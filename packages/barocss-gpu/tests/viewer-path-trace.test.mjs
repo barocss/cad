@@ -20,7 +20,8 @@ import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgb
 import { linear, packFrame, packOutput } from '../dist/viewer/lights.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT, OBJECT_BYTES } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
-import { Geometry, Mesh, localBboxCenter, resolveFinishAxis, hasExplicitFinishAxis } from '../dist/viewer/scene.js';
+import { Geometry, Mesh, localBboxCenter, materialOf, resolveFinishAxis, hasExplicitFinishAxis } from '../dist/viewer/scene.js';
+import { computeOcclusionFrame } from '../dist/viewer/viewer-helpers.js';
 import { Scene } from '../dist/api/scene.js';
 import { productStudioWGSL } from '../dist/viewer/shaders/product-studio.js';
 import { prepareGeometry } from '../dist/viewer/geometry.js';
@@ -1059,4 +1060,87 @@ test('WebGPU PT/RT micro-crevice engrave visibility (#5875) and studio-warm chro
   // #6098: wood_grain centers evaluation on per-body finishOrigin (p - o / local - o).
   assert.match(materialLayerWGSL, /woodGrainEval\(p - o, nl, a, s, fp\)/);
   assert.match(materialLayerWGSL, /woodGrainEval\(local - o, nl, a, s, fp\)/);
+});
+
+test('Rounded-edge micro-bevel normal shader (edgeBevelMm) packing, clamping, PT/RT WGSL & --no-ao safety (#6098)', async (t) => {
+  // Material sanitization: clamps [0, 1.5] and guards NaN/Infinity.
+  assert.equal(materialOf({}).edgeBevelMm, 0);
+  assert.equal(materialOf({ edgeBevelMm: 0.5 }).edgeBevelMm, 0.5);
+  assert.equal(materialOf({ edgeBevelMm: 4.2 }).edgeBevelMm, 1.5);
+  assert.equal(materialOf({ edgeBevelMm: -0.3 }).edgeBevelMm, 0);
+  assert.equal(materialOf({ edgeBevelMm: Number.NaN }).edgeBevelMm, 0);
+  assert.equal(materialOf({ edgeBevelMm: Infinity }).edgeBevelMm, 0);
+
+  // traceScene packs per-material edgeBevelMm into tex.w upper bits without changing TraceMaterial 52-float stride.
+  const m0 = mesh({ material: { color: '#888888' } });
+  const mBevel = mesh({ material: { color: '#888888', edgeBevelMm: 0.65 } });
+  const ts0 = traceScene([m0]);
+  const tsB = traceScene([mBevel]);
+  assert.equal(ts0.materials.length, 52);
+  assert.equal(tsB.materials.length, 52);
+  assert.equal(ts0.materials[39] >>> 4, 0);
+  assert.equal(tsB.materials[39] >>> 4, 650);
+  assert.equal(tsB.materials[39] & 3, 0);
+
+  // PathTraceSession packs scene-level edgeBevelMm into params.upAxis.w (f[35]) and preserves it across setCamera().
+  const createdBuffers = [];
+  const res = (kind, desc) => {
+    const data = kind === 'buffer' ? new ArrayBuffer(desc.size) : null;
+    const item = { kind, label: desc.label, data, destroy() {}, createView() { return { texture: this }; } };
+    if (kind === 'buffer') createdBuffers.push(item);
+    return item;
+  };
+  const fakeDevice = {
+    limits: { maxTextureDimension2D: 2048, maxTextureArrayLayers: 64, maxBufferSize: 16_000_000, maxStorageBufferBindingSize: 16_000_000 },
+    pushErrorScope() {},
+    async popErrorScope() { return null; },
+    createShaderModule: () => ({ async getCompilationInfo() { return { messages: [] }; } }),
+    createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createBuffer: (d) => res('buffer', d),
+    createTexture: (d) => res('texture', d),
+    createBindGroup: () => ({}),
+    queue: {
+      writeBuffer(buf, off, data) {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        new Uint8Array(buf.data).set(bytes, off);
+      },
+      writeTexture() {},
+    },
+  };
+  const cam = new Camera({ position: [50, -50, 40], target: [0, 0, 0], up: [0, 0, 1] });
+  const snapshot = { meshes: [m0], camera: cam, environment: { edgeBevelMm: 0.75 }, lights: [], background: null, width: 4, height: 4, clipped: false };
+  const session = await PathTraceSession.create(fakeDevice, snapshot, {}, () => {});
+  t.after(() => session.dispose());
+  const paramsBuf = createdBuffers.find((b) => b.label === 'trace camera');
+  assert.equal(new Float32Array(paramsBuf.data)[35], Math.fround(0.75));
+  await session.setCamera({ position: [60, -40, 30], target: [0, 0, 0], up: [0, 0, 1] });
+  assert.equal(new Float32Array(paramsBuf.data)[35], Math.fround(0.75), 'setCamera must preserve edgeBevelMm in params.upAxis.w');
+
+  // RT packOutput & computeOcclusionFrame support edgeBevelMm even with ambientOcclusion: false (--no-ao).
+  const sceneBox = { min: [-10, -10, 0], max: [10, 10, 20] };
+  assert.equal(computeOcclusionFrame({ ambientOcclusion: false }, cam, sceneBox, 1.33, 480), null);
+  const occNoAo = computeOcclusionFrame({ ambientOcclusion: false, edgeBevelMm: 0.5 }, cam, sceneBox, 1.33, 480);
+  assert.ok(occNoAo !== null, 'computeOcclusionFrame must supply invProj/pixelsPerUnit when edgeBevelMm > 0 even with AO disabled');
+  const outBuf = new Float32Array(packOutput({ ambientOcclusion: false, edgeBevelMm: 0.5 }, [], 2, null, occNoAo));
+  const o = 4 + MAX_OUTLINES * 4;
+  assert.equal(outBuf[o + 25], 0, 'AO strength must stay 0 when ambientOcclusion is false');
+  assert.equal(outBuf[o + 55], Math.fround(0.5), 'edgeBevelMm must pack into output.contactK.w');
+  assert.ok(outBuf[o + 26] > 0, 'pixelsPerUnit must be populated for edgeBevelRim');
+
+  // WGSL shader contracts: <= 8 storage bindings, preserves rng, guards grazing normals, no reserved keyword `target`.
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+  assert.match(pathTraceWGSL, /fn roundedEdgeNormal\(world: vec3f, gn: vec3f, n: vec3f, v: vec3f, matIdx: u32, r: f32, determ: bool\) -> vec3f/);
+  assert.match(pathTraceWGSL, /let rng0 = rng;/);
+  assert.match(pathTraceWGSL, /rng = rng0;/);
+  assert.match(pathTraceWGSL, /if \(!diffHit \|\| dot\(nSum, nSum\) < 1e-8\) \{ return n; \}/);
+  assert.match(pathTraceWGSL, /if \(dot\(bn, gn\) < 0\.25\) \{ bn = normalize\(bn \+ gn \* \(0\.25 - dot\(bn, gn\)\)\); \}/);
+  assert.match(pathTraceWGSL, /if \(dot\(bn, v\) < 0\.06\)/);
+  for (const ms of [false, true]) {
+    const outSrc = outputWGSL(ms);
+    assert.match(outSrc, /fn edgeBevelRim\(p: vec2i, d: f32, lin: vec3f\) -> vec3f/);
+    assert.match(outSrc, /let convex = smoothstep\(0\.0, 0\.05 \* bm, -dot\(n, diff\)\);/);
+    assert.match(outSrc, /if \(edgeW <= 0\.01 \|\| dot\(nSum, nSum\) < 1e-8\) \{ return lin; \}/);
+    assert.match(outSrc, /if \(output\.contactK\.w > 0\.0 && d > 0\.0\) \{ lin = edgeBevelRim\(p, d, lin\); \}/);
+  }
 });

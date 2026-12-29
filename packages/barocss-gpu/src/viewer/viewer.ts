@@ -1712,7 +1712,8 @@ export class Viewer {
     const env = this.environment.map instanceof ImageTexture && !this.environment.map.disposed ? this.environment.map : null;
     if (env !== this.boundEnv || (env && !env.gpu)) this.bindFrames();
     this.writeUniforms(vp, shadows, width, height);
-    packOutput(this.environment, outlines, this.outlineWidth * this.pixelRatio, this.background, this.occlusionFrame(aspect, height), outlineArea, outputBlock, this.contactFrame(aspect), (this.focusEnabled() || isApertureFocusEnabled(this.environment)) ? { inverseProjection: invert(this.camera.projectionMatrix(aspect)), pixelRatio: this.pixelRatio } : null);
+    const effEnv = this.effectiveOutputEnv();
+    packOutput(effEnv, outlines, this.outlineWidth * this.pixelRatio, this.background, computeOcclusionFrame(effEnv, this.camera, this.sceneBounds(), aspect, height), outlineArea, outputBlock, this.contactFrame(aspect), (this.focusEnabled() || isApertureFocusEnabled(this.environment)) ? { inverseProjection: invert(this.camera.projectionMatrix(aspect)), pixelRatio: this.pixelRatio } : null);
     this.device.queue.writeBuffer(this.outputBuffer, 0, outputBytes);
     const targets = this.ensureTargets(width, height), out = output ?? this.context.getCurrentTexture(), sceneView = targets.views.scene;
     const enc = this.device.createCommandEncoder();
@@ -1935,6 +1936,18 @@ export class Viewer {
   /** G15b: the contact shadows' ray toward the shadow-casting light, in view space (none without one or when off). */
   private contactFrame(aspect: number): ContactFrame | null {
     return computeContactFrame(this.environment, this.lights, this.camera, this.sceneBounds(), aspect);
+  }
+
+  private effectiveOutputEnv(): Environment {
+    const envBevel = typeof this.environment.edgeBevelMm === 'number' && Number.isFinite(this.environment.edgeBevelMm) ? this.environment.edgeBevelMm : 0;
+    if (envBevel > 0) return this.environment;
+    let maxMeshBevel = 0;
+    for (const m of this.meshes) {
+      if (!m.visible || m.geometry.topology !== 'triangles') continue;
+      const b = m.material.edgeBevelMm ?? 0;
+      if (b > maxMeshBevel) maxMeshBevel = b;
+    }
+    return maxMeshBevel > 0 ? { ...this.environment, edgeBevelMm: maxMeshBevel } : this.environment;
   }
 
   private occlusionFrame(aspect: number, height: number) {

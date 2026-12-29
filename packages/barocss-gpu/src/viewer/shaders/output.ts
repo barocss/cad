@@ -1,11 +1,6 @@
 import { outputStructWGSL, outputColorWGSL } from './output-color.js';
 // The viewer's WGSL: output (R2c: shaders.ts split by program, shaders.ts the facade).
-
-/**
- * The output pass: ambient occlusion from the depth buffer, exposure and tone mapping (ACES or AgX) of the
- * (premultiplied, linear) scene, the background behind it (solid or a vertical gradient, sRGB), grading and a vignette
- * over both (G15d.1), selection outlines and sRGB encoding for the canvas.
- */
+// The viewer's WGSL: output pass.
 export const MAX_OUTLINES = 8;
 export const OUTPUT_BYTES = 16 + MAX_OUTLINES * 16 + 32 + 64 + 16 + 16 + 96 + 80 + 16 + 16;
 export const outputWGSL = (multisampled: boolean): string => /* wgsl */ `
@@ -14,7 +9,6 @@ export const outputWGSL = (multisampled: boolean): string => /* wgsl */ `
 @group(0) @binding(1) var<uniform> output: Output;
 @group(0) @binding(2) var mask: texture_2d<u32>;
 @group(0) @binding(3) var depth: ${multisampled ? 'texture_depth_multisampled_2d' : 'texture_depth_2d'};
-// G15d.2: the bloom chain's top level (half the canvas; a black texel without bloom) and its sampler.
 @group(0) @binding(4) var bloomTex: texture_2d<f32>;
 @group(0) @binding(5) var bloomSampler: sampler;
 @group(0) @binding(6) var focusTex: texture_2d<f32>;
@@ -27,7 +21,6 @@ fn depthAt(p: vec2i) -> f32 {
   let size = vec2i(textureDimensions(depth));
   return textureLoad(depth, clamp(p, vec2i(0), size - 1), 0);
 }
-/** View-space position of a pixel at a depth. */
 fn viewAt(p: vec2i, d: f32) -> vec3f {
   let size = vec2f(textureDimensions(depth));
   let ndc = vec2f((f32(p.x) + 0.5) / size.x * 2.0 - 1.0, 1.0 - (f32(p.y) + 0.5) / size.y * 2.0);
@@ -35,7 +28,6 @@ fn viewAt(p: vec2i, d: f32) -> vec3f {
   return v.xyz / v.w;
 }
 fn viewNormalAt(p: vec2i, P: vec3f) -> vec3f {
-  // The normal from the nearer neighbour on each axis (no smearing across silhouettes).
   let r = viewAt(p + vec2i(1, 0), depthAt(p + vec2i(1, 0))) - P;
   let l = P - viewAt(p - vec2i(1, 0), depthAt(p - vec2i(1, 0)));
   let u = viewAt(p + vec2i(0, 1), depthAt(p + vec2i(0, 1))) - P;
@@ -48,7 +40,6 @@ fn viewNormalAt(p: vec2i, P: vec3f) -> vec3f {
   if (dot(n, -P) < 0.0) { n = -n; }
   return n;
 }
-/** Share of ambient light reaching a pixel: samples on a disc around it, against the normal from depth. */
 fn microCreviceDepthAo(p: vec2i, P: vec3f, n: vec3f, maxDepth: f32, maxPx: f32) -> f32 {
   let dirs = array<vec2i, 4>(vec2i(1, 0), vec2i(0, 1), vec2i(1, 1), vec2i(1, -1));
   let radii = array<i32, 4>(2, 4, 7, 10);
@@ -85,10 +76,8 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
   if (px < 1.0) { return 1.0; }
   let crevice = microCreviceDepthAo(p, P, n, max(2.5, radius * 0.8), max(3.0, min(px * 0.65, 12.0)));
   let creviceAo = 1.0 - crevice * min(0.76, output.ao.y * 1.35);
-  // Interleaved gradient noise turns the sample spiral per pixel.
   let turn = fract(52.9829189 * fract(0.06711056 * f32(p.x) + 0.00583715 * f32(p.y))) * 6.2831853;
   if (output.contactK.z > 0.5) {
-    // Product mode: dual-ring crevice + macro AO to deepen hip drums, bezels, fins, and pocket seams.
     var occTight = 0.0;
     var occWide = 0.0;
     let tightR = radius * 0.32;
@@ -132,18 +121,15 @@ fn occlusion(p: vec2i, d: f32) -> f32 {
     let v = viewAt(q, dq) - P;
     let lv = length(v);
     if (lv < 1e-6) { continue; }
-    // Full weight within the radius, fading beyond it (no dark halos from far surfaces).
     occ += max(0.0, dot(n, v / lv) - 0.15) * smoothstep(0.0, 1.0, radius / lv);
   }
   return min(clamp(1.0 - output.ao.y * occ / f32(N), 0.0, 1.0), creviceAo);
 }
-/** G15b: the share of direct light a pixel keeps along a short ray toward the light through the depth buffer — 0.0 to 1.0. */
 fn contactShadow(p: vec2i, d: f32) -> f32 {
   let P = viewAt(p, d);
   var facingScale = 1.0;
   var selfBias = 1e-4;
   if (output.contactK.z > 0.5) {
-    // Avoid self-shadow stipple on faces turned away from the key light in product studio renders.
     let vn = viewNormalAt(p, P);
     facingScale = smoothstep(0.06, 0.28, dot(vn, output.contact.xyz));
     if (facingScale <= 0.001) { return 1.0; }
@@ -161,14 +147,55 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
     if (all(q == p)) { continue; }
     let dq = depthAt(q);
     if (dq <= 0.0) { continue; }
-    // (A surface in front of the ray's point there, by less than a blocker's thickness: the light is blocked.)
     let s = viewAt(q, dq).z - Q.z;
     if (s > selfBias * output.contact.w && s < output.contactK.y) {
-      // (Weaker toward the ray's end, so its reach shows as a soft fall-off.)
       return 1.0 - output.contactK.x * facingScale * (1.0 - f32(i) / f32(N));
     }
   }
   return 1.0;
+}
+fn edgeBevelRim(p: vec2i, d: f32, lin: vec3f) -> vec3f {
+  let bm = output.contactK.w;
+  if (bm <= 0.0) { return lin; }
+  let P = viewAt(p, d);
+  let n = viewNormalAt(p, P);
+  let pxPerMm = select(output.ao.z / max(-P.z, 1e-6), output.ao.z, output.ao.w < 0.0);
+  let r = i32(round(clamp(pxPerMm * bm * 1.35, 1.0, 4.0)));
+  let dirs = array<vec2i, 4>(vec2i(1, 0), vec2i(0, 1), vec2i(1, 1), vec2i(1, -1));
+  var nSum = n;
+  var edgeW = 0.0;
+  let maxDist = bm * 2.6;
+  for (var sr = 1; sr <= r; sr++) {
+    let rf = 1.0 - f32(sr - 1) / f32(r + 1);
+    for (var di = 0; di < 4; di++) {
+      let off = dirs[di] * sr;
+      for (var sg = -1; sg <= 1; sg += 2) {
+        let q = p + off * sg;
+        let dq = depthAt(q);
+        if (dq <= 0.0) { continue; }
+        let Q = viewAt(q, dq);
+        let diff = Q - P;
+        let dist = length(diff);
+        if (dist < 1e-5 || dist > maxDist) { continue; }
+        let nq = viewNormalAt(q, Q);
+        let nd = dot(n, nq);
+        if (nd < 0.88 && nd > -0.25) {
+          let convex = smoothstep(0.0, 0.05 * bm, -dot(n, diff));
+          let k = (1.0 - smoothstep(0.2, 0.88, nd)) * (1.0 - smoothstep(maxDist * 0.35, maxDist, dist)) * (0.35 + 0.65 * convex) * rf;
+          nSum += nq * k;
+          edgeW = max(edgeW, k);
+        }
+      }
+    }
+  }
+  if (edgeW <= 0.01 || dot(nSum, nSum) < 1e-8) { return lin; }
+  let bn = normalize(nSum);
+  let V = select(vec3f(0.0, 0.0, 1.0), normalize(-P), output.ao.w > 0.0);
+  let hKey = normalize(V + normalize(vec3f(-0.35, 0.62, 0.70)));
+  let specB = pow(max(dot(bn, hKey), 0.0), 28.0);
+  let specF = pow(max(dot(n, hKey), 0.0), 28.0);
+  let rimCatch = max(0.0, specB - specF * 0.5) * 0.65 + pow(1.0 - clamp(dot(bn, V), 0.0, 1.0), 2.5) * 0.22;
+  return lin + mix(vec3f(0.45), max(lin, vec3f(0.25)), 0.55) * rimCatch * edgeW;
 }
 @fragment fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
   let p = vec2i(at.xy);
@@ -201,7 +228,6 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
           if (dq > 0.0) {
             let otherZ = max(-viewAt(q, dq).z, 1e-6);
             let otherCoc = clamp(abs(otherZ - focusDist) / focusDist * dofAperture, 0.0, maxBlurPx);
-            // Depth-weighted gather prevents sharp foreground silhouettes from bleeding into blurred background.
             if (otherZ < centerZ) {
               w = smoothstep(0.0, 1.0, (otherCoc - r + 1.0) * 0.5);
             } else {
@@ -216,11 +242,9 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
     }
   }
   let size = vec2f(textureDimensions(scene));
-  // The background (sRGB, straight alpha) under the scene.
   let bg = mix(output.top, output.bottom, at.y / size.y);
   var c = bg.rgb;
   var a = bg.a;
-  // (The bloom's light here, exposed: in the scene's light before its tone map; over the background, tone-mapped onto it.)
   var glow = vec3f(0.0);
   if (output.bloom.x > 0.0) { glow = textureSampleLevel(bloomTex, bloomSampler, at.xy / size, 0.0).rgb * output.bloom.x * output.exposure; }
   if (s.a < 1.0 && output.bloom.x > 0.0) {
@@ -234,8 +258,8 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
     let d = depthAt(p);
     if (output.ao.y > 0.0 && d > 0.0) { lin *= occlusion(p, d); }
     if (output.contactK.x > 0.0 && d > 0.0) { lin *= contactShadow(p, d); }
+    if (output.contactK.w > 0.0 && d > 0.0) { lin = edgeBevelRim(p, d, lin); }
     if (output.toneMapping == 1u) { lin = aces(lin); } else if (output.toneMapping == 2u) { lin = agx(lin); }
-    // Scene over background, in sRGB (the background colours are given in sRGB).
     let e = encode(lin);
     c = mix(c * a, e, s.a);
     a = s.a + a * (1.0 - s.a);
@@ -244,8 +268,7 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
   if ((output.gamma.w > 0.0 || output.vignette.x > 0.0) && a > 0.0) { c = grade(c, at.xy / size, size); }
   let fp = vec2f(f32(p.x), f32(p.y));
   if (output.outlines > 0u && all(fp >= output.outlineRect.xy) && all(fp <= output.outlineRect.zw)) {
-    // Outside an outlined region, within the outline width of it: full colour, fading over the last pixel.
-    // (Only near the outlined meshes: elsewhere no mask pixel is within reach, the search would find none.)
+    
     let here = textureLoad(mask, p, 0).r;
     let msize = vec2i(textureDimensions(mask));
     let r = i32(ceil(output.outlineWidth + 0.5));
@@ -262,13 +285,11 @@ fn contactShadow(p: vec2i, d: f32) -> f32 {
     }
     if (which != 0u) {
       let o = output.colors[which - 1u];
-      // (Outline colours are sRGB already.)
       let k = clamp(output.outlineWidth + 0.5 - nearest, 0.0, 1.0) * o.a;
       c = mix(c, o.rgb, k);
       a = max(a, k);
     }
   }
-  // (c is sRGB, not premultiplied; the canvas takes premultiplied alpha.)
   return vec4f(c * a, a);
 }
 `;

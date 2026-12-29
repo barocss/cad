@@ -26,9 +26,11 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
     // The exact G15a object frame (instance transforms affect geometry, not the finish frame).
     materials.push(...mesh.transform, ...color, m.opacity ?? 1, m.metallic ?? 0, m.roughness ?? 0.5, m.emissive ?? 0, m.ghost ? 2 : m.unlit ? 1 : 0);
     const f = m.finish;
+    const rawBevel = typeof m.edgeBevelMm === 'number' && Number.isFinite(m.edgeBevelMm) ? Math.min(1.5, Math.max(0, m.edgeBevelMm)) : 0;
+    const texFlags = (m.map?.options.wrap === 'repeat' ? 1 : 0) + (m.map?.options.filter === 'nearest' ? 2 : 0) + (Math.round(rawBevel * 1000) << 4);
     materials.push(f ? SURFACE_FINISHES.indexOf(f.kind) + 1 : 0, f?.scale ?? 1, f?.strength ?? 0.5, m.clearcoat ?? 0,
       ...resolveFinishAxis(f, mesh.explicitFinishAxis, g), m.clearcoatRoughness ?? 0.04, ...resolveFinishOrigin(f, mesh.explicitFinishOrigin, mesh.geometry.bounds), m.film ?? 0,
-      layer(m.map), m.doubleSided ? 1 : 0, m.alphaCutoff ?? 0, (m.map?.options.wrap === 'repeat' ? 1 : 0) + (m.map?.options.filter === 'nearest' ? 2 : 0));
+      layer(m.map), m.doubleSided ? 1 : 0, m.alphaCutoff ?? 0, texFlags);
     const normalScale = m.normalScale ?? [1, 1];
     materials.push(dataLayer(m.normalMap), dataLayer(m.roughnessMap), dataLayer(m.metallicMap),
       flags(m.normalMap) | (flags(m.roughnessMap) << 2) | (flags(m.metallicMap) << 4), normalScale[0], normalScale[1], m.transmission ?? 0, m.ior ?? 1.5);

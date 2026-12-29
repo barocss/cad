@@ -25,6 +25,7 @@ import {
   formatClearanceInterferenceWarning,
   formatInterferencePairLabel,
   isManifoldOk,
+  parseEdgeBevel,
   resolveBodyAccumulatedTransform,
   summarizeClearanceMetrics,
   summarizeDeferredClearance,
@@ -3293,6 +3294,28 @@ mate m_slide slider ${order === 'child-first' ? 'carriage base' : 'base carriage
     assert.ok(Math.abs(colGrp.finish.axis[0] - c22) < 1e-6 && Math.abs(colGrp.finish.axis[2] - s22) < 1e-6, `col: override must NOT double-rotate finishAxis (${colGrp.finish.axis})`);
     assert.deepEqual(colGrp.finish.origin, [54, 0, 68], 'col: override must NOT double-translate finishOrigin');
     assert.ok(Math.abs(matGrp.finish.axis[0] - c22) < 1e-6 && Math.abs(matGrp.finish.axis[2] - s22) < 1e-6, `mat: override must rotate its own finishAxis once (${matGrp.finish.axis})`);
+
+    // #6098 Part 1: --edge-bevel CLI flag, scenePayload & buildViewerRigConfig propagation.
+    assert.equal(parseEdgeBevel('0.5'), 0.5);
+    assert.equal(parseEdgeBevel('0'), 0);
+    assert.equal(parseEdgeBevel('1.5'), 1.5);
+    assert.throws(() => parseEdgeBevel('-0.1'), /Invalid --edge-bevel/);
+    assert.throws(() => parseEdgeBevel('2.0'), /Invalid --edge-bevel/);
+    assert.throws(() => parseEdgeBevel('abc'), /Invalid --edge-bevel/);
+    const cliBevel = parseCliArgs(['part.barocad', '--edge-bevel', '0.6']);
+    assert.equal(cliBevel.edgeBevelMm, 0.6);
+    const bevelPayload = buildScenePayload(
+      { doc: {}, render: { edgeBevelMm: 0.4, bodyAppearances: { b0: { color: '#444444', edgeBevelMm: 0.8 } } } },
+      [{ key: 'b0', mesh: { positions: [0, 0, 0, 10, 0, 0, 0, 10, 0], indices: [0, 1, 2] } }],
+      'studio-warm',
+      undefined,
+      { edgeBevelMm: 0.65 },
+    );
+    assert.equal(bevelPayload.edgeBevelMm, 0.65);
+    assert.equal(bevelPayload.bodies[0].edgeBevelMm, 0.8);
+    assert.equal(buildViewerRigConfig(resolveStudioStyle({}, 'studio-warm'), { edgeBevelMm: 0.5 }).environment.edgeBevelMm, 0.5);
+    assert.equal(buildViewerRigConfig(resolveStudioStyle({}, 'cad'), { edgeBevelMm: 0.5 }).environment.edgeBevelMm, 0.5);
+    assert.equal(buildViewerRigConfig(resolveStudioStyle({}, 'studio-warm'), { edgeBevelMm: 0 }).environment.edgeBevelMm, undefined);
   });
 
   it('#5908: exposes volumetricInterferenceCount, unresolvedInterferenceCount, touchingCount, and contactPairs in helper and --json report', () => {

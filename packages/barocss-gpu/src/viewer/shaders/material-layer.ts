@@ -3,7 +3,6 @@
 export const materialLayerWGSL = /* wgsl */ `
 struct Layer { n: vec3f, rough: f32, along: vec3f, aniso: f32, coatN: vec3f, coat: f32, coatRough: f32, film: f32, albedoScale: f32 }
 fn plainLayer(n: vec3f, rough: f32) -> Layer { return Layer(n, rough, vec3f(0.0), 0.0, n, 0.0, 0.0, 0.0, 1.0); }
-/** The mesh's linear part (rotation and a uniform scale) and the world point in its frame. */
 fn meshAxes() -> mat3x3f { return mat3x3f(object.model[0].xyz, object.model[1].xyz, object.model[2].xyz); }
 fn meshPoint(world: vec3f) -> vec3f {
   let r = meshAxes();
@@ -14,7 +13,6 @@ fn hash3(p: vec3i) -> f32 {
   let k = (h.x ^ h.y ^ h.z) * 1597334673u;
   return f32(k >> 8u) / 16777216.0;
 }
-/** Value noise, 0–1, smooth between the lattice's points. */
 fn vnoise(q: vec3f) -> f32 {
   let i = vec3i(floor(q));
   let f = fract(q);
@@ -23,8 +21,6 @@ fn vnoise(q: vec3f) -> f32 {
   let x1 = mix(mix(hash3(i + vec3i(0, 0, 1)), hash3(i + vec3i(1, 0, 1)), u.x), mix(hash3(i + vec3i(0, 1, 1)), hash3(i + vec3i(1, 1, 1)), u.x), u.y);
   return mix(x0, x1, u.z);
 }
-/** How much of a detail f times finer than the marks a pixel can still show, fp the pixel's footprint in marks:
- *  details nearing two to a pixel fade out (so fine marks become roughness, never sparkle). */
 fn band(f: f32, fp: f32) -> f32 { return 1.0 - smoothstep(0.3, 0.8, fp * f); }
 fn fbm(q: vec3f, octaves: i32, fp: f32) -> f32 {
   var s = 0.0;
@@ -34,16 +30,12 @@ fn fbm(q: vec3f, octaves: i32, fp: f32) -> f32 {
   for (var i = 0; i < octaves; i++) { s += a * vnoise(p) * band(f, fp); p = p * 2.03 + vec3f(17.1, 3.7, 9.2); a *= 0.5; f *= 2.03; }
   return s;
 }
-/** A unit direction square to a (the knurl's and the brush's frame across the axis). */
 fn crossAxis(a: vec3f) -> vec3f { return normalize(select(cross(a, vec3f(1.0, 0.0, 0.0)), cross(a, vec3f(0.0, 1.0, 0.0)), abs(a.x) > 0.7)); }
-/** Triplanar blend weights from local surface normal (sharpened to prevent ghosting across corners). */
 fn triplanarWeights(nl: vec3f) -> vec3f {
   let nl2 = nl * nl;
   let w = nl2 * nl2 * nl2;
   return w / max(w.x + w.y + w.z, 1e-6);
 }
-/** 2×2 twill woven carbon fiber cell sampled on a 2D plane.
- *  Returns (height 0..1, albedo 0.72..1.18, warpWeight 0..1, edgeMask 0..1). */
 fn twillPlane(uv: vec2f, fp: f32) -> vec4f {
   let cell = vec2i(floor(uv));
   let f = fract(uv);
@@ -59,11 +51,9 @@ fn twillPlane(uv: vec2f, fp: f32) -> vec4f {
   let edge = seamX * seamY;
   let fineFade = band(3.0, fp);
   let h = (0.20 + 0.80 * arch * swell + (strand - 0.5) * 0.09 * fineFade) * (0.62 + 0.38 * edge);
-  // Crisp warp/weft tonal flip produces unmistakable motorsport 2x2 twill under clearcoat.
   let towShade = mix(0.75, 1.15, isWarp) * (0.88 + 0.18 * swell) * (0.88 + 0.12 * edge) + (strand - 0.5) * 0.07 * fineFade;
   return vec4f(clamp(h, 0.0, 1.0), clamp(towShade, 0.72, 1.18), isWarp, edge);
 }
-/** Triplanar 2x2 twill carbon fiber sampling (seamless on spheres, curved panels, and flat faces). */
 fn triplanarCarbon(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec4f {
   let q = p / s;
   let w = triplanarWeights(nl);
@@ -72,7 +62,6 @@ fn triplanarCarbon(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec4f {
   let cz = twillPlane(q.xy, fp);
   return cx * w.x + cy * w.y + cz * w.z;
 }
-/** Triplanar directional brushed-metal micro-grooves aligned around finish axis a (Nyquist-filtered silky satin CNC hairlines). */
 fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32 {
   let u = crossAxis(a);
   let v = cross(a, u);
@@ -86,7 +75,6 @@ fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32 {
   let gz = mix(base, vnoise(vec3f(q.x * 0.065, q.y * 3.6, 5.5)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.y * 7.5, 7.2)), b2) * 0.42;
   return gx * w.x + gy * w.y + gz * w.z;
 }
-/** Triplanar high-frequency isotropic sand-cast grain. */
 fn triplanarCastGrain(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
   let q = p / s;
   let w = triplanarWeights(nl);
@@ -95,7 +83,6 @@ fn triplanarCastGrain(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
   let g3 = vnoise(q * 6.0);
   return g1 * 0.48 * band(0.9, fp) + g2 * 0.32 * band(2.0, fp) + g3 * 0.20 * band(3.8, fp);
 }
-/** Triplanar ±45° diamond knurl heightfield (seamless across spheres, cylinders, collars, and flat grips). */
 fn knurlPlane(uv: vec2f) -> f32 {
   let d1 = abs(fract(uv.x + uv.y) - 0.5) * 2.0;
   let d2 = abs(fract(uv.x - uv.y) - 0.5) * 2.0;
@@ -113,7 +100,6 @@ fn hash2v(p: vec2i) -> vec2f {
   let ky = ((h.x * 3812015801u) ^ (h.y * 1597334673u)) * 1597334673u;
   return vec2f(f32(kx >> 8u), f32(ky >> 8u)) / 16777216.0;
 }
-/** 2D Voronoi pebbled leatherette plane: returns (height 0..1, creviceMask 0..1). */
 fn leatherPlane(uv: vec2f, fp: f32) -> vec2f {
   let cell = vec2i(floor(uv));
   let f = fract(uv);
@@ -142,12 +128,10 @@ fn leatherPlane(uv: vec2f, fp: f32) -> vec2f {
   let hFine = clamp(dome * (0.42 + 0.58 * crevice) * micro, 0.0, 1.0);
   let bf = band(1.0, fp);
   let bfCoarse = band(0.45, fp);
-  // Blend primary pebbles with coarser organic hide grain so fine scales stay tactile in PT without RT moire (#6017).
   let hCoarse = mix(0.56, 0.40 + 0.36 * coarse, bfCoarse);
   let cCoarse = mix(0.72, 0.52 + 0.40 * coarse, bfCoarse);
   return vec2f(mix(hCoarse, hFine, bf), mix(cCoarse, crevice, bf));
 }
-/** Seamless triplanar pebbled leatherette grain (zero pole NaNs, zero UV seams). */
 fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   let q = p / s;
   let w = triplanarWeights(nl);
@@ -158,7 +142,6 @@ fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   if (w.z > 1e-3) { acc += leatherPlane(q.xy, fp) * w.z; ws += w.z; }
   return acc / max(ws, 1e-6);
 }
-/** Ultra-fine isotropic bead-blasted anodized aluminum micro-surface (zero directional banding or orange-peel). */
 fn triplanarBeadBlasted(p: vec3f, s: f32, fp: f32) -> f32 {
   let q = (p * 4.8) / s;
   let g1 = vnoise(q + vec3f(1.3, 4.1, 2.7));
@@ -169,10 +152,6 @@ fn triplanarBeadBlasted(p: vec3f, s: f32, fp: f32) -> f32 {
   let b3 = band(16.0, fp);
   return mix(0.5, g1, b1) * 0.30 + mix(0.5, g2, b2) * 0.40 + mix(0.5, g3, b3) * 0.30;
 }
-/** Radius-aware seam-free straight axial flutes/ribs around finish axis \`a\` (zero pole NaNs, #6030).
- *  Computes integer ribCount from physical circumference 2*PI*R and pitch s so small scroll wheels and large
- *  lens barrels share consistent physical pitch and band-limited anti-aliasing across RT and PT.
- *  Returns (height 0..1, analytic d(height)/d(theta) slope, sideMask 0..1, ribFade 0..1). */
 fn straightKnurlEval(local: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, footprint: f32) -> vec4f {
   let u = crossAxis(a);
   let v = cross(a, u);
@@ -185,7 +164,6 @@ fn straightKnurlEval(local: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, footpr
   let radVec = rel - dot(rel, a) * a;
   let R = length(radVec);
   let circ = 6.2831853 * R;
-  // Exact integer rib count prevents any seam jump at theta = ±PI while preserving physical pitch across radii.
   let rawRibs = select(64.0 / max(s, 0.2), circ / max(s * 2.5, 0.2), R > 1e-3);
   let ribCount = floor(clamp(rawRibs, 16.0, 240.0) + 0.5);
   let actualPitch = select(max(s * 2.5, 0.2), circ / ribCount, R > 1e-3);
@@ -197,7 +175,6 @@ fn straightKnurlEval(local: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, footpr
   let slope = -sin(ang) * 0.72;
   return vec4f(h, slope, sideMask, ribFade);
 }
-/** 2D orthogonal plain-weave metallic wire grill cell: returns (height 0..1, wireMask 0..1). */
 fn wireMeshPlane(uv: vec2f, fp: f32) -> vec2f {
   let cell = vec2i(floor(uv));
   let f = fract(uv);
@@ -220,7 +197,6 @@ fn wireMeshPlane(uv: vec2f, fp: f32) -> vec2f {
   let bf = band(1.0, fp);
   return vec2f(mix(0.42, rawH, bf), mix(0.62, rawMask, bf));
 }
-/** Seamless triplanar woven metallic wire mesh (zero UV seams, zero pole NaNs). */
 fn triplanarWireMesh(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   let q = (p * 1.8) / s;
   let w = triplanarWeights(nl);
@@ -232,10 +208,7 @@ fn triplanarWireMesh(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   if (w.z > 1e-3) { acc += wireMeshPlane(q.xy, mfp) * w.z; ws += w.z; }
   return acc / max(ws, 1e-6);
 }
-/** The finish's relief at a point of the mesh's frame (nl its normal there), in units of its scale (0–1 about); fp the
- *  pixel's footprint in the same units. */
-/** Domain-warped 3D growth-ring wood fiber and fine open-pore grain oriented along finish axis a.
- *  Returns (ring 0..1 latewood..earlywood, pore 0..1 open pore mask). */
+
 fn woodGrainEval(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f {
   let u = crossAxis(a);
   let v = cross(a, u);
@@ -281,7 +254,6 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     default: { return 0.0; }
   }
 }
-/** Each kind's depth (the relief's slope into the normal at strength 1), roughness added, and anisotropy. */
 fn finishLook(kind: u32) -> vec3f {
   switch kind {
     case 1u: { return vec3f(0.35, 0.10, 0.0); }
@@ -315,12 +287,10 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let o = object.finishOrigin.xyz;
   let look = finishLook(kind);
   let k = object.finish.z;
-  // Use slightly tighter effective footprint scaling for triplanar procedural finishes so curved silhouettes stay crisp,
-  // while keeping leather_grain (11u) properly Nyquist-filtered to prevent RT moire (#6017).
+  
   let fpScale = select(select(1.0, 0.42, kind >= 8u || kind == 6u), 0.65, kind == 11u);
   let fp = (footprint * fpScale) / s;
-  // Strictly pre-Nyquist band-limit concentric turned grooves (4u) so RT never produces concentric moire (#6054),
-  // while keeping radial azimuthal anisotropy (aniso = 0.82) at full strength for sunburst/butterfly sheen.
+  
   let fade = select(select(band(1.0, fp), band(0.45, fp), kind == 11u), 1.0 - smoothstep(0.18, 0.44, fp), kind == 4u);
   let r = meshAxes();
   let nl = normalize(transpose(r) * n);
@@ -356,7 +326,6 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     let carb = triplanarCarbon(local, nl, s, fp);
     layer.albedoScale = mix(1.0, carb.y, fade * k);
     layer.rough = clamp(rough0 + mix(0.07, -0.04, carb.x) * k + (1.0 - fade) * 0.05 * k, 0.04, 1.0);
-    // Flip anisotropic fiber orientation smoothly between warp and weft tows (zero seam jump at blend = 0.5).
     let an = abs(nl);
     let uAxis = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), an.x >= an.y && an.x >= an.z);
     let vAxis = select(select(vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0), an.y >= an.z), vec3f(0.0, 0.0, 1.0), an.x >= an.y && an.x >= an.z);
@@ -401,7 +370,6 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.rough = clamp(rough0 + (0.04 + (1.0 - h0) * 0.14) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
   }
   if (look.z > 0.0) {
-    // (The marks' direction on the surface: machined lines run across the axis, a turned groove round it, a brush along it.)
     var dirl = a;
     var anisoScale = 1.0;
     if (kind == 3u) { dirl = cross(nl, a); }
@@ -418,7 +386,6 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
       }
     }
     if (kind == 9u) {
-      // Smoothly blend circumferential tangent around finish axis a into crossAxis(a) across axis poles (no disc seam).
       let u = crossAxis(a);
       let v = cross(a, u);
       let poleBlend = smoothstep(0.55, 0.88, abs(dot(nl, a)));
@@ -435,7 +402,6 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   }
   return layer;
 }
-/** Anisotropic GGX (Burley): rougher across the marks than along them. */
 fn ggxAniso(n: vec3f, h: vec3f, t: vec3f, a: f32, k: f32) -> f32 {
   let b = cross(n, t);
   let at = max(a * (1.0 - k), 0.002);
@@ -446,8 +412,6 @@ fn ggxAniso(n: vec3f, h: vec3f, t: vec3f, a: f32, k: f32) -> f32 {
   let d = x * x + y * y + z * z;
   return 1.0 / (PI * at * ab * d * d);
 }
-/** Physical single-layer Airy thin-film reflectance (air n0=1, coating n1, substrate n2)
- *  evaluated at sRGB wavelengths [630, 532, 465] nm. Strictly energy-conserving in [0, 1]. */
 fn thinFilmAiry(cosIIn: f32, film: f32, nBase: f32) -> vec3f {
   let cosI = clamp(cosIIn, 0.0, 1.0);
   let f = clamp(film, 0.0, 1.0);
@@ -473,14 +437,11 @@ fn thinFilmAiry(cosIIn: f32, film: f32, nBase: f32) -> vec3f {
   let rp = (vec3f(r01p2 + r12p2) + pCross) / max(vec3f(1.0 + r01p2 * r12p2) + pCross, vec3f(1e-6));
   return clamp(0.5 * (rs + rp), vec3f(0.0), vec3f(1.0));
 }
-/** The oil film's tint (energy-conserving thin-film interference bounded strictly <= 1.0). */
 fn filmTint(nov: f32, film: f32, world: vec3f) -> vec3f {
   let thick = 1.2 + 0.8 * vnoise(meshPoint(world) * 0.05);
   let t = 0.5 + 0.5 * cos(6.2831853 * (thick * (1.0 - 0.6 * nov) + vec3f(0.0, 0.33, 0.67)));
   return mix(vec3f(1.0), 0.45 + 0.55 * t, clamp(film, 0.0, 1.0) * (0.35 + 0.65 * pow(1.0 - nov, 2.0)));
 }
-/** Analytical directional albedo E_ss(nov, a) for height-correlated Smith GGX (a = rough^2),
- *  bounded to [0.15, 1.0] and NaN-safe for energy-conserving multiscattering compensation. */
 fn ggxDirAlbedo(nov: f32, a: f32) -> f32 {
   let mc = clamp(nov, 0.0, 1.0);
   let ac = clamp(a, 0.0, 1.0);
@@ -500,14 +461,12 @@ fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: La
   if (layer.aniso > 0.0) { dist = ggxAniso(n, h, layer.along, a, layer.aniso); }
   let eGgx = ggxDirAlbedo(nov, a);
   let fMs = vec3f(1.0) + clamp(f0, vec3f(0.0), vec3f(1.0)) * (1.0 / eGgx - 1.0);
-  // Avoid double-stacking dielectric air-interface Fresnel under an active clear coat (matches raster shadeLayered).
   let baseSpecScale = 1.0 - layer.coat * (1.0 - metallic) * 0.75;
   let spec = dist * smith(nov, nol, a) * f * fMs * baseSpecScale;
   let specEnergy = clamp(f * fMs * baseSpecScale, vec3f(0.0), vec3f(1.0));
   let diffuse = (vec3f(1.0) - specEnergy) * (1.0 - metallic) * base / PI;
   var c = (diffuse + spec) * nol;
   if (layer.coat > 0.0) {
-    // (The coat: a smooth dielectric over everything, on the surface's own normal; what it reflects the base doesn't get.)
     let cn = layer.coatN;
     let cnol = max(dot(cn, l), 0.0);
     let ca = layer.coatRough * layer.coatRough;
@@ -517,7 +476,6 @@ fn brdfLayered(v: vec3f, l: vec3f, base: vec3f, metallic: f32, a: f32, layer: La
   return c;
 }
 `;
-
 /** Raster-only coordinate restoration; the trace material and its shared WGSL stay unchanged. */
 export const rasterMaterialLayerWGSL = materialLayerWGSL.replace(
   'return transpose(r) * (world - object.model[3].xyz) / max(dot(r[0], r[0]), 1e-30);',

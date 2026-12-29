@@ -169,6 +169,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
   const html = buildHarnessHtml(width, height, scenePayload.studio.background);
   const rigConfig = buildViewerRigConfig(scenePayload.studio, {
     ...(renderOpts.aoStrength !== undefined ? { aoStrength: renderOpts.aoStrength } : {}),
+    ...(scenePayload.edgeBevelMm > 0 ? { edgeBevelMm: scenePayload.edgeBevelMm } : {}),
   });
   const sceneJson = Buffer.from(JSON.stringify({ ...scenePayload, rig: rigConfig }), 'utf8');
   const bgRgb = hexToRgb(scenePayload.studio.background);
@@ -295,6 +296,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
                     ...(body.transmission > 0 ? { transmission: body.transmission } : {}),
                     ...(body.ior !== undefined ? { ior: body.ior } : {}),
                     ...(body.film > 0 ? { film: body.film } : {}),
+                    ...(body.edgeBevelMm > 0 ? { edgeBevelMm: body.edgeBevelMm } : {}),
                     ...(body.finish && body.finish !== 'none'
                       ? typeof body.finish === 'object' && typeof body.finish.kind === 'string'
                         ? { finish: body.finish }
@@ -668,7 +670,7 @@ export async function verifyAndRenderBarocad(options) {
       renderResult = await renderWithCpuFallback(core, compiled, bodies, viewNames, options.width, options.height, outDir, 'requested cpu backend', cpuMode, options.cpuTheme, Boolean(options.mask), activeViewSpecs, { isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity });
     } else {
       const scenePayload = buildScenePayload(compiled, bodies, renderStyle, options.bg, {
-        isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity, floor: options.floor, sectionOutline: options.sectionOutline,
+        isolateTargets: options.isolateTargets, ghostOpacity: options.ghostOpacity, floor: options.floor, sectionOutline: options.sectionOutline, edgeBevelMm: options.edgeBevelMm,
       });
       try {
         renderResult = await renderWithWebGpu(scenePayload, viewNames, options.width, options.height, outDir, {
