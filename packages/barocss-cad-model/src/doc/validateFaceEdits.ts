@@ -30,6 +30,29 @@ export {
   isPairedElbowInletOffsetSource,
 } from './validateFaceEditSources';
 
+/** Walk backwards through rigid translate/rotate wrappers to find the underlying authored solid node. */
+function unwrapRigidTransforms(nodes: readonly unknown[], index: number): { baseIndex: number; hasTransform: boolean } | undefined {
+  const seen = new Set<number>();
+  let cur = index;
+  let hasTransform = false;
+  while (!seen.has(cur)) {
+    seen.add(cur);
+    const node = nodes[cur];
+    if (!textRecord(node)) return undefined;
+    if (node.kind === 'translate' || node.kind === 'rotate') {
+      const p = node.parent;
+      if (!textRecord(p) || p.side !== 'solid' || typeof p.node !== 'number' || !Number.isSafeInteger(p.node) || p.node < 0 || p.node >= cur) {
+        return undefined;
+      }
+      hasTransform = true;
+      cur = p.node;
+      continue;
+    }
+    return { baseIndex: cur, hasTransform };
+  }
+  return undefined;
+}
+
 /** Check raw face-edit recipes in the root model and its placed or pending part definitions. */
 export function directFaceDocumentProblem(input: unknown): string | null {
   const stack: unknown[] = [input], seen = new Set<object>();
@@ -90,15 +113,25 @@ export function directFaceDocumentProblem(input: unknown): string | null {
           return 'Replace face: select a supported extrusion or a cap with a supported through bore.';
         continue;
       }
-      const parent = value.nodes[parentIndex];
+      const rawParent = value.nodes[parentIndex];
+      if (!textRecord(rawParent)) return 'Offset face: a supported solid parent is required.';
+      const unwrapped = (rawParent.kind === 'translate' || rawParent.kind === 'rotate')
+        ? unwrapRigidTransforms(value.nodes, parentIndex)
+        : { baseIndex: parentIndex, hasTransform: false };
+      if (!unwrapped) return 'Offset face: a supported solid parent is required.';
+      if (unwrapped.hasTransform && node.target !== undefined) {
+        return 'Offset face: a transformed parent needs a signed distance.';
+      }
+      const effectiveParentIndex = unwrapped.baseIndex;
+      const parent = value.nodes[effectiveParentIndex];
       if (!textRecord(parent)) return 'Offset face: a supported solid parent is required.';
       if (parent.kind === 'sweep-curve') {
-        if (signature.k !== 'plane' || !(isPairedElbowOutletOffsetSource(value.nodes, parentIndex, face)
-          || isPairedElbowInletOffsetSource(value.nodes, parentIndex, face)
-          || perpendicularAnnularOffsetEnd(value.nodes, parentIndex, face)))
+        if (signature.k !== 'plane' || !(isPairedElbowOutletOffsetSource(value.nodes, effectiveParentIndex, face)
+          || isPairedElbowInletOffsetSource(value.nodes, effectiveParentIndex, face)
+          || perpendicularAnnularOffsetEnd(value.nodes, effectiveParentIndex, face)))
           return 'Offset face: the Exact Sweep needs a supported original straight end and a signed distance.';
         if (node.target !== undefined) {
-          if (!sweepOffsetPlaneSource(value.nodes, parentIndex, face))
+          if (!sweepOffsetPlaneSource(value.nodes, effectiveParentIndex, face))
             return 'Offset face: To plane needs an admitted original straight Sweep cap.';
           const reference = value.nodes[(node.target as OffsetPlaneRef).body.node];
           if (!textRecord(reference) || reference.suppressed || reference.held !== undefined)
@@ -107,7 +140,7 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         continue;
       }
       if (isExactCylinderThicken(parent)) {
-        const source = exactSemicylinderCapSource(value.nodes, parentIndex, parameters);
+        const source = exactSemicylinderCapSource(value.nodes, effectiveParentIndex, parameters);
         const axial = signature.k === 'plane' && source?.faces.includes(face);
         const radial = signature.k === 'curved' && source?.skins.includes(face);
         if (!axial && !radial)
@@ -115,15 +148,15 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         if (radial && node.target !== undefined) return 'Offset face: an original Exact semicylinder wall needs a signed distance.';
         continue;
       }
-      if (isExactCylinderFaceEditChain(value.nodes, parentIndex)) {
-        const second = exactSemicylinderSecondOffset(value.nodes, parentIndex, parameters, face);
-        const afterReplace = exactSemicylinderWallAfterReplacement(value.nodes, parentIndex, parameters, face);
+      if (isExactCylinderFaceEditChain(value.nodes, effectiveParentIndex)) {
+        const second = exactSemicylinderSecondOffset(value.nodes, effectiveParentIndex, parameters, face);
+        const afterReplace = exactSemicylinderWallAfterReplacement(value.nodes, effectiveParentIndex, parameters, face);
         const expected = afterReplace || second?.nextKind === 'cylinder' ? 'curved' : 'plane';
         if ((!second && !afterReplace) || signature.k !== expected || node.target !== undefined)
           return 'Offset face: follow one signed Offset of the original Exact semicylinder with the other wall, or pair an original wall with the original upper cap.';
         continue;
       }
-      const bore = exactSemicylinderRadialBoreSource(value.nodes, parentIndex, parameters);
+      const bore = exactSemicylinderRadialBoreSource(value.nodes, effectiveParentIndex, parameters);
       if (bore) {
         if (signature.k !== 'curved' || face !== bore.wallFace || node.target !== undefined)
           return 'Offset face: pick the original outer wall of the radial through-bore semicylinder and give a signed distance.';
@@ -134,35 +167,35 @@ export function directFaceDocumentProblem(input: unknown): string | null {
           if (node.target !== undefined) return 'Offset face: frozen base features take a signed distance.';
           continue;
         }
-        const derivedBase = offsetSourceBase(value.nodes, parentIndex);
+        const derivedBase = offsetSourceBase(value.nodes, effectiveParentIndex);
         const derivedNode = derivedBase !== undefined ? value.nodes[derivedBase] : parent;
         if (textRecord(derivedNode) && (derivedNode.kind === 'split-line' || derivedNode.kind === 'split-face'
           || derivedNode.kind === 'split' || derivedNode.kind === 'shell')) {
           if (node.target !== undefined) return 'Offset face: derived cylindrical faces take a signed distance.';
           continue;
         }
-        if (!isCylinderReplacementSource(value.nodes, parentIndex) && !isBoredPlateHole(value.nodes, parentIndex)
-          && !isAnnularReplacementSource(value.nodes, parentIndex))
+        if (!isCylinderReplacementSource(value.nodes, effectiveParentIndex) && !isBoredPlateHole(value.nodes, effectiveParentIndex)
+          && !isAnnularReplacementSource(value.nodes, effectiveParentIndex))
           return 'Offset face: radial offset needs a straight circular extrusion or one straight through bore in an upright plate or tube.';
         continue;
       }
-      if (isAnnularReplacementSource(value.nodes, parentIndex)) {
-        if (!isAnnularCapOffsetSource(value.nodes, parentIndex, parameters))
+      if (isAnnularReplacementSource(value.nodes, effectiveParentIndex)) {
+        if (!isAnnularCapOffsetSource(value.nodes, effectiveParentIndex, parameters))
           return 'Offset face: the annular cap needs one original upright coaxial through Hole in a forward circular Extrude.';
-        const stock = value.nodes[throughHoleStockIndex(value.nodes, parentIndex)!] as Record<string, unknown>;
+        const stock = value.nodes[throughHoleStockIndex(value.nodes, effectiveParentIndex)!] as Record<string, unknown>;
         if (node.target !== undefined || (face !== `${stock.id}.top` && face !== `${stock.id}.bottom`))
           return 'Offset face: an original annular cap needs a signed distance.';
         continue;
       }
-      const offsetBase = offsetSourceBase(value.nodes, parentIndex);
+      const offsetBase = offsetSourceBase(value.nodes, effectiveParentIndex);
       if (parent.kind === 'offset-face' && offsetBase !== undefined && isAnnularReplacementSource(value.nodes, offsetBase))
         return 'Offset face: an annular cap offset needs the original Hole parent; chained cap offsets are unsupported.';
-      if (boredPlateOffsets.has(parentIndex) || isBoredPlateOffsetBase(value.nodes, parentIndex)) {
+      if (boredPlateOffsets.has(effectiveParentIndex) || isBoredPlateOffsetBase(value.nodes, effectiveParentIndex)) {
         if (node.target !== undefined) return 'Offset face: this through-hole plate face needs a signed distance.';
         boredPlateOffsets.add(index);
         continue;
       }
-      if (boxCapOffsets.has(parentIndex) || isBoxReplacementSource(value.nodes, parentIndex)) {
+      if (boxCapOffsets.has(effectiveParentIndex) || isBoxReplacementSource(value.nodes, effectiveParentIndex)) {
         if (node.target !== undefined) return 'Offset face: this box cap needs a signed distance.';
         boxCapOffsets.add(index);
         continue;

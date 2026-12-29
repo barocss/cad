@@ -107,9 +107,33 @@ test('the native API restricts this wall route to the original rectangular Extru
   for (const change of [
     { id: 'change', kind: 'translate', target: 'box', offset: [5, 0, 0] },
     { id: 'change', kind: 'rotate', target: 'box', axis: 'z', angle: 90 },
-    { id: 'change', kind: 'offset-face', target: 'box', face: 'box.top', distance: 2 },
   ]) {
     const d = document(); d.features.splice(2, 0, change); d.features.at(-1).target = 'change';
+    const moved = evaluateCadPart(d).outputs.at(-1).brep;
+    assert.equal(checkBrep(moved, { strict: true }).valid, true);
+    close(brepMassProperties(moved, 1).volume, 40 * 32 * 20, `${change.kind}-wrapped box wall offset volume`, 1e-7);
+    if (change.kind === 'translate') {
+      close(Math.min(...moved.vertices.map(v => v.point[0])), 5, 'translated box x_min', 1e-9);
+      close(Math.min(...moved.vertices.map(v => v.point[1])), -2, 'translated box offset side0 y_min', 1e-9);
+    } else {
+      close(Math.max(...moved.vertices.map(v => v.point[0])), 2, 'rotated 90deg box offset side0 x_max', 1e-9);
+    }
+  }
+  const chained = document();
+  chained.features.splice(2, 0,
+    { id: 'rot', kind: 'rotate', target: 'box', axis: 'z', angle: 30 },
+    { id: 'tr', kind: 'translate', target: 'rot', offset: [10, -5, 20] },
+    { id: 'off1', kind: 'offset-face', target: 'tr', face: 'box.side0', distance: 5 },
+  );
+  chained.features.at(-1).target = 'off1';
+  chained.features.at(-1).distance = -2;
+  const chainedBrep = evaluateCadPart(chained).outputs.at(-1).brep;
+  assert.equal(checkBrep(chainedBrep, { strict: true }).valid, true);
+  close(brepMassProperties(chainedBrep, 1).volume, 40 * 33 * 20, 'chained rotated+translated same-wall box offset', 1e-7);
+  {
+    const d = document();
+    d.features.splice(2, 0, { id: 'change', kind: 'offset-face', target: 'box', face: 'box.top', distance: 2 });
+    d.features.at(-1).target = 'change';
     assert.doesNotThrow(() => evaluateCadPart({ ...d, features: d.features.slice(0, -1) }));
     assert.throws(() => evaluateCadPart(d), error => ['GEOMETRY', 'CAPABILITY'].includes(error.code));
   }
@@ -124,12 +148,21 @@ test('the native API restricts this wall route to the original rectangular Extru
   assert.ok(movedReport.valid, JSON.stringify(movedReport.issues)); assert.equal(movedReport.counts.shells, 1);
   close(brepMassProperties(moved, 1).volume, cutVolume + 2 * 800, 'disjoint cut + side0 offset volume', 1e-6);
   close(Math.min(...moved.vertices.map(v => v.point[1])), -2, 'offset side0 y_min', 1e-9);
-  // A full-height notch through side0 splits that wall into two faces: the offset still refuses (no single face).
+  // A full-height notch through side0 splits that wall into two coplanar pieces (side0#1, side0#2); since #5348
+  // baseMatches offsets both coplanar split pieces together (23,600 mm^3 + 2 * 36 * 20 = 25,040 mm^3), while a
+  // truly nonexistent face still refuses cleanly.
   const notch = document(); notch.features.splice(2, 0,
     { id: 'slot', kind: 'sketch', profile: 'rectangle', min: [18, -1], max: [22, 5] },
     { id: 'tool', kind: 'extrude', sketch: 'slot', height: 20 }, { id: 'cut', kind: 'difference', target: 'box', tool: 'tool' });
-  notch.features.at(-1).target = 'cut'; assert.doesNotThrow(() => evaluateCadPart({ ...notch, features: notch.features.slice(0, -1) }));
-  assert.throws(() => evaluateCadPart(notch), error => ['GEOMETRY', 'CAPABILITY', 'REFERENCE'].includes(error.code) && /missing or ambiguous/.test(error.message));
+  notch.features.at(-1).target = 'cut';
+  const notchedMoved = evaluateCadPart(notch).outputs.at(-1).brep;
+  assert.equal(checkBrep(notchedMoved, { strict: true }).valid, true);
+  close(brepMassProperties(notchedMoved, 1).volume, (40 * 30 - 4 * 5) * 20 + 2 * 36 * 20, 'coplanar split side0 offset volume', 1e-6);
+  const missing = document('box.nonexistent', 2); missing.features.splice(2, 0,
+    { id: 'slot', kind: 'sketch', profile: 'rectangle', min: [18, -1], max: [22, 5] },
+    { id: 'tool', kind: 'extrude', sketch: 'slot', height: 20 }, { id: 'cut', kind: 'difference', target: 'box', tool: 'tool' });
+  missing.features.at(-1).target = 'cut';
+  assert.throws(() => evaluateCadPart(missing), error => ['GEOMETRY', 'CAPABILITY', 'REFERENCE'].includes(error.code));
 });
 
 test('legacy cap native bytes, cap refusal strings and tilted Replace remain unchanged', () => {

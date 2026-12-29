@@ -166,12 +166,22 @@ function getBrepForBody(ctx: SliceEvaluatorContext, rec: BodyRecord, targetId: s
   return match.brep;
 }
 
-function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
+function expandFaceEntryToNativeNames(f: SliceBody['mesh']['faces'][number]): string[] {
+  if (f.nativeFaces?.length) {
+    const names = f.nativeFaces.map((nf) => nf.name).filter((n): n is string => Boolean(n) && !n.includes('+'));
+    if (names.length > 0) return names;
+  }
+  if (!f.name) return [];
+  if (f.name.includes('+')) return f.name.split('+').map((s) => s.trim()).filter(Boolean);
+  return [f.name];
+}
+
+function expandNativeFaceSelection(body: SliceBody, rawToken: string, targetId: string, construct: string): string[] {
   const cleaned = unquote(rawToken);
   const lower = cleaned.toLowerCase();
   const dirVec = SHELL_OPEN_DIRS[lower];
   if (dirVec) {
-    let bestName: string | undefined;
+    let bestFace: SliceBody['mesh']['faces'][number] | undefined;
     let bestProj = -Infinity;
     for (const f of body.mesh.faces) {
       if (!f.name || !f.normal || !f.centroid) continue;
@@ -179,16 +189,33 @@ function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: stri
         const proj = dot3(f.centroid, dirVec);
         if (proj > bestProj) {
           bestProj = proj;
-          bestName = f.name;
+          bestFace = f;
         }
       }
     }
-    if (!bestName) throw new Error(`${construct} could not find a "${lower}" face on "${targetId}"`);
-    return bestName;
+    if (!bestFace) throw new Error(`${construct} could not find a "${lower}" face on "${targetId}"`);
+    return expandFaceEntryToNativeNames(bestFace);
   }
-  const availableFaces = body.mesh.faces.map((f) => f.name).filter((n): n is string => Boolean(n));
-  const faceRes = resolvePersistentFaceToken(cleaned, availableFaces);
-  if (faceRes.match) return faceRes.match;
+  // Exact match on a merged display face expands to its constituent native B-Rep faces.
+  const exactDisplay = body.mesh.faces.find((f) => f.name === cleaned);
+  if (exactDisplay) {
+    const expanded = expandFaceEntryToNativeNames(exactDisplay);
+    if (expanded.length > 0) return expanded;
+  }
+  // Exact match on an individual native sub-face hidden inside a G1-merged display face (e.g. n1.face1 inside n1.face1+n2.ext0).
+  for (const f of body.mesh.faces) {
+    if (f.nativeFaces?.some((nf) => nf.name === cleaned)) return [cleaned];
+    if (f.name?.includes('+') && f.name.split('+').some((part) => part === cleaned)) return [cleaned];
+  }
+  // Fall back to persistent face resolution across both display names and expanded native sub-face names.
+  const allCandidates: string[] = [];
+  for (const f of body.mesh.faces) {
+    for (const nm of expandFaceEntryToNativeNames(f)) {
+      if (!allCandidates.includes(nm)) allCandidates.push(nm);
+    }
+  }
+  const faceRes = resolvePersistentFaceToken(cleaned, allCandidates);
+  if (faceRes.match) return [faceRes.match];
   throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(faceRes)}`);
 }
 
@@ -378,18 +405,21 @@ function emitOffsetSurface(
 
   let faceNames: string[];
   if (kv.face !== undefined) {
-    faceNames = [resolveFaceNameOnBody(slice.body, kv.face, targetId, 'offset_surface')];
+    faceNames = expandNativeFaceSelection(slice.body, kv.face, targetId, 'offset_surface');
   } else if (kv.faces !== undefined) {
     const items = parseBracketList(kv.faces, 'offset_surface faces');
     faceNames = [];
     for (const item of items) {
-      const nm = resolveFaceNameOnBody(slice.body, item, targetId, 'offset_surface');
-      if (!faceNames.includes(nm)) faceNames.push(nm);
+      for (const nm of expandNativeFaceSelection(slice.body, item, targetId, 'offset_surface')) {
+        if (!faceNames.includes(nm)) faceNames.push(nm);
+      }
     }
   } else {
     faceNames = [];
     for (const f of slice.body.mesh.faces) {
-      if (f.name && !faceNames.includes(f.name)) faceNames.push(f.name);
+      for (const nm of expandFaceEntryToNativeNames(f)) {
+        if (!faceNames.includes(nm)) faceNames.push(nm);
+      }
     }
     if (faceNames.length === 0) {
       throw new Error(`offset_surface could not find named faces on "${targetId}"`);

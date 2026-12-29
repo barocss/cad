@@ -20,7 +20,7 @@ import { carveSolidFromViews, type SilhouetteViewInput } from '../features/silho
 import { splitSolidWithCurve, splitSolidWithSheet, type SplitProfile2D, type SplitSketchPlane } from '../features/split-by-tool.js';
 import { offsetToolBodyForCut, validateCombineCutClearanceOptions, type CombineCutClearanceOptions, type CombineCutOffsetEdges, type CombineCutOffsetFaces } from '../features/combine-cut-offset.js';
 import { validateCurve, makeCurve, curveDomain, evaluateCurve } from '../core/math.js';
-import { transformBrep } from '../brep/brep-transform.js';
+import { transformBrep, type BrepAffine } from '../brep/brep-transform.js';
 import type { Curve, Point } from '../types.js';
 import { cross, dot, len, scale, sub, unit, dotSub, unitCross } from '../core/vec3.js';
 import { finishOperation } from './part-finish.js';
@@ -309,6 +309,139 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         return fail('PARAMETER', 'Offset face needs a nonzero signed distance within the modeling range.');
       // Register authored dependencies before the evaluator captures cache inputs.
       const hole = ref(f.target, 'target').author;
+      // Unwrap rigid translate/rotate wrappers (including chained distance offset-face nodes over a moved solid)
+      // so offset admission and exact vertex checks run in the unrotated local frame with zero inverse roundoff.
+      const unwrapRigidOffsetChain = () => {
+        const placements: BrepAffine[] = [];
+        const priorOffsets: { id: string; face: string; distance: number }[] = [];
+        const seen = new Set<string>();
+        let curRef = ref(f.target, 'target');
+        let curPart = target[0];
+        let sawRigid = false;
+        while (curRef.author && !seen.has(curRef.id)) {
+          seen.add(curRef.id);
+          const kind = curRef.author.kind;
+          if (kind === 'translate' || kind === 'rotate') {
+            if (curRef.result.kind !== 'solid' || curRef.result.parts.length !== 1 || curRef.result.parts[0] !== curPart || !curPart.moved) {
+              return undefined;
+            }
+            const parentRef = ref(curRef.author.target, 'offset-face transform parent');
+            if (parentRef.result.kind !== 'solid' || parentRef.result.parts.length !== 1 || curPart.moved.from !== parentRef.result.parts[0]) {
+              return undefined;
+            }
+            sawRigid = true;
+            placements.unshift({ matrix: curPart.moved.m, offset: curPart.moved.o });
+            curRef = parentRef;
+            curPart = parentRef.result.parts[0];
+            continue;
+          }
+          if (kind === 'offset-face' && typeof curRef.author.distance === 'number' && Number.isFinite(curRef.author.distance)) {
+            const parentRef = ref(curRef.author.target, 'offset-face chain parent');
+            if (parentRef.result.kind !== 'solid' || parentRef.result.parts.length !== 1) return undefined;
+            priorOffsets.unshift({ id: curRef.author.id, face: curRef.author.face, distance: curRef.author.distance });
+            curRef = parentRef;
+            curPart = parentRef.result.parts[0];
+            continue;
+          }
+          break;
+        }
+        return sawRigid ? { baseRef: curRef, basePart: curPart, placements, priorOffsets } : undefined;
+      };
+      const rigidChain = (hole?.kind === 'translate' || hole?.kind === 'rotate' || hole?.kind === 'offset-face')
+        ? unwrapRigidOffsetChain()
+        : undefined;
+      if (rigidChain) {
+        const baseAuthor = rigidChain.baseRef.author;
+        if (baseAuthor?.kind === 'thread' && face.startsWith(`${baseAuthor.id}.thread`))
+          return fail('CAPABILITY', `[OFFSET_FACE_THREAD_FLANK] Offset face cannot move one piece of a helical thread flank (${face}). Change the thread's clearance to move every flank, or offset a planar or cylindrical face.`);
+        const baseFeatureBacked = baseAuthor?.kind === 'base-feature';
+        const filletedBacked = baseAuthor?.kind === 'fillet';
+        const derivedBacked = baseAuthor?.kind === 'split' || baseAuthor?.kind === 'split-line'
+          || baseAuthor?.kind === 'split-face' || baseAuthor?.kind === 'shell'
+          || baseAuthor?.kind === 'difference' || baseAuthor?.kind === 'union' || baseAuthor?.kind === 'intersect';
+        const basePolygonOffset = baseAuthor?.kind === 'extrude' && rigidChain.basePart.solid.kind === 'upright'
+          && rigidChain.basePart.solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
+          && originalPolygonPrism(rigidChain.baseRef.id, rigidChain.basePart, t, 'Offset polygon stock');
+        const baseBoxSketch = baseAuthor?.kind === 'extrude' && rigidChain.basePart.solid.kind === 'upright'
+          && rigidChain.basePart.solid.solid.slabs[0]?.regions[0]?.outer.length === 4
+          ? ref(baseAuthor.sketch, 'Offset box wall sketch').author
+          : undefined;
+        const baseBoxWallOffset = baseBoxSketch?.kind === 'sketch' && baseBoxSketch.profile === 'rectangle'
+          && originalRectangularPrism(rigidChain.baseRef.id, rigidChain.basePart, t, 'Offset box wall stock');
+        const applyLocalStep = (
+          curBrep: Brep,
+          stepFace: string,
+          stepDist: number,
+          stepId: string,
+          prevStep: { id: string; face: string; distance: number; source: Brep } | undefined,
+        ): Brep => {
+          if (baseBoxWallOffset && prevStep && prevStep.face === stepFace) {
+            const chained = offsetBoxWallAfterOffsetIfAdmitted(curBrep, prevStep.source, stepFace, prevStep.distance, stepDist);
+            if (chained) return chained;
+          }
+          let stepOut = offsetBoredCapIfAdmitted(curBrep, stepFace, stepDist)
+            ?? offsetBoredPlateWallIfAdmitted(curBrep, stepFace, stepDist)
+            ?? offsetCircularWallIfAdmitted(curBrep, stepFace, stepDist)
+            ?? offsetBoreWallIfAdmitted(curBrep, stepFace, stepDist)
+            ?? offsetPrismWallIfAdmitted(curBrep, stepFace, stepDist, basePolygonOffset)
+            ?? (baseBoxWallOffset || baseFeatureBacked ? offsetBoxWallIfAdmitted(curBrep, stepFace, stepDist) : undefined)
+            ?? offsetBoxCapIfAdmitted(curBrep, stepFace, stepDist);
+          if (!stepOut) {
+            let draftedErr: unknown;
+            try {
+              stepOut = offsetDraftedFace(curBrep, stepFace, stepDist);
+            } catch (cause) {
+              draftedErr = cause;
+              stepOut = undefined;
+            }
+            if (!stepOut) {
+              const exactMatches = curBrep.faces.filter(candidate => candidate.name === stepFace);
+              const baseMatches = exactMatches.length === 0 && derivedBacked
+                ? curBrep.faces.filter(candidate => candidate.name !== undefined && candidate.name.replace(/(?:#\d+)+$/, '') === stepFace)
+                : [];
+              const matches = exactMatches.length === 1 ? exactMatches : baseMatches;
+              if (matches.length >= 1) {
+                const targetFace = matches[0];
+                const geo = faceGeometry(targetFace);
+                const allCoplanar = geo.kind === 'plane' && matches.every(m => {
+                  const mg = faceGeometry(m);
+                  return mg.kind === 'plane'
+                    && dot(mg.n, geo.n) > 1 - 1e-4
+                    && Math.abs(dotSub(mg.o, geo.o, geo.n)) <= 1e-3;
+                });
+                const allowFallback = (baseFeatureBacked || derivedBacked || filletedBacked) && allCoplanar;
+                if (allowFallback && geo.kind === 'plane') {
+                  try {
+                    stepOut = transformFaceBrep(curBrep, { faces: matches.map(m => m.name!), mode: 'translate', offset: scale(geo.n, stepDist) }, stepId);
+                  } catch (cause) { rethrowBrepAsPartFail(cause, fail); }
+                } else if (matches.length === 1 && geo.kind === 'cylinder' && (derivedBacked || baseFeatureBacked)) {
+                  stepOut = offsetPartialCylinderFace(curBrep, targetFace, stepDist, stepId);
+                }
+              }
+              if (!stepOut) {
+                if (draftedErr !== undefined) throw draftedErr;
+                return fail('GEOMETRY', `Offset face: face ${stepFace} could not be offset.`);
+              }
+            }
+          }
+          return stepOut;
+        };
+        return () => {
+          let localBrep = namedFaceTargetBrep(t, rigidChain.baseRef.id, rigidChain.basePart);
+          let prev: { id: string; face: string; distance: number; source: Brep } | undefined;
+          for (const step of rigidChain.priorOffsets) {
+            const source = localBrep;
+            localBrep = applyLocalStep(source, step.face, step.distance, step.id, prev);
+            prev = { id: step.id, face: step.face, distance: step.distance, source };
+          }
+          localBrep = applyLocalStep(localBrep, face, distance, at, prev);
+          let placed = localBrep;
+          for (const placement of rigidChain.placements) {
+            placed = transformBrep(placed, placement);
+          }
+          return one({ kind: 'brep', brep: placed });
+        };
+      }
       // (A helical thread flank is one turn of a continuous helicoid: moving that piece alone would step the flank.
       // Said so, instead of falling through to an unrelated planar-cap refusal. SolidCraft #30690.)
       if (hole?.kind === 'thread' && face.startsWith(`${hole.id}.thread`))
