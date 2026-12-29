@@ -6,6 +6,7 @@ import {
   tryDecompileOpenPlanarSplinePath,
   tryDetectConcentricHoleRadius,
 } from './sketchAndLoopDetectors.js';
+import { tryDecompileMixedCurveSweepPath } from './sketchChainEmitter.js';
 import {
   applyEulerRot3,
   cross3,
@@ -115,8 +116,14 @@ export function tryDecompileCurvedBellowsNode(
   const rawPts3 = node.path.controlPoints;
   if (rawPts3.length < 2) return false;
   const filleted = tryDecompileFilletedPolylinePath(node.path);
-  const openSpline = !filleted ? tryDecompileOpenPlanarSplinePath(node.path) : null;
-  if (openSpline) {
+  const mixedCurve = !filleted ? tryDecompileMixedCurveSweepPath(node.path) : null;
+  const openSpline = !filleted && !mixedCurve ? tryDecompileOpenPlanarSplinePath(node.path) : null;
+  if (mixedCurve) {
+    const pathAtArg = !isZeroVec3(mixedCurve.origin) ? ` at=${fmtVec3(mixedCurve.origin)}` : '';
+    const pathRotArg = !isZeroVec3(mixedCurve.rot) ? ` rot=${fmtVec3(mixedCurve.rot)}` : '';
+    lines.push(`sketch ${pathId} on ${mixedCurve.planeName}${pathAtArg}${pathRotArg}:`);
+    lines.push(...mixedCurve.lines);
+  } else if (openSpline) {
     const pathAtArg = !isZeroVec3(openSpline.origin) ? ` at=${fmtVec3(openSpline.origin)}` : '';
     const pathRotArg = !isZeroVec3(openSpline.rot) ? ` rot=${fmtVec3(openSpline.rot)}` : '';
     lines.push(`sketch ${pathId} on ${openSpline.planeName}${pathAtArg}${pathRotArg}:`);

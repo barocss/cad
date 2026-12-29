@@ -1,5 +1,6 @@
 import type { SketchNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import {
+  filletedPolylineSurvivesRounding,
   matchesCatmullRomCubicLoop,
   tryEmitMixedCurveChainLines,
   tryMatchBiQuadCatmullRomWaypoints,
@@ -290,6 +291,7 @@ export function tryDecompileHelixSweepPath(
 interface ExtractedFilletedPolyline {
   readonly points: [number, number, number][];
   readonly radii: number[];
+  readonly isClosed: boolean;
 }
 
 function extractFilletedPolylineCorners(
@@ -454,6 +456,9 @@ function extractFilletedPolylineCorners(
     const wrapOrigin = cornerVertices[cornerVertices.length - 1];
     points = [wrapOrigin, ...cornerVertices.slice(0, -1), [wrapOrigin[0], wrapOrigin[1], wrapOrigin[2]]];
   } else {
+    // Non-wrapping filleted polylines must start and end with straight legs; never degrade pure
+    // open circular arcs or arc-terminated curve chains into tangent-extrapolated corner_r paths.
+    if (!isStraightSpan(0) || !isStraightSpan(spanCount - 1)) return null;
     points = [
       [firstPt[0], firstPt[1], firstPt[2]],
       ...cornerVertices,
@@ -461,7 +466,7 @@ function extractFilletedPolylineCorners(
     ];
   }
   if (points.length < 3) return null;
-  return { points, radii };
+  return { points, radii, isClosed: isClosedCurve };
 }
 
 export function tryDecompileFilletedPolylinePath(
@@ -474,6 +479,9 @@ export function tryDecompileFilletedPolylinePath(
     if (Math.abs(extracted.radii[i] - inferredR) > 1e-5 * Math.max(1, inferredR)) {
       return null;
     }
+  }
+  if (!filletedPolylineSurvivesRounding(extracted.points, inferredR, extracted.isClosed)) {
+    return null;
   }
   return { points: extracted.points, cornerR: inferredR };
 }
@@ -593,6 +601,7 @@ export function tryDetectFilletedOpenPathLoop(
   if (sk.closed !== false || !sk.end) return null;
   if (sk.segments.length < 1 || sk.segments.some((s) => s.kind === 'nurbs')) return null;
   const segs = sk.segments as readonly Extract<typeof sk.segments[number], { kind: 'line' | 'arc' }>[];
+  const hasEndStraightLegs = segs[0].kind === 'line' && segs[segs.length - 1].kind === 'line';
 
   interface OpenSegTangentInfo {
     readonly uIn: [number, number];
@@ -641,6 +650,7 @@ export function tryDetectFilletedOpenPathLoop(
       const cosTheta = Math.max(-1, Math.min(1, uIn[0] * uOut[0] + uIn[1] * uOut[1]));
       const theta = Math.acos(cosTheta);
       if (!(theta > 1e-4 && theta < Math.PI - 1e-3)) return null;
+      if (!hasEndStraightLegs && theta > Math.PI / 2 + 1e-4) return null;
       const setback = r * Math.tan(theta / 2);
       infos[i] = {
         uIn,
@@ -683,6 +693,9 @@ export function tryDetectFilletedOpenPathLoop(
     if (!(edgeLen > 1e-6) || setbacks[j] + setbacks[j + 1] > edgeLen + 1e-3 * Math.max(1, edgeLen)) {
       return null;
     }
+  }
+  if (!filletedPolylineSurvivesRounding(points.map(([x, y]) => [x, y, 0]), inferredR, false)) {
+    return null;
   }
   return { points, cornerR: inferredR };
 }

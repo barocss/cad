@@ -2717,3 +2717,130 @@ test('#6212: sweep preserves explicit 2D and 3D profile sketch offsets with zero
     }
   }
 });
+
+test('#6213: decompile preserves single & multi-segment open circular arcs (90°/160°/180°/240° across xy/xz/yz, CW/CCW, thin_extrude, bellows) as analytic move+arc without corner_r degradation', () => {
+  // 1. Exact #6213 6-line minimal repro (160.38° open arc headband on xz)
+  const repro6213 = [
+    'sketch sk_st_path on xz at=[0, 0, 0]:',
+    '  move [-72.45, 157]',
+    '  arc to=[72.45, 157] via=[0, 218]',
+    'sketch sk_st_prof on xy at=[-72.45, 0, 157]:',
+    '  rect w=6.2 h=34.0 r=2.6',
+    'sweep st_band profile=sk_st_prof path=sk_st_path color="#16181C"',
+  ].join('\n');
+  const c1 = compileBarocad(repro6213, { strictBrep: true });
+  assert.equal(c1.ok, true, `#6213 repro compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+  if (c1.ok) {
+    const dec1 = decompileStudioDocToBarocad(c1.doc);
+    assert.equal(dec1.includes('corner_r='), false, `#6213 must not degrade open arc to corner_r=:\n${dec1}`);
+    assert.match(dec1, /move \[-72\.45, 157\]\s*\n\s*arc to=\[72\.45, 157\] via=\[0, 218\]/);
+    const c2 = compileBarocad(dec1, { strictBrep: true });
+    assert.equal(c2.ok, true, `#6213 recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (c2.ok) {
+      const dec2 = decompileStudioDocToBarocad(c2.doc);
+      assert.equal(dec2, dec1, '#6213 double round-trip DSL must be byte-identical');
+    }
+  }
+  const vRepro = verifyBarocadScript(repro6213, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRepro.ok, true, `#6213 verify failed: ${vRepro.errors.join('; ')}`);
+  assert.ok((vRepro.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6213 rtErr=${vRepro.roundTripVolRelErr}`);
+  const fpRepro = verifyBarocadRoundTripFixedPoint(repro6213);
+  assert.equal(fpRepro.ok, true, `#6213 fixed-point RT failed: ${fpRepro.errors.join('; ')}`);
+
+  // 2. Open circular arc sweep matrix: xy/xz/yz, CW/CCW, 90°/160°/179.5°/180°/240°, tilted plane, multi-seg line+arc, thin_extrude, bellows
+  const cases: readonly { readonly label: string; readonly src: string; readonly checkByteId: boolean }[] = [
+    {
+      label: '90deg xy CCW',
+      src: 'sketch p on xy:\n  move [40, 0]\n  arc to=[0, 40] r=40\nsketch s on xz at=[40, 0, 0]:\n  circle r=4\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: '160deg xy CW',
+      src: 'sketch p on xy:\n  move [-50, 0]\n  arc to=[50, 0] via=[0, 42]\nsketch s on yz at=[-50, 0, 0]:\n  circle r=4\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: '179.5deg xy CCW near-semicircle',
+      src: 'sketch p on xy:\n  move [40, 0]\n  arc to=[-39.998477, 0.349061] via=[0.174532, 39.999619]\nsketch s on xz at=[40, 0, 0]:\n  circle r=3\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: '180deg yz CCW semicircle',
+      src: 'sketch p on yz:\n  move [30, 0]\n  arc to=[-30, 0] via=[0, 30]\nsketch s on xy at=[0, 30, 0]:\n  circle r=4\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: '240deg xy CCW major arc',
+      src: 'sketch p on xy:\n  move [30, 0]\n  arc to=[-15, -25.980762] r=30 large=true\nsketch s on xz at=[30, 0, 0]:\n  circle r=4\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: '240deg xz CW major arc',
+      src: 'sketch p on xz:\n  move [30, 0]\n  arc to=[-15, 25.980762] r=30 cw=true large=true\nsketch s on xy at=[30, 0, 0]:\n  circle r=4\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: 'tilted rot=[25,-15,35] 160deg xz arc',
+      src: 'sketch p on xz rot=[25, -15, 35]:\n  move [45, 0]\n  arc to=[-42.286168, 15.390906] via=[7.814168, 44.316349]\nsketch s on xy at=[45, 0, 0] rot=[25, -15, 35]:\n  circle r=3\nsweep b profile=s path=p',
+      checkByteId: false,
+    },
+    {
+      label: 'multi-seg arc+line open sweep',
+      src: 'sketch p on xy:\n  move [-40, 0]\n  arc to=[40, 0] via=[0, 34]\n  line [60, -20]\nsketch s on yz at=[-40, 0, 0]:\n  circle r=3\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: 'reverse-curvature S-arc CW+CCW same radius',
+      src: 'sketch p on xy:\n  move [0, 0]\n  arc to=[30, 30] r=30\n  arc to=[60, 60] r=30 cw=true\nsketch s on yz at=[0, 0, 0]:\n  circle r=3\nsweep b profile=s path=p',
+      checkByteId: true,
+    },
+    {
+      label: 'thin_extrude single 160.38deg open arc',
+      src: 'sketch p on xz:\n  move [-72.45, 157]\n  arc to=[72.45, 157] via=[0, 218]\nthin_extrude band from p t=4 depth=30',
+      checkByteId: true,
+    },
+    {
+      label: 'bellows single 160deg open arc',
+      src: 'sketch s_arc on xz:\n  move [-50, 0]\n  arc to=[50, 0] via=[0, 42]\nbellows boot r_base=6 r_tip=6 ribs=6 path=s_arc wall=1.0 amplitude=1.5',
+      checkByteId: true,
+    },
+  ];
+  for (const tc of cases) {
+    const comp = compileBarocad(tc.src, { strictBrep: true });
+    assert.equal(comp.ok, true, `#6213 [${tc.label}] compile failed: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    if (!comp.ok) continue;
+    const dec1 = decompileStudioDocToBarocad(comp.doc);
+    assert.equal(dec1.includes('corner_r='), false, `#6213 [${tc.label}] must not emit corner_r=:\n${dec1}`);
+    assert.match(dec1, /\barc to=\[/, `#6213 [${tc.label}] must emit analytic arc:\n${dec1}`);
+    const v = verifyBarocadScript(tc.src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6213 [${tc.label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6213 [${tc.label}] rtErr=${v.roundTripVolRelErr}`);
+    const fp = verifyBarocadRoundTripFixedPoint(tc.src);
+    assert.equal(fp.ok, true, `#6213 [${tc.label}] fixed-point RT failed: ${fp.errors.join('; ')}`);
+    if (tc.checkByteId) {
+      const c2 = compileBarocad(dec1, { strictBrep: true });
+      assert.equal(c2.ok, true, `#6213 [${tc.label}] recompile failed`);
+      if (c2.ok) {
+        assert.equal(decompileStudioDocToBarocad(c2.doc), dec1, `#6213 [${tc.label}] double RT not byte-identical`);
+      }
+    }
+  }
+
+  // 3. Genuine filleted open polyline (straight start & end legs) still decompiles to corner_r= cleanly
+  const legitFilleted = [
+    'sketch s on yz:',
+    '  circle r=2',
+    'sketch p on xy:',
+    '  path [[0, 0], [20, 0], [20, 16], [40, 16]] corner_r=8',
+    'sweep tube profile=s path=p',
+  ].join('\n');
+  const cLegit = compileBarocad(legitFilleted, { strictBrep: true });
+  assert.equal(cLegit.ok, true);
+  if (cLegit.ok) {
+    const decLegit = decompileStudioDocToBarocad(cLegit.doc);
+    assert.match(decLegit, /corner_r=8\b/, `legitimate filleted polyline should preserve corner_r=8:\n${decLegit}`);
+  }
+  const vLegit = verifyBarocadScript(legitFilleted, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vLegit.ok, true, vLegit.errors.join('; '));
+  assert.ok((vLegit.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});

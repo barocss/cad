@@ -507,6 +507,92 @@ function matchesCentripetalSplineSweepPath(
  * Decompile a planar piecewise rational degree-3 `SweepCurvePath` (built from open
  * `move`/`line`/`arc`/`bezier` chains) back into exact analytic sketch commands.
  */
+/**
+ * Validates that a reconstructed `path [...] corner_r=<R>` polyline still satisfies
+ * `buildFilletedPolylineSweepCurvePath`'s exact setback and turn-angle invariants
+ * AFTER 6-decimal `fmtNum` serialization (so decompile -> recompile can never fail
+ * with `corner_r is too large for segment i`).
+ */
+export function filletedPolylineSurvivesRounding(
+  rawPoints: readonly [number, number, number][],
+  rawCornerR: number,
+  isClosed: boolean,
+): boolean {
+  const cornerR = Number(fmtNum(rawCornerR));
+  if (!Number.isFinite(cornerR) || cornerR <= 0) return false;
+  const pts = rawPoints.map((p): [number, number, number] => [
+    Number(fmtNum(p[0])),
+    Number(fmtNum(p[1])),
+    Number(fmtNum(p[2])),
+  ]);
+  const m = pts.length;
+  if (m < 3) return false;
+  const segLens: number[] = new Array(m - 1);
+  const segDirs: [number, number, number][] = new Array(m - 1);
+  for (let i = 0; i < m - 1; i++) {
+    const dx = pts[i + 1][0] - pts[i][0];
+    const dy = pts[i + 1][1] - pts[i][1];
+    const dz = pts[i + 1][2] - pts[i][2];
+    const d = Math.hypot(dx, dy, dz);
+    if (!(d > 1e-6)) return false;
+    segLens[i] = d;
+    segDirs[i] = [dx / d, dy / d, dz / d];
+  }
+  const setbacks: number[] = new Array(m).fill(0);
+  const cornerSetback = (
+    uIn: readonly [number, number, number],
+    uOut: readonly [number, number, number],
+  ): number | null => {
+    const cosTheta = Math.max(-1, Math.min(1, dot3(uIn, uOut)));
+    const theta = Math.acos(cosTheta);
+    if (theta >= Math.PI - 1e-3) return null;
+    if (theta <= 1e-4) return 0;
+    return cornerR * Math.tan(theta / 2);
+  };
+  for (let i = 1; i <= m - 2; i++) {
+    const sb = cornerSetback(segDirs[i - 1], segDirs[i]);
+    if (sb === null) return false;
+    setbacks[i] = sb;
+  }
+  if (isClosed) {
+    const sb = cornerSetback(segDirs[m - 2], segDirs[0]);
+    if (sb === null) return false;
+    setbacks[0] = sb;
+    setbacks[m - 1] = sb;
+  }
+  for (let i = 0; i < m - 1; i++) {
+    if (setbacks[i] + setbacks[i + 1] > segLens[i] + 9e-7) return false;
+  }
+  return true;
+}
+
+type ParsedSweepSpan2D =
+  | { readonly kind: 'line'; readonly p0: [number, number]; readonly p3: [number, number] }
+  | {
+      readonly kind: 'bezier';
+      readonly p0: [number, number];
+      readonly p1: [number, number];
+      readonly p2: [number, number];
+      readonly p3: [number, number];
+    }
+  | {
+      readonly kind: 'conic';
+      readonly p0: [number, number];
+      readonly q1: [number, number];
+      readonly p3: [number, number];
+      readonly rho: number;
+    }
+  | {
+      readonly kind: 'arc';
+      readonly p0: [number, number];
+      readonly p3: [number, number];
+      readonly cx: number;
+      readonly cy: number;
+      readonly r: number;
+      readonly cw: boolean;
+      readonly sweep: number;
+    };
+
 export function tryDecompileMixedCurveSweepPath(
   path: SweepCurvePath,
 ): {
@@ -619,7 +705,7 @@ export function tryDecompileMixedCurveSweepPath(
     };
   }
   const s0 = proj2(cp[0]);
-  const lines: string[] = [`  move [${fmtNum(s0[0])}, ${fmtNum(s0[1])}]`];
+  const parsed: ParsedSweepSpan2D[] = [];
   for (let s = 0; s < spanCount; s++) {
     const p0 = proj2(cp[s * 3]);
     const p1 = proj2(cp[s * 3 + 1]);
@@ -641,9 +727,9 @@ export function tryDecompileMixedCurveSweepPath(
       const d2 = Math.abs((p2[0] - p0[0]) * uy - (p2[1] - p0[1]) * ux);
       const tolL = Math.max(1e-4, chord * 1e-4);
       if (d1 <= tolL && d2 <= tolL) {
-        lines.push(`  line [${fmtNum(p3[0])}, ${fmtNum(p3[1])}]`);
+        parsed.push({ kind: 'line', p0, p3 });
       } else {
-        lines.push(`  bezier c1=[${fmtNum(p1[0])}, ${fmtNum(p1[1])}] c2=[${fmtNum(p2[0])}, ${fmtNum(p2[1])}] to=[${fmtNum(p3[0])}, ${fmtNum(p3[1])}]`);
+        parsed.push({ kind: 'bezier', p0, p1, p2, p3 });
       }
       continue;
     }
@@ -669,8 +755,7 @@ export function tryDecompileMixedCurveSweepPath(
     if (!isCircularWeight || Math.abs(l1 - l2) > 1e-3 * Math.max(l1, l2) || Math.abs(alpha - alphaFromWeight) > 1e-2) {
       const rho = wq / (1 + wq);
       if (!(rho >= 0.05 && rho <= 0.95)) return null;
-      const rhoStr = String(Number(rho.toFixed(8)));
-      lines.push(`  conic to=[${fmtNum(p3[0])}, ${fmtNum(p3[1])}] via=[${fmtNum(q1x)}, ${fmtNum(q1y)}] rho=${rhoStr}`);
+      parsed.push({ kind: 'conic', p0, q1: [q1x, q1y], p3, rho });
       continue;
     }
     const sinHalf = Math.sin(alpha * 0.5);
@@ -683,10 +768,66 @@ export function tryDecompileMixedCurveSweepPath(
     const uInY = vy1 / l1;
     const cx = p0[0] + r * (cw ? uInY : -uInY);
     const cy = p0[1] + r * (cw ? -uInX : uInX);
-    lines.push(formatArcChainLine(p0[0], p0[1], p3[0], p3[1], cx, cy, cw, alpha, r));
+    parsed.push({ kind: 'arc', p0, p3, cx, cy, r, cw, sweep: alpha });
   }
   const sEnd = proj2(cp[cp.length - 1]);
-  if (Math.hypot(sEnd[0] - s0[0], sEnd[1] - s0[1]) <= 1e-5) {
+  const isClosed = Math.hypot(sEnd[0] - s0[0], sEnd[1] - s0[1]) <= 1e-5;
+  const allSameCircle =
+    isClosed &&
+    parsed.length >= 2 &&
+    parsed[0].kind === 'arc' &&
+    parsed.every(
+      (seg) =>
+        seg.kind === 'arc' &&
+        parsed[0].kind === 'arc' &&
+        seg.cw === parsed[0].cw &&
+        Math.abs(seg.r - parsed[0].r) <= 1e-4 * Math.max(1, parsed[0].r) &&
+        Math.hypot(seg.cx - parsed[0].cx, seg.cy - parsed[0].cy) <= 1e-4 * Math.max(1, parsed[0].r),
+    );
+  const maxMergedSweep = allSameCircle ? Math.PI + 1e-4 : Math.PI * 1.99;
+
+  // Merge contiguous concentric same-direction circular arc spans (e.g. 160° / 180° / 240°
+  // single open arcs subdivided into <=90° NURBS spans) back into one analytic `arc` command.
+  const lines: string[] = [`  move [${fmtNum(s0[0])}, ${fmtNum(s0[1])}]`];
+  for (let i = 0; i < parsed.length; i++) {
+    const seg = parsed[i];
+    if (seg.kind === 'line') {
+      lines.push(`  line [${fmtNum(seg.p3[0])}, ${fmtNum(seg.p3[1])}]`);
+    } else if (seg.kind === 'bezier') {
+      lines.push(
+        `  bezier c1=[${fmtNum(seg.p1[0])}, ${fmtNum(seg.p1[1])}] c2=[${fmtNum(seg.p2[0])}, ${fmtNum(seg.p2[1])}] to=[${fmtNum(seg.p3[0])}, ${fmtNum(seg.p3[1])}]`,
+      );
+    } else if (seg.kind === 'conic') {
+      const rhoStr = String(Number(seg.rho.toFixed(8)));
+      lines.push(`  conic to=[${fmtNum(seg.p3[0])}, ${fmtNum(seg.p3[1])}] via=[${fmtNum(seg.q1[0])}, ${fmtNum(seg.q1[1])}] rho=${rhoStr}`);
+    } else {
+      let sweep = seg.sweep;
+      let cxSum = seg.cx * seg.sweep;
+      let cySum = seg.cy * seg.sweep;
+      let rSum = seg.r * seg.sweep;
+      let p3 = seg.p3;
+      while (i + 1 < parsed.length) {
+        const next = parsed[i + 1];
+        if (next.kind !== 'arc' || next.cw !== seg.cw) break;
+        const avgR = rSum / sweep;
+        const avgCx = cxSum / sweep;
+        const avgCy = cySum / sweep;
+        if (Math.abs(next.r - avgR) > 1e-4 * Math.max(1, avgR)) break;
+        if (Math.hypot(next.cx - avgCx, next.cy - avgCy) > 1e-4 * Math.max(1, avgR)) break;
+        if (Math.hypot(next.p0[0] - p3[0], next.p0[1] - p3[1]) > 1e-4) break;
+        if (sweep + next.sweep > maxMergedSweep) break;
+        if (Math.hypot(next.p3[0] - seg.p0[0], next.p3[1] - seg.p0[1]) <= 1e-3 * Math.max(1, avgR)) break;
+        sweep += next.sweep;
+        cxSum += next.cx * next.sweep;
+        cySum += next.cy * next.sweep;
+        rSum += next.r * next.sweep;
+        p3 = next.p3;
+        i++;
+      }
+      lines.push(formatArcChainLine(seg.p0[0], seg.p0[1], p3[0], p3[1], cxSum / sweep, cySum / sweep, seg.cw, sweep, rSum / sweep));
+    }
+  }
+  if (isClosed) {
     lines.push('  close');
   }
   return { planeName, origin, rot, lines };
