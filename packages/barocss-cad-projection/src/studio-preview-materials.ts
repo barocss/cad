@@ -1329,19 +1329,22 @@ export function evaluateProceduralFinish(
     const gy = cfg.uy * du + cfg.vy * dv;
     const gz = cfg.uz * du + cfg.vz * dv;
     const gDotN = gx * wnX + gy * wnY + gz * wnZ;
-    // Adaptive luminance modulation (#6007): keep rich high contrast on very dark woods (e.g. walnut_oiled #381606,
-    // baseLuma ~0.014) while relaxing medium/light woods (e.g. oak_natural #8c6239, baseLuma ~0.146) to warm
-    // natural earlywood/latewood bands without dark espresso zebra stripes.
+    // Adaptive luminance modulation (#6007, #6185):
+    // - Medium hardwoods (baseLuma ~0.05) retain rich growth-ring grain contrast.
+    // - Light woods (e.g. oak_natural #8c6239, baseLuma ~0.146, tLight -> 1) relax contrast to warm earlywood/latewood bands (#6007).
+    // - Very dark oiled woods (e.g. walnut_oiled #381606, baseLuma ~0.014, tDark -> 1) lift the shadow floor (ringLo)
+    //   and cap ringSpan/poreDark so deep walnut renders with smooth 2.4-2.8x natural grain instead of 4x+ black/orange zebra stripes (#6185).
     const tLight = smoothstep(0.04, 0.125, baseLuma);
-    const bf = -(0.18 - 0.08 * tLight) * k;
+    const tDark = 1 - smoothstep(0.018, 0.045, baseLuma);
+    const bf = -(0.18 - 0.08 * tLight - 0.04 * tDark) * k;
     writePerturbedNormal(wnX, wnY, wnZ, (gx - gDotN * wnX) * bf, (gy - gDotN * wnY) * bf, (gz - gDotN * wnZ) * bf, out);
-    const ringLo = 0.30 + 0.68 * tLight;
-    const ringSpan = 1.68 - 0.94 * tLight;
-    const ringPow = 0.86 - 0.30 * tLight;
-    const poreDark = 0.48 - 0.34 * tLight;
+    const ringLo = 0.30 + 0.68 * tLight + 0.56 * tDark;
+    const ringSpan = 1.68 - 0.94 * tLight - 0.66 * tDark;
+    const ringPow = 0.86 - 0.30 * tLight - 0.22 * tDark;
+    const poreDark = 0.48 - 0.34 * tLight - 0.26 * tDark;
     const woodAlb = (ringLo + ringSpan * Math.pow(ring0, ringPow)) * (1 - pore0 * poreDark);
     out.albedoScale = 1 + (woodAlb - 1) * k;
-    const roughAmp = 1 - 0.42 * tLight;
+    const roughAmp = 1 - 0.42 * tLight - 0.22 * tDark;
     out.roughness = Math.min(1, Math.max(0.04, rough0 + (0.18 - 0.26 * ring0 + pore0 * 0.20) * roughAmp * k));
     return;
   }

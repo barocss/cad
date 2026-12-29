@@ -2631,3 +2631,116 @@ test('CPU studio #6130: smooth multi-strip loft walls (convex, concave, SE(3)-ro
   }
   assert.ok(sharpAndSeamPx >= 180, `expected crisp sharp corners and inter-body seam on adjacent boxes (#6130), got ${sharpAndSeamPx} px`);
 });
+
+test('CPU studio #6185: walnut_oiled dark wood tames 4x+ zebra striping to 2.0-3.0x natural grain while preserving oak_natural (#6007) and continuity', () => {
+  // Stepped cylindrical walnut_oiled plinth + dark waist cylinder matching #6185 repro geometry & studio-warm light theme.
+  const plinthMesh = studioPreviewMeshesFromBreps([createCylinderBrep(49.5, 18.8, { center: [0, 0, 0] })])[0];
+  const waistMesh = studioPreviewMeshesFromBreps([createCylinderBrep(30.8, 16.4, { center: [0, 0, 18.8] })])[0];
+  const walnutScene = [
+    {
+      ...plinthMesh,
+      color: [0.0395, 0.0080, 0.0018] as const, // #381606 walnut_oiled
+      metallic: 0.0,
+      roughness: 0.58,
+      finish: 'wood_grain',
+      finishScale: 1.5,
+      finishStrength: 0.92,
+      finishAxis: [1, 0, 0] as const,
+      bodyId: 1,
+    },
+    {
+      ...waistMesh,
+      color: [0.014, 0.015, 0.017] as const, // aluminum_anodized_black
+      metallic: 0.85,
+      roughness: 0.36,
+      bodyId: 2,
+    },
+  ];
+  const W = 320;
+  const H = 240;
+  const topRes = renderStudioPreviewRgba(walnutScene, {
+    width: W,
+    height: H,
+    ssaa: 1,
+    azimuth: 0,
+    elevation: Math.PI / 2 - 1e-4,
+    projection: 'orthographic',
+    edges: false,
+    theme: 'light',
+    renderStyle: 'studio-warm',
+    groundShadow: false,
+    includeMask: true,
+  });
+
+  // Measure outer exposed walnut annulus (r/maxR in [0.66, 0.94]) strictly away from the waist cylinder & silhouette.
+  const cx = W / 2;
+  const cy = H / 2;
+  let maxR = 0;
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      if (topRes.mask![(y * W + x) * 4] > 127) {
+        const r = Math.hypot(x - cx, y - cy);
+        if (r > maxR) maxR = r;
+      }
+    }
+  }
+  const lumas: number[] = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const rNorm = Math.hypot(x - cx, y - cy) / Math.max(1, maxR);
+      if (rNorm < 0.66 || rNorm > 0.94) continue;
+      const o = (y * W + x) * 4;
+      if (topRes.mask![o] <= 127) continue;
+      lumas.push(0.2126 * topRes.rgba[o] + 0.7152 * topRes.rgba[o + 1] + 0.0722 * topRes.rgba[o + 2]);
+    }
+  }
+  assert.ok(lumas.length > 4000, `expected >4000 walnut annulus pixels, got ${lumas.length}`);
+  lumas.sort((a, b) => a - b);
+  const p5 = lumas[Math.floor((lumas.length - 1) * 0.05)];
+  const median = lumas[Math.floor((lumas.length - 1) * 0.5)];
+  const p95 = lumas[Math.floor((lumas.length - 1) * 0.95)];
+  const ratio = p95 / Math.max(1e-6, p5);
+  const mean = lumas.reduce((s, v) => s + v, 0) / lumas.length;
+  const std = Math.sqrt(lumas.reduce((s, v) => s + (v - mean) * (v - mean), 0) / lumas.length);
+
+  assert.ok(p5 >= 25, `expected walnut_oiled p5 >= 25 (no crushed black zebra troughs), got ${p5.toFixed(2)}`);
+  assert.ok(median >= 44, `expected walnut_oiled warm median >= 44, got ${median.toFixed(2)}`);
+  assert.ok(
+    ratio >= 1.6 && ratio <= 3.0,
+    `expected walnut_oiled top annulus p95/p5 in [1.6, 3.0] (not 4x+ zebra), got ${ratio.toFixed(2)} (p5=${p5.toFixed(1)}, p95=${p95.toFixed(1)})`,
+  );
+  assert.ok(std >= 12, `expected walnut_oiled legible wood grain std >= 12, got ${std.toFixed(2)}`);
+
+  // Oak natural (#8c6239, baseLuma ~0.146 -> tLight=1, tDark=0) on the same plinth remains smooth & natural (p95/p5 < 1.8).
+  const oakScene = [
+    { ...walnutScene[0], color: [0.262, 0.122, 0.041] as const, roughness: 0.60, finishScale: 1.4, finishStrength: 0.85 },
+    walnutScene[1],
+  ];
+  const oakTop = renderStudioPreviewRgba(oakScene, {
+    width: W,
+    height: H,
+    ssaa: 1,
+    azimuth: 0,
+    elevation: Math.PI / 2 - 1e-4,
+    projection: 'orthographic',
+    edges: false,
+    theme: 'light',
+    renderStyle: 'studio-warm',
+    groundShadow: false,
+    includeMask: true,
+  });
+  const oakLumas: number[] = [];
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const rNorm = Math.hypot(x - cx, y - cy) / Math.max(1, maxR);
+      if (rNorm < 0.66 || rNorm > 0.94) continue;
+      const o = (y * W + x) * 4;
+      if (oakTop.mask![o] <= 127) continue;
+      oakLumas.push(0.2126 * oakTop.rgba[o] + 0.7152 * oakTop.rgba[o + 1] + 0.0722 * oakTop.rgba[o + 2]);
+    }
+  }
+  oakLumas.sort((a, b) => a - b);
+  const oP5 = oakLumas[Math.floor((oakLumas.length - 1) * 0.05)];
+  const oP95 = oakLumas[Math.floor((oakLumas.length - 1) * 0.95)];
+  assert.ok(oP5 > 100 && oP95 / Math.max(1, oP5) < 1.8, `expected oak_natural unchanged natural contrast (p5=${oP5.toFixed(1)}, p95=${oP95.toFixed(1)})`);
+});
