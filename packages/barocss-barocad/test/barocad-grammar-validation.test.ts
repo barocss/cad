@@ -5528,3 +5528,26 @@ test('#6179: non-origin sketch extrude/revolve rot=[...] defaults to sketch orig
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#6215: BAROCAD_SYSTEM_PROMPT documents #6135 macros (tube/annulus/clamp_ring/panel_socket) and place mirror pre-mirror seed rule within <= 30,400 chars', () => {
+  // 1. All 4 #6135 macros documented with accurate parameter signatures
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('annulus <id>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('clamp_ring <id> id=<e> od=<e> h=<e> [slit=<e> ear_len=<e> ear_h=<e> ear_t=<e> bolt_d=<e>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('anchor=center|bottom|top|ear_mid]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('panel_socket <id> od=<e> [body_d=<e> bore_d=<e> flange_h=<e> body_h=<e> pin_count=<0..12> pin_ring_d=<e> pin_d=<e>'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('anchor=flange_bottom|center|top]'));
+
+  // 2. place ... mirror= pre-mirror seed rule documented explicitly
+  assert.ok(
+    BAROCAD_SYSTEM_PROMPT.includes('mirror reflects seed at/rot even if mirror_keep=false'),
+    'prompt must warn that mirror= reflects seed at/rot even when mirror_keep=false',
+  );
+
+  // 3. Strict prompt budget invariants
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 30400`);
+  assert.ok(
+    Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
+    'prompt max line length > 240',
+  );
+});

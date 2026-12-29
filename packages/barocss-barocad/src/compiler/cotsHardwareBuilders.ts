@@ -30,6 +30,7 @@ const VALID_RUBBER_FOOT_KEYS = makeKeySet(['od', 'h', 'height', 'taper_deg', 're
 const VALID_TOGGLE_SWITCH_KEYS = makeKeySet(['bushing_d', 'bushing_h', 'lever_len', 'lever_angle', 'nut']);
 const VALID_CONTROL_KNOB_KEYS = makeKeySet(['od', 'h', 'height', 'style', 'skirt_d', 'skirt_h', 'bore', 'pointer']);
 
+const q6 = (v: number): number => Number(v.toFixed(6));
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
 
 function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
@@ -688,8 +689,8 @@ function buildKnurledBandPolygon(rOuter: number, rValley: number, ribs: number):
   for (let i = 0; i < ribs; i++) {
     const a0 = i * step;
     const a1 = a0 + step * 0.5;
-    pts.push([rOuter * Math.cos(a0), rOuter * Math.sin(a0)]);
-    pts.push([rValley * Math.cos(a1), rValley * Math.sin(a1)]);
+    pts.push([q6(rOuter * Math.cos(a0)), q6(rOuter * Math.sin(a0))]);
+    pts.push([q6(rValley * Math.cos(a1)), q6(rValley * Math.sin(a1))]);
   }
   return pts;
 }
@@ -795,9 +796,9 @@ function emitControlKnob(
       kind: 'sketch',
       profile: 'polygon',
       points: buildKnurledBandPolygon(knurlROuter, knurlRValley, ribs),
-      plane: { origin: [0, 0, gripZ0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+      plane: { origin: [0, 0, q6(gripZ0)], normal: [0, 0, 1], xAxis: [1, 0, 0] },
     });
-    const bandIdx = ctx.pushNode({ kind: 'extrude', sketch: bandSkIdx, height: gripH });
+    const bandIdx = ctx.pushNode({ kind: 'extrude', sketch: bandSkIdx, height: q6(gripH) });
     rootIdx = pushUnion(ctx, rootIdx, bandIdx);
   } else if (style === 'fluted' && gripH > 0.14) {
     const nFlutes = Math.max(8, Math.min(16, Math.round(od * 0.42)));

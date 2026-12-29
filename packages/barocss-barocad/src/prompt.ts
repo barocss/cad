@@ -39,7 +39,7 @@ BaroCAD v10 DSL Grammar:
     <geometry/let>
   subassembly <name> [color=...] [material=<m>] [at=...] [rot=...]:
     place <tpl> [as <id>] [at=...] [rot=...] [material=<m>] | repeat ... | mate ...
-  place <tpl> [as <id>] [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]
+  place <tpl> [as <id>] [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]  # mirror reflects seed at/rot even if mirror_keep=false (pass pre-mirror coords)
     [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])] [material=<m>]
   repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]: # place
   repeat <count> linear step=[dx,dy,dz]: # place <tpl> [as <b>] -> <b>_1..<n>
@@ -80,6 +80,7 @@ BaroCAD v10 DSL Grammar:
   cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
   sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]
   arc_collar <id> r_in=<e> r_out=<e> h=<e> span=<deg> [start=<deg>] [axis=x|y|z]
+  tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e> [chamfer=<e> axis=x|y|z anchor=center|bottom|top] | annulus <id> ...
   bellows <id> r_base=<e> r_tip=<e> ribs=<N> {length=<e> [axis=x|y|z] | path=<skId>} [wall=<e>] [amplitude=<e>] [profile=sharp|round]
   cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] [anchor=center|base] | torus <id> R=<e> r=<e> [axis=x|y|z]
   strut <id> from=[x1,y1,z1]|<anchor> to=[x2,y2,z2]|<anchor> {r=<e> | size=[w,h]} [wall=<t>]
@@ -178,6 +179,8 @@ BaroCAD v10 DSL Grammar:
   rubber_foot <id> od=<e> h=<e> [taper_deg=<deg> recess_d=<e> bolt_d=<e>]
   toggle_switch <id> [bushing_d=<e> bushing_h=<e> lever_len=<e> lever_angle=<deg> nut=true|false anchor=panel|base|center|top]
   control_knob <id> od=<e> h=<e> [style=knurled|fluted|skirted skirt_d=<e> skirt_h=<e> bore=<e> pointer=true|false]
+  clamp_ring <id> id=<e> od=<e> h=<e> [slit=<e> ear_len=<e> ear_h=<e> ear_t=<e> bolt_d=<e> axis=x|y|z anchor=center|bottom|top|ear_mid]
+  panel_socket <id> od=<e> [body_d=<e> bore_d=<e> flange_h=<e> body_h=<e> pin_count=<0..12> pin_ring_d=<e> pin_d=<e> axis=x|y|z anchor=flange_bottom|center|top]
   pipe <id> path=[[x,y,z]|<anchor>, ...] r=<e> [wall=<t>] [bend_r=<e> | corner_r=<e> | smooth=true] [at=...] [rot=...]
   flex_pipe <id> from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z] r=<e> [wall=<t>] [length=<e>] [sag=<e>]
     [dir_from=<vec|anchor_dir(a)|a>] [dir_to=<vec|-anchor_dir(a)|a>] [min_bend_r=<e>]
@@ -275,21 +278,21 @@ BaroCAD v10 DSL Grammar:
   check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3
 
 Mini-Snippets (0 clash):
-# 1) Sheet L:
+#1 Sheet L:
   sketch lb on xy:
     rect w=80 h=40
   sheet brk from lb t=2 r=2 k=0.5
   flange brk edge=front len=30 angle=90 dir=up
   hole brk d=6 through=true at=[0,0,0] axis=z
-# 2) Revolve dome (r>=0):
+#2 Dome (r>=0):
   sketch dm on xz:
     polygon [[0,0],[20,0],[20,12],[14,22],[0,26]]
   revolve dome_cap from dm axis=z angle=360
-# 3) Hollow revolve (r>0):
+#3 Hollow (r>0):
   sketch bt on xz:
     polygon [[12,0],[16,0],[13,8],[15,16],[10,24],[8,24],[11,16],[9,8]]
   revolve dust_boot from bt axis=z angle=360
-# 4) Glass tank + fluid:
+#4 Glass+fluid:
   material glass base="#dbeafe" metalness=0.04 roughness=0.06 transmission=0.88 ior=1.52 clearcoat=0.9
   material fluid base="#38bdf8" metalness=0.02 roughness=0.12 opacity=0.72
   box tank size=[60,40,40] at=[0,0,20] material=glass
@@ -297,7 +300,7 @@ Mini-Snippets (0 clash):
   shell tank t=3.5 open=top
   box liq size=[52,32,24] at=[0,0,16] material=fluid
   fillet liq r=4 edges=bottom
-# 5) Organic loft + split:
+#5 Loft+split:
   sketch s0 on yz at=[-58,0,0]:
     spline [[-12,8],[0,6],[12,8],[13,12],[0,16],[-13,12]] closed=true
   sketch s1 on yz at=[12,0,0]:
@@ -332,12 +335,12 @@ High-Craft Multi-Part Sculpting & Kinematics:
 Example:
 \`\`\`barocad
 param len = 180 [140..240]
-param width = 84 [64..116]
-param wheelbase = 108 [84..144]
+param w = 84 [64..116]
+param wb = 108 [84..144]
 param wheel_r = 16 [11..22]
-param wheel_w = 12 [8..16]
-let half_wb = wheelbase / 2
-let track_y = width / 2 - 4
+param ww = 12 [8..16]
+let hwb = wb / 2
+let ty = w / 2 - 4
 material paint base="#0b3d91" metalness=0.14 roughness=0.22 clearcoat=0.45
 material rubber base="#1f2937" metalness=0.05 roughness=0.78
 material alloy base="#d1d5db" metalness=0.92 roughness=0.20
@@ -348,47 +351,43 @@ render:
   camera iso
   output 2k format=png
 part chassis material=paint:
-  sketch rear_s on yz at=[-len/2,0,0]:
-    spline [[-width*0.42,10],[0,8],[width*0.42,10],[width*0.36,30],[0,32],[-width*0.36,30]] closed=true
-  sketch mid_s on yz at=[-len*0.08,0,0]:
-    spline [[-width*0.48,8],[0,6],[width*0.48,8],[width*0.42,34],[0,38],[-width*0.42,34]] closed=true
-  sketch nose_s on yz at=[len/2,0,0]:
-    spline [[-width*0.38,10],[0,8],[width*0.38,10],[width*0.30,20],[0,22],[-width*0.30,20]] closed=true
-  loft hull from [rear_s, mid_s, nose_s] smooth=true
-  cylinder arch_fl r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb,track_y,wheel_r]
-  cylinder arch_fr r=wheel_r+3 h=wheel_w+6 axis=y at=[half_wb,-track_y,wheel_r]
-  cylinder arch_rl r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb,track_y,wheel_r]
-  cylinder arch_rr r=wheel_r+3 h=wheel_w+6 axis=y at=[-half_wb,-track_y,wheel_r]
-  subtract hull arch_fl
-  subtract hull arch_fr
-  subtract hull arch_rl
-  subtract hull arch_rr
-  sketch cap_a on yz at=[-len*0.24,0,0]:
-    spline [[-width*0.3,28],[width*0.3,28],[width*0.22,43],[-width*0.22,43]] closed=true
-  sketch cap_b on yz at=[len*0.22,0,0]:
-    spline [[-width*0.28,24],[width*0.28,24],[width*0.22,34],[-width*0.22,34]] closed=true
-  loft canopy from [cap_a, cap_b] smooth=true material=glass
-part rear_wing material=rubber:
-  box blade size=[14,width*0.86,3] at=[-len*0.43,0,40]
-  box strut_l size=[6,3,12] at=[-len*0.43,width*0.24,33]
-  box strut_r size=[6,3,12] at=[-len*0.43,-width*0.24,33]
-part tire_rim:
-  cylinder tire r=wheel_r h=wheel_w axis=y material=rubber
-  cylinder bore r=wheel_r*0.66 h=wheel_w+2 axis=y
-  subtract tire bore
-  cylinder hub r=wheel_r*0.24 h=wheel_w*0.85 axis=y material=alloy
-  cylinder rotor r=wheel_r*0.5 h=wheel_w*0.24 axis=y at=[0,-wheel_w*0.18,0] material=alloy
+  sketch s0 on yz at=[-len/2,0,0]:
+    spline [[-w*0.42,10],[0,8],[w*0.42,10],[w*0.36,30],[0,32],[-w*0.36,30]] closed=true
+  sketch s1 on yz at=[-len*0.08,0,0]:
+    spline [[-w*0.48,8],[0,6],[w*0.48,8],[w*0.42,34],[0,38],[-w*0.42,34]] closed=true
+  sketch s2 on yz at=[len/2,0,0]:
+    spline [[-w*0.38,10],[0,8],[w*0.38,10],[w*0.30,20],[0,22],[-w*0.30,20]] closed=true
+  loft hull from [s0,s1,s2] smooth=true
+  cylinder a1 r=wheel_r+3 h=ww+6 axis=y at=[hwb,ty,wheel_r]
+  cylinder a2 r=wheel_r+3 h=ww+6 axis=y at=[hwb,-ty,wheel_r]
+  cylinder a3 r=wheel_r+3 h=ww+6 axis=y at=[-hwb,ty,wheel_r]
+  cylinder a4 r=wheel_r+3 h=ww+6 axis=y at=[-hwb,-ty,wheel_r]
+  subtract hull a1
+  subtract hull a2
+  subtract hull a3
+  subtract hull a4
+  sketch c0 on yz at=[-len*0.24,0,0]:
+    spline [[-w*0.3,28],[w*0.3,28],[w*0.22,43],[-w*0.22,43]] closed=true
+  sketch c1 on yz at=[len*0.22,0,0]:
+    spline [[-w*0.28,24],[w*0.28,24],[w*0.22,34],[-w*0.22,34]] closed=true
+  loft canopy from [c0,c1] smooth=true material=glass
+part wing material=rubber:
+  box blade size=[14,w*0.86,3] at=[-len*0.43,0,40]
+  box sl size=[6,3,12] at=[-len*0.43,w*0.24,33]
+  box sr size=[6,3,12] at=[-len*0.43,-w*0.24,33]
+part rim:
+  tube tire od=wheel_r*2 id=wheel_r*1.32 h=ww axis=y material=rubber
+  cylinder hub r=wheel_r*0.24 h=ww*0.85 axis=y material=alloy
+  cylinder rotor r=wheel_r*0.5 h=ww*0.24 axis=y at=[0,-ww*0.18,0] material=alloy
 part spoke material=alloy:
-  box arm size=[wheel_r*0.52,wheel_w*0.22,2.8] at=[wheel_r*0.42,wheel_w*0.16,0]
+  box arm size=[wheel_r*0.52,ww*0.22,2.8] at=[wheel_r*0.42,ww*0.16,0]
 subassembly wheel:
-  place tire_rim
+  place rim
   repeat 5 circular axis=y:
     place spoke as sp
-place wheel as wheel_fl at=[half_wb,track_y,wheel_r]
-place wheel as wheel_fr at=[half_wb,-track_y,wheel_r] rot=[0,0,180]
-place wheel as wheel_rl at=[-half_wb,track_y,wheel_r]
-place wheel as wheel_rr at=[-half_wb,-track_y,wheel_r] rot=[0,0,180]
-mate axle_fl revolute chassis wheel_fl axis=y at=[half_wb,track_y,wheel_r] limits=[-180,180]
-mate wing_lift slider chassis rear_wing axis=z at=[-len*0.43,0,34] limits=[0,12]
+place wheel as wheel_fl at=[hwb,ty,wheel_r] mirror=xz
+place wheel as wheel_rl at=[-hwb,ty,wheel_r] mirror=xz
+mate axle_fl revolute chassis wheel_fl axis=y at=[hwb,ty,wheel_r] limits=[-180,180]
+mate wing_lift slider chassis wing axis=z at=[-len*0.43,0,34] limits=[0,12]
 check wheel_r * 2 < len * 0.4
 \`\`\``;
