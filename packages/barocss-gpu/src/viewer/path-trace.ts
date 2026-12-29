@@ -398,12 +398,14 @@ export class PathTraceSession {
         makeAtrousStep(4, denoiseB, denoiseA),
       ];
       // Thresholded half-res HDR emissive bloom (default strictly 0 below exposed L=2.00 so non-emissives, white furnace & chrome stay crisp).
+      const finiteBloomVal = (v: number | undefined, fallback: number, min = 0, max = 1e4): number =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
       const bloomCfg = env.bloom === false
         ? { strength: 0, threshold: 2.6, knee: 0.60 }
         : {
-            strength: Math.max(0, env.bloom?.strength ?? 0.55),
-            threshold: Math.max(0, env.bloom?.threshold ?? 2.6),
-            knee: Math.max(1e-4, env.bloom?.knee ?? 0.60),
+            strength: finiteBloomVal(env.bloom?.strength, 0.55, 0, 8),
+            threshold: finiteBloomVal(env.bloom?.threshold, 2.6, 0, 1e4),
+            knee: finiteBloomVal(env.bloom?.knee, 0.60, 1e-4, 1e4),
           };
       const bw = Math.max(1, Math.ceil(width / 2)), bh = Math.max(1, Math.ceil(height / 2));
       session.bloomEnabled = bloomCfg.strength > 0;

@@ -740,4 +740,60 @@ test('PathTraceSession HDR emissive bloom strictly zero below L=2.0 and studio-w
   const eNY = irrNY / Math.PI;
   assert.ok(eZ > 1.2 && eZ <= 2.6, `expected controlled studio-warm E/PI (+Z) in (1.2, 2.6], got ${eZ}`);
   assert.ok(eNY > 1.2, `expected luminous studio-warm E/PI (-Y) front fill > 1.2, got ${eNY}`);
+
+  // Non-finite / +Inf WGSL guard prevents Inf/Inf = NaN across the 4-pass separable blur.
+  assert.match(pathTraceBloomExtractWGSL, /fn sanitizeHdr\(c: vec3f\) -> vec3f/);
+  assert.match(pathTraceBloomExtractWGSL, /let cSafe = sanitizeHdr\(c\);/);
+  assert.match(pathTraceBloomExtractWGSL, /sanitizeHdr\(s\.rgb \/ s\.a \* bp\.exposure\)/);
+  assert.match(pathTraceBloomExtractWGSL, /c < vec3f\(1e30\)/);
+});
+
+test('PathTraceSession.create sanitizes non-finite NaN/Infinity env.bloom parameters (#5983)', async (t) => {
+  const createdBuffers = [];
+  const res = (kind, desc) => {
+    const data = kind === 'buffer' ? new ArrayBuffer(desc.size) : null;
+    const item = { kind, label: desc.label, data, destroy() {}, createView() { return { texture: this }; } };
+    if (kind === 'buffer') createdBuffers.push(item);
+    return item;
+  };
+  const fakeDevice = {
+    limits: { maxTextureDimension2D: 4096, maxTextureArrayLayers: 256, maxBufferSize: 1 << 24, maxStorageBufferBindingSize: 1 << 24 },
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+    createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createBuffer: (d) => res('buffer', d),
+    createTexture: (d) => res('texture', d),
+    createBindGroup: (d) => d,
+    queue: {
+      writeBuffer(buf, off, data) {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        new Uint8Array(buf.data).set(bytes, off);
+      },
+      writeTexture() {},
+    },
+  };
+  const owner = { requestRender() {}, sceneMoved() {} };
+  const geom = new Geometry(prepareGeometry({ positions: [0, 0, 0, 2, 0, 0, 0, 2, 0] }), owner);
+  const session = await PathTraceSession.create(fakeDevice, {
+    meshes: [new Mesh(geom, owner, 1, {})],
+    camera: new Camera({ position: [0, 0, 5], target: [0, 0, 0] }),
+    environment: { bloom: { strength: Number.NaN, threshold: Number.POSITIVE_INFINITY, knee: Number.NEGATIVE_INFINITY } },
+    lights: [],
+    background: null,
+    width: 4,
+    height: 4,
+    clipped: false,
+  }, {}, () => {});
+  t.after(() => session.dispose());
+  const bloomBuf = createdBuffers.find((b) => b.label === 'trace bloom extract params');
+  assert.ok(bloomBuf, 'expected trace bloom extract params buffer');
+  const floats = new Float32Array(bloomBuf.data);
+  assert.equal(floats[4], Math.fround(2.6), 'non-finite threshold must fall back to 2.6');
+  assert.equal(floats[5], Math.fround(0.60), 'non-finite knee must fall back to 0.60');
+  const outBuf = createdBuffers.find((b) => b.label === 'trace tone/grading');
+  assert.ok(outBuf, 'expected trace tone/grading buffer');
+  const outFloats = new Float32Array(outBuf.data);
+  assert.ok(Number.isFinite(outFloats[64]), 'non-finite bloom strength must sanitize cleanly');
+  assert.equal(outFloats[64], Math.fround(0.55));
 });

@@ -784,11 +784,16 @@ struct BloomParams { srcSize: vec2u, dstSize: vec2u, threshold: f32, knee: f32, 
 @group(0) @binding(0) var<storage, read> src: array<vec4f>;
 @group(0) @binding(1) var<storage, read_write> dst: array<vec4f>;
 @group(0) @binding(2) var<uniform> bp: BloomParams;
+fn sanitizeHdr(c: vec3f) -> vec3f {
+  let ok = (c == c) & (c >= vec3f(0.0)) & (c < vec3f(1e30));
+  return min(select(vec3f(0.0), c, ok), vec3f(1e4));
+}
 fn bloomBright(c: vec3f) -> vec3f {
-  let b = max(c.r, max(c.g, c.b));
+  let cSafe = sanitizeHdr(c);
+  let b = max(cSafe.r, max(cSafe.g, cSafe.b));
   let soft = clamp(b - bp.threshold + bp.knee, 0.0, 2.0 * bp.knee);
   let w = max(soft * soft / (4.0 * bp.knee + 1e-5), b - bp.threshold) / max(b, 1e-5);
-  return min(c * max(w, 0.0), vec3f(12.0));
+  return min(cSafe * max(w, 0.0), vec3f(12.0));
 }
 @compute @workgroup_size(8, 8) fn extract(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= bp.dstSize)) { return; }
@@ -798,7 +803,7 @@ fn bloomBright(c: vec3f) -> vec3f {
     for (var dx = 0u; dx < 2u; dx++) {
       let p = min(base + vec2u(dx, dy), bp.srcSize - 1u);
       let s = src[p.y * bp.srcSize.x + p.x];
-      let c = select(vec3f(0.0), s.rgb / s.a * bp.exposure, s.a > 1e-8);
+      let c = select(vec3f(0.0), sanitizeHdr(s.rgb / s.a * bp.exposure), s.a > 1e-8);
       sum += c;
     }
   }
