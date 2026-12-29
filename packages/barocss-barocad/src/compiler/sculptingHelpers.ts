@@ -11,6 +11,7 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
+import { resolveImplicitOpenSpline } from './pathAndSweepBuilders.js';
 import type { SketchRecord } from './types.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -412,6 +413,10 @@ export function parseCurveSpec3D(
     throw new Error(`Unknown curve sketch "${trimmed}" in ${label}`);
   }
   const openLoopCurve = extractOpenLoopCurvePath(sk);
+  const implicitOpen = !sk.isPath ? resolveImplicitOpenSpline(sk) : null;
+  if (implicitOpen?.openSweepPath) {
+    return implicitOpen.openSweepPath;
+  }
   if (!sk.isPath || (!openLoopCurve && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
     throw new Error(`${label} sketch "${trimmed}" must be an open path or spline sketch`);
   }
@@ -491,6 +496,15 @@ function resolveGuideCurveData(
     throw new Error(`Unknown guide sketch "${trimmed}" in ${label}`);
   }
   const openLoopCurve = extractOpenLoopCurvePath(sk);
+  const implicitOpen = !sk.isPath ? resolveImplicitOpenSpline(sk) : null;
+  if (implicitOpen?.openSweepPath) {
+    return {
+      controlPoints: implicitOpen.openSweepPath.controlPoints.map(mapPt),
+      degree: implicitOpen.openSweepPath.degree,
+      knots: implicitOpen.openSweepPath.knots,
+      weights: implicitOpen.openSweepPath.weights,
+    };
+  }
   if (!sk.isPath || (!openLoopCurve && (!sk.pathPoints3D || sk.pathPoints3D.length < 2))) {
     throw new Error(`${label} sketch "${trimmed}" must be a path or open spline sketch`);
   }

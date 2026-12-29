@@ -21,6 +21,7 @@ import {
   buildHelixSweepCurvePath,
   buildPolylineSweepCurvePath,
   buildSmoothSweepCurvePath,
+  resolveImplicitOpenSpline,
 } from './pathAndSweepBuilders.js';
 import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import {
@@ -647,21 +648,23 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
       const pathId = kv.path.trim().replace(/^["']|["']$/g, '');
       const pathSk = sketches?.get(pathId);
       if (!pathSk) throw new Error(`Unknown path sketch "${pathId}" in bellows`);
+      const implicitOpenSpline = !pathSk.splineSweepPath ? resolveImplicitOpenSpline(pathSk) : null;
+      const effectiveSplinePath = pathSk.splineSweepPath ?? implicitOpenSpline?.openSweepPath;
       const openLoopProfile =
-        !pathSk.splineSweepPath
+        !effectiveSplinePath
         && pathSk.profileNode.profile === 'loop'
         && pathSk.profileNode.closed === false
         && pathSk.profileNode.segments.length >= 1
           ? pathSk.profileNode
           : undefined;
-      if (!openLoopProfile && (!pathSk.isPath || (!pathSk.splineSweepPath && (!pathSk.pathPoints3D || pathSk.pathPoints3D.length < 2)))) {
+      if (!openLoopProfile && !effectiveSplinePath && (!pathSk.isPath || !pathSk.pathPoints3D || pathSk.pathPoints3D.length < 2)) {
         throw new Error(`bellows path "${pathId}" must be a sketch containing a path or open spline/curve chain`);
       }
       const maxOuterR = Math.max(rBase, rTip);
       if (openLoopProfile) {
         curvedPath = buildOpenLoopSweepCurvePath(openLoopProfile, pathSk.plane);
-      } else if (pathSk.splineSweepPath) {
-        curvedPath = pathSk.splineSweepPath;
+      } else if (effectiveSplinePath) {
+        curvedPath = effectiveSplinePath;
       } else if (pathSk.pathCornerR !== undefined) {
         if (pathSk.pathCornerR > maxOuterR + 1e-3) {
           curvedPath = buildFilletedPolylineSweepCurvePath(pathSk.pathPoints3D!, pathSk.pathCornerR);
