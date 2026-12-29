@@ -183,9 +183,9 @@ test('(d) #6144: small collars avoid 1.0 mm spool undercut & M=2 distortion, odd
     { id: 'col_a_500', rV: 10.20, rIn: 9.75, depth: 0.25, L: 4.60, N: 26, angle: 30, expectM: 3 },
     { id: 'col_b_30', rV: 10.25, rIn: 9.80, depth: 0.20, L: 6.55, N: 72, angle: 30, expectM: 8 },
     { id: 'col_b_45', rV: 10.25, rIn: 9.80, depth: 0.20, L: 6.55, N: 72, angle: 45, expectM: 15 },
-    { id: 'long_45', rV: 10.0, rIn: 9.2, depth: 0.30, L: 40.0, N: 48, angle: 45, expectM: 61 },
-    { id: 'clamp_128', rV: 10.0, rIn: 9.2, depth: 0.30, L: 120.0, N: 24, angle: 45, expectM: 92 },
-    { id: 'clamp_max', rV: 10.0, rIn: 9.2, depth: 0.30, L: 200.0, N: 24, angle: 45, expectM: 128 },
+    { id: 'long_45', rV: 10.0, rIn: 9.2, depth: 0.30, L: 40.0, N: 48, angle: 45, expectM: 22 },
+    { id: 'long_24', rV: 10.0, rIn: 9.2, depth: 0.30, L: 60.0, N: 24, angle: 45, expectM: 45 },
+    { id: 'clamp_max', rV: 10.0, rIn: 9.2, depth: 0.30, L: 600.0, N: 8, angle: 45, expectM: 128 },
   ];
   for (const sc of sleeveCases) {
     const brep = buildKnurlSleeveBrep({
@@ -207,8 +207,9 @@ test('(d) #6144: small collars avoid 1.0 mm spool undercut & M=2 distortion, odd
     const expectedFaces = sc.N * (4 * (sc.expectM - 1) + 3) + 2;
     assert.equal(brep.faces.length, expectedFaces, `${sc.id}: expected ${expectedFaces} faces (M=${sc.expectM}), got ${brep.faces.length}`);
     const vol = brepMassProperties(brep, 1).volume;
-    const minVol = Math.PI * (sc.rV * sc.rV - sc.rIn * sc.rIn) * sc.L * 0.96;
-    const maxVol = Math.PI * ((sc.rV + sc.depth) ** 2 - sc.rIn * sc.rIn) * sc.L;
+    const ngonArea = (r) => 0.5 * sc.N * r * r * Math.sin((2 * Math.PI) / sc.N);
+    const minVol = (ngonArea(sc.rV) - ngonArea(sc.rIn)) * sc.L * 0.99;
+    const maxVol = (Math.PI * (sc.rV + sc.depth) ** 2 - ngonArea(sc.rIn)) * sc.L;
     assert.ok(vol > minVol && vol < maxVol, `${sc.id}: signed volume ${vol.toFixed(2)} out of (${minVol.toFixed(2)}, ${maxVol.toFixed(2)})`);
   }
 
@@ -284,4 +285,30 @@ test('(d) #6144: small collars avoid 1.0 mm spool undercut & M=2 distortion, odd
 
   const rtVolA = brepMassProperties(importStep(exportStep(colA.brep)), 1).volume;
   assert.ok(Math.abs(rtVolA - volA) / volA < 1e-6, `col_a STEP RT relErr=${Math.abs(rtVolA - volA) / volA}`);
+
+  // 3. Tall high-count diamond barrel DoS guard (h=60, r=15, count=96, helixAngle=45): N * M <= 1080 keeps
+  //    facet count bounded so full part boolean finishes quickly and strictly manifold (never hanging > 180 s).
+  for (const mode of ['raised', 'cut']) {
+    const t0 = performance.now();
+    const res = evaluateCadPart({
+      format: 'barocss-cad-part',
+      version: 1,
+      units: 'mm',
+      parameters: {},
+      features: [
+        { id: 'sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 15 },
+        { id: 'c', kind: 'extrude', sketch: 'sk', height: 60 },
+        { id: 'kn', kind: 'face-knurl', target: 'c', face: 'c.side0', pattern: 'diamond', mode, count: 96, depth: 0.3, helixAngle: 45 },
+      ],
+    });
+    const elapsedMs = performance.now() - t0;
+    const out = res.outputs.find(o => o.id === 'kn');
+    assert.ok(out, `tall 96T 45° ${mode}: missing output`);
+    const chk = checkBrep(out.brep, { strict: true });
+    assert.equal(chk.valid, true, `tall 96T 45° ${mode}: strict B-Rep failed: ${chk.issues.join('; ')}`);
+    assert.deepEqual(chk.issues, []);
+    assert.equal(out.brep.shells.length, 1);
+    assert.equal(out.brep.shells[0].closed, true);
+    assert.ok(elapsedMs < 15_000, `tall 96T 45° ${mode}: expected bounded runtime < 15s, took ${elapsedMs.toFixed(0)}ms`);
+  }
 });

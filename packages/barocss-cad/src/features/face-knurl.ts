@@ -135,10 +135,12 @@ export function buildKnurlSleeveBrep(opts: KnurlSleeveOptions): Brep {
     const tanA = Math.tan((helixAngleDeg * Math.PI) / 180);
     const halfRowPitch = (Math.PI * rV) / (N * tanA);
     // Allow both even and odd half-row counts up to 128 (64 pairs) to preserve DIN 82 aspect ratio
-    // on long/dense barrels and avoid single-row M=2 distortion on small collars (#6144).
+    // on long/dense barrels and avoid single-row M=2 distortion on small collars (#6144), while
+    // capping N * M <= 1080 so tall high-count barrels stay bounded in analyticBoolean.
     const rawHalfRows = L / halfRowPitch;
-    const minHalfRows = rawHalfRows >= 2.0 ? 3 : 2;
-    const M = clamp(Math.round(rawHalfRows), minHalfRows, 128);
+    const maxHalfRows = clamp(Math.floor(1080 / N), 2, 128);
+    const minHalfRows = rawHalfRows >= 2.0 ? Math.min(3, maxHalfRows) : 2;
+    const M = clamp(Math.round(rawHalfRows), minHalfRows, maxHalfRows);
 
     // Create M + 1 valley rings of N vertices each
     const rings: number[][] = [];
