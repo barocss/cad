@@ -1074,7 +1074,7 @@ test('Wave 7A Class-A surfacing and direct-shaping statements compile, validate 
       'box b size=[40, 30, 20] at=[0, 0, 10]\nsketch s on xz at=[0, 0, 22]:\n  path [[-25, -4], [0, 4], [25, -4]] smooth=true\nsurface_extrude sh from s depth=40 symmetric=true\nreplace_face b face=top sheet=sh',
       true,
       null,
-      2,
+      1,
     ],
     [
       'untrim_surface',
@@ -2226,4 +2226,70 @@ test('#6088 & #6093: XZ loft accepts ascending +Y sections (matching descending 
     assert.ok(relErr <= 1e-4, `#6093 [${label}] vol=${v.totalVolumeMm3} expected=${expectedVol} relErr=${relErr}`);
     assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6093 [${label}] rtErr=${v.roundTripVolRelErr}`);
   }
+});
+
+test('#5866: replace_face consumes tool sheet by default (0 open sheets, 0 coplanar overlaps), supports consume=false & sheet reuse, and round-trips losslessly', () => {
+  const defaultSrc = [
+    'box blk size=[40, 40, 20] at=[0, 0, 10]',
+    'network_surface cap_s width=60 depth=60 u_crown=5 v_crown=5',
+    'transform cap_s at=[0, 0, 22]',
+    'replace_face blk face=top sheet=cap_s',
+  ].join('\n');
+  const compiled = compileBarocad(defaultSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  assert.equal(compiled.evalResult.bodies.length, 1, 'default replace_face must consume tool sheet');
+  assert.equal(compiled.evalResult.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0);
+  const clearance = analyzeBarocadAssemblyClearance(compiled);
+  assert.equal(clearance.coplanarOverlaps?.length ?? 0, 0, `expected 0 coplanar overlaps, got ${clearance.coplanarOverlaps?.length ?? 0}`);
+  const rt = verifyBarocadRoundTripFixedPoint(defaultSrc, { strictBrep: true, maxVolumeRelErr: 1e-6 });
+  assert.equal(rt.ok, true, `#5866 default RT failed: ${rt.errors.join('; ')}`);
+  assert.equal(rt.bodyCount, 1);
+  assert.ok(rt.volRelErr <= 1e-6, `#5866 default rtErr=${rt.volRelErr}`);
+
+  // Explicit consume=false preserves the sheet and round-trips with consume=false
+  const keepSrc = [
+    'box blk size=[40, 40, 20] at=[0, 0, 10]',
+    'network_surface cap_s width=60 depth=60 u_crown=5 v_crown=5',
+    'transform cap_s at=[0, 0, 22]',
+    'replace_face blk face=top sheet=cap_s consume=false',
+  ].join('\n');
+  const cKeep = compileBarocad(keepSrc);
+  assert.equal(cKeep.ok, true, cKeep.ok ? '' : cKeep.errors.join('; '));
+  if (cKeep.ok) {
+    assert.match(decompileStudioDocToBarocad(cKeep.doc), /\bconsume=false\b/);
+  }
+  const vKeep = verifyBarocadScript(keepSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vKeep.ok, true, `#5866 consume=false failed: ${vKeep.errors.join('; ')}`);
+  assert.equal(vKeep.bodyCount, 2);
+  assert.ok((vKeep.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Sheet reused by two solids via consume=false on first and default consume=true on second
+  const reuseSrc = [
+    'box blk1 size=[40, 40, 20] at=[-30, 0, 10]',
+    'box blk2 size=[40, 40, 20] at=[30, 0, 10]',
+    'network_surface cap_s width=140 depth=60 u_crown=4 v_crown=4',
+    'transform cap_s at=[0, 0, 22]',
+    'replace_face blk1 face=top sheet=cap_s consume=false',
+    'replace_face blk2 face=top sheet=cap_s',
+  ].join('\n');
+  const vReuse = verifyBarocadScript(reuseSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vReuse.ok, true, `#5866 reuse failed: ${vReuse.errors.join('; ')}`);
+  assert.equal(vReuse.bodyCount, 2);
+  assert.ok((vReuse.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Placed part containing replace_face consumes each instance's tool sheet cleanly
+  const placedSrc = [
+    'part domed:',
+    '  box blk size=[30, 30, 16] at=[0, 0, 8]',
+    '  network_surface cap_s width=50 depth=50 u_crown=4 v_crown=4',
+    '  transform cap_s at=[0, 0, 18]',
+    '  replace_face blk face=top sheet=cap_s',
+    'place domed as d1 at=[-25, 0, 0]',
+    'place domed as d2 at=[25, 0, 0]',
+  ].join('\n');
+  const vPlaced = verifyBarocadScript(placedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vPlaced.ok, true, `#5866 placed part failed: ${vPlaced.errors.join('; ')}`);
+  assert.equal(vPlaced.bodyCount, 2);
+  assert.ok((vPlaced.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });

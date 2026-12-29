@@ -388,19 +388,15 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     Math.abs(p[1] - minY) <= tol ||
     Math.abs(p[1] - maxY) <= tol;
 
-  if (filter === 'top' || filter === 'bottom') {
-    const sign = filter === 'top' ? 1 : -1;
-    const trisByFace = buildFaceTriangles(mesh);
-    const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-    const planarityTol = Math.max(1e-3, diag * 1e-4);
-
-    // Inspect planar faces to distinguish horizontal axis-aligned caps from tilted/rotated caps (#5934).
-    const planarFaces: {
-      readonly faceIdx: number;
-      readonly normal: Vec3;
-      readonly centroid: Vec3;
-      readonly alignZ: number;
-    }[] = [];
+  const collectPlanarCapFaces = (
+    trisByFace: ReadonlyMap<number, TriData[]>,
+    sign: 1 | -1,
+    planarityTol: number,
+  ): {
+    readonly planarFaces: { readonly faceIdx: number; readonly normal: Vec3; readonly centroid: Vec3; readonly alignZ: number }[];
+    readonly hasHorizontalExtremeFace: boolean;
+  } => {
+    const planarFaces: { readonly faceIdx: number; readonly normal: Vec3; readonly centroid: Vec3; readonly alignZ: number }[] = [];
     let hasHorizontalExtremeFace = false;
     for (const [faceIdx, tris] of trisByFace) {
       let snx = 0, sny = 0, snz = 0;
@@ -436,13 +432,22 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
       }
       if (!isPlanar) continue;
       const alignZ = sign * n[2];
-      if (alignZ >= 0.999 && ((filter === 'top' && c[2] >= maxZ - tol) || (filter === 'bottom' && c[2] <= minZ + tol))) {
+      if (alignZ >= 0.999 && ((sign > 0 && c[2] >= maxZ - tol) || (sign < 0 && c[2] <= minZ + tol))) {
         hasHorizontalExtremeFace = true;
       }
       if (alignZ > 0.35) {
         planarFaces.push({ faceIdx, normal: n, centroid: c, alignZ });
       }
     }
+    return { planarFaces, hasHorizontalExtremeFace };
+  };
+
+  if (filter === 'top' || filter === 'bottom') {
+    const sign: 1 | -1 = filter === 'top' ? 1 : -1;
+    const trisByFace = buildFaceTriangles(mesh);
+    const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const planarityTol = Math.max(1e-3, diag * 1e-4);
+    const { planarFaces, hasHorizontalExtremeFace } = collectPlanarCapFaces(trisByFace, sign, planarityTol);
 
     if (!hasHorizontalExtremeFace && planarFaces.length > 0) {
       // Rotated/tilted body: pick the planar cap face most aligned with +Z/-Z (breaking ties within 0.02 by extreme centroid Z)
@@ -551,7 +556,41 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
     }
     if (match && !out.includes(name)) out.push(name);
   }
-  // Fallback for curved/arched tops & bottoms (#5967) and tilted cap faces where no single
+  // Fallback for rotated/tilted bodies (#5872): when `edges=vertical` matches 0 world-Z edges,
+  // align against the body's most +Z-aligned planar cap normal so rotated boxes/prisms select their 4 side edges.
+  if (out.length === 0 && filter === 'vertical') {
+    const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
+    const planarityTol = Math.max(1e-3, diag * 1e-4);
+    const dihedralTol = Math.max(1e-4, Math.min(1e-2, diag * 1e-5));
+    const trisByFace = outerTrisByFace ?? buildFaceTriangles(mesh);
+    const { planarFaces } = collectPlanarCapFaces(trisByFace, 1, planarityTol);
+    if (planarFaces.length > 0) {
+      let best = planarFaces[0];
+      for (let i = 1; i < planarFaces.length; i++) {
+        const cand = planarFaces[i];
+        if (cand.alignZ > best.alignZ + 0.02 || (Math.abs(cand.alignZ - best.alignZ) <= 0.02 && cand.centroid[2] > best.centroid[2])) {
+          best = cand;
+        }
+      }
+      const up = best.normal;
+      const segsByEdge = outerSegsByEdge ?? collectEdgeSegments(mesh);
+      for (const e of edges) {
+        const name = e.names?.[0];
+        if (!name || !e.straight) continue;
+        const dx = e.b[0] - e.a[0];
+        const dy = e.b[1] - e.a[1];
+        const dz = e.b[2] - e.a[2];
+        const len = Math.hypot(dx, dy, dz);
+        if (!(len > 1e-6)) continue;
+        if (Math.abs(dx * up[0] + dy * up[1] + dz * up[2]) / len < 0.985) continue;
+        if (e.faces && e.faces.length >= 2 && classifyEdgeDihedral(mesh, e, trisByFace, segsByEdge, dihedralTol) === 'smooth') {
+          continue;
+        }
+        if (!out.includes(name)) out.push(name);
+      }
+    }
+  }
+  // Fallback for curved/arched tops & bottoms (#5967, #5872) and tilted cap faces where no single
   // horizontal planar face sits entirely at maxZ/minZ: select non-smooth boundary rim edges of
   // upward/downward-facing extreme faces reaching maxZ/minZ without picking opposite-extreme edges.
   if (out.length === 0 && (filter === 'top' || filter === 'bottom')) {
@@ -584,6 +623,7 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
       }
     }
     if (extremeFaces.size > 0) {
+      const rimCandidates: { readonly name: string; readonly horizCurved: boolean; readonly sloped: boolean }[] = [];
       for (const e of edges) {
         const name = e.names?.[0];
         if (!name || !e.faces || !e.faces.some((f) => extremeFaces.has(f))) continue;
@@ -599,7 +639,16 @@ export function filterTargetEdges(mesh: DisplayMesh, filter: BarocadEdgeFilter):
           }
         }
         if (isTop ? eMaxZ <= minZ + tol : eMinZ >= maxZ - tol) continue;
-        if (!out.includes(name)) out.push(name);
+        const horiz = eMaxZ - eMinZ <= tol;
+        rimCandidates.push({ name, horizCurved: !e.straight && horiz, sloped: !horiz });
+      }
+      // On partial-revolve domes/cones (#5872), prefer horizontal curved shoulder/rim edges over sloped meridian cut edges
+      // terminating at the revolution apex while preserving arched extrusion rims (#5967, which have no horizCurved rim).
+      const hasHorizCurved = rimCandidates.some((c) => c.horizCurved);
+      const hasSloped = rimCandidates.some((c) => c.sloped);
+      const chosen = hasHorizCurved && hasSloped ? rimCandidates.filter((c) => c.horizCurved) : rimCandidates;
+      for (const c of chosen) {
+        if (!out.includes(c.name)) out.push(c.name);
       }
     }
   }

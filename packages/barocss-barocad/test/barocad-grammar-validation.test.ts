@@ -4975,7 +4975,40 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     '[start=<deg>] [span=<deg>] [clockwise=true]',
     '[label_orientation=upright|radial]',
     'engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]] [mode=solid|decal]',
+    '[count=<n>|slot_w=<e>]',
+    '[consume=true|false]',
   ]) {
     assert.ok(BAROCAD_SYSTEM_PROMPT.includes(sig), `BAROCAD_SYSTEM_PROMPT missing "${sig}"`);
+  }
+
+  // 17. #5867: vent pattern=honeycomb count= classifies as invalid_params + replace_parameter(slot_w);
+  // explicit invalid clevis_fork/pillow_block dimensions classify as invalid_params (never syntax_error).
+  const ventHc = compileBarocad('box b size=[60, 40, 20]\nshell b t=2 open=bottom\nvent b pattern=honeycomb w=30 h=20 count=5 face=top');
+  assert.equal(ventHc.ok, false);
+  if (!ventHc.ok) {
+    assert.equal(ventHc.diagnostic?.kind, 'invalid_params', JSON.stringify(ventHc.diagnostic));
+    assert.equal(ventHc.diagnostic?.remediation?.action, 'replace_parameter');
+    assert.equal(ventHc.diagnostic?.remediation?.parameter, 'count');
+    assert.equal(ventHc.diagnostic?.remediation?.suggestedParameter, 'slot_w');
+  }
+  const badPillow = compileBarocad('pillow_block pb bore=16 housing_od=36 center_h=28 housing_w=20 base_len=76 base_w=24 base_t=10 bolt_d=8 bolt_spacing=90');
+  assert.equal(badPillow.ok, false);
+  if (!badPillow.ok) {
+    assert.equal(badPillow.diagnostic?.kind, 'invalid_params', JSON.stringify(badPillow.diagnostic));
+    assert.equal(badPillow.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(badPillow.diagnostic?.remediation?.parameter, 'boltSpacing');
+  }
+  const badClevis = compileBarocad('clevis_fork cf len=32 w=20 h=18 slot_w=10 slot_d=18 pin_d=8 shank_d=12 shank_len=14 rod_d=10');
+  assert.equal(badClevis.ok, false);
+  if (!badClevis.ok) {
+    assert.equal(badClevis.diagnostic?.kind, 'geometry_refused', JSON.stringify(badClevis.diagnostic));
+    assert.equal(badClevis.diagnostic?.remediation?.action, 'adjust_value');
+  }
+  const badClevisDepth = compileBarocad('clevis_fork cf len=32 w=20 h=18 slot_w=10 slot_d=18 pin_d=8 shank_d=12 shank_len=14 rod_d=6 rod_depth=40');
+  assert.equal(badClevisDepth.ok, false);
+  if (!badClevisDepth.ok) {
+    assert.equal(badClevisDepth.diagnostic?.kind, 'invalid_params', JSON.stringify(badClevisDepth.diagnostic));
+    assert.equal(badClevisDepth.diagnostic?.remediation?.action, 'adjust_value');
+    assert.equal(badClevisDepth.diagnostic?.remediation?.parameter, 'rodBoreDepth');
   }
 });

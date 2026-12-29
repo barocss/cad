@@ -36,7 +36,7 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const VALID_RULED_KEYS = new Set(['from', 'edges', 'ref_face', 'curves', 'ref_normal', 'mode', 'length', 'draft', 'dir', 'flip', 'corner', 'at', 'rot', 'color', 'material']);
 const VALID_EXTEND_KEYS = new Set(['d', 'distance', 'edges', 'side', 'mode', 'as']);
-const VALID_REPLACE_KEYS = new Set(['face', 'sheet', 'as']);
+const VALID_REPLACE_KEYS = new Set(['face', 'sheet', 'consume', 'as']);
 const VALID_UNTRIM_KEYS = new Set(['face', 'faces', 'mode', 'keep_parent', 'as']);
 const VALID_UNSTITCH_KEYS = new Set(['face', 'faces', 'as']);
 const VALID_REVERSE_KEYS = new Set(['as']);
@@ -395,6 +395,7 @@ function emitReplaceFace(rawHeader: string, ctx: SliceEvaluatorContext, localBod
   const sheetRec = requireBody(localBodies, sheetId, 'replace_face');
   if (sheetId === targetId) throw new Error('replace_face sheet cannot be the same body as target');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'replace_face', localBodies);
+  const consume = parseStrictBool(kv.consume, 'consume', true);
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
   if (!slice.ok) throw new Error(`replace_face cannot inspect "${targetId}": ${slice.errorMessage}`);
   const faceName = resolveIndividualFaceName(slice.body, kv.face, targetId, 'replace_face');
@@ -407,6 +408,7 @@ function emitReplaceFace(rawHeader: string, ctx: SliceEvaluatorContext, localBod
   const probe = ctx.tryExtraNodeSlice(node);
   if (!probe.ok) throw new Error(`replace_face failed on "${targetId}": ${probe.errorMessage}`);
   applyModifierOutput(targetRec, outId, targetId, ctx.pushNode(node), localBodies);
+  if (consume) sheetRec.consumed = true;
 }
 
 function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHeader: string, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {

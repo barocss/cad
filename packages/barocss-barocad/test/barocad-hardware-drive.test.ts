@@ -3371,3 +3371,19 @@ test('#5858 curved bellows path=<sketchId> (hollow elbow, tapered round, open sp
     }
   }
 });
+
+test('#5867: clevis_fork and pillow_block scale omitted optional defaults proportionally to authored dimensions and round-trip losslessly', () => {
+  const cases: readonly (readonly [string, string])[] = [
+    ['clevis_fork small shank_d=12', 'clevis_fork cf len=32 w=20 h=18 slot_w=10 slot_d=18 pin_d=8 shank_d=12 shank_len=14'],
+    ['clevis_fork shank_len=0', 'clevis_fork cf len=32 w=20 h=18 slot_w=10 slot_d=18 pin_d=8 shank_len=0'],
+    ['pillow_block compact base_len=76', 'pillow_block pb bore=16 housing_od=36 center_h=28 housing_w=20 base_len=76 base_w=24 base_t=10 bolt_d=8'],
+    ['pillow_block tight base_len=70', 'pillow_block pb bore=16 housing_od=36 center_h=28 housing_w=20 base_len=70 base_w=24 base_t=10 bolt_d=8'],
+  ];
+  for (const [label, src] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `#5867 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1);
+    assert.ok((res.totalVolumeMm3 ?? 0) > 1000, `#5867 [${label}] volume=${res.totalVolumeMm3}`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `#5867 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});

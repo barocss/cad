@@ -579,10 +579,29 @@ export function tryEmitWave7bMechanicalStatement(
     const baseLength = reqLen(kv, 'base_len', env, cmd);
     const baseWidth = reqLen(kv, 'base_w', env, cmd);
     const baseThickness = reqLen(kv, 'base_t', env, cmd);
-    const boltSpacing = optLen(kv, 'bolt_spacing', env, cmd, false);
-    const boltHoleDiameter = optLen(kv, 'bolt_d', env, cmd, true);
-    const boltSlotLength = optLen(kv, 'slot_len', env, cmd, true);
+    let boltSpacing = optLen(kv, 'bolt_spacing', env, cmd, false);
+    let boltHoleDiameter = optLen(kv, 'bolt_d', env, cmd, true);
+    let boltSlotLength = optLen(kv, 'slot_len', env, cmd, true);
     const greaseBossHeight = optLen(kv, 'grease_h', env, cmd, true);
+    // Scale omitted bolt defaults proportionally to authored base/housing dimensions (#5867).
+    if (boltHoleDiameter === undefined && 10 > baseWidth - 4 && baseWidth - 4 >= 2.5) {
+      boltHoleDiameter = Math.max(2.5, Math.min(10, Number(((baseWidth - 4) * 0.8).toFixed(4))));
+    }
+    const effBoltD = boltHoleDiameter ?? 10;
+    if (effBoltD > 0 && boltSpacing === undefined) {
+      let effSlotLen = boltSlotLength ?? 6;
+      let minBS = housingOuterDiameter + effBoltD + effSlotLen + 6;
+      let maxBS = baseLength - effBoltD - effSlotLen - 6;
+      if (minBS > maxBS && boltSlotLength === undefined) {
+        effSlotLen = Math.max(0, Math.min(6, Number(((baseLength - housingOuterDiameter - 2 * effBoltD - 12) * 0.5).toFixed(4))));
+        boltSlotLength = effSlotLen;
+        minBS = housingOuterDiameter + effBoltD + effSlotLen + 6;
+        maxBS = baseLength - effBoltD - effSlotLen - 6;
+      }
+      if ((90 < minBS || 90 > maxBS) && minBS <= maxBS) {
+        boltSpacing = Number((0.5 * (minBS + maxBS)).toFixed(4));
+      }
+    }
     emitPlacedNode(id, cmd, kv, env, scope, ctx, localBodies, (u) => ({
       kind: 'pillow-block', boreDiameter, housingOuterDiameter, centerHeight, housingWidth, baseLength, baseWidth, baseThickness,
       ...optNum(boltSpacing, 'boltSpacing'), ...optNum(boltHoleDiameter, 'boltHoleDiameter'),

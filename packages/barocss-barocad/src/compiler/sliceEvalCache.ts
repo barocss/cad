@@ -337,6 +337,23 @@ function normalizeEvaluatedBodiesToCanonical(
  * Evaluates a BaroCAD-compiled `StudioDoc` by partitioning its independent node DAG components
  * and reusing structurally identical components from `COMPONENT_EVAL_LRU` (#5553).
  */
+/**
+ * Excludes tool sheets consumed by `replace-face` (`consume=true` default, #5866)
+ * from evaluated body output without mutating cached component arrays.
+ */
+function filterConsumedReplaceFaceSheets(doc: StudioDoc, res: EvalResult): EvalResult {
+  if (!res.ok || !doc.bodies || Object.keys(doc.bodies).length === 0) return res;
+  const sheetNodes = new Set<number>();
+  for (const node of doc.nodes) {
+    if (node.kind === 'replace-face' && node.sheet) sheetNodes.add(node.sheet.node);
+  }
+  if (sheetNodes.size === 0) return res;
+  const filtered = res.bodies.filter(
+    (b) => !(b.ref !== undefined && sheetNodes.has(b.ref.node) && !doc.bodies![b.key]),
+  );
+  return filtered.length === res.bodies.length ? res : { ...res, bodies: filtered };
+}
+
 export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   const t0 = nowMs();
   const n = doc.nodes.length;
@@ -403,12 +420,12 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
       allBodies.push(...instantiateComponentBodies(hits[c]!, specs[c], doc.nodes));
     }
     allBodies.sort((a, b) => (a.ref?.node ?? 0) - (b.ref?.node ?? 0));
-    return {
+    return filterConsumedReplaceFaceSheets(doc, {
       ok: true,
       revision: 1,
       bodies: allBodies,
       wallTime: (nowMs() - t0) / 1000,
-    };
+    });
   }
 
   // Fast-path 2: 0% cache hit AND no duplicate components -> run 1 direct evaluateDoc(doc, 1) and seed LRU
@@ -455,7 +472,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
         );
       }
     }
-    return fullRes;
+    return filterConsumedReplaceFaceSheets(doc, fullRes);
   }
 
   // Fast-path 3: Partial cache hit OR duplicate components -> evaluate each unique missing canonical subgraph once in its canonical namespace.
@@ -503,12 +520,12 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
     allBodies.push(...instantiateComponentBodies(cached, specs[c], doc.nodes));
   }
   allBodies.sort((a, b) => (a.ref?.node ?? 0) - (b.ref?.node ?? 0));
-  return {
+  return filterConsumedReplaceFaceSheets(doc, {
     ok: true,
     revision: 1,
     bodies: allBodies,
     wallTime: (nowMs() - t0) / 1000,
-  };
+  });
 }
 
 export function createSliceEvaluatorContext(

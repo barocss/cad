@@ -1,10 +1,12 @@
-import type { ModelNode } from '@barocss/cad-model/doc';
+import { bodyKey, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { getUpstreamNodeRefs } from '../compiler/pathAndSweepBuilders.js';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { emitPlanarCubicCurveOrSplineLines } from './sketchChainEmitter.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
 
 interface Wave7ADecompileContext {
+  readonly doc: StudioDoc;
   readonly nodes: readonly ModelNode[];
   readonly params: Readonly<Record<string, number>>;
   readonly bodyIdOfNode: Map<number, string>;
@@ -91,6 +93,7 @@ export function tryDecompileWave7ANode(
   lines: string[],
 ): boolean {
   const {
+    doc,
     nodes,
     params,
     bodyIdOfNode,
@@ -147,7 +150,16 @@ export function tryDecompileWave7ANode(
     const sheetId = bodyIdOfNode.get(node.sheet.node);
     if (!parentId || !sheetId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
-    lines.push(`replace_face ${parentId} face=${JSON.stringify(node.faces[0])} sheet=${sheetId}${asArg}`);
+    const sheetKey = bodyKey({ node: node.sheet.node, side: node.sheet.side ?? 'solid' }, nodes);
+    let reusedLater = false;
+    for (let k = i + 1; k < nodes.length; k++) {
+      if (getUpstreamNodeRefs(nodes[k]).includes(node.sheet.node)) {
+        reusedLater = true;
+        break;
+      }
+    }
+    const keepSheet = Boolean(doc.bodies?.[sheetKey]) || reusedLater;
+    lines.push(`replace_face ${parentId} face=${JSON.stringify(node.faces[0])} sheet=${sheetId}${keepSheet ? ' consume=false' : ''}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
