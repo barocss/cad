@@ -1134,8 +1134,48 @@ function serializeCsv(manifest: ProcurementManifest, protectFormulas: boolean): 
   return `${lines.join('\n')}\n`;
 }
 
-function serializeMarkdown(manifest: ProcurementManifest): string {
-  const metaTokens = [`v${manifest.version}`, `sha256:${manifest.sha256}`];
+function projectItemToTabular(
+  item: ProcurementManifestItem,
+  defaultCurrency?: string,
+): ProcurementManifestItem {
+  const unitPrice = item.unitPrice !== undefined && item.unitPrice !== null ? item.unitPrice : undefined;
+  const currency = item.currency ?? (unitPrice !== undefined ? defaultCurrency : undefined);
+  const { shortfall } = computeRemainingAndShortfall({
+    status: item.status,
+    quantityRequired: item.quantityRequired,
+    quantityFulfilled: item.quantityFulfilled,
+    orphaned: false,
+  });
+  return {
+    partId: item.partId,
+    item: item.item.trim() || item.partId,
+    category: item.category,
+    ...(item.sku ? { sku: item.sku } : {}),
+    ...(item.mpn ? { mpn: item.mpn } : {}),
+    quantityRequired: item.quantityRequired,
+    ...(item.quantityFulfilled !== undefined ? { quantityFulfilled: item.quantityFulfilled } : {}),
+    ...(shortfall > 0 ? { shortfall } : {}),
+    status: item.status,
+    ...(item.vendor ? { vendor: item.vendor } : {}),
+    ...(item.orderRef ? { orderRef: item.orderRef } : {}),
+    ...(unitPrice !== undefined ? { unitPrice } : {}),
+    ...(currency ? { currency } : {}),
+    ...(item.sourcingApproval ? { sourcingApproval: item.sourcingApproval } : {}),
+    ...(item.sourcingRef ? { sourcingRef: item.sourcingRef } : {}),
+    ...(item.notes ? { notes: item.notes } : {}),
+    ...(item.updatedAt ? { updatedAt: item.updatedAt } : {}),
+  };
+}
+
+function serializeMarkdown(manifest: ProcurementManifest): { text: string; sha256: string } {
+  const tabularManifest = finalizeManifest(
+    manifest.items.map((item) => projectItemToTabular(item, manifest.defaultCurrency)),
+    {
+      ...(manifest.documentRevision ? { documentRevision: manifest.documentRevision } : {}),
+      ...(manifest.defaultCurrency ? { defaultCurrency: manifest.defaultCurrency } : {}),
+    },
+  );
+  const metaTokens = [`v${manifest.version}`, `sha256:${tabularManifest.sha256}`];
   if (manifest.defaultCurrency) metaTokens.push(`defaultCurrency:${manifest.defaultCurrency}`);
   if (manifest.documentRevision) metaTokens.push(`documentRevision:${manifest.documentRevision}`);
 
@@ -1159,7 +1199,7 @@ function serializeMarkdown(manifest: ProcurementManifest): string {
   for (const cur of s.totalsByCurrency) {
     lines.push(`- ${cur.currency}: total=${cur.totalAmount} (approved=${cur.approvedTotalAmount}, pending=${cur.pendingApprovalAmount}), remaining=${cur.remainingToBuyAmount} (approved=${cur.approvedRemainingToBuyAmount})`);
   }
-  return `${lines.join('\n')}\n`;
+  return { text: `${lines.join('\n')}\n`, sha256: tabularManifest.sha256 };
 }
 
 /**
@@ -1210,14 +1250,14 @@ export function exportProcurementManifest(
     };
   }
   if (format === 'markdown') {
-    const text = serializeMarkdown(manifest);
+    const { text, sha256 } = serializeMarkdown(manifest);
     return {
       format,
       mimeType: 'text/markdown',
       filename: 'procurement-manifest.md',
       text,
       manifest,
-      sha256: manifest.sha256,
+      sha256,
       textSha256: sha256Text(text),
     };
   }

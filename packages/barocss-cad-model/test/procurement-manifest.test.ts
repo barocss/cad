@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyDoc, rectanglePart, type Bom, type StudioDoc } from '../src/engine/doc';
+import { carryOver, emptyDoc, rectanglePart, withNode, type Bom, type StudioDoc } from '../src/engine/doc';
 import { readStudioDoc } from '../src/engine/migrate';
+import { deleteFeature, duplicateBody, moveFeature, replaceRange } from '../src/chat/features';
 import {
   PROCUREMENT_MANIFEST_SCHEMA,
   bomLineProcurementKey,
@@ -134,11 +135,17 @@ test('procurement manifest: status/notes round-trip across JSON, CSV, and Markdo
   assert.equal(csvScrew.unitPrice, 0.25);
   assert.equal(csvScrew.currency, 'USD');
 
-  // Verify Markdown round-trip preserves escaped pipes, backslashes, and newlines
-  const parsedMd = parseProcurementManifest(expMd.text);
+  // Verify Markdown round-trip preserves escaped pipes, backslashes, newlines, AND passes verifyDigest: true
+  const parsedMd = parseProcurementManifest(expMd.text, { verifyDigest: true });
   assert.equal(parsedMd.format, 'markdown');
+  assert.equal(parsedMd.digestMatches, true);
+  assert.equal(parsedMd.computedDigest, expMd.sha256);
   const mdScrew = parsedMd.manifest.items.find((i) => i.partId === screwKey)!;
   assert.equal(mdScrew.notes, 'Box of 100, "Class 12.9"\nLine 2 | pipe \\ slash');
+  assert.throws(
+    () => parseProcurementManifest(expMd.text.replace('| ordered |', '| on_hand |'), { verifyDigest: true }),
+    /\[PROCUREMENT_MANIFEST_DIGEST_MISMATCH\]/,
+  );
 
   // Restore into a brand-new document (Doc B) and verify identical remaining purchase summary
   const freshDocB: StudioDoc = deepFreeze({ ...rectanglePart(40, 20, 8) });
@@ -446,4 +453,44 @@ test('procurement guards refuse invalid status, negative/NaN/Infinity numbers, d
   const readBad = readStudioDoc(badDocRaw);
   assert.ok('error' in readBad);
   assert.match(readBad.error, /invalid status/i);
+});
+
+test('doc.procurement survives carryOver, deleteFeature, moveFeature, duplicateBody, replaceRange, and readStudioDoc round-trip', () => {
+  let base = rectanglePart(40, 20, 8);
+  base = withNode(withNode(base, { kind: 'sketch', profile: 'rectangle', min: [60, 0], max: [70, 10] }), { kind: 'extrude', sketch: 2, height: 5 });
+  const doc = setProcurementItemStatus(base, 'part:plate', {
+    status: 'ordered',
+    quantityFulfilled: 2,
+    unitPrice: 12.5,
+    currency: 'USD',
+    vendor: 'Acme',
+    orderRef: 'PO-55',
+    notes: 'Survives document rebuilds',
+    updatedAt: '2026-12-29',
+  });
+
+  const was: StudioDoc = { format: doc.format, schema: doc.schema, units: doc.units, parameters: doc.parameters, nodes: doc.nodes, outputs: doc.outputs, nextId: doc.nextId };
+  const carried = carryOver(withNode(was, { kind: 'translate', parent: { node: 3, side: 'solid' }, offset: [1, 0, 0] }), was, doc);
+  assert.deepEqual(carried.procurement, doc.procurement);
+
+  const del = deleteFeature(doc, 3);
+  assert.ok('doc' in del);
+  assert.deepEqual(del.doc.procurement, doc.procurement);
+
+  const moved = moveFeature(doc, 3, -1);
+  assert.ok('doc' in moved);
+  assert.deepEqual(moved.doc.procurement, doc.procurement);
+
+  const dup = duplicateBody(doc, { node: 3, side: 'solid' }, [0, 30, 0]);
+  assert.deepEqual(dup.doc.procurement, doc.procurement);
+
+  const rep = replaceRange(doc, 2, 2, [
+    { kind: 'sketch', profile: 'rectangle', min: [60, 0], max: [72, 10] },
+    { kind: 'extrude', sketch: 2, height: 5 },
+  ]);
+  assert.deepEqual(rep.procurement, doc.procurement);
+
+  const read = readStudioDoc(JSON.stringify(doc));
+  assert.ok('doc' in read);
+  assert.deepEqual(read.doc.procurement, doc.procurement);
 });
