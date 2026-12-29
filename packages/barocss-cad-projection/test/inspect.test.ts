@@ -81,3 +81,32 @@ test('inspectBreps supports sixViews 3x2 sheet and validates camera/view limits 
     /parallel/i,
   );
 });
+
+test('inspectBreps supports rectangular cellWidth/cellHeight viewports (with and without clipPlane) (#5907)', async () => {
+  const breps = makePlateWithHole();
+  const cam = { position: [120, -160, 100] as const, target: [20, 12, 5] as const, up: [0, 0, 1] as const };
+  const rect = await inspectBreps(breps, {
+    camera: cam,
+    cellWidth: 400,
+    cellHeight: 300,
+    shading: 'flat',
+    labels: 'none',
+    frameCells: false,
+  });
+  assert.equal(rect.width, 400);
+  assert.equal(rect.height, 300);
+  assert.ok(rect.views.camera.visibleFaces.length > 0);
+
+  const clippedRect = await inspectBreps(breps, {
+    camera: cam,
+    cellWidth: 400,
+    cellHeight: 300,
+    shading: 'shaded',
+    labels: 'none',
+    frameCells: false,
+    clipPlane: { normal: [0, 0, 1], offset: 5 },
+  });
+  assert.equal(clippedRect.width, 400);
+  assert.equal(clippedRect.height, 300);
+  assert.notEqual(sha(rect.png), sha(clippedRect.png));
+});

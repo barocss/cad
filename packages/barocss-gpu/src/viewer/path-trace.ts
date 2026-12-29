@@ -1,7 +1,7 @@
 // Offscreen progressive compute rendering. A session owns an immutable scene/camera snapshot and its GPU resources.
 import { BufferUsage, MapMode, TextureUsage, type BindGroup, type Buffer, type Device, type Pipeline, type Texture } from './gpu.js';
 import { Camera, type CameraState } from './camera.js';
-import { linear, packOutput, parseColor, type Background, type Environment, type Light } from './lights.js';
+import { linear, packOutput, parseColor, resolveApertureDepthOfField, type ApertureDepthOfFieldOptions, type Background, type Environment, type Light } from './lights.js';
 import { normalize } from './math.js';
 import { ImageTexture, type Mesh } from './scene.js';
 import { traceLights } from './path-trace-lights.js';
@@ -62,6 +62,8 @@ export interface PathTraceOptions {
   attenuationDistance?: number;
   /** Enable interactive temporal reprojection compute pass + live `setCamera()` history blending (default false). */
   temporalReprojection?: boolean;
+  /** Optional thin-lens aperture depth of field (defaults to `viewer.environment.depthOfField` when aperture-based). */
+  depthOfField?: ApertureDepthOfFieldOptions | false | null;
   /** Optional custom HDRI MIS CDF cache instance (defaults to a shared bounded LRU cache). */
   envCdfCache?: EnvImportanceCdfCache;
   /** Optional explicit cache key for the environment map CDF. */
@@ -119,6 +121,7 @@ export class PathTraceSession {
   private temporalFrames = 0;
   private cameraUpdates = 0;
   private envCdfCacheHit = false;
+  private dofConfig: { readonly focusDistance: number; readonly aperture: number; readonly maxBlurPx: number } | null = null;
   private activeCamera!: Camera;
   private constructor(private readonly device: Device, readonly width: number, readonly height: number, private readonly removed: (session: PathTraceSession) => void) {}
   get samples(): number { return this.count; }
@@ -186,6 +189,8 @@ export class PathTraceSession {
     if (options.attenuationDistance !== undefined && (!Number.isFinite(options.attenuationDistance) || !(options.attenuationDistance > 0))) {
       throw new ViewerError('MATERIAL_INVALID', 'Path tracing attenuationDistance must be a finite positive number');
     }
+    const rawDof = options.depthOfField === undefined ? snapshot.environment.depthOfField : options.depthOfField;
+    const dofConfig = rawDof ? resolveApertureDepthOfField(rawDof) : null;
     const clipPlanes = snapshot.clipped ? (snapshot.clipPlanes ?? []).slice(0, 6) : [];
     const hatchCaps = options.hatchCaps !== false;
     const frozenCamera = new Camera(structuredClone(snapshot.camera.state())); frozenCamera.near = snapshot.camera.near;
@@ -269,12 +274,17 @@ export class PathTraceSession {
       const denoiseA = storage(width * height * 16, 'trace denoise A'), denoiseB = storage(width * height * 16, 'trace denoise B');
       const camera = new Camera(snapshot.camera.state()); camera.near = snapshot.camera.near;
       session.activeCamera = camera;
+      session.dofConfig = dofConfig;
       const basis = camera.basis(), aspect = width / height, half = camera.projection === 'perspective' ? Math.tan(camera.fovY * Math.PI / 360) : camera.halfHeight;
+      const dofFocusDist = camera.projection === 'perspective' && dofConfig ? dofConfig.focusDistance : 0;
+      const dofLensRadius = camera.projection === 'perspective' && dofConfig
+        ? Math.min(dofConfig.focusDistance * 0.35, (dofConfig.aperture * 2 * dofConfig.focusDistance * half) / Math.max(1, height))
+        : 0;
       const f = new Float32Array(80), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
-      f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, 0], 12);
-      f.set([...linear(parseColor(env.sky, [0.85, 0.9, 1])), env.ambient ?? 0.3], 16); f.set([...linear(parseColor(env.ground, [0.45, 0.42, 0.4])), 0], 20);
+      f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, dofFocusDist], 12);
+      f.set([...linear(parseColor(env.sky, [0.85, 0.9, 1])), env.ambient ?? 0.3], 16); f.set([...linear(parseColor(env.ground, [0.45, 0.42, 0.4])), dofLensRadius], 20);
       u.set([width, height, 0, bounces], 24); f.set([envLayer, env.mapIntensity ?? 1, snapshot.lights.length, attenuationDistance], 28); f.set([...normalize(camera.up), 0], 32);
       const envCdfCache = options.envCdfCache ?? SHARED_ENV_CDF_CACHE;
       let envCdfWidth = 0;
@@ -437,10 +447,15 @@ export class PathTraceSession {
       const aspect = this.width / this.height;
       const half = cam.projection === 'perspective' ? Math.tan(cam.fovY * Math.PI / 360) : cam.halfHeight;
       const origin = cam.projection === 'perspective' ? cam.position : cam.position.map((v, i) => v + basis.forward[i] * cam.near);
+      const dofFocusDist = cam.projection === 'perspective' && this.dofConfig ? this.dofConfig.focusDistance : 0;
+      const dofLensRadius = cam.projection === 'perspective' && this.dofConfig
+        ? Math.min(this.dofConfig.focusDistance * 0.35, (this.dofConfig.aperture * 2 * this.dofConfig.focusDistance * half) / Math.max(1, this.height))
+        : 0;
       this.block.set([...origin, cam.projection === 'perspective' ? 1 : 0], 0);
       this.block.set([...basis.right, half * aspect], 4);
       this.block.set([...basis.up, half], 8);
-      this.block.set([...basis.forward, 0], 12);
+      this.block.set([...basis.forward, dofFocusDist], 12);
+      this.block[23] = dofLensRadius;
       this.block.set([...normalize(cam.up), 0], 32);
       this.count = 0;
       this.cameraUpdates++;
