@@ -14377,6 +14377,20 @@ test('BAROCAD_MATERIAL_PRESETS: all 21 presets compile, allow overrides, clear s
   assert.equal(rt.ok, true, rt.errors.join('; '));
   assert.ok((rt.roundTripVolRelErr ?? 1) <= 1e-6);
 
+  // Precision-part default finishScale / finishStrength calibration (#5941)
+  for (const pid of ['titanium_satin', 'stainless_brushed', 'brass_turned', 'copper_turned'] as const) {
+    const sc = BAROCAD_MATERIAL_PRESETS[pid].finishScale ?? 99;
+    const st = BAROCAD_MATERIAL_PRESETS[pid].finishStrength ?? 99;
+    assert.ok(sc >= 0.2 && sc <= 0.4, `${pid} finishScale expected in [0.2, 0.4], got ${sc}`);
+    assert.ok(st >= 0.4 && st <= 0.6, `${pid} finishStrength expected in [0.4, 0.6], got ${st}`);
+  }
+  assert.ok((BAROCAD_MATERIAL_PRESETS.leather_cognac.finishScale ?? 99) <= 0.5);
+  assert.ok((BAROCAD_MATERIAL_PRESETS.leather_cognac.finishStrength ?? 99) <= 0.65);
+  for (const pid of ['aluminum_champagne', 'aluminum_anodized_black', 'gunmetal_satin', 'rubber_matte'] as const) {
+    assert.ok((BAROCAD_MATERIAL_PRESETS[pid].finishScale ?? 99) <= 0.5, `${pid} bead_blasted scale too coarse`);
+  }
+  assert.ok((BAROCAD_MATERIAL_PRESETS.brass_knurl.finishScale ?? 99) <= 1.5);
+
   // 2. Overrides cleanly replace preset defaults (including finish_axis, roughness, base, emissive)
   const ovSrc = [
     'material w preset=walnut_oiled finish_axis=y roughness=0.45',

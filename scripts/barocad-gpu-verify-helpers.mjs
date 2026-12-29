@@ -471,12 +471,238 @@ export function buildSectionClipPlane(renderSpec, doc) {
   };
 }
 
+function parseFinishAxisToken(raw) {
+  if (Array.isArray(raw) && raw.length === 3 && raw.every(Number.isFinite)) {
+    return [raw[0], raw[1], raw[2]];
+  }
+  const tok = typeof raw === 'string' ? raw.replace(/^["']|["']$/g, '').trim().toLowerCase() : '';
+  if (tok === 'x') return [1, 0, 0];
+  if (tok === 'y') return [0, 1, 0];
+  if (tok === 'z') return [0, 0, 1];
+  return undefined;
+}
+
+function buildFaceMaterialAppearance(baseMat, matDef, hexOverride, renderStyle) {
+  if (!matDef) {
+    return hexOverride ? { ...baseMat, color: hexOverride } : baseMat;
+  }
+  const color = hexOverride ?? (typeof matDef.base === 'string' && matDef.base.trim() ? matDef.base.trim() : baseMat.color);
+  const metallic = typeof matDef.metalness === 'number' && Number.isFinite(matDef.metalness)
+    ? matDef.metalness
+    : (typeof matDef.metallic === 'number' && Number.isFinite(matDef.metallic) ? matDef.metallic : 0.1);
+  const roughness = typeof matDef.roughness === 'number' && Number.isFinite(matDef.roughness)
+    ? matDef.roughness
+    : 0.35;
+  const opacity = typeof matDef.opacity === 'number' && Number.isFinite(matDef.opacity)
+    ? matDef.opacity
+    : 1;
+  const clearcoat = typeof matDef.clearcoat === 'number' && Number.isFinite(matDef.clearcoat)
+    ? matDef.clearcoat
+    : 0;
+  const transmission = typeof matDef.transmission === 'number' && Number.isFinite(matDef.transmission)
+    ? matDef.transmission
+    : undefined;
+  const ior = typeof matDef.ior === 'number' && Number.isFinite(matDef.ior)
+    ? matDef.ior
+    : undefined;
+  const film = typeof matDef.film === 'number' && Number.isFinite(matDef.film)
+    ? matDef.film
+    : undefined;
+  const emissiveColor = typeof matDef.emissive === 'string' && matDef.emissive.trim() !== ''
+    ? matDef.emissive.trim()
+    : undefined;
+  const rawEmStr = typeof matDef.emissive_strength === 'number'
+    ? matDef.emissive_strength
+    : (typeof matDef.emissiveStrength === 'number' ? matDef.emissiveStrength : undefined);
+  const emissive = emissiveColor
+    ? (typeof rawEmStr === 'number' && Number.isFinite(rawEmStr) && rawEmStr >= 0 && rawEmStr <= 20
+        ? rawEmStr
+        : (renderStyle === 'studio-warm' ? 4.5 : 2.5))
+    : undefined;
+  const finishKind = typeof matDef.finish === 'string' && matDef.finish.trim() !== '' && matDef.finish.trim() !== 'none'
+    ? matDef.finish.trim()
+    : null;
+  const finishScale = typeof matDef.finish_scale === 'number' && Number.isFinite(matDef.finish_scale)
+    ? matDef.finish_scale
+    : (typeof matDef.finishScale === 'number' && Number.isFinite(matDef.finishScale) ? matDef.finishScale : undefined);
+  const finishStrength = typeof matDef.finish_strength === 'number' && Number.isFinite(matDef.finish_strength)
+    ? matDef.finish_strength
+    : (typeof matDef.finishStrength === 'number' && Number.isFinite(matDef.finishStrength) ? matDef.finishStrength : undefined);
+  const finishAxis = parseFinishAxisToken(matDef.finish_axis ?? matDef.finishAxis);
+  const finish = finishKind
+    ? (finishScale !== undefined || finishStrength !== undefined || finishAxis !== undefined
+        ? {
+            kind: finishKind,
+            ...(finishScale !== undefined ? { scale: finishScale } : {}),
+            ...(finishStrength !== undefined ? { strength: finishStrength } : {}),
+            ...(finishAxis !== undefined ? { axis: finishAxis } : {}),
+          }
+        : finishKind)
+    : null;
+  return {
+    color,
+    metallic,
+    roughness,
+    opacity,
+    clearcoat,
+    ...(emissiveColor ? { emissiveColor, emissive } : {}),
+    ...(transmission !== undefined ? { transmission } : {}),
+    ...(ior !== undefined ? { ior } : {}),
+    ...(film !== undefined ? { film } : {}),
+    ...(finish ? { finish } : {}),
+  };
+}
+
+function compactSubMesh(mesh, triOffsets) {
+  const pos = mesh.positions;
+  const nrm = mesh.normals && mesh.normals.length === pos.length ? mesh.normals : null;
+  const idx = mesh.indices;
+  const fov = mesh.faceOfVertex;
+  const remap = new Map();
+  const outPos = [];
+  const outNrm = nrm ? [] : null;
+  const outFov = fov ? [] : null;
+  const outIdx = [];
+  for (let k = 0; k < triOffsets.length; k++) {
+    const t = triOffsets[k];
+    for (let c = 0; c < 3; c++) {
+      const vi = idx[t + c];
+      let ni = remap.get(vi);
+      if (ni === undefined) {
+        ni = outPos.length / 3;
+        remap.set(vi, ni);
+        outPos.push(pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]);
+        if (outNrm && nrm) outNrm.push(nrm[vi * 3], nrm[vi * 3 + 1], nrm[vi * 3 + 2]);
+        if (outFov && fov) outFov.push(fov[vi]);
+      }
+      outIdx.push(ni);
+    }
+  }
+  return {
+    positions: outPos,
+    ...(outNrm ? { normals: outNrm } : {}),
+    indices: outIdx,
+    ...(outFov ? { faceOfVertex: outFov } : {}),
+  };
+}
+
+/**
+ * Splits a body's triangle mesh into per-material sub-meshes when `paint_face` recorded
+ * per-face colors (`doc.bodies[k].faces`) or material overrides (`barocad:faceMaterial:*` + `barocad:faceMatDef:*`).
+ */
+export function expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, renderStyle = DEFAULT_RENDER_STYLE) {
+  const docFaceColors = docBodies?.[body.key]?.faces ?? null;
+  const fmPrefix = `barocad:faceMaterial:${body.key}:`;
+  const faceMatOverrides = new Map();
+  if (docMatMeta && typeof docMatMeta === 'object') {
+    for (const [k, v] of Object.entries(docMatMeta)) {
+      if (k.startsWith(fmPrefix) && typeof v === 'string' && v.trim() !== '') {
+        faceMatOverrides.set(k.slice(fmPrefix.length), v.trim());
+      }
+    }
+  }
+  const hasColors = Boolean(docFaceColors && Object.keys(docFaceColors).length > 0);
+  const mesh = body.mesh;
+  const meshFaces = Array.isArray(mesh?.faces) ? mesh.faces : [];
+  const fov = mesh?.faceOfVertex;
+  const idx = mesh?.indices;
+  if ((!hasColors && faceMatOverrides.size === 0) || !fov || !idx || idx.length < 3 || meshFaces.length === 0) {
+    return [{ groupKey: 'base', mat: baseMat, mesh: null }];
+  }
+
+  const parsedMatDefs = new Map();
+  const getFaceMatDef = (matName) => {
+    if (!matName) return null;
+    if (parsedMatDefs.has(matName)) return parsedMatDefs.get(matName);
+    let parsed = null;
+    const raw = docMatMeta?.[`barocad:faceMatDef:${matName}`];
+    if (typeof raw === 'string') {
+      try {
+        const obj = JSON.parse(raw);
+        if (obj && typeof obj === 'object') parsed = obj;
+      } catch {
+        parsed = null;
+      }
+    }
+    parsedMatDefs.set(matName, parsed);
+    return parsed;
+  };
+
+  const resolveFaceOverride = (face) => {
+    if (!face) return null;
+    const candidates = [];
+    if (typeof face.name === 'string' && face.name) candidates.push(face.name);
+    if (Array.isArray(face.nativeFaces)) {
+      for (const nf of face.nativeFaces) {
+        if (typeof nf?.name === 'string' && nf.name && !candidates.includes(nf.name)) {
+          candidates.push(nf.name);
+        }
+      }
+    }
+    if (typeof face.name === 'string' && face.name) {
+      const stripped = face.name.replace(/#\d+$/, '');
+      if (stripped && !candidates.includes(stripped)) candidates.push(stripped);
+    }
+    let matName = null;
+    let hexColor = null;
+    for (const nm of candidates) {
+      if (!matName && faceMatOverrides.has(nm)) matName = faceMatOverrides.get(nm);
+      if (!hexColor && docFaceColors && typeof docFaceColors[nm] === 'string' && docFaceColors[nm].trim() !== '') {
+        hexColor = docFaceColors[nm].trim();
+      }
+      if (matName && hexColor) break;
+    }
+    if (!matName && !hexColor) return null;
+    return { matName, hexColor };
+  };
+
+  const faceGroup = new Map();
+  const groupMat = new Map();
+  groupMat.set('base', baseMat);
+  for (const face of meshFaces) {
+    const ov = resolveFaceOverride(face);
+    if (!ov) continue;
+    const matDef = getFaceMatDef(ov.matName);
+    const sig = matDef
+      ? `mat:${ov.matName}:${ov.hexColor ?? ''}`
+      : (ov.hexColor ? `col:${ov.hexColor}` : 'base');
+    if (sig === 'base') continue;
+    faceGroup.set(face.index, sig);
+    if (!groupMat.has(sig)) {
+      groupMat.set(sig, buildFaceMaterialAppearance(baseMat, matDef, ov.hexColor, renderStyle));
+    }
+  }
+  if (faceGroup.size === 0) {
+    return [{ groupKey: 'base', mat: baseMat, mesh: null }];
+  }
+
+  const groupTris = new Map();
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const fIdx = Math.round(fov[idx[t]]);
+    const gKey = faceGroup.get(fIdx) ?? 'base';
+    let arr = groupTris.get(gKey);
+    if (!arr) { arr = []; groupTris.set(gKey, arr); }
+    arr.push(t);
+  }
+  if (groupTris.size === 1) {
+    const [onlyKey] = groupTris.keys();
+    return [{ groupKey: onlyKey, mat: groupMat.get(onlyKey) ?? baseMat, mesh: null }];
+  }
+  const out = [];
+  for (const [gKey, tris] of groupTris.entries()) {
+    out.push({ groupKey: gKey, mat: groupMat.get(gKey) ?? baseMat, mesh: compactSubMesh(mesh, tris) });
+  }
+  return out;
+}
+
 export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER_STYLE, bg) {
   const appearances = compiled.render?.bodyAppearances ?? {};
   const docAppearances = compiled.doc?.render?.appearances ?? {};
   const docMatMeta = compiled.doc?.render?.materials ?? {};
   const docBodies = compiled.doc?.bodies ?? {};
-  const sceneBodies = bodies.map((body, idx) => {
+  const sceneBodies = [];
+  for (let idx = 0; idx < bodies.length; idx++) {
+    const body = bodies[idx];
     const app = appearances[body.key];
     const docApp = docAppearances[body.key];
     const color = app?.color ?? docBodies[body.key]?.color ?? DEFAULT_PALETTE[idx % DEFAULT_PALETTE.length];
@@ -511,15 +737,7 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
             : app.finish)
         : null
     );
-    const edgeLines = body.mesh.edgeLines && body.mesh.edgeLines.length >= 6
-      ? Array.from(body.mesh.edgeLines)
-      : [];
-    return {
-      id: docBodies[body.key]?.name ?? body.key,
-      positions: Array.from(body.mesh.positions),
-      normals: body.mesh.normals ? Array.from(body.mesh.normals) : undefined,
-      indices: Array.from(body.mesh.indices),
-      edgeSegments: edgeLines,
+    const baseMat = {
       color,
       metallic,
       roughness,
@@ -531,7 +749,26 @@ export function buildScenePayload(compiled, bodies, renderStyle = DEFAULT_RENDER
       ...(typeof film === 'number' && Number.isFinite(film) ? { film } : {}),
       ...(finish ? { finish } : {}),
     };
-  });
+    const edgeLines = body.mesh.edgeLines && body.mesh.edgeLines.length >= 6
+      ? Array.from(body.mesh.edgeLines)
+      : [];
+    const baseId = docBodies[body.key]?.name ?? body.key;
+    const groups = expandBodyMaterialGroups(body, baseMat, docBodies, docMatMeta, renderStyle);
+    for (let gi = 0; gi < groups.length; gi++) {
+      const grp = groups[gi];
+      const subMesh = grp.mesh;
+      sceneBodies.push({
+        id: groups.length === 1 ? baseId : `${baseId}__${grp.groupKey.replace(/[^A-Za-z0-9_#-]/g, '_')}`,
+        positions: subMesh ? subMesh.positions : Array.from(body.mesh.positions),
+        normals: subMesh
+          ? subMesh.normals
+          : (body.mesh.normals ? Array.from(body.mesh.normals) : undefined),
+        indices: subMesh ? subMesh.indices : Array.from(body.mesh.indices),
+        edgeSegments: gi === 0 ? edgeLines : [],
+        ...grp.mat,
+      });
+    }
+  }
   const section = buildSectionClipPlane(compiled.render, compiled.doc);
   return {
     bodies: sceneBodies,

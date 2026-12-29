@@ -128,7 +128,7 @@ test('path-tracer preserves micro-surface finishes via finished guide normals an
   // Calibrated brushed_metal, straight_knurl, bead_blasted, and wire_mesh parameters stay wired identically across raster & path-trace.
   assert.ok(materialLayerWGSL.includes('q.z * 3.6'));
   assert.ok(materialLayerWGSL.includes('case 9u: { return vec3f(0.24, 0.04, 0.62); }'));
-  assert.ok(materialLayerWGSL.includes('case 12u: { return vec3f(0.14, 0.025, 0.0); }'));
+  assert.ok(materialLayerWGSL.includes('case 12u: { return vec3f(0.022, 0.035, 0.0); }'));
   assert.ok(materialLayerWGSL.includes('case 13u: { return vec3f(0.72, 0.03, 0.48); }'));
   assert.ok(materialLayerWGSL.includes('case 14u: { return vec3f(1.10, 0.06, 0.0); }'));
   assert.ok(materialLayerWGSL.includes('clamp(136.0 / max(s, 0.15), 24.0, 320.0)'));
@@ -635,4 +635,65 @@ test('surfaceWGSL preserves oblique wood_grain via area-equivalent footprint (#5
   assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
   assert.match(pathTraceWGSL, /else if \(params\.ground\.w > 0\.0 && params\.forward\.w > 0\.0\)/);
   assert.match(pathTraceWGSL, /let focusPt = o \+ \(params\.forward\.xyz \+ offset\) \* params\.forward\.w;/);
+});
+
+test('fine bead_blasted satin anodizing (#5874), energy-conserving Airy thin-film iridescence (#5869), and distance-scaled glass offset epsilon (#5868)', () => {
+  const rtWgsl = surfaceWGSL();
+
+  // #5874: high-frequency isotropic bead-blasted grain with subtle normal depth <= 0.04
+  assert.match(materialLayerWGSL, /let q = \(p \* 4\.8\) \/ s;/);
+  const beadLook = /case 12u: \{ return vec3f\(([0-9.]+), ([0-9.]+), 0\.0\); \}/.exec(materialLayerWGSL);
+  assert.ok(beadLook, 'missing finishLook(12u) for bead_blasted');
+  assert.ok(Number(beadLook[1]) <= 0.04, `expected bead_blasted normal depth <= 0.04, got ${beadLook[1]}`);
+
+  // #5869: Airy thin-film wired into BOTH RT and PT, filmTint bounded <= 1.0, storage bindings <= 8
+  assert.match(materialLayerWGSL, /fn thinFilmAiry\(cosIIn: f32, film: f32, nBase: f32\) -> vec3f/);
+  assert.match(materialLayerWGSL, /return mix\(vec3f\(1\.0\), 0\.45 \+ 0\.55 \* t,/);
+  assert.match(rtWgsl, /let airyR = thinFilmAiry\(novGlass, layer\.film, 1\.52\);/);
+  assert.match(rtWgsl, /return vec4f\(tintCol \* glassAlpha \+ crGlass \* glassRefl, glassAlpha\);/);
+  assert.match(pathTraceWGSL, /let airyR = thinFilmAiry\(cosI, fClamped, ior\);/);
+  assert.match(pathTraceWGSL, /throughput \*= \(vec3f\(1\.0\) - reflRgb\);/);
+  const storageBindings = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(storageBindings <= 8, `WebGPU limit requires <= 8 var<storage, bindings, got ${storageBindings}`);
+
+  // Verify Airy formula numerically: strict [0, 1] energy conservation & chromatic hue spread at film=0.85
+  const airyCpu = (cosI, film, nBase) => {
+    const f = Math.min(1, Math.max(0, film));
+    const sm = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+    const n1 = 1.38 + (1.92 - 1.38) * sm(0.35, 0.90, f);
+    const sin2I = Math.max(0, 1 - cosI * cosI);
+    const cosT1 = Math.sqrt(Math.max(0, 1 - sin2I / (n1 * n1)));
+    const cosT2 = Math.sqrt(Math.max(0, 1 - sin2I / (nBase * nBase)));
+    const r01s = (cosI - n1 * cosT1) / Math.max(cosI + n1 * cosT1, 1e-6);
+    const r12s = (n1 * cosT1 - nBase * cosT2) / Math.max(n1 * cosT1 + nBase * cosT2, 1e-6);
+    const r01p = (n1 * cosI - cosT1) / Math.max(n1 * cosI + cosT1, 1e-6);
+    const r12p = (nBase * cosT1 - n1 * cosT2) / Math.max(nBase * cosT1 + n1 * cosT2, 1e-6);
+    const dNm = 190 + (385 - 190) * f;
+    return [630, 532, 465].map((lam) => {
+      const c = Math.cos((4 * Math.PI * n1 * dNm * cosT1) / lam);
+      const rs = (r01s * r01s + r12s * r12s + 2 * r01s * r12s * c) / (1 + (r01s * r12s) ** 2 + 2 * r01s * r12s * c);
+      const rp = (r01p * r01p + r12p * r12p + 2 * r01p * r12p * c) / (1 + (r01p * r12p) ** 2 + 2 * r01p * r12p * c);
+      return 0.5 * (rs + rp);
+    });
+  };
+  let maxChroma = 0;
+  for (const film of [0.35, 0.85, 1.0]) {
+    for (const cosI of [0.15, 0.4, 0.7, 0.95, 1.0]) {
+      const rgb = airyCpu(cosI, film, 1.52);
+      for (const ch of rgb) {
+        assert.ok(Number.isFinite(ch) && ch >= 0 && ch <= 1, `Airy reflectance out of [0,1]: ${ch}`);
+      }
+      if (film === 0.85) {
+        maxChroma = Math.max(maxChroma, Math.max(...rgb) - Math.min(...rgb));
+      }
+    }
+  }
+  assert.ok(maxChroma > 0.04, `expected clear Airy iridescence chroma spread (>0.04) at film=0.85, got ${maxChroma}`);
+
+  // #5868: distance-scaled offset epsilon, stepEps/minGuideT >= 1e-5, and refraction hemisphere guard
+  assert.match(pathTraceWGSL, /let epsilon = max\(1e-4, max\(max\(max\(abs\(world\.x\), abs\(world\.y\)\), abs\(world\.z\)\), abs\(h\.t\)\) \* 4e-6\);/);
+  assert.match(pathTraceWGSL, /let stepEps = max\(1e-5, abs\(h\.t\) \* 4e-6\);/);
+  assert.match(pathTraceWGSL, /minGuideT = cand\.t \+ max\(1e-5, abs\(cand\.t\) \* 4e-6\);/);
+  assert.match(pathTraceWGSL, /if \(dot\(refrSplit, refrSplit\) < 1e-12 \|\| dot\(gn, refrSplit\) >= 0\.0\) \{ refrSplit = refract\(d, gn, eta\); \}/);
+  assert.match(pathTraceWGSL, /if \(dot\(refr, refr\) < 1e-12 \|\| dot\(gn, refr\) >= 0\.0\) \{ refr = refract\(d, gn, eta\); \}/);
 });

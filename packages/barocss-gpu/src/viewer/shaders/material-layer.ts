@@ -153,16 +153,16 @@ fn triplanarLeather(p: vec3f, nl: vec3f, s: f32, fp: f32) -> vec2f {
   if (w.z > 1e-3) { acc += leatherPlane(q.xy, fp) * w.z; ws += w.z; }
   return acc / max(ws, 1e-6);
 }
-/** Ultra-fine isotropic bead-blasted anodized aluminum micro-surface (zero directional banding). */
+/** Ultra-fine isotropic bead-blasted anodized aluminum micro-surface (zero directional banding or orange-peel). */
 fn triplanarBeadBlasted(p: vec3f, s: f32, fp: f32) -> f32 {
-  let q = p / s;
-  let g1 = vnoise(q);
+  let q = (p * 4.8) / s;
+  let g1 = vnoise(q + vec3f(1.3, 4.1, 2.7));
   let g2 = vnoise(q * 2.13 + vec3f(7.3, 13.1, 4.7));
   let g3 = vnoise(q * 4.37 + vec3f(2.9, 5.5, 19.3));
-  let b1 = band(0.9, fp);
-  let b2 = band(2.0, fp);
-  let b3 = band(3.8, fp);
-  return mix(0.5, g1, b1) * 0.45 + mix(0.5, g2, b2) * 0.35 + mix(0.5, g3, b3) * 0.20;
+  let b1 = band(4.2, fp);
+  let b2 = band(8.8, fp);
+  let b3 = band(16.0, fp);
+  return mix(0.5, g1, b1) * 0.30 + mix(0.5, g2, b2) * 0.40 + mix(0.5, g3, b3) * 0.30;
 }
 /** Origin-independent seam-free straight axial flutes/ribs around finish axis \`a\` (zero pole NaNs).
  *  Returns (height 0..1, analytic d(height)/d(theta) slope, sideMask 0..1). */
@@ -281,7 +281,7 @@ fn finishLook(kind: u32) -> vec3f {
     case 9u: { return vec3f(0.24, 0.04, 0.62); }
     case 10u: { return vec3f(0.88, 0.14, 0.0); }
     case 11u: { return vec3f(0.46, 0.10, 0.0); }
-    case 12u: { return vec3f(0.14, 0.025, 0.0); }
+    case 12u: { return vec3f(0.022, 0.035, 0.0); }
     case 13u: { return vec3f(0.72, 0.03, 0.48); }
     case 14u: { return vec3f(1.10, 0.06, 0.0); }
     case 15u: { return vec3f(0.032, 0.04, 0.0); }
@@ -326,7 +326,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   }
   let h0 = relief(kind, local, nl, a, o, s, fp);
   if (fade > 0.0) {
-    let e = select(select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u), 0.22 * s, kind == 15u);
+    let e = select(select(select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u), 0.22 * s, kind == 15u), 0.055 * s, kind == 12u);
     let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
     layer.n = normalize(r * normalize(nl - look.x * k * fade * gt));
@@ -361,8 +361,8 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.albedoScale = mix(1.0, mix(0.93, 1.03, clamp(leath.x * 0.6 + leath.y * 0.4, 0.0, 1.0)), fade * k);
     layer.rough = clamp(rough0 + mix(0.12, -0.02, leath.x) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
   } else if (kind == 12u) {
-    layer.albedoScale = mix(1.0, mix(0.96, 1.03, h0), fade * k);
-    layer.rough = clamp(rough0 + (0.015 + (0.5 - h0) * 0.055) * k + (1.0 - fade) * 0.02 * k, 0.04, 1.0);
+    layer.albedoScale = mix(1.0, mix(0.975, 1.025, h0), fade * k);
+    layer.rough = clamp(rough0 + (0.045 + (0.5 - h0) * 0.065) * k + (1.0 - fade) * 0.025 * k, 0.04, 1.0);
   } else if (kind == 14u) {
     let wm = triplanarWireMesh(local, nl, s, fp);
     let wireAlbedo = mix(1.08, 1.72, wm.x);
@@ -426,12 +426,38 @@ fn ggxAniso(n: vec3f, h: vec3f, t: vec3f, a: f32, k: f32) -> f32 {
   let d = x * x + y * y + z * z;
   return 1.0 / (PI * at * ab * d * d);
 }
-/** The oil film's tint (thin-film interference, cheap): colours cycling with the view angle and the film's thickness. */
+/** Physical single-layer Airy thin-film reflectance (air n0=1, coating n1, substrate n2)
+ *  evaluated at sRGB wavelengths [630, 532, 465] nm. Strictly energy-conserving in [0, 1]. */
+fn thinFilmAiry(cosIIn: f32, film: f32, nBase: f32) -> vec3f {
+  let cosI = clamp(cosIIn, 0.0, 1.0);
+  let f = clamp(film, 0.0, 1.0);
+  let n1 = mix(1.38, 1.92, smoothstep(0.35, 0.90, f));
+  let n2 = clamp(nBase, 1.2, 2.5);
+  let sin2I = max(0.0, 1.0 - cosI * cosI);
+  let cosT1 = sqrt(max(0.0, 1.0 - sin2I / (n1 * n1)));
+  let cosT2 = sqrt(max(0.0, 1.0 - sin2I / (n2 * n2)));
+  let r01s = (cosI - n1 * cosT1) / max(cosI + n1 * cosT1, 1e-6);
+  let r12s = (n1 * cosT1 - n2 * cosT2) / max(n1 * cosT1 + n2 * cosT2, 1e-6);
+  let r01p = (n1 * cosI - cosT1) / max(n1 * cosI + cosT1, 1e-6);
+  let r12p = (n2 * cosT1 - n1 * cosT2) / max(n2 * cosT1 + n1 * cosT2, 1e-6);
+  let dNm = mix(190.0, 385.0, f);
+  let phi = (4.0 * PI * n1 * dNm * cosT1) / vec3f(630.0, 532.0, 465.0);
+  let c = cos(phi);
+  let r01s2 = r01s * r01s;
+  let r12s2 = r12s * r12s;
+  let sCross = 2.0 * r01s * r12s * c;
+  let rs = (vec3f(r01s2 + r12s2) + sCross) / max(vec3f(1.0 + r01s2 * r12s2) + sCross, vec3f(1e-6));
+  let r01p2 = r01p * r01p;
+  let r12p2 = r12p * r12p;
+  let pCross = 2.0 * r01p * r12p * c;
+  let rp = (vec3f(r01p2 + r12p2) + pCross) / max(vec3f(1.0 + r01p2 * r12p2) + pCross, vec3f(1e-6));
+  return clamp(0.5 * (rs + rp), vec3f(0.0), vec3f(1.0));
+}
+/** The oil film's tint (energy-conserving thin-film interference bounded strictly <= 1.0). */
 fn filmTint(nov: f32, film: f32, world: vec3f) -> vec3f {
   let thick = 1.2 + 0.8 * vnoise(meshPoint(world) * 0.05);
   let t = 0.5 + 0.5 * cos(6.2831853 * (thick * (1.0 - 0.6 * nov) + vec3f(0.0, 0.33, 0.67)));
-  // (A film tints what it reflects, most at grazing angles: a sheen of colours, not a paint.)
-  return mix(vec3f(1.0), 0.75 + 0.5 * t, film * (0.35 + 0.65 * pow(1.0 - nov, 2.0)));
+  return mix(vec3f(1.0), 0.45 + 0.55 * t, clamp(film, 0.0, 1.0) * (0.35 + 0.65 * pow(1.0 - nov, 2.0)));
 }
 /** Analytical directional albedo E_ss(nov, a) for height-correlated Smith GGX (a = rough^2),
  *  bounded to [0.15, 1.0] and NaN-safe for energy-conserving multiscattering compensation. */

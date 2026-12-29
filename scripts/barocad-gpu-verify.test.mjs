@@ -2014,4 +2014,105 @@ part dark_housing:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('splits paint_face bodies into per-material sub-meshes without leaking base finish (#5959)', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'barocad-paint-face-5959-'));
+    try {
+      const podPath = join(tmp, 'two_tone_pod.barocad');
+      writeFileSync(podPath, [
+        'material mat_top preset=ceramic_ivory',
+        'material mat_bot preset=carbon_twill_gloss',
+        'part two_tone_pod:',
+        '  sketch s0 on yz at=[-50, 0, 0]:',
+        '    ellipse rx=16 ry=12',
+        '  sketch s1 on yz at=[0, 0, 0]:',
+        '    ellipse rx=30 ry=20',
+        '  sketch s2 on yz at=[50, 0, 0]:',
+        '    ellipse rx=14 ry=10',
+        '  loft hull from [s0, s1, s2] smooth=true material=mat_bot',
+        '  split_face hull face=all curve=[[-55, -35, 2], [-15, -35, 6], [20, -35, -3], [55, -35, 3]] dir=[0, 1, 0]',
+        '  paint_face hull face=all side=+z material=mat_top',
+      ].join('\n'));
+      const outDir = join(tmp, 'out-pod');
+      const report = JSON.parse(execFileSync(
+        process.execPath,
+        [SCRIPT_PATH, podPath, '--backend', 'cpu', '--cpu-mode', 'studio', '--cpu-theme', 'light', '--views', 'iso', '--size', '320x240', '--out', outDir, '--json'],
+        { encoding: 'utf8', timeout: 120_000 },
+      ).trim());
+      assert.equal(report.ok, true, JSON.stringify(report.errors));
+      assert.equal(report.bodyCount, 1);
+      const img = decodePngToRgba(readFileSync(join(outDir, 'iso.png')));
+      let ivoryPx = 0;
+      let carbonPx = 0;
+      for (let i = 0; i < img.rgba.length; i += 4) {
+        const r = img.rgba[i], g = img.rgba[i + 1], b = img.rgba[i + 2];
+        // Exclude bright cool studio background (#eef2f6 -> b > r)
+        if (r > 180 && g > 175 && b > 165 && r >= b - 2 && Math.max(r, g, b) < 238) ivoryPx++;
+        if (r < 55 && g < 55 && b < 58) carbonPx++;
+      }
+      assert.ok(ivoryPx >= 800, `expected ivory ceramic painted faces (>=800 px), got ${ivoryPx}`);
+      assert.ok(carbonPx >= 400, `expected dark carbon unpainted faces (>=400 px), got ${carbonPx}`);
+
+      // Unit-check buildScenePayload sub-mesh split, finish isolation, color-only fallback, and malformed JSON resilience.
+      const mockBody = {
+        key: 'b1',
+        mesh: {
+          positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10, 10, 0, 10, 0, 10, 10]),
+          normals: new Float32Array([0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+          indices: new Uint32Array([0, 1, 2, 3, 4, 5]),
+          faceOfVertex: new Float32Array([0, 0, 0, 1, 1, 1]),
+          faces: [{ index: 0, name: 'n1.bot' }, { index: 1, name: 'n1.top' }],
+          edgeLines: new Float32Array([0, 0, 0, 10, 0, 0]),
+        },
+      };
+      const payload = buildScenePayload(
+        {
+          render: { bodyAppearances: { b1: { color: '#101215', metallic: 0.18, roughness: 0.12, clearcoat: 1, finish: 'carbon_weave', finishScale: 1.15, finishStrength: 0.95 } } },
+          doc: {
+            bodies: { b1: { name: 'pod', faces: { 'n1.top': '#e8e4dc' } } },
+            render: {
+              materials: {
+                'barocad:faceMaterial:b1:n1.top': 'mat_top',
+                'barocad:faceMatDef:mat_top': JSON.stringify({ base: '#e8e4dc', metalness: 0, roughness: 0.04, clearcoat: 1 }),
+              },
+            },
+          },
+        },
+        [mockBody],
+      );
+      assert.equal(payload.bodies.length, 2);
+      const topGrp = payload.bodies.find((b) => b.color === '#e8e4dc');
+      const botGrp = payload.bodies.find((b) => b.color === '#101215');
+      assert.ok(topGrp && botGrp);
+      assert.equal(topGrp.finish, undefined, 'painted faceMatDef must not inherit base carbon_weave finish');
+      assert.equal(topGrp.metallic, 0);
+      assert.equal(topGrp.roughness, 0.04);
+      assert.deepEqual(botGrp.finish, { kind: 'carbon_weave', scale: 1.15, strength: 0.95 });
+      assert.equal(payload.bodies[0].edgeSegments.length, 6);
+      assert.equal(payload.bodies[1].edgeSegments.length, 0);
+
+      // Malformed barocad:faceMatDef JSON falls back safely to color-only override without throwing
+      const fallbackPayload = buildScenePayload(
+        {
+          render: { bodyAppearances: { b1: { color: '#222222', metallic: 0.8, roughness: 0.3 } } },
+          doc: {
+            bodies: { b1: { name: 'pod', faces: { 'n1.top': '#ff5500' } } },
+            render: {
+              materials: {
+                'barocad:faceMaterial:b1:n1.top': 'broken_mat',
+                'barocad:faceMatDef:broken_mat': '{not-json',
+              },
+            },
+          },
+        },
+        [mockBody],
+      );
+      assert.equal(fallbackPayload.bodies.length, 2);
+      const orange = fallbackPayload.bodies.find((b) => b.color === '#ff5500');
+      assert.ok(orange);
+      assert.equal(orange.metallic, 0.8);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

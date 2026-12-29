@@ -178,7 +178,7 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
     let h = closest(o, d, minT); if (h.index == 0xffffffffu) { return h; }
     let world = o + d * h.t;
     if (clippedAway(world)) {
-      minT = h.t + max(1e-7, abs(h.t) * 2e-7);
+      minT = h.t + max(1e-5, abs(h.t) * 4e-6);
       continue;
     }
     let tr = tris[h.index]; object = materials[u32(attrs[tr.id].n0.w)];
@@ -187,7 +187,7 @@ fn surface(o: vec3f, d: vec3f) -> Hit {
     // Transmissive dielectrics resolve transparency via Fresnel/refraction; skipping by opacity drops glass streaks.
     let hitProb = select(base.a, 1.0, transmissive);
     if ((!back || object.tex.y > 0.5 || transmissive) && base.a >= object.tex.z && random() < hitProb) { return h; }
-    minT = h.t + max(1e-7, abs(h.t) * 2e-7);
+    minT = h.t + max(1e-5, abs(h.t) * 4e-6);
   }
   return Hit(INF, 0xffffffffu, vec2f(0.0));
 }
@@ -202,7 +202,7 @@ fn shadowTransmittance(o: vec3f, d: vec3f, maxT: f32) -> vec3f {
     let h = closest(o, d, minT);
     if (h.index == 0xffffffffu || h.t >= maxT) { return trans; }
     let world = o + d * h.t;
-    let stepEps = max(1e-7, abs(h.t) * 2e-7);
+    let stepEps = max(1e-5, abs(h.t) * 4e-6);
     if (clippedAway(world)) {
       minT = h.t + stepEps;
       continue;
@@ -435,7 +435,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let cand = closest(co, cd, minGuideT);
       if (cand.index == 0xffffffffu) { break; }
       let gw = co + cd * cand.t;
-      if (clippedAway(gw)) { minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7); continue; }
+      if (clippedAway(gw)) { minGuideT = cand.t + max(1e-5, abs(cand.t) * 4e-6); continue; }
       let gtr = tris[cand.index];
       let gAttr = attrs[gtr.id];
       object = materials[u32(gAttr.n0.w)];
@@ -456,13 +456,13 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (gClearTrans >= 0.5 && gRough0 < 0.15 && guideGlassSteps < 6) {
           guideGlassSteps++;
           h = cand;
-          minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7);
+          minGuideT = cand.t + max(1e-5, abs(cand.t) * 4e-6);
           continue;
         }
         h = cand;
         break;
       }
-      minGuideT = cand.t + max(1e-7, abs(cand.t) * 2e-7);
+      minGuideT = cand.t + max(1e-5, abs(cand.t) * 4e-6);
     }
     let gCap = sectionCap(co, cd);
     var guide = vec4f(0.0);
@@ -566,7 +566,8 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let layer = finishLayer(meshPoint(world), n, clamp(rough, 0.04, 1.0), footprint);
     let base = rawBase * layer.albedoScale;
     metal = clamp(metal, 0.0, 1.0); let v = -d;
-    let epsilon = max(1e-6, max(max(abs(world.x), abs(world.y)), abs(world.z)) * 4e-7);
+    // Distance- and world-scaled offset avoids f32 o + d*h.t self-intersection on planar glass caps and seams.
+    let epsilon = max(1e-4, max(max(max(abs(world.x), abs(world.y)), abs(world.z)), abs(h.t)) * 4e-6);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
     // Beer-Lambert volumetric absorption scaled by physical attenuationDistance (params.env.w, mm for CAD scenes).
     if (transmission > 0.0 && !entering) {
@@ -583,14 +584,22 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       let cosI = clamp(dot(v, hVec), 0.0, 1.0);
       let sin2T = eta * eta * max(0.0, 1.0 - cosI * cosI);
       var fresnel = 1.0;
+      var reflRgb = vec3f(1.0);
       if (sin2T < 1.0) {
         let cosT = sqrt(max(0.0, 1.0 - sin2T));
         let rs = (eta * cosI - cosT) / max(eta * cosI + cosT, 1e-6);
         let rp = (cosI - eta * cosT) / max(cosI + eta * cosT, 1e-6);
         fresnel = clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
-        // Multi-layer anti-reflective coating (film) attenuates dielectric reflectance while conserving R + T = 1.
+        reflRgb = vec3f(fresnel);
+        // Multi-layer anti-reflective / dichroic thin-film coating (film) attenuates low-film glare and applies Airy RGB reflectance with R + T = 1.
         if (layer.film > 0.0) {
-          fresnel *= 1.0 - 0.82 * smoothstep(0.0, 0.55, clamp(layer.film, 0.0, 1.0));
+          let fClamped = clamp(layer.film, 0.0, 1.0);
+          fresnel *= 1.0 - 0.82 * smoothstep(0.0, 0.55, fClamped);
+          let airyR = thinFilmAiry(cosI, fClamped, ior);
+          let airyPeak = max(max(airyR.r, airyR.g), max(airyR.b, 1e-4));
+          let airyNorm = clamp(airyR / airyPeak, vec3f(0.30), vec3f(1.0));
+          let filmChroma = smoothstep(0.38, 0.78, fClamped);
+          reflRgb = mix(vec3f(fresnel) * airyNorm, airyR, filmChroma);
         }
       }
       // Deterministic Fresnel splitting for smooth optical glass eliminates Bernoulli sky-reflection noise while conserving energy.
@@ -598,25 +607,31 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         var reflSplit = reflect(d, hVec);
         if (dot(gn, reflSplit) <= 0.0) { reflSplit = reflect(d, gn); }
         if (dot(gn, reflSplit) > 0.0 && surface(world + gn * epsilon, reflSplit).index == 0xffffffffu) {
-          var glassEnv = throughput * fresnel * environment(reflSplit);
+          var glassEnv = throughput * reflRgb * environment(reflSplit);
           if (params.env.x < -0.5) { glassEnv = min(glassEnv, vec3f(6.0)); }
           radiance += glassEnv;
-          let refrSplit = refract(d, hVec, eta);
+          var refrSplit = refract(d, hVec, eta);
+          if (dot(refrSplit, refrSplit) < 1e-12 || dot(gn, refrSplit) >= 0.0) { refrSplit = refract(d, gn, eta); }
           if (dot(refrSplit, refrSplit) < 1e-12) { break; }
-          throughput *= (1.0 - fresnel);
+          if (layer.film > 0.0) { throughput *= (vec3f(1.0) - reflRgb); }
+          else { throughput *= (1.0 - fresnel); }
           o = world - gn * epsilon; d = normalize(refrSplit);
           prevWasDelta = true;
           if (bounce >= 4u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
           continue;
         }
       }
-      if (sin2T >= 1.0 || random() < fresnel) {
+      let meanRefl = clamp((reflRgb.r + reflRgb.g + reflRgb.b) / 3.0, 0.0, 1.0);
+      if (sin2T >= 1.0 || random() < meanRefl) {
+        if (sin2T < 1.0 && meanRefl > 1e-5) { throughput *= reflRgb / meanRefl; }
         var refl = reflect(d, hVec);
         if (dot(gn, refl) <= 0.0) { refl = reflect(d, gn); }
         if (dot(gn, refl) <= 0.0) { break; }
         o = world + gn * epsilon; d = normalize(refl);
       } else {
-        let refr = refract(d, hVec, eta);
+        if (meanRefl < 0.99999) { throughput *= (vec3f(1.0) - reflRgb) / (1.0 - meanRefl); }
+        var refr = refract(d, hVec, eta);
+        if (dot(refr, refr) < 1e-12 || dot(gn, refr) >= 0.0) { refr = refract(d, gn, eta); }
         if (dot(refr, refr) < 1e-12) { break; }
         o = world - gn * epsilon; d = normalize(refr);
       }
