@@ -5,8 +5,11 @@ export function projectDistance(
   sheet: ClothSheet,
   constraint: ClothConstraint,
   positions: Float64Array = sheet.positions,
+  dt: number = CLOTH_PROFILE.dt,
+  stretchComplianceMPerN: number = CLOTH_PROFILE.stretchComplianceMPerN,
+  shearComplianceMPerN: number = stretchComplianceMPerN,
+  bendComplianceMPerN: number = CLOTH_PROFILE.bendComplianceMPerN,
 ): void {
-  const fixture = CLOTH_PROFILE;
   const p = positions;
   const { inverseMasses: w } = sheet;
   const { a, b, rest, kind } = constraint;
@@ -15,14 +18,49 @@ export function projectDistance(
   const length = Math.hypot(x, y, z);
   const weight = w[a] + w[b];
   if (length === 0 || weight === 0) return;
-  const bend = kind === 'bend-distance';
-  const compliance = bend ? fixture.bendComplianceMPerN : fixture.stretchComplianceMPerN;
-  const alpha = compliance / fixture.dt ** 2;
+  const compliance = constraint.complianceMPerN !== undefined
+    ? constraint.complianceMPerN
+    : kind === 'bend-distance'
+      ? bendComplianceMPerN
+      : kind === 'shear'
+        ? shearComplianceMPerN
+        : stretchComplianceMPerN;
+  const alpha = compliance / dt ** 2;
   const delta = (-(length - rest) - alpha * constraint.lambda) / (weight + alpha);
   constraint.lambda += delta;
   const scaleA = w[a] * delta / length, scaleB = w[b] * delta / length;
   p[ia] += scaleA * x; p[ia + 1] += scaleA * y; p[ia + 2] += scaleA * z;
   p[ib] -= scaleB * x; p[ib + 1] -= scaleB * y; p[ib + 2] -= scaleB * z;
+}
+
+export function projectPinAnchor(
+  sheet: ClothSheet,
+  pin: NonNullable<ClothSheet['pinAnchors']>[number],
+  positions: Float64Array,
+  dt: number,
+): void {
+  if (pin.weight <= 0) return;
+  const idx = 3 * pin.vertexIndex;
+  if (pin.weight >= 1) {
+    positions[idx] = pin.targetX;
+    positions[idx + 1] = pin.targetY;
+    positions[idx + 2] = pin.targetZ;
+    return;
+  }
+  const wi = sheet.inverseMasses[pin.vertexIndex];
+  if (wi <= 0) return;
+  const dx = positions[idx] - pin.targetX;
+  const dy = positions[idx + 1] - pin.targetY;
+  const dz = positions[idx + 2] - pin.targetZ;
+  const dist = Math.hypot(dx, dy, dz);
+  if (dist === 0) return;
+  const alpha = pin.complianceMPerN / dt ** 2;
+  const delta = (-dist - alpha * pin.lambda) / (wi + alpha);
+  pin.lambda += delta;
+  const scale = wi * delta / dist;
+  positions[idx] += scale * dx;
+  positions[idx + 1] += scale * dy;
+  positions[idx + 2] += scale * dz;
 }
 
 /** Exact closest point on triangle (A, B, C) to point P, returning barycentric weights (u, v, w) and closest point. */

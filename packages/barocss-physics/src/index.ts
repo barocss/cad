@@ -46,3 +46,42 @@ export type {
   MultiDofRigidContactResult,
   SeesawDieMultiDofOptions,
 } from './engineering/multi-dof-contact-solver.js';
+
+export {
+  CLOTH_MAX_COLLIDERS,
+  CLOTH_MAX_PROXY_VERTICES,
+  CLOTH_MAX_PROXY_TRIANGLES,
+  compileClothColliders,
+  projectClothCollider,
+  measureClothColliderDiagnostic,
+} from './cloth/colliders.js';
+export type {
+  ClothColliderInput,
+  ClothColliderDiagnostic,
+  CompiledClothCollider,
+} from './cloth/colliders.js';
+
+export {
+  CLOTH_LIMITS,
+  createRectClothMesh,
+  createPinnedSheetSphereInput,
+  createGeneralClothSimulation,
+  simulateGeneralCloth,
+  recordGeneralClothReplay,
+  verifyGeneralClothReplay,
+} from './cloth/general.js';
+export type {
+  GeneralClothConstraintInput,
+  GeneralClothMeshInput,
+  GeneralClothMaterial,
+  GeneralClothPin,
+  GeneralClothSimulationOptions,
+  GeneralClothInput,
+  GeneralClothDiagnostics,
+  GeneralClothState,
+  GeneralClothSimulation,
+  GeneralClothReplayRecording,
+  GeneralClothReplayVerification,
+  RectClothMeshOptions,
+  RectClothMeshResult,
+} from './cloth/general.js';
