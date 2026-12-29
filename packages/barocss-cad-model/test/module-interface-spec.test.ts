@@ -619,6 +619,32 @@ test('tampering detection (schema + payload + non-finite inputs + missing candid
   assert.ok(emptyCandidate.violations.some(v => v.category === 'envelope' && v.code === 'CANDIDATE_GEOMETRY_MISSING'));
   assert.ok(emptyCandidate.violations.some(v => v.category === 'keepout' && v.code === 'CANDIDATE_GEOMETRY_MISSING'));
   assert.ok(emptyCandidate.violations.some(v => v.category === 'budget' && v.code === 'CANDIDATE_MASS_MISSING'));
+
+  // Prototype-pollution keys (__proto__, constructor, prototype) refused at top-level and nested paths
+  const rawJson = serializeModuleInterfaceSpec(spec);
+  const topProtoJson = `{"__proto__":{"polluted":true},${rawJson.slice(1)}`;
+  assert.equal(validateModuleInterfaceSpec(JSON.parse(topProtoJson)).valid, false);
+  assert.ok(validateModuleInterfaceSpec(JSON.parse(topProtoJson)).errors.some(e => e.code === 'SPEC_INVALID_FIELD' && e.path === 'spec.__proto__'));
+  assert.throws(
+    () => parseModuleInterfaceSpec(topProtoJson),
+    err => err instanceof ModuleInterfaceSpecError && err.errors.some(e => e.code === 'SPEC_INVALID_FIELD' && /__proto__/.test(e.message)),
+  );
+
+  const ctorJson = `{"constructor":{"prototype":{"polluted":true}},${rawJson.slice(1)}`;
+  assert.equal(validateModuleInterfaceSpec(JSON.parse(ctorJson)).valid, false);
+  assert.throws(() => parseModuleInterfaceSpec(ctorJson), ModuleInterfaceSpecError);
+
+  const nestedFrameProtoJson = rawJson.replace('"frame": {', '"frame": {"__proto__": {"polluted": true},');
+  const nestedCheck = validateModuleInterfaceSpec(JSON.parse(nestedFrameProtoJson));
+  assert.equal(nestedCheck.valid, false);
+  assert.ok(nestedCheck.errors.some(e => e.code === 'SPEC_INVALID_FIELD' && e.path === 'spec.frame.__proto__'));
+  assert.throws(() => parseModuleInterfaceSpec(nestedFrameProtoJson), ModuleInterfaceSpecError);
+
+  const nestedArrayProtoJson = rawJson.replace('"keepouts": [\n    {', '"keepouts": [\n    {"prototype": {"polluted": true},');
+  const arrayCheck = validateModuleInterfaceSpec(JSON.parse(nestedArrayProtoJson));
+  assert.equal(arrayCheck.valid, false);
+  assert.ok(arrayCheck.errors.some(e => e.code === 'SPEC_INVALID_FIELD' && /keepouts\[0\]\.prototype/.test(e.path)));
+  assert.equal(({} as Record<string, unknown>).polluted, undefined);
 });
 
 test('spec version diff & pinned change-impact assessment report exact breaking vs compatible changes', () => {

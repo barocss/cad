@@ -375,6 +375,7 @@ export interface PinnedSpecImpactReport {
 // --- Defaults & Constants ---
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const FORBIDDEN_SPEC_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const DEFAULT_HOLE_POS_TOL_MM = 0.15;
 const DEFAULT_HOLE_DIA_TOL_MM = 0.1;
 const DEFAULT_HOLE_AXIS_TOL_DEG = 1.0;
@@ -558,9 +559,39 @@ function validateBoxOrCylShape(
   return null;
 }
 
+function scanForbiddenSpecKeys(
+  value: unknown,
+  path: string,
+  errors: ModuleInterfaceValidationError[],
+  visited = new WeakSet<object>(),
+): void {
+  if (value === null || typeof value !== 'object') return;
+  if (visited.has(value)) return;
+  visited.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      scanForbiddenSpecKeys(value[i], `${path}[${i}]`, errors, visited);
+    }
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  for (const key of Object.getOwnPropertyNames(obj)) {
+    const childPath = path ? `${path}.${key}` : key;
+    if (FORBIDDEN_SPEC_KEYS.has(key)) {
+      errors.push({
+        code: 'SPEC_INVALID_FIELD',
+        path: childPath,
+        message: `forbidden prototype-pollution key "${key}" at ${childPath}`,
+      });
+      continue;
+    }
+    scanForbiddenSpecKeys(obj[key], childPath, errors, visited);
+  }
+}
+
 /**
  * Strictly validates an unknown payload as a `ModuleInterfaceSpec`.
- * Checks schema, fields, finite ranges, unit/orthogonal frames, duplicate IDs, and SHA-256 digest integrity.
+ * Checks prototype-pollution keys, schema, fields, finite ranges, unit/orthogonal frames, duplicate IDs, and SHA-256 digest integrity.
  */
 export function validateModuleInterfaceSpec(raw: unknown): ModuleInterfaceSpecValidationResult {
   const errors: ModuleInterfaceValidationError[] = [];
@@ -568,6 +599,7 @@ export function validateModuleInterfaceSpec(raw: unknown): ModuleInterfaceSpecVa
     errors.push({ code: 'SPEC_INVALID_TYPE', path: 'spec', message: 'module interface spec must be a JSON object' });
     return { valid: false, errors, spec: null };
   }
+  scanForbiddenSpecKeys(raw, 'spec', errors);
 
   if (raw.schema !== MODULE_INTERFACE_SPEC_SCHEMA) {
     errors.push({
