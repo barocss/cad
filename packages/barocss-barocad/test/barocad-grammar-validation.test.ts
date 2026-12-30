@@ -5551,3 +5551,38 @@ test('#6215: BAROCAD_SYSTEM_PROMPT documents #6135 macros (tube/annulus/clamp_ri
     'prompt max line length > 240',
   );
 });
+
+test('scale_ticks face=planar at=[u,v] rejects invalid vectors, non-finite coords, out-of-bounds offsets, bore overlaps, and non-planar faces', () => {
+  const panel = 'box p size=[120, 60, 8] at=[0, 0, 4]\n';
+  const disk = 'cylinder d r=20 h=3\n';
+  const ring = 'tube rg od=80 id=20 h=4\n';
+  const cone = 'cone cn r1=20 r2=14 h=12\n';
+
+  const badCases: readonly (readonly [string, RegExp])[] = [
+    [`${panel}scale_ticks p face=planar at=[10] r=10 count=12`, /at.*2D \[u, v\]/i],
+    [`${panel}scale_ticks p face=planar at=[10, 20, 30] r=10 count=12`, /at.*2D \[u, v\]/i],
+    [`${panel}scale_ticks p face=planar at=[1/0, 0] r=10 count=12`, /finite|division by zero|invalid/i],
+    [`${panel}scale_ticks p face=planar at=[0, NaN] r=10 count=12`, /finite|NaN|invalid|unknown/i],
+    [`${panel}scale_ticks p face=planar at=[65, 0] r=10 count=12`, /insufficient room/i],
+    [`${panel}scale_ticks p face=planar at=[55, 0] r=15 count=12`, /scale_ticks r must be in/i],
+    [`${panel}scale_ticks p face=planar at=[0, -35] r=10 count=12`, /insufficient room/i],
+    [`${disk}scale_ticks d face=planar at=[21, 0] r=5 count=12`, /insufficient room/i],
+    [`${disk}scale_ticks d face=planar at=[18, 0] r=10 count=12`, /scale_ticks r must be in/i],
+    [`${ring}scale_ticks rg face=planar at=[12, 0] r=10 count=12`, /overlaps planar bore/i],
+    [`${disk}scale_ticks d face=curved at=[5, 0] count=12`, /only supported with face=planar/i],
+    [`${cone}scale_ticks cn face=conical at=[5, 0] count=12`, /only supported with face=planar/i],
+  ];
+
+  for (const [src, re] of badCases) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected refusal for:\n${src}`);
+    if (!res.ok) {
+      assert.match(res.errors.join(' '), re, `unexpected error for:\n${src}\ngot: ${res.errors.join(' ')}`);
+    }
+  }
+
+  // Prompt documents at=[u,v] on scale_ticks and remains strictly within budget
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [at=[u,v]]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 30400`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
