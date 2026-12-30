@@ -357,6 +357,14 @@ export function filletEdgesResilientWithin(
         },
       );
     }
+    if (lastError.code === 'GEOMETRY' && /\[TANGENT_FACES\]/.test(lastError.message) && !kernelDiagnosticOf(lastError)) {
+      brepGeometry(
+        lastError.message.replace(/^B-rep:\s*/, ''),
+        undefined,
+        undefined,
+        makeDiagnostic('TANGENT_FACES', [...targetNames], 'Select sharp non-tangent edges or reduce fillet radius.'),
+      );
+    }
     throw lastError;
   }
   if (lastError instanceof BarocssError) {

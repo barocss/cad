@@ -233,13 +233,15 @@ test('#5036: oversized fillet (r > hole r) on curved cylinder-cylinder intersect
     );
   }
   assert.equal(checkBrep(body, { strict: true }).valid, true);
-  const targetEdge = body.edges.find(ed => ed.name && ed.name.includes('cp0_0') && ed.name.includes('rv.side3#12'));
-  assert.ok(targetEdge?.name, '#5036 target edge on cp0_0|rv.side3#12 must exist');
+  const targetEdges = body.edges.filter(ed => ed.name && ed.name.includes('cp0_0') && ed.name.includes('rv.side3'));
+  assert.ok(targetEdges.length >= 1, '#5036 target edge on cp0_0|rv.side3 must exist');
   const t0 = Date.now();
-  assert.throws(
-    () => filletEdgesResilient(body, [targetEdge.name], 1.9112712342757732, { id: 'f1' }),
-    err => err instanceof BrepError && err.code === 'INPUT' && /RADIUS_EXCEEDS_CURVATURE/.test(err.message),
-  );
+  for (const targetEdge of targetEdges) {
+    assert.throws(
+      () => filletEdgesResilient(body, [targetEdge.name], 1.9112712342757732, { id: 'f1' }),
+      err => err instanceof BrepError && err.code === 'INPUT' && /RADIUS_EXCEEDS_CURVATURE/.test(err.message),
+    );
+  }
   const elapsedMs = Date.now() - t0;
   assert.ok(elapsedMs < 5000, `#5036 refusal must be fast (< 5000 ms), took ${elapsedMs} ms`);
 });
