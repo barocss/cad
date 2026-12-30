@@ -838,3 +838,151 @@ test('#6231: tapered rounded-rect loft smooth=true + bottom fillet converges wit
     err => /OFFSET_FOLDS/.test(String(err?.code) + ' ' + String(err?.message)),
   );
 });
+
+test('#6267: tapered rounded-polygon loft(corner_r) shells cleanly without side0<->side7 false [WALL_TOO_THIN] across open/steep/L/U/barrelled/SE(3) regimes', () => {
+  // Helper to build a G1-tangent closed polygon with corner_r fillet arcs (line + rational arc loop).
+  const roundedPolygonLoop = (pts, r) => {
+    const n = pts.length;
+    const segs = [];
+    const corners = pts.map((p, i) => {
+      const prev = pts[(i - 1 + n) % n];
+      const next = pts[(i + 1) % n];
+      const uInX = p[0] - prev[0], uInY = p[1] - prev[1];
+      const lIn = Math.hypot(uInX, uInY);
+      const uOutX = next[0] - p[0], uOutY = next[1] - p[1];
+      const lOut = Math.hypot(uOutX, uOutY);
+      const inX = uInX / lIn, inY = uInY / lIn;
+      const outX = uOutX / lOut, outY = uOutY / lOut;
+      const crossZ = inX * outY - inY * outX;
+      const dir = crossZ >= 0 ? 'ccw' : 'cw';
+      const cosT = Math.max(-1, Math.min(1, inX * outX + inY * outY));
+      const theta = Math.acos(cosT);
+      const sb = r * Math.tan(theta / 2);
+      const start = [p[0] - sb * inX, p[1] - sb * inY];
+      const end = [p[0] + sb * outX, p[1] + sb * outY];
+      const sgn = dir === 'ccw' ? 1 : -1;
+      const center = [start[0] - sgn * r * inY, start[1] + sgn * r * inX];
+      return { start, end, center, dir };
+    });
+    for (let i = 0; i < n; i++) {
+      const cur = corners[i], next = corners[(i + 1) % n];
+      segs.push({ kind: 'arc', start: cur.start, end: cur.end, center: cur.center, direction: cur.dir });
+      segs.push({ kind: 'line', start: cur.end, end: next.start });
+    }
+    return segs;
+  };
+
+  const rectPts = (hx, hy) => [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]];
+  const baseLoft = (plane) => [
+    { id: 's0', kind: 'sketch', ...(plane ? { plane } : {}), profile: 'loop', segments: roundedPolygonLoop(rectPts(20, 15), 4) },
+    { id: 's1', kind: 'sketch', ...(plane ? { plane } : {}), profile: 'loop', segments: roundedPolygonLoop(rectPts(14, 11), 3) },
+    { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 25 }] },
+  ];
+
+  const outerVol = brepMassProperties(evaluatePart(baseLoft()).outputs[0].brep, 1).volume;
+  assert.ok(outerVol > 21900 && outerVol < 22200, `expected outer volume ~22035 mm^3, got ${outerVol}`);
+
+  // 1. Exact #6267 repro: t=1.0 and t=2.0 with open=top and open=bottom
+  const vols = {};
+  for (const openFace of ['lf.top', 'lf.bottom']) {
+    for (const t of [1.0, 2.0]) {
+      const sh = evaluatePart([
+        ...baseLoft(),
+        { id: 'sh', kind: 'shell', target: 'lf', thickness: t, open: [openFace] },
+      ]).outputs[0].brep;
+      assert.equal(checkBrep(sh, { strict: true }).valid, true, `open=${openFace} t=${t} strict B-Rep failed`);
+      assert.equal(sh.shells.length, 1, `open=${openFace} t=${t} must have 1 closed shell`);
+      assert.equal(sh.faces.filter(isFacetFace).length, 0, `open=${openFace} t=${t} must stay smooth NURBS`);
+      const vol = brepMassProperties(sh, 1).volume;
+      assert.ok(vol > 0 && vol < outerVol, `open=${openFace} t=${t} volume ${vol} out of bounds`);
+      vols[`${openFace}:${t}`] = vol;
+      const rt = importStep(exportStep(sh, { name: `loft6267_${openFace.replace('.', '_')}_t${t}` }));
+      assert.equal(checkBrep(rt, { strict: true }).valid, true);
+      const rtVol = brepMassProperties(rt, 1).volume;
+      assert.ok(Math.abs(rtVol - vol) / vol < 1e-6, `STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+    }
+  }
+  // Quantitative parity: open=top keeps larger bottom floor (~1186 mm^2) vs open=bottom smaller top floor (~608 mm^2)
+  assert.ok(vols['lf.top:1'] > vols['lf.bottom:1'] + 450 && vols['lf.top:1'] < vols['lf.bottom:1'] + 580);
+  assert.ok(vols['lf.top:2'] > vols['lf.top:1'] * 1.7 && vols['lf.top:2'] < vols['lf.top:1'] * 2.0);
+  assert.ok(vols['lf.bottom:2'] > vols['lf.bottom:1'] * 1.7 && vols['lf.bottom:2'] < vols['lf.bottom:1'] * 2.0);
+
+  // 2. Steep taper (40x30 r=4 -> 18x14 r=3) exercises iso-ruling continuation without elliptical arc pinch
+  const steepSh = evaluatePart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(20, 15), 4) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(9, 7), 3) },
+    { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 25 }] },
+    { id: 'sh', kind: 'shell', target: 'lf', thickness: 1.5, open: ['lf.top'] },
+  ]).outputs[0].brep;
+  assert.equal(checkBrep(steepSh, { strict: true }).valid, true);
+  assert.equal(steepSh.shells.length, 1);
+  assert.equal(steepSh.faces.filter(isFacetFace).length, 0);
+
+  // 3. Non-convex L-shape and U-shape (empty star kernel) corner_r lofts shell cleanly
+  const lPts0 = [[0, 0], [30, 0], [30, 12], [12, 12], [12, 30], [0, 30]];
+  const lPts1 = [[2, 2], [28, 2], [28, 11], [11, 11], [11, 28], [2, 28]];
+  const uPts0 = [[0, 0], [36, 0], [36, 24], [26, 24], [26, 10], [10, 10], [10, 24], [0, 24]];
+  const uPts1 = [[1, 1], [35, 1], [35, 23], [27, 23], [27, 11], [9, 11], [9, 23], [1, 23]];
+  for (const [label, p0, r0, p1, r1, t] of [
+    ['nonconvex-L', lPts0, 3.0, lPts1, 2.5, 1.2],
+    ['nonconvex-U', uPts0, 2.5, uPts1, 2.0, 1.0],
+  ]) {
+    const sh = evaluatePart([
+      { id: 's0', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(p0, r0) },
+      { id: 's1', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(p1, r1) },
+      { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 20 }] },
+      { id: 'sh', kind: 'shell', target: 'lf', thickness: t, open: ['lf.top'] },
+    ]).outputs[0].brep;
+    assert.equal(checkBrep(sh, { strict: true }).valid, true, `${label} strict B-Rep failed`);
+    assert.equal(sh.shells.length, 1);
+    assert.equal(sh.faces.filter(isFacetFace).length, 0);
+  }
+
+  // 4. 3-station curved/barrelled corner_r loft (degreeV >= 2) exercises non-ruled line-to-curve G1 alignment
+  const barrelSh = evaluatePart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(18, 14), 4) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(22, 17), 4.5) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(15, 12), 3.5) },
+    { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 14 }, { sketch: 's2', z: 28 }] },
+    { id: 'sh', kind: 'shell', target: 'lf', thickness: 1.2, open: ['lf.top'] },
+  ]).outputs[0].brep;
+  assert.equal(checkBrep(barrelSh, { strict: true }).valid, true, '3-station barrelled corner_r loft strict B-Rep failed');
+  assert.equal(barrelSh.shells.length, 1);
+  assert.equal(barrelSh.faces.filter(isFacetFace).length, 0);
+
+  // 5. SE(3) tilted off-origin frame invariance
+  const tiltedPlane = { origin: [-18, 25, 11], normal: [0.6, -0.48, 0.64], xAxis: [0.8, 0.36, -0.48] };
+  const shAxis = evaluatePart([...baseLoft(), { id: 'sh', kind: 'shell', target: 'lf', thickness: 1.5, open: ['lf.top'] }]).outputs[0].brep;
+  const shTilt = evaluatePart([...baseLoft(tiltedPlane), { id: 'sh', kind: 'shell', target: 'lf', thickness: 1.5, open: ['lf.top'] }]).outputs[0].brep;
+  assert.equal(checkBrep(shTilt, { strict: true }).valid, true);
+  const vAxis = brepMassProperties(shAxis, 1).volume;
+  const vTilt = brepMassProperties(shTilt, 1).volume;
+  assert.ok(Math.abs(vTilt - vAxis) / vAxis <= 1e-5, `SE(3) drift ${Math.abs(vTilt - vAxis) / vAxis}`);
+
+  // 6. Genuine refusals remain strictly enforced ([OFFSET_FOLDS], [WALL_TOO_THIN], non-finite/non-positive)
+  for (const badT of [4.0, 12.0]) {
+    assert.throws(
+      () => evaluatePart([...baseLoft(), { id: 'sh', kind: 'shell', target: 'lf', thickness: badT, open: ['lf.top'] }]),
+      err => /OFFSET_FOLDS|WALL_TOO_THIN/.test(String(err?.code) + ' ' + String(err?.message)),
+      `t=${badT} must refuse`,
+    );
+  }
+  for (const [h, open] of [[3.5, []], [1.5, ['lf.top']]]) {
+    assert.throws(
+      () => evaluatePart([
+        { id: 's0', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(20, 15), 4) },
+        { id: 's1', kind: 'sketch', profile: 'loop', segments: roundedPolygonLoop(rectPts(18, 13), 4) },
+        { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: h }] },
+        { id: 'sh', kind: 'shell', target: 'lf', thickness: 2.0, open },
+      ]),
+      err => /WALL_TOO_THIN/.test(String(err?.code) + ' ' + String(err?.message)),
+      `thin loft h=${h} open=${open.join(',')} must refuse WALL_TOO_THIN`,
+    );
+  }
+  for (const badT of [0, -1, ...makeNonFiniteValues()]) {
+    assert.throws(
+      () => evaluatePart([...baseLoft(), { id: 'sh', kind: 'shell', target: 'lf', thickness: badT, open: ['lf.top'] }]),
+      err => /PARAMETER|INPUT|positive|finite/i.test(String(err?.code) + ' ' + String(err?.message)),
+    );
+  }
+});

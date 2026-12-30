@@ -1544,9 +1544,10 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
         if (X.face.id === Fid) return;
         const foot = exactFoot(X, q);
         if (pointTriangleDistance2(P, I, i, foot[0], foot[1], foot[2]) > chord2) return;
-        if (keptAdjacent.get(Fid)?.has(X.face.id) && srcP) {
-          const nF = unitFromTo(srcP, q);
-          if (nF && dot(nF, exactNormal(X, foot)) >= -1e-6) return;
+        if (keptAdjacent.get(Fid)?.has(X.face.id)) {
+          const nF = srcN ?? (srcP ? unitFromTo(srcP, q) : null);
+          const nX = exactNormal(X, foot);
+          if (nF && dot(nF, nX) >= -1e-6 && dotSub(q, foot, nX) <= 1e-6 * t) return;
         }
         const d = dist(q, foot);
         if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${X.name}: the body is thinner than twice the wall there`);
@@ -1594,6 +1595,11 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
       }
       const [gu, gv] = nearestOn(G, q, uvOf[2 * j0], uvOf[2 * j0 + 1]);
       const footG = G.at(gu, gv), d = dist(footG, q);
+      if (G.face.id !== Fid && keptAdjacent.get(Fid)?.has(G.face.id)) {
+        const nF = srcN ?? (srcP ? unitFromTo(srcP, q) : null);
+        const nG = normalOf(G, gu, gv);
+        if (nF && dot(nF, nG) >= -1e-6 && dotSub(q, footG, nG) <= 1e-6 * t) return;
+      }
       if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${G.name}: the body is thinner than twice the wall there`);
       faceFootStamp[fIdx] = stamp;
       faceFootX[fIdx] = footG[0]; faceFootY[fIdx] = footG[1]; faceFootZ[fIdx] = footG[2];
