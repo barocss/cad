@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { emptyDoc, type StudioDoc } from '@barocss/cad-model/engine/doc';
@@ -10,13 +10,17 @@ import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { encodePngBytes, renderPictureView } from '@barocss/cad-model/chat/views';
 import {
   CliRefusalError,
+  COMPARE_CROPS_SCHEMA,
+  compareImageCrops,
   comparePictureAgainstModel,
+  createMcpDispatcher,
   decodeJpeg,
   decodePng,
   decodePreAlignmentMask,
   decodeReferenceImage,
   detectImageFormat,
   extractForegroundSilhouette,
+  runCli,
 } from '../src/index.ts';
 
 // -----------------------------------------------------------------------------
@@ -643,4 +647,188 @@ test('#1373: comparePictureAgainstModel refuses ambiguous opaque tight-crops, pr
   });
   assert.equal(rTightPixel.reference.foregroundPixels, 9600);
   assert.equal(rTightPixel.metrics.silhouetteIoU, 0.96);
+});
+
+// -----------------------------------------------------------------------------
+// Issue #6220: Evidence Gate G3 — ROI Crop Material Parity & HF Aliasing
+// -----------------------------------------------------------------------------
+
+test('#6220: compareImageCrops detects RT/PT luminance drift, HF aliasing risk, excludes studio white background, writes contact sheet, and wires MCP image.compare_crops + CLI compare-crops', async () => {
+  const W = 80;
+  const H = 80;
+  // Build PT image: studio white background outside [10..70, 10..70], smooth mid-gray (120) inside
+  const ptPng = encodeRgbaPng(W, H, (x, y) => {
+    if (x < 10 || x >= 70 || y < 10 || y >= 70) return [255, 255, 255, 255];
+    // Gentle linear gradient so ptHfVar is small and positive
+    const v = 115 + Math.round(((x - 10) / 60) * 10);
+    return [v, v, v, 255];
+  });
+
+  // Matching RT image (within 2 luma units and same smoothness)
+  const rtMatchPng = encodeRgbaPng(W, H, (x, y) => {
+    if (x < 10 || x >= 70 || y < 10 || y >= 70) return [255, 255, 255, 255];
+    const v = 117 + Math.round(((x - 10) / 60) * 10);
+    return [v, v, v, 255];
+  });
+
+  // Drifted + aliased RT image:
+  // Top-half ROI [12..68, 12..36]: +35 brightness drift (dark/light mismatch)
+  // Bottom-half ROI [12..68, 44..68]: checkerboard high-frequency speckle around luma 120
+  const rtBadPng = encodeRgbaPng(W, H, (x, y) => {
+    if (x < 10 || x >= 70 || y < 10 || y >= 70) return [255, 255, 255, 255];
+    if (y < 40) {
+      const v = 155 + Math.round(((x - 10) / 60) * 10);
+      return [v, v, v, 255];
+    }
+    const v = (x + y) % 2 === 0 ? 150 : 90;
+    return [v, v, v, 255];
+  });
+
+  const tmpDir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-compare-crops-6220-')));
+  try {
+    const sheetPath = join(tmpDir, 'sheet.png');
+    // 1. Clean matching RT vs PT with normalized ROI & studio white background exclusion
+    const passRep = await compareImageCrops({
+      rtBytes: rtMatchPng,
+      ptBytes: ptPng,
+      refBytes: ptPng,
+      rois: [{ name: 'body_center', x: 0.05, y: 0.05, w: 0.9, h: 0.9 }],
+      excludeBackground: true,
+      contactSheetOut: sheetPath,
+    });
+    assert.equal(passRep.schema, COMPARE_CROPS_SCHEMA);
+    assert.equal(passRep.passed, true);
+    assert.equal(passRep.gateG3.passed, true);
+    assert.equal(passRep.rois.length, 1);
+    assert.deepEqual(passRep.rois[0].flags, []);
+    assert.ok(passRep.rois[0].rtPtLumaDiff <= 3.0, `expected <=3 luma diff, got ${passRep.rois[0].rtPtLumaDiff}`);
+    assert.ok(passRep.rois[0].rtPtHfRatio <= 1.35, `expected <=1.35 HF ratio, got ${passRep.rois[0].rtPtHfRatio}`);
+    assert.ok(passRep.rois[0].refLuma !== null && Math.abs(passRep.rois[0].refLuma - passRep.rois[0].ptLuma) < 1e-6);
+    // White border was excluded so foregroundPixels < full ROI area (72*72=5184, inner is 60*60=3600)
+    assert.equal(passRep.rois[0].foregroundPixelsRt, 3600);
+    assert.equal(passRep.contactSheetOut, sheetPath);
+    assert.ok(passRep.contactSheetSha256 && passRep.contactSheetSha256.length === 64);
+    assert.equal(detectImageFormat(readFileSync(sheetPath)), 'png');
+
+    // 2. Failing RT vs PT: top ROI fails luma drift, bottom ROI fails HF aliasing risk
+    const failRep = await compareImageCrops({
+      rtBytes: rtBadPng,
+      ptBytes: ptPng,
+      coordinateMode: 'pixel',
+      rois: [
+        { name: 'top_luma_drift', x: 12, y: 12, w: 56, h: 24 },
+        { name: 'bottom_hf_speckle', x: 12, y: 44, w: 56, h: 24 },
+      ],
+    });
+    assert.equal(failRep.passed, false);
+    assert.equal(failRep.gateG3.passed, false);
+    assert.equal(failRep.gateG3.failCount, 2);
+    assert.ok(failRep.rois[0].flags.includes('rt_pt_luma_drift'), `expected luma drift flag, got ${JSON.stringify(failRep.rois[0])}`);
+    assert.ok(failRep.rois[0].rtPtLumaDiff > 30);
+    assert.ok(failRep.rois[1].flags.includes('rt_hf_aliasing_risk'), `expected HF aliasing flag, got ${JSON.stringify(failRep.rois[1])}`);
+    assert.ok(failRep.rois[1].rtPtHfRatio > 1.35);
+
+    // 3. Adversarial ROI validation refusals
+    await assert.rejects(
+      () => compareImageCrops({ rtBytes: rtMatchPng, ptBytes: ptPng, rois: [{ name: '__proto__', x: 0, y: 0, w: 10, h: 10 }] }),
+      err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_CROP_ROI',
+    );
+    await assert.rejects(
+      () => compareImageCrops({ rtBytes: rtMatchPng, ptBytes: ptPng, coordinateMode: 'pixel', rois: [{ name: 'oob', x: 70, y: 70, w: 20, h: 20 }] }),
+      err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_CROP_ROI',
+    );
+    await assert.rejects(
+      () => compareImageCrops({ rtBytes: rtMatchPng, ptBytes: ptPng, rois: [{ name: 'dup', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, { name: 'dup', x: 0.3, y: 0.3, w: 0.2, h: 0.2 }] }),
+      err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_CROP_ROI',
+    );
+
+    // 4. MCP `image` action `compare_crops` + path traversal guard + CLI `compare-crops`
+    const rtFile = join(tmpDir, 'rt.png');
+    const ptFile = join(tmpDir, 'pt.png');
+    const outJson = join(tmpDir, 'crops.json');
+    writeFileSync(rtFile, rtBadPng);
+    writeFileSync(ptFile, ptPng);
+
+    const mcp = await createMcpDispatcher({
+      workspaceDir: tmpDir,
+      allowedDirs: [tmpDir],
+      toolExposure: 'full',
+      loadEnvPlugins: false,
+      paramCheck: 'off',
+    });
+    try {
+      const mcpRes = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'compare_crops',
+            rtPath: rtFile,
+            ptPath: ptFile,
+            coordinateMode: 'pixel',
+            rois: [{ name: 'speckle', x: 12, y: 44, w: 56, h: 24 }],
+          },
+        },
+      });
+      const sc = (mcpRes?.result as { isError: boolean; structuredContent: Record<string, unknown> }).structuredContent;
+      assert.equal((mcpRes?.result as { isError: boolean }).isError, false);
+      assert.equal(sc.passed, false);
+      assert.equal((sc.gateG3 as { passed: boolean }).passed, false);
+
+      // Path traversal blocked
+      const escRes = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'compare_crops',
+            rtPath: '../outside-escape.png',
+            ptPath: ptFile,
+            rois: [{ name: 'a', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }],
+          },
+        },
+      });
+      assert.equal((escRes?.result as { isError: boolean }).isError, true);
+
+      // Non-numeric maxLumaDiff refused even with paramCheck='off'
+      const badNumRes = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'compare_crops',
+            rtPath: rtFile,
+            ptPath: ptFile,
+            maxLumaDiff: 'evil',
+            rois: [{ name: 'a', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }],
+          },
+        },
+      });
+      assert.equal((badNumRes?.result as { isError: boolean }).isError, true);
+    } finally {
+      mcp.dispose();
+    }
+
+    // CLI compare-crops returns exit code 1 when Gate G3 fails and writes deterministic JSON report
+    const cliCode = await runCli([
+      'compare-crops',
+      '--rt', rtFile,
+      '--pt', ptFile,
+      '--coord-mode', 'pixel',
+      '--rois', JSON.stringify([{ name: 'speckle', x: 12, y: 44, w: 56, h: 24 }]),
+      '--out', outJson,
+    ]);
+    assert.equal(cliCode, 1);
+    const cliParsed = JSON.parse(readFileSync(outJson, 'utf8')) as { gateG3: { passed: boolean }; rois: Array<{ flags: string[] }> };
+    assert.equal(cliParsed.gateG3.passed, false);
+    assert.ok(cliParsed.rois[0].flags.includes('rt_hf_aliasing_risk'));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

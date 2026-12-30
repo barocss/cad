@@ -1380,3 +1380,452 @@ export async function comparePictureAgainstModel(
     ...(diffImage ? { diffImage } : {}),
   };
 }
+
+// =============================================================================
+// Evidence Gate G3: ROI Crop Material Parity & Laplacian HF Aliasing (`#6220`)
+// =============================================================================
+
+export const COMPARE_CROPS_SCHEMA = 'barocss-cad-compare-crops' as const;
+export const COMPARE_CROPS_VERSION = 1 as const;
+export const DEFAULT_G3_MAX_LUMA_DIFF = 12.0;
+export const DEFAULT_G3_MAX_HF_RATIO = 1.35;
+export const DEFAULT_G3_HF_EPS = 1e-3;
+
+export type CropCoordinateMode = 'auto' | 'normalized' | 'pixel';
+export type CropFlag = 'rt_pt_luma_drift' | 'rt_hf_aliasing_risk';
+
+export interface CropRoiSpec {
+  readonly name: string;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface CompareCropsOptions {
+  readonly rtBytes: Uint8Array;
+  readonly ptBytes: Uint8Array;
+  readonly refBytes?: Uint8Array;
+  readonly rois: readonly CropRoiSpec[];
+  readonly coordinateMode?: CropCoordinateMode;
+  /** Exclude transparent & near-white studio background pixels from luma/HF metrics. */
+  readonly excludeBackground?: boolean;
+  /** RGB channel threshold (>=) treated as studio white background when `excludeBackground` is true (default 248). */
+  readonly backgroundWhiteThreshold?: number;
+  /** Gate G3 maximum allowed |rtLuma - ptLuma| in [0..255] (default 12.0). */
+  readonly maxLumaDiff?: number;
+  /** Gate G3 maximum allowed rtHfVar / max(ptHfVar, eps) ratio (default 1.35). */
+  readonly maxHfRatio?: number;
+  /** Denominator floor for Laplacian HF variance ratio (default 1e-3). */
+  readonly hfEps?: number;
+  /** Optional PNG destination for a tiled [REF|]RT|PT annotated crop comparison contact sheet. */
+  readonly contactSheetOut?: string;
+  /** Per-tile square dimension in pixels for contact sheet output (default 160). */
+  readonly contactSheetTilePx?: number;
+}
+
+export interface CropPixelRect {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface CropComparisonEntry {
+  readonly name: string;
+  readonly pixelRectRt: CropPixelRect;
+  readonly pixelRectPt: CropPixelRect;
+  readonly pixelRectRef: CropPixelRect | null;
+  readonly refLuma: number | null;
+  readonly rtLuma: number;
+  readonly ptLuma: number;
+  readonly rtPtLumaDiff: number;
+  readonly rtHfVar: number;
+  readonly ptHfVar: number;
+  readonly refHfVar: number | null;
+  readonly rtPtHfRatio: number;
+  readonly foregroundPixelsRt: number;
+  readonly foregroundPixelsPt: number;
+  readonly flags: readonly CropFlag[];
+  readonly status: 'PASS' | 'FAIL';
+  readonly g3Passed: boolean;
+}
+
+export interface CompareCropsReport {
+  readonly schema: typeof COMPARE_CROPS_SCHEMA;
+  readonly version: typeof COMPARE_CROPS_VERSION;
+  readonly ok: true;
+  readonly passed: boolean;
+  readonly excludeBackground: boolean;
+  readonly images: {
+    readonly rt: { readonly width: number; readonly height: number; readonly format: 'png' | 'jpeg' };
+    readonly pt: { readonly width: number; readonly height: number; readonly format: 'png' | 'jpeg' };
+    readonly ref: { readonly width: number; readonly height: number; readonly format: 'png' | 'jpeg' } | null;
+  };
+  readonly rois: readonly CropComparisonEntry[];
+  readonly gateG3: {
+    readonly passed: boolean;
+    readonly totalRois: number;
+    readonly passCount: number;
+    readonly failCount: number;
+    readonly maxLumaDiffLimit: number;
+    readonly maxHfRatioLimit: number;
+    readonly maxObservedLumaDiff: number;
+    readonly maxObservedHfRatio: number;
+    readonly failingRois: readonly string[];
+  };
+  readonly contactSheetOut?: string;
+  readonly contactSheetSha256?: string;
+}
+
+const FORBIDDEN_ROI_NAMES = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']);
+
+function resolveRoiRect(
+  roi: CropRoiSpec,
+  imgW: number,
+  imgH: number,
+  mode: CropCoordinateMode,
+  label: string,
+): CropPixelRect {
+  const { x, y, w, h } = roi;
+  if (
+    typeof x !== 'number' || typeof y !== 'number' || typeof w !== 'number' || typeof h !== 'number' ||
+    !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h)
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_CROP_ROI',
+      message: `ROI "${roi.name}" coordinates must be finite numbers.`,
+    });
+  }
+  if (x < 0 || y < 0 || w <= 0 || h <= 0) {
+    throw new CliRefusalError({
+      code: 'INVALID_CROP_ROI',
+      message: `ROI "${roi.name}" must have x >= 0, y >= 0, w > 0, h > 0.`,
+    });
+  }
+
+  const isNormalized =
+    mode === 'normalized' ||
+    (mode === 'auto' && x <= 1 && y <= 1 && w <= 1 && h <= 1 && x + w <= 1 + 1e-9 && y + h <= 1 + 1e-9);
+
+  if (isNormalized) {
+    if (x + w > 1 + 1e-6 || y + h > 1 + 1e-6) {
+      throw new CliRefusalError({
+        code: 'INVALID_CROP_ROI',
+        message: `Normalized ROI "${roi.name}" exceeds [0, 1] bounds (x+w=${x + w}, y+h=${y + h}).`,
+      });
+    }
+    const px = Math.min(imgW - 1, Math.max(0, Math.floor(x * imgW)));
+    const py = Math.min(imgH - 1, Math.max(0, Math.floor(y * imgH)));
+    const pw = Math.min(imgW - px, Math.max(1, Math.round(w * imgW)));
+    const ph = Math.min(imgH - py, Math.max(1, Math.round(h * imgH)));
+    return { x: px, y: py, w: pw, h: ph };
+  }
+
+  const px = Math.floor(x);
+  const py = Math.floor(y);
+  const pw = Math.round(w);
+  const ph = Math.round(h);
+  if (pw <= 0 || ph <= 0 || px + pw > imgW || py + ph > imgH) {
+    throw new CliRefusalError({
+      code: 'INVALID_CROP_ROI',
+      message: `Pixel ROI "${roi.name}" (${px},${py} ${pw}x${ph}) exceeds ${label} image bounds (${imgW}x${imgH}).`,
+    });
+  }
+  return { x: px, y: py, w: pw, h: ph };
+}
+
+function measureCropStats(
+  img: DecodedRgbaImage,
+  rect: CropPixelRect,
+  excludeBackground: boolean,
+  bgWhiteThreshold: number,
+): { readonly luma: number; readonly hfVar: number; readonly foregroundPixels: number } {
+  const { x: rx, y: ry, w: rw, h: rh } = rect;
+  const total = rw * rh;
+  const lumaGrid = new Float64Array(total);
+  const fgMask = new Uint8Array(total);
+  let fgCount = 0;
+  let fgLumaSum = 0;
+  let allLumaSum = 0;
+
+  for (let cy = 0; cy < rh; cy++) {
+    const sy = ry + cy;
+    for (let cx = 0; cx < rw; cx++) {
+      const sx = rx + cx;
+      const off = (sy * img.width + sx) * 4;
+      const r = img.data[off];
+      const g = img.data[off + 1];
+      const b = img.data[off + 2];
+      const a = img.data[off + 3];
+      const yVal = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const idx = cy * rw + cx;
+      lumaGrid[idx] = yVal;
+      allLumaSum += yVal;
+
+      const isBg =
+        excludeBackground &&
+        (a < 128 || (r >= bgWhiteThreshold && g >= bgWhiteThreshold && b >= bgWhiteThreshold));
+      if (!isBg) {
+        fgMask[idx] = 1;
+        fgCount++;
+        fgLumaSum += yVal;
+      }
+    }
+  }
+
+  const useFg = excludeBackground && fgCount > 0;
+  const meanLuma = useFg ? fgLumaSum / fgCount : allLumaSum / Math.max(1, total);
+
+  // Laplacian high-frequency variance: var(4*c - l - r - u - d)
+  let lapCountFg = 0;
+  let lapSumFg = 0;
+  let lapSqSumFg = 0;
+  let lapCountAll = 0;
+  let lapSumAll = 0;
+  let lapSqSumAll = 0;
+
+  if (rw >= 3 && rh >= 3) {
+    for (let cy = 1; cy < rh - 1; cy++) {
+      const rowOff = cy * rw;
+      for (let cx = 1; cx < rw - 1; cx++) {
+        const idx = rowOff + cx;
+        const lap =
+          4 * lumaGrid[idx] -
+          lumaGrid[idx - 1] -
+          lumaGrid[idx + 1] -
+          lumaGrid[idx - rw] -
+          lumaGrid[idx + rw];
+        lapCountAll++;
+        lapSumAll += lap;
+        lapSqSumAll += lap * lap;
+        if (
+          fgMask[idx] === 1 &&
+          fgMask[idx - 1] === 1 &&
+          fgMask[idx + 1] === 1 &&
+          fgMask[idx - rw] === 1 &&
+          fgMask[idx + rw] === 1
+        ) {
+          lapCountFg++;
+          lapSumFg += lap;
+          lapSqSumFg += lap * lap;
+        }
+      }
+    }
+  }
+
+  let hfVar = 0;
+  if (useFg && lapCountFg >= 4) {
+    const meanLap = lapSumFg / lapCountFg;
+    hfVar = Math.max(0, lapSqSumFg / lapCountFg - meanLap * meanLap);
+  } else if (lapCountAll > 0) {
+    const meanLap = lapSumAll / lapCountAll;
+    hfVar = Math.max(0, lapSqSumAll / lapCountAll - meanLap * meanLap);
+  }
+
+  return {
+    luma: meanLuma,
+    hfVar,
+    foregroundPixels: useFg ? fgCount : total,
+  };
+}
+
+function blitScaledCrop(
+  src: DecodedRgbaImage,
+  rect: CropPixelRect,
+  dst: Uint8ClampedArray,
+  dstW: number,
+  dstX: number,
+  dstY: number,
+  tilePx: number,
+  borderRgb: readonly [number, number, number],
+): void {
+  const border = 3;
+  const inner = Math.max(1, tilePx - border * 2);
+  for (let ty = 0; ty < tilePx; ty++) {
+    for (let tx = 0; tx < tilePx; tx++) {
+      const dstOff = ((dstY + ty) * dstW + (dstX + tx)) * 4;
+      if (tx < border || ty < border || tx >= tilePx - border || ty >= tilePx - border) {
+        dst[dstOff] = borderRgb[0];
+        dst[dstOff + 1] = borderRgb[1];
+        dst[dstOff + 2] = borderRgb[2];
+        dst[dstOff + 3] = 255;
+        continue;
+      }
+      const sx = rect.x + Math.min(rect.w - 1, Math.floor(((tx - border) / inner) * rect.w));
+      const sy = rect.y + Math.min(rect.h - 1, Math.floor(((ty - border) / inner) * rect.h));
+      const srcOff = (sy * src.width + sx) * 4;
+      dst[dstOff] = src.data[srcOff];
+      dst[dstOff + 1] = src.data[srcOff + 1];
+      dst[dstOff + 2] = src.data[srcOff + 2];
+      dst[dstOff + 3] = 255;
+    }
+  }
+}
+
+/**
+ * Compares RT vs PT (and optional REF) image crops across named ROIs using Rec.709 luminance
+ * drift and Laplacian high-frequency variance ratio (Gate G3: `|rtLuma - ptLuma| <= 12`,
+ * `rtPtHfRatio <= 1.35`).
+ */
+export async function compareImageCrops(options: CompareCropsOptions): Promise<CompareCropsReport> {
+  if (!options || typeof options !== 'object') {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'compare_crops requires an options object.' });
+  }
+  if (!Array.isArray(options.rois) || options.rois.length === 0) {
+    throw new CliRefusalError({
+      code: 'INVALID_CROP_ROI',
+      message: 'compare_crops requires a non-empty `rois` array of { name, x, y, w, h }.',
+    });
+  }
+
+  const maxLumaDiff = options.maxLumaDiff ?? DEFAULT_G3_MAX_LUMA_DIFF;
+  const maxHfRatio = options.maxHfRatio ?? DEFAULT_G3_MAX_HF_RATIO;
+  const hfEps = options.hfEps ?? DEFAULT_G3_HF_EPS;
+  const bgWhiteThreshold = options.backgroundWhiteThreshold ?? 248;
+  const excludeBackground = options.excludeBackground === true;
+  const coordinateMode: CropCoordinateMode = options.coordinateMode ?? 'auto';
+
+  if (typeof maxLumaDiff !== 'number' || !Number.isFinite(maxLumaDiff) || maxLumaDiff < 0) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'maxLumaDiff must be a finite non-negative number.' });
+  }
+  if (typeof maxHfRatio !== 'number' || !Number.isFinite(maxHfRatio) || maxHfRatio <= 0) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'maxHfRatio must be a finite positive number.' });
+  }
+  if (typeof hfEps !== 'number' || !Number.isFinite(hfEps) || hfEps <= 0) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'hfEps must be a finite positive number.' });
+  }
+
+  const rtImg = decodeReferenceImage(options.rtBytes);
+  const ptImg = decodeReferenceImage(options.ptBytes);
+  const refImg = options.refBytes ? decodeReferenceImage(options.refBytes) : null;
+
+  const seenNames = new Set<string>();
+  const entries: CropComparisonEntry[] = [];
+  let maxObservedLumaDiff = 0;
+  let maxObservedHfRatio = 0;
+
+  for (const roi of options.rois) {
+    if (!roi || typeof roi !== 'object' || typeof roi.name !== 'string' || !roi.name.trim() || FORBIDDEN_ROI_NAMES.has(roi.name.trim())) {
+      throw new CliRefusalError({
+        code: 'INVALID_CROP_ROI',
+        message: `Invalid ROI name "${String(roi?.name)}".`,
+      });
+    }
+    const name = roi.name.trim();
+    if (seenNames.has(name)) {
+      throw new CliRefusalError({
+        code: 'INVALID_CROP_ROI',
+        message: `Duplicate ROI name "${name}".`,
+      });
+    }
+    seenNames.add(name);
+
+    const rectRt = resolveRoiRect(roi, rtImg.width, rtImg.height, coordinateMode, 'RT');
+    const rectPt = resolveRoiRect(roi, ptImg.width, ptImg.height, coordinateMode, 'PT');
+    const rectRef = refImg ? resolveRoiRect(roi, refImg.width, refImg.height, coordinateMode, 'REF') : null;
+
+    const rtStats = measureCropStats(rtImg, rectRt, excludeBackground, bgWhiteThreshold);
+    const ptStats = measureCropStats(ptImg, rectPt, excludeBackground, bgWhiteThreshold);
+    const refStats = refImg && rectRef ? measureCropStats(refImg, rectRef, excludeBackground, bgWhiteThreshold) : null;
+
+    const rtPtLumaDiff = Math.abs(rtStats.luma - ptStats.luma);
+    const rtPtHfRatio =
+      rtStats.hfVar <= hfEps && ptStats.hfVar <= hfEps
+        ? 1.0
+        : rtStats.hfVar / Math.max(ptStats.hfVar, hfEps);
+
+    const flags: CropFlag[] = [];
+    if (rtPtLumaDiff > maxLumaDiff) flags.push('rt_pt_luma_drift');
+    if (rtPtHfRatio > maxHfRatio) flags.push('rt_hf_aliasing_risk');
+    const g3Passed = flags.length === 0;
+
+    const rDiff = roundNum(rtPtLumaDiff, 4);
+    const rRatio = roundNum(rtPtHfRatio, 4);
+    if (rDiff > maxObservedLumaDiff) maxObservedLumaDiff = rDiff;
+    if (rRatio > maxObservedHfRatio) maxObservedHfRatio = rRatio;
+
+    entries.push({
+      name,
+      pixelRectRt: rectRt,
+      pixelRectPt: rectPt,
+      pixelRectRef: rectRef,
+      refLuma: refStats ? roundNum(refStats.luma, 3) : null,
+      rtLuma: roundNum(rtStats.luma, 3),
+      ptLuma: roundNum(ptStats.luma, 3),
+      rtPtLumaDiff: rDiff,
+      rtHfVar: roundNum(rtStats.hfVar, 4),
+      ptHfVar: roundNum(ptStats.hfVar, 4),
+      refHfVar: refStats ? roundNum(refStats.hfVar, 4) : null,
+      rtPtHfRatio: rRatio,
+      foregroundPixelsRt: rtStats.foregroundPixels,
+      foregroundPixelsPt: ptStats.foregroundPixels,
+      flags,
+      status: g3Passed ? 'PASS' : 'FAIL',
+      g3Passed,
+    });
+  }
+
+  let contactSheetOut: string | undefined;
+  let contactSheetSha256: string | undefined;
+  if (options.contactSheetOut && options.contactSheetOut.trim()) {
+    const tilePx = Math.max(32, Math.min(512, Math.floor(options.contactSheetTilePx ?? 160)));
+    const cols = refImg ? 3 : 2;
+    const pad = 8;
+    const sheetW = cols * tilePx + (cols + 1) * pad;
+    const sheetH = entries.length * tilePx + (entries.length + 1) * pad;
+    const rgba = new Uint8ClampedArray(sheetW * sheetH * 4);
+    // Dark neutral studio backdrop
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = 28;
+      rgba[i + 1] = 30;
+      rgba[i + 2] = 34;
+      rgba[i + 3] = 255;
+    }
+    entries.forEach((entry, rowIdx) => {
+      const y = pad + rowIdx * (tilePx + pad);
+      const border: readonly [number, number, number] = entry.g3Passed ? [46, 204, 113] : [231, 76, 60];
+      let colIdx = 0;
+      if (refImg && entry.pixelRectRef) {
+        blitScaledCrop(refImg, entry.pixelRectRef, rgba, sheetW, pad + colIdx * (tilePx + pad), y, tilePx, [120, 140, 170]);
+        colIdx++;
+      }
+      blitScaledCrop(rtImg, entry.pixelRectRt, rgba, sheetW, pad + colIdx * (tilePx + pad), y, tilePx, border);
+      colIdx++;
+      blitScaledCrop(ptImg, entry.pixelRectPt, rgba, sheetW, pad + colIdx * (tilePx + pad), y, tilePx, border);
+    });
+    const pngBytes = await encodePngBytes(rgba, sheetW, sheetH);
+    contactSheetSha256 = sha256Hex(pngBytes);
+    contactSheetOut = options.contactSheetOut.trim();
+    writeAtomicBytes(contactSheetOut, pngBytes);
+  }
+
+  const failingRois = entries.filter((e) => !e.g3Passed).map((e) => e.name);
+  const g3Passed = failingRois.length === 0;
+
+  return {
+    schema: COMPARE_CROPS_SCHEMA,
+    version: COMPARE_CROPS_VERSION,
+    ok: true,
+    passed: g3Passed,
+    excludeBackground,
+    images: {
+      rt: { width: rtImg.width, height: rtImg.height, format: rtImg.format },
+      pt: { width: ptImg.width, height: ptImg.height, format: ptImg.format },
+      ref: refImg ? { width: refImg.width, height: refImg.height, format: refImg.format } : null,
+    },
+    rois: entries,
+    gateG3: {
+      passed: g3Passed,
+      totalRois: entries.length,
+      passCount: entries.length - failingRois.length,
+      failCount: failingRois.length,
+      maxLumaDiffLimit: maxLumaDiff,
+      maxHfRatioLimit: maxHfRatio,
+      maxObservedLumaDiff,
+      maxObservedHfRatio,
+      failingRois,
+    },
+    ...(contactSheetOut ? { contactSheetOut, contactSheetSha256 } : {}),
+  };
+}

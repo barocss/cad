@@ -474,4 +474,19 @@ describe('MCP catalog parity checker (#4787)', () => {
       dispatcher2.dispose();
     }
   });
+
+  it('registers #6220 evidence-gate actions on grouped tools (query/assembly/image/describe) in full tier while preserving CORE_MCP_TOOL_NAMES === 10', () => {
+    assert.equal(CORE_MCP_TOOL_NAMES.size, 10);
+    for (const toolName of ['query', 'assembly', 'image', 'describe'] as const) {
+      assert.equal(CORE_MCP_TOOL_NAMES.has(toolName), false, `${toolName} must stay out of core 10-tool budget`);
+      const spec = STRUCTURED_MCP_TOOLS.find((t) => t.name === toolName);
+      assert.ok(spec, `${toolName} must be registered in STRUCTURED_MCP_TOOLS`);
+      assert.equal(spec.annotations?.readOnlyHint, true, `${toolName} evidence action must be readOnly`);
+      assert.equal(
+        getMcpToolRiskTier(toolName),
+        'read',
+        `${toolName} must be classified as riskTier 'read' in BUILT_IN_MCP_TOOL_RISK_DESCRIPTORS`,
+      );
+    }
+  });
 });
