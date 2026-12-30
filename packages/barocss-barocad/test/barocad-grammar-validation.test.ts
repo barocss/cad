@@ -5723,4 +5723,28 @@ test('#6269: check assertions and expressions apply consistent IEEE-754 floating
   assert.equal(evaluateBarocadComparison(1e6 + 0.1 + 0.2, '>=', 1e6 + 0.3), true);
   assert.equal(evaluateBarocadComparison(1e6 + 0.1 + 0.2, '==', 1e6 + 0.3), true);
   assert.equal(evaluateBarocadComparison(1e6, '>=', 1e6 + 0.01), false);
+
+  // 6. R2 boundary trichotomy & antisymmetry (must hold at exact eps boundaries without 53-bit rounding contradictions!)
+  for (const [a, b] of [
+    [0.3, 0.300000001],
+    [0.300000001, 0.3],
+    [1, 1.000000001],
+    [1.000000001, 1],
+    [10, 10.00000001],
+    [10.00000001, 10],
+    [21.40 - 21.25, 0.15],
+    [0.1 + 0.2, 0.3],
+  ] as const) {
+    const eq = evaluateBarocadComparison(a, '==', b);
+    const ne = evaluateBarocadComparison(a, '!=', b);
+    const lt = evaluateBarocadComparison(a, '<', b);
+    const le = evaluateBarocadComparison(a, '<=', b);
+    const gt = evaluateBarocadComparison(a, '>', b);
+    const ge = evaluateBarocadComparison(a, '>=', b);
+    assert.equal(eq, le && ge, `antisymmetry failed at (${a}, ${b}): eq=${eq}, le=${le}, ge=${ge}`);
+    assert.equal(ne, !eq, `negation != failed at (${a}, ${b})`);
+    assert.equal(lt, !ge, `negation < vs >= failed at (${a}, ${b})`);
+    assert.equal(gt, !le, `negation > vs <= failed at (${a}, ${b})`);
+    assert.equal((lt ? 1 : 0) + (eq ? 1 : 0) + (gt ? 1 : 0), 1, `trichotomy failed at (${a}, ${b}): lt=${lt}, eq=${eq}, gt=${gt}`);
+  }
 });

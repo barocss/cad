@@ -283,13 +283,14 @@ export function evaluateBarocadComparison(lhs: number, op: string, rhs: number):
     }
   }
   const eps = 1e-9 * Math.max(1, Math.abs(lhs), Math.abs(rhs));
+  const diff = lhs - rhs;
   switch (op) {
-    case '==': return Math.abs(lhs - rhs) <= eps;
-    case '!=': return Math.abs(lhs - rhs) > eps;
-    case '<': return lhs + eps < rhs;
-    case '<=': return lhs <= rhs + eps;
-    case '>': return lhs > rhs + eps;
-    case '>=': return lhs + eps >= rhs;
+    case '==': return Math.abs(diff) <= eps;
+    case '!=': return Math.abs(diff) > eps;
+    case '<': return diff < -eps;
+    case '<=': return diff <= eps;
+    case '>': return diff > eps;
+    case '>=': return diff >= -eps;
     default: return false;
   }
 }
