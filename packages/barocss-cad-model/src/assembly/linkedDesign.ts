@@ -758,19 +758,39 @@ function geometricFaceMatchScore(oldFace: MateFace, candidate: MateFace): number
   }
 }
 
+function collectAssemblyCutFaceKeys(table: FaceTable): ReadonlySet<string> {
+  const cutFaces = new Set<MateFace>();
+  const cutKeys = new Set<string>();
+  for (const [key, face] of Object.entries(table)) {
+    if (key.includes('assembly-cut:')) {
+      cutKeys.add(key);
+      cutFaces.add(face);
+    }
+  }
+  if (cutFaces.size > 0) {
+    for (const [key, face] of Object.entries(table)) {
+      if (cutFaces.has(face)) cutKeys.add(key);
+    }
+  }
+  return cutKeys;
+}
+
 function rematchFaceKey(
   oldFaceKey: string,
   oldTable: FaceTable,
   newTable: FaceTable,
   mateKind: MateKind,
 ): { readonly status: 'preserved' | 'retargeted' | 'broken'; readonly faceKey: string; readonly reason?: string } {
-  const exactNew = Object.prototype.hasOwnProperty.call(newTable, oldFaceKey) ? newTable[oldFaceKey] : undefined;
+  const wantAssemblyCut = oldFaceKey.includes('assembly-cut:');
+  const newCutKeys = wantAssemblyCut ? null : collectAssemblyCutFaceKeys(newTable);
+  const rawExactNew = Object.prototype.hasOwnProperty.call(newTable, oldFaceKey) ? newTable[oldFaceKey] : undefined;
+  const exactNew = rawExactNew && (!newCutKeys || !newCutKeys.has(oldFaceKey)) ? rawExactNew : undefined;
   if (exactNew) {
     if (!isFaceKindAllowedForMate(exactNew, mateKind)) {
       // Exact TopoKey exists but changed to an incompatible face kind for this mate
       const oldFace = oldTable[oldFaceKey];
       if (oldFace) {
-        const alt = findBestFaceCandidate(oldFaceKey, oldFace, newTable, mateKind);
+        const alt = findBestFaceCandidate(oldFaceKey, oldFace, newTable, mateKind, newCutKeys);
         if (alt) return { status: 'retargeted', faceKey: alt };
       }
       return {
@@ -784,7 +804,7 @@ function rematchFaceKey(
 
   const oldFace = Object.prototype.hasOwnProperty.call(oldTable, oldFaceKey) ? oldTable[oldFaceKey] : undefined;
   if (oldFace) {
-    const bestKey = findBestFaceCandidate(oldFaceKey, oldFace, newTable, mateKind);
+    const bestKey = findBestFaceCandidate(oldFaceKey, oldFace, newTable, mateKind, newCutKeys);
     if (bestKey) {
       return { status: 'retargeted', faceKey: bestKey };
     }
@@ -807,12 +827,14 @@ function findBestFaceCandidate(
   oldFace: MateFace,
   newTable: FaceTable,
   mateKind: MateKind,
+  excludedCutKeys?: ReadonlySet<string> | null,
 ): string | null {
   const wantDatum = oldFaceKey.startsWith('origin:') || oldFaceKey.startsWith('local:');
   let bestKey: string | null = null;
   let bestScore = Infinity;
   for (const [key, candidate] of Object.entries(newTable)) {
     if (!wantDatum && (key.startsWith('origin:') || key.startsWith('local:'))) continue;
+    if (excludedCutKeys && excludedCutKeys.has(key)) continue;
     if (!isFaceKindAllowedForMate(candidate, mateKind)) continue;
     const score = geometricFaceMatchScore(oldFace, candidate);
     if (score < bestScore) {
@@ -1355,14 +1377,16 @@ export function relinkOccurrence(
     const touches = mate && (affectedIds.has(hostOf(mate.a.part)) || affectedIds.has(hostOf(mate.b.part)));
     if (touches && !brokenMateIds.has(p.mate)) {
       brokenMateIds.add(p.mate);
+      const touchedRef = affectedIds.has(hostOf(mate.a.part)) ? mate.a : mate.b;
       diagnostics.push({
         featureKind: 'mate',
         featureId: p.mate,
         severity: 'error',
         status: 'broken',
         code: 'RELINK_MATE_UNSOLVED',
-        oldPath: prevInst.id,
-        newPath: prevInst.id,
+        oldPath: touchedRef.part,
+        newPath: touchedRef.part,
+        oldRef: touchedRef.face,
         message: `Mate "${p.mate}" could not be solved after relink: ${p.reason}`,
       });
     }

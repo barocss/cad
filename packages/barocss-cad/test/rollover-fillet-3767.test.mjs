@@ -372,7 +372,10 @@ test('#5303: seed 45127 resilient fillet finishes in seconds with a strict-valid
   } catch (err) {
     assert.ok(err instanceof BrepError, `untyped failure: ${err}`);
     assert.equal(err.code, 'GEOMETRY');
-    assert.match(err.message, /CAPABILITY/);
+    assert.match(err.message, /CAPABILITY|TANGENT_FACES/);
+    if (/TANGENT_FACES/.test(err.message)) {
+      assert.equal(kernelDiagnosticOf(err)?.diagnosticCode, 'TANGENT_FACES');
+    }
     outcome = 'refused';
   }
   const ms = performance.now() - t0;

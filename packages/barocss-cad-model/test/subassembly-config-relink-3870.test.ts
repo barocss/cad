@@ -368,9 +368,15 @@ test('#3870 AC2: timeline-safe single-occurrence relink preserves pattern + mirr
     d => d.featureKind === 'mate' && d.featureId === m2.mate.id && d.status === 'broken' && d.severity === 'error',
   );
   assert.ok(brokenMateDiags.length > 0, 'incompatible concentric mate must emit explicit error RelinkDiagnostic (never silent pass)');
+  assert.equal(brokenMateDiags[0].code, 'RELINK_MATE_FACE_MISSING');
   assert.equal(brokenMateDiags[0].oldPath, p1Ins.occurrenceId);
   assert.equal(brokenMateDiags[0].newPath, p1Ins.occurrenceId);
   assert.equal(brokenMateDiags[0].oldRef, pinCylFace);
+  assert.equal(
+    relinkBad.relinkDiagnostics.some(d => d.featureKind === 'mate' && d.featureId === m2.mate.id && d.status === 'retargeted'),
+    false,
+    'native part bore must never falsely rematch onto an unrelated assembly-cut cylindrical face',
+  );
 
   // Replacing p1 with a sub-assembly also emits RELINK_CUT_INCOMPATIBLE for the assembly cut targeting p1
   const subAsmReplacement: StudioDoc = {
