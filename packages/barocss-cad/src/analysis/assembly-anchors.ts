@@ -194,6 +194,12 @@ export interface ClearanceOptions {
    * high-complexity curved NURBS pairs whose face-pair product exceeds 4096 so clearance never hangs).
    */
   readonly computeExactVolume?: boolean;
+  /**
+   * When `true`, the caller has already run an exact B-Rep Boolean intersection on `(brepA, brepB)`
+   * and certified intersection volume `<= interferenceVolTol`. Skips running a duplicate `booleanAnalytic`
+   * intersection while still performing analytic parallel-cylinder and fine-mesh clearance refinement.
+   */
+  readonly exactBooleanDisjoint?: boolean;
 }
 
 type Mat3 = readonly [number, number, number, number, number, number, number, number, number];
@@ -2187,6 +2193,7 @@ function measurePreparedClearance(
   exactCurvedBoolean = true,
   pairBudgetMs = 5000,
   computeExactVolume = false,
+  exactBooleanDisjoint = false,
 ): ClearanceResult3D {
   const PA = prepA.mesh.positions;
   const PB = prepB.mesh.positions;
@@ -2268,6 +2275,7 @@ function measurePreparedClearance(
   let exactIntersectionAreaMm2: number | undefined;
   let exactIntersectionDepthMm: number | undefined;
   let exactBooleanChecked = false;
+  let cylRefined = false;
   let certifiedMeshClearance: { readonly minClearanceMm: number; readonly closestPointA: Point; readonly closestPointB: Point } | null = null;
   const sagBound = prepA.maxCurvedSagittaMm + prepB.maxCurvedSagittaMm;
   const planarCrossingExact = strictCrossing && crossingPairSagitta <= touchTol * 0.5;
@@ -2334,6 +2342,11 @@ function measurePreparedClearance(
         exactBooleanChecked = true;
         exactIntersectionVolumeMm3 = 0;
       }
+    }
+    if (exactBooleanDisjoint) {
+      booleanConfirmed = false;
+      exactBooleanChecked = true;
+      exactIntersectionVolumeMm3 = 0;
     }
     if (booleanConfirmed === null && facePairProduct <= 4096) {
       let outerCancelled = false;
@@ -2404,6 +2417,7 @@ function measurePreparedClearance(
           sagBound,
           strictCrossing || contained,
         );
+        cylRefined = true;
         if (refined) {
           finalDist = refined.dist;
           finalA = refined.ptA;
@@ -2481,7 +2495,7 @@ function measurePreparedClearance(
   // Always refine non-interfering parallel analytic cylinder pairs (e.g. gear bore vs coaxial/eccentric shaft pin,
   // or cylinder + arc_collar saddle) so coarse-tessellation chordal sagitta never under- or over-reports clearance (#6222).
   // Skip when `certifiedMeshClearance` already refined a curved NURBS pair at fine angular resolution (#6146).
-  if (!interfering && !certifiedMeshClearance && prepA.cylinders.length > 0 && prepB.cylinders.length > 0) {
+  if (!interfering && !cylRefined && !certifiedMeshClearance && prepA.cylinders.length > 0 && prepB.cylinders.length > 0) {
     const refined = refineAnalyticParallelCylinderClearance(
       prepA,
       prepB,
@@ -2692,6 +2706,7 @@ export function measureMinClearance(
     options.exactCurvedBoolean !== false,
     options.pairBudgetMs,
     options.computeExactVolume === true,
+    options.exactBooleanDisjoint === true,
   );
 }
 

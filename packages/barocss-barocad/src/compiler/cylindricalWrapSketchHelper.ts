@@ -230,9 +230,12 @@ function extractTargetCylinderParams(
   if (!slice.ok) {
     throw new Error(`cylindrical_wrap cannot inspect target: ${slice.errorMessage}`);
   }
-  const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetNodeIdx]);
-  const breps = partBreps(subDoc);
-  const brep: Brep | undefined = breps.find((b) => b.key === targetKey)?.brep ?? breps[0]?.brep;
+  let brep: Brep | undefined = ctx.getTargetBrep?.(targetNodeIdx);
+  if (!brep) {
+    const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetNodeIdx]);
+    const breps = partBreps(subDoc);
+    brep = breps.find((b) => b.key === targetKey)?.brep ?? breps[0]?.brep;
+  }
   const expVec: [number, number, number] | null =
     explicitAxis === 'x' ? [1, 0, 0] : explicitAxis === 'y' ? [0, 1, 0] : explicitAxis === 'z' ? [0, 0, 1] : null;
 

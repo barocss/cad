@@ -159,9 +159,13 @@ function getBrepFacePlaneOrigin(
   faceName: string,
 ): [number, number, number] | null {
   try {
-    const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetNodeIdx]);
-    const entry = partBreps(subDoc).find((e) => e.key === targetKey) ?? partBreps(subDoc)[0];
-    const brepFace = entry?.brep.faces.find((f) => f.name === faceName);
+    let brep = ctx.getTargetBrep?.(targetNodeIdx);
+    if (!brep) {
+      const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetNodeIdx]);
+      const breps = partBreps(subDoc);
+      brep = (breps.find((e) => e.key === targetKey) ?? breps[0])?.brep;
+    }
+    const brepFace = brep?.faces.find((f) => f.name === faceName);
     const surf = brepFace?.surface as { kind?: string; origin?: readonly [number, number, number] } | undefined;
     if (surf?.kind === 'plane' && surf.origin) {
       return [surf.origin[0], surf.origin[1], surf.origin[2]];

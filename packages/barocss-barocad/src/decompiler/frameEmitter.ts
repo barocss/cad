@@ -1,5 +1,5 @@
-import { bodyKey, prefixDoc, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { bodyKey, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import {
   SHELL_DIR_NAMES,
   composePlacementSuffix,
@@ -138,11 +138,7 @@ function inferSemanticFaceName(
   node: Extract<ModelNode, { kind: 'frame-base-plate' }>,
 ): string {
   if (!doc) return JSON.stringify(node.face);
-  const probeDoc = prefixDoc(doc, node.parent.node + 1);
-  const probeEval = evaluateBarocadDocCached(probeDoc);
-  if (!probeEval.ok) return JSON.stringify(node.face);
-  const parentKey = bodyKey(node.parent, probeDoc.nodes);
-  const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+  const parentBody = evaluateNodeParentBodyCached(doc, node.parent);
   if (!parentBody) return JSON.stringify(node.face);
   for (const [dirName, dirVec] of SHELL_DIR_NAMES) {
     let bestName: string | undefined;

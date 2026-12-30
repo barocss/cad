@@ -466,12 +466,16 @@ export function resolveCylinderFaceOnTarget(
   construct: string,
   opts?: { readonly preferInner?: boolean },
 ): string {
-  const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
-  const key = bodyKey({ node: targetIdx, side: (target.side ?? 'solid') as Side }, subDoc.nodes);
-  const entries = partBreps(subDoc);
-  const entry = entries.find((e) => e.key === key) ?? (entries.length === 1 ? entries[0] : undefined);
-  if (!entry) throw new Error(`${construct} could not inspect B-Rep topology for "${targetId}"`);
-  const resolved = resolveBrepCylinderFaceName(entry.brep, rawToken, targetId, construct, opts);
+  let brep = ctx.getTargetBrep?.(target.nodeIdx, (target.side ?? 'solid') as Side);
+  if (!brep) {
+    const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
+    const key = bodyKey({ node: targetIdx, side: (target.side ?? 'solid') as Side }, subDoc.nodes);
+    const entries = partBreps(subDoc);
+    const entry = entries.find((e) => e.key === key) ?? (entries.length === 1 ? entries[0] : undefined);
+    brep = entry?.brep;
+  }
+  if (!brep) throw new Error(`${construct} could not inspect B-Rep topology for "${targetId}"`);
+  const resolved = resolveBrepCylinderFaceName(brep, rawToken, targetId, construct, opts);
   if (resolved) return resolved;
   throw new Error(`${construct} could not find cylindrical face "${unquoteToken(rawToken)}" on "${targetId}"`);
 }
@@ -637,6 +641,8 @@ export function pickUnambiguousInnerCylinder(
 function getSliceTargetBrep(ctx?: SliceEvaluatorContext, target?: BodyRecord): Brep | null {
   if (!ctx || !target) return null;
   try {
+    const cached = ctx.getTargetBrep?.(target.nodeIdx, (target.side ?? 'solid') as Side);
+    if (cached) return cached;
     const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
     const key = bodyKey({ node: targetIdx, side: (target.side ?? 'solid') as Side }, subDoc.nodes);
     const entries = partBreps(subDoc);

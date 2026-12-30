@@ -1,5 +1,4 @@
-import { bodyKey, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { partBreps } from '@barocss/cad-model/engine';
+import { type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { cross3, dot3, normalize3 } from '../compiler/parseHelpers.js';
 import {
   pickSemanticSheetEdge,
@@ -8,7 +7,7 @@ import {
   SHEET_DIR_VECTORS,
 } from '../compiler/sheetEdgeFrame.js';
 import { resolveSheetThickness } from '../compiler/sheetMetalBuilders.js';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { evaluateNodeParentBodyCached, getNodeParentBrepCached } from '../compiler/sliceEvalCache.js';
 import type { SliceBody } from '../compiler/types.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
@@ -77,12 +76,8 @@ function formatSemanticSheetFaceArg(
   worldAt?: readonly [number, number, number],
 ): string {
   try {
-    const subDoc = prefixDoc(doc, parent.node + 1);
-    const ev = evaluateBarocadDocCached(subDoc);
-    if (ev.ok) {
-      const targetKey = bodyKey(parent, subDoc.nodes);
-      const body = ev.bodies.find((b) => b.key === targetKey);
-      if (body) {
+    const body = evaluateNodeParentBodyCached(doc, parent);
+    if (body) {
         for (const token of ['top', 'bottom', 'front', 'back', 'left', 'right'] as const) {
           const dirVec = SHEET_DIR_VECTORS[token];
           const cands: { name: string; proj: number; area: number }[] = [];
@@ -102,7 +97,6 @@ function formatSemanticSheetFaceArg(
           }
           if (cands[0].name === rawFace) return `face=${token}`;
         }
-      }
     }
   } catch { /* Fall back to raw face ref. */ }
   return `face=${JSON.stringify(rawFace)}`;
@@ -115,11 +109,7 @@ function resolveSemanticSheetEdge(
   mode: 'edge' | 'corner',
 ): string | null {
   try {
-    const subDoc = prefixDoc(doc, parent.node + 1);
-    const targetKey = bodyKey(parent, subDoc.nodes);
-    const ev = evaluateBarocadDocCached(subDoc);
-    if (!ev.ok) return null;
-    const body = ev.bodies.find((b) => b.key === targetKey);
+    const body = evaluateNodeParentBodyCached(doc, parent);
     if (!body) return null;
     const edges = body.mesh.edges.filter((e) => e.straight && e.names && e.names.length > 0 && e.faces.length >= 2);
     if (mode === 'corner') {
@@ -249,11 +239,8 @@ export function tryDecompileSheetMetalNode(
     let atVec: [number, number, number] = [u, v, 0];
     let hasZ = false;
     try {
-      const subDoc = prefixDoc(doc, node.parent.node + 1);
-      const targetKey = bodyKey(node.parent, subDoc.nodes);
-      const breps = partBreps(subDoc);
-      const entry = breps.find((e) => e.key === targetKey) ?? breps[0];
-      const bf = entry?.brep.faces.find((f) => f.name === node.face);
+      const brep = getNodeParentBrepCached(doc, node.parent);
+      const bf = brep?.faces.find((f) => f.name === node.face);
       const surf = bf?.surface as {
         kind?: string;
         origin?: readonly [number, number, number];

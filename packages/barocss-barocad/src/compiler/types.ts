@@ -1,5 +1,5 @@
 import type { DocPlane, ModelNode, Side, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
-import type { evaluateDoc } from '@barocss/cad-model/engine';
+import type { Brep, evaluateDoc } from '@barocss/cad-model/engine';
 import type {
   BarocadAnchorSpec,
   BarocadFaceDirection,
@@ -646,6 +646,7 @@ export interface SliceEvaluatorContext {
   pushNode(node: ModelNode): number;
   buildNodeSliceDoc(rootIndices: readonly number[], extraNode?: ModelNode): { subDoc: StudioDoc; targetIdx: number; targetKey: string };
   evaluateTargetSlice(targetNodeIdx: number, side?: Side): SliceResult;
+  getTargetBrep?(targetNodeIdx: number, side?: Side): Brep | undefined;
   invalidateSliceCache?(targetNodeIdx: number): void;
   tryExtraNodeSlice(extraNode: ModelNode): SliceResult;
   pushRobustDifferenceNode(parentNodeIdx: number, toolNodeIdx: number, toolId: string): number;

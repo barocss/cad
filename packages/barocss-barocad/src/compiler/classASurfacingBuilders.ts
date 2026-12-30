@@ -156,6 +156,8 @@ function resolveModifierAppearance(
 }
 
 function getBrepForBody(ctx: SliceEvaluatorContext, rec: BodyRecord, targetId: string, construct: string): Brep {
+  const cached = ctx.getTargetBrep?.(rec.nodeIdx, (rec.side ?? 'solid') as Side);
+  if (cached) return cached;
   const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([rec.nodeIdx]);
   const key = bodyKey({ node: targetIdx, side: (rec.side ?? 'solid') as Side }, subDoc.nodes);
   const entries = partBreps(subDoc);

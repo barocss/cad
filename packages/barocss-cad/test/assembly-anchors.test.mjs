@@ -633,4 +633,23 @@ test('#6222: measureMinClearance eliminates chordal sagitta under-reporting on c
   const clrDBoreExact = measureMinClearance(dBoreHub, makePin(4.70, 16, [0, 0, -3]), { exactCurvedBoolean: true });
   assert.equal(clrDBoreExact.interfering, false);
   near(clrDBoreExact.minClearanceMm, 0.05, 1e-5, 'D-bore flat wall clearance (exactCurvedBoolean=true)');
+
+  // 8. #6248 exactBooleanDisjoint=true skips duplicate exact Boolean CSG while preserving
+  //    analytic coaxial bore & D-bore flat wall refinement and exactBooleanChecked=true metadata.
+  const clrDisjointBore = measureMinClearance(holedHub, makePin(4.85, 16, [0, 0, -3]), {
+    exactCurvedBoolean: true,
+    exactBooleanDisjoint: true,
+  });
+  assert.equal(clrDisjointBore.interfering, false);
+  assert.equal(clrDisjointBore.exactBooleanChecked, true);
+  assert.equal(clrDisjointBore.exactIntersectionVolumeMm3, 0);
+  near(clrDisjointBore.minClearanceMm, 0.15, 1e-6, 'exactBooleanDisjoint=true concentric bore clearance');
+
+  const clrDisjointDBore = measureMinClearance(dBoreHub, makePin(4.70, 16, [0, 0, -3]), {
+    exactCurvedBoolean: true,
+    exactBooleanDisjoint: true,
+  });
+  assert.equal(clrDisjointDBore.interfering, false);
+  assert.equal(clrDisjointDBore.exactBooleanChecked, true);
+  near(clrDisjointDBore.minClearanceMm, 0.05, 1e-5, 'exactBooleanDisjoint=true D-bore flat wall clearance');
 });

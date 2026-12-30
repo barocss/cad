@@ -159,6 +159,8 @@ function pointToNurbsCurveDist(q: Vec3, curve: BrepCurve): number {
 function tryExtractTargetBrep(ctx: SliceEvaluatorContext, target?: BodyRecord): Brep | undefined {
   if (!target) return undefined;
   try {
+    const cached = ctx.getTargetBrep?.(target.nodeIdx, (target.side ?? 'solid') as Side);
+    if (cached) return cached;
     const { subDoc, targetIdx } = ctx.buildNodeSliceDoc([target.nodeIdx]);
     const key = bodyKey({ node: targetIdx, side: (target.side ?? 'solid') as Side }, subDoc.nodes);
     const entries = partBreps(subDoc);

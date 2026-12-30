@@ -1,7 +1,7 @@
-import { bodyKey, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { cross3, dot3 } from '../compiler/parseHelpers.js';
 import { SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import type { SliceBody } from '../compiler/types.js';
 import { fmtNum, numDim } from './transformFolding.js';
 
@@ -150,12 +150,8 @@ function resolvePlasticFaceEmission(
   uv?: readonly [number, number],
 ): PlasticFaceEmission {
   try {
-    const subDoc = prefixDoc(doc, parent.node + 1);
-    const ev = evaluateBarocadDocCached(subDoc);
-    if (ev.ok) {
-      const targetKey = bodyKey(parent, subDoc.nodes);
-      const body = ev.bodies.find((b) => b.key === targetKey);
-      if (body) {
+    const body = evaluateNodeParentBodyCached(doc, parent);
+    if (body) {
         for (const [token, dirVec] of PLASTIC_CARDINAL_DIRS) {
           const candidates: PlanarCandidate[] = [];
           let target: PlanarCandidate | undefined;
@@ -202,7 +198,6 @@ function resolvePlasticFaceEmission(
           if (disambig) return disambig;
           return { faceArg: `face=${JSON.stringify(rawFace)}` };
         }
-      }
     }
   } catch { /* Fall back to raw face ref. */ }
   return { faceArg: `face=${JSON.stringify(rawFace)}` };

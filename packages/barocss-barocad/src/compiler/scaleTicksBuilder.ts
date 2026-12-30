@@ -314,6 +314,8 @@ function factorCopiesWithinLimit(n: number, maxFactor = MAX_CIRCULAR_COPIES): nu
 
 function extractTargetBrep(ctx: SliceEvaluatorContext, targetNodeIdx: number): Brep | null {
   if (targetNodeIdx < 0 || targetNodeIdx >= ctx.nodes.length) return null;
+  const cached = ctx.getTargetBrep?.(targetNodeIdx);
+  if (cached) return cached;
   const { subDoc, targetKey } = ctx.buildNodeSliceDoc([targetNodeIdx]);
   const breps = partBreps(subDoc);
   return breps.find((b) => b.key === targetKey)?.brep ?? breps[0]?.brep ?? null;
