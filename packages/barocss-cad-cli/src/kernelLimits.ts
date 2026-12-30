@@ -99,10 +99,10 @@ export const KERNEL_LIMITS_REGISTRY: readonly KernelLimitEntry[] = Object.freeze
     id: 'cots-hardware-macros',
     domain: 'grammar',
     status: 'supported',
-    summary: 'Built-in COTS mechanical macros (bearings, fasteners, couplings, o-rings, retaining rings, gears) compile and round-trip deterministically.',
-    workaround: 'Prefer standard library macros over hand-rolled placeholder cylinders for bearings, bolts, and seals.',
+    summary: 'Built-in COTS mechanical macros (bearings, fasteners, couplings, o-rings, retaining rings, gears — #6135) and documented primitive/placement helpers (tube, annulus, clamp_ring, panel_socket, mirror=yz — #6215) compile deterministically.',
+    workaround: 'Prefer standard library macros and documented BaroCAD primitives over hand-rolled placeholder cylinders for bearings, bolts, rings, and sockets.',
     relatedIssues: Object.freeze(['#6135', '#6215']),
-    keywords: Object.freeze(['macro', 'cots', 'bearing', 'fastener', 'bolt', 'oring', 'gear', 'hardware']),
+    keywords: Object.freeze(['macro', 'cots', 'bearing', 'fastener', 'bolt', 'oring', 'gear', 'hardware', 'tube', 'annulus', 'clamp_ring', 'panel_socket']),
   }),
   Object.freeze({
     id: 'barocad-roundtrip-v10',
@@ -146,10 +146,10 @@ export const KERNEL_LIMITS_REGISTRY: readonly KernelLimitEntry[] = Object.freeze
     id: 'scale-ticks-planar-at-uv',
     domain: 'grammar',
     status: 'limited',
-    summary: 'scale_ticks placement requires a planar face with explicit at=[u, v] local coordinates; direct cylindrical/curved face tick wrapping is not supported.',
-    workaround: 'Author scale_ticks on a planar dial/bezel face with at=[u, v] or use radial pattern/engrave on a planar ring.',
+    summary: 'scale_ticks supports face=curved (default), face=conical, and face=planar, but planar dials do not accept explicit at=[u, v] 2D offset placement (ticks always center on the planar host face centroid).',
+    workaround: 'Use face=curved for cylindrical dials or center the planar host face at the desired dial origin (or use emboss/engrave with at=[u, v] for offset planar legends).',
     relatedIssues: Object.freeze(['#6220']),
-    keywords: Object.freeze(['scale_ticks', 'ticks', 'dial', 'planar', 'uv', 'engrave', 'decal', 'grammar']),
+    keywords: Object.freeze(['scale_ticks', 'ticks', 'dial', 'planar', 'curved', 'uv', 'engrave', 'decal', 'grammar']),
   }),
   Object.freeze({
     id: 'fillet-chamfer-partial-skip',
@@ -221,29 +221,47 @@ export function queryKernelLimits(input: QueryKernelLimitsInput = {}): QueryKern
   }
 
   let domainFilter: KernelLimitDomain | null = null;
-  if (input.domain !== undefined && input.domain !== null && String(input.domain).trim() !== '') {
-    const d = String(input.domain).trim().toLowerCase();
-    if (!VALID_DOMAINS.has(d)) {
+  if (input.domain !== undefined && input.domain !== null) {
+    if (typeof input.domain !== 'string') {
       throw new CliRefusalError({
         code: 'INVALID_LIMIT_DOMAIN',
-        message: `Unknown limit domain "${String(input.domain)}". Valid domains: ${KERNEL_LIMIT_DOMAINS.join(', ')}.`,
-        details: { domain: input.domain, validDomains: KERNEL_LIMIT_DOMAINS },
+        message: `Limit domain must be a string. Valid domains: ${KERNEL_LIMIT_DOMAINS.join(', ')}.`,
+        details: { validDomains: KERNEL_LIMIT_DOMAINS },
       });
     }
-    domainFilter = d as KernelLimitDomain;
+    const d = input.domain.trim().toLowerCase();
+    if (d !== '') {
+      if (!VALID_DOMAINS.has(d)) {
+        throw new CliRefusalError({
+          code: 'INVALID_LIMIT_DOMAIN',
+          message: `Unknown limit domain "${input.domain}". Valid domains: ${KERNEL_LIMIT_DOMAINS.join(', ')}.`,
+          details: { domain: input.domain, validDomains: KERNEL_LIMIT_DOMAINS },
+        });
+      }
+      domainFilter = d as KernelLimitDomain;
+    }
   }
 
   let statusFilter: KernelLimitStatus | null = null;
-  if (input.status !== undefined && input.status !== null && String(input.status).trim() !== '') {
-    const s = String(input.status).trim().toLowerCase();
-    if (!VALID_STATUSES.has(s)) {
+  if (input.status !== undefined && input.status !== null) {
+    if (typeof input.status !== 'string') {
       throw new CliRefusalError({
         code: 'INVALID_LIMIT_STATUS',
-        message: `Unknown limit status "${String(input.status)}". Valid statuses: ${KERNEL_LIMIT_STATUSES.join(', ')}.`,
-        details: { status: input.status, validStatuses: KERNEL_LIMIT_STATUSES },
+        message: `Limit status must be a string. Valid statuses: ${KERNEL_LIMIT_STATUSES.join(', ')}.`,
+        details: { validStatuses: KERNEL_LIMIT_STATUSES },
       });
     }
-    statusFilter = s as KernelLimitStatus;
+    const s = input.status.trim().toLowerCase();
+    if (s !== '') {
+      if (!VALID_STATUSES.has(s)) {
+        throw new CliRefusalError({
+          code: 'INVALID_LIMIT_STATUS',
+          message: `Unknown limit status "${input.status}". Valid statuses: ${KERNEL_LIMIT_STATUSES.join(', ')}.`,
+          details: { status: input.status, validStatuses: KERNEL_LIMIT_STATUSES },
+        });
+      }
+      statusFilter = s as KernelLimitStatus;
+    }
   }
 
   const rawQuery = typeof input.query === 'string' ? input.query.trim() : '';

@@ -210,9 +210,19 @@ describe('scriptApiHelp (#4795)', () => {
     assert.ok(leather.entries.some(e => e.id === 'rt-leather-wire-mesh' && e.relatedIssues.includes('#6214')));
 
     const scaleTicks = queryKernelLimits({ query: 'scale_ticks' });
-    assert.ok(scaleTicks.entries.some(e => e.id === 'scale-ticks-planar-at-uv' && e.status === 'limited'));
+    const stEntry = scaleTicks.entries.find(e => e.id === 'scale-ticks-planar-at-uv');
+    assert.ok(stEntry && stEntry.status === 'limited');
+    assert.match(stEntry.summary, /face=curved/i);
+    assert.match(stEntry.summary, /at=\[u,\s*v\]/i);
+
+    const cots = queryKernelLimits({ query: 'cots' });
+    const cotsEntry = cots.entries.find(e => e.id === 'cots-hardware-macros');
+    assert.ok(cotsEntry && cotsEntry.relatedIssues.includes('#6135') && cotsEntry.relatedIssues.includes('#6215'));
+    assert.match(cotsEntry.summary, /#6135/);
+    assert.match(cotsEntry.summary, /#6215/);
 
     assert.throws(() => queryKernelLimits({ domain: 'invalid_domain' as never }), err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_LIMIT_DOMAIN');
+    assert.throws(() => queryKernelLimits({ domain: { toString: () => 'kernel' } as never }), err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_LIMIT_DOMAIN');
     assert.throws(() => queryKernelLimits({ status: 'unknown_status' as never }), err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_LIMIT_STATUS');
 
     // MCP describe action query_limits
@@ -287,23 +297,126 @@ describe('scriptApiHelp (#4795)', () => {
     assert.equal(p0.gates.G0.passed, true);
     assert.equal(p0.gates.G2.passed, true);
 
-    // Simulated barocad runtime with skipped fillet -> Gate G2 MUST FAIL
+    // Simulated barocad runtime with real BarocadSkippedBlend fields (CE1b: requestedValue & skippedCount) -> Gate G2 MUST FAIL with exact count & radius
     const g2FailRep = await inspectPart({
-      source: 'box 40 20 10 |> fillet 5',
+      source: 'box body size=[20,20,10]\nfillet body r=2 edges=all',
       barocadRuntime: {
         compileBarocad: () => ({
           ok: true,
           doc: validBoxDoc,
-          skippedBlends: [{ kind: 'fillet', radius: 5, reason: 'edge radius exceeds adjacent face width' }],
+          skippedBlends: [{
+            op: 'fillet',
+            bodyId: 'ex1',
+            requestedValue: 2,
+            skippedCount: 24,
+            totalCount: 24,
+            status: 'skipped',
+            reason: 'edge radius exceeds shell thickness',
+          }],
         }),
-        decompileStudioDocToBarocad: () => ({ source: 'box 40 20 10', degradedOps: [] }),
+        decompileStudioDocToBarocad: () => ({ source: 'box body size=[20,20,10]', degradedOps: [] }),
       },
     });
     assert.equal(g2FailRep.sourceKind, 'barocad');
     assert.equal(g2FailRep.gates.G0.passed, true);
     assert.equal(g2FailRep.gates.G2.passed, false);
-    assert.equal(g2FailRep.gates.G2.totalSkipped, 1);
+    assert.equal(g2FailRep.gates.G2.totalSkipped, 24);
+    assert.equal(g2FailRep.parts[0].filletChamfer.skipped, 24);
+    assert.match(g2FailRep.parts[0].filletChamfer.diagnostics[0], /r=2\b/);
     assert.equal(g2FailRep.passed, false);
+
+    // R2 regression (CE1a): multi-body doc — skippedBlend targeting "brk.body" must NOT leak onto unrelated sibling "plate.p"
+    const twoBodyDoc: StudioDoc = {
+      ...emptyDoc(),
+      nodes: [
+        { id: 'skA', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [20, 20] } as unknown as StudioDoc['nodes'][number],
+        { id: 'exA', kind: 'extrude', sketch: 0, height: 10 } as unknown as StudioDoc['nodes'][number],
+        { id: 'skB', kind: 'sketch', profile: 'rectangle', min: [50, 0], max: [80, 30] } as unknown as StudioDoc['nodes'][number],
+        { id: 'exB', kind: 'extrude', sketch: 2, height: 5 } as unknown as StudioDoc['nodes'][number],
+      ],
+      bodies: {
+        exA: { name: 'brk.body' },
+        exB: { name: 'plate.p' },
+      },
+    } as StudioDoc;
+    const ce1aRep = await inspectPart({
+      source: 'part brk:\n  box body size=[20,20,10]\npart plate:\n  box p size=[30,30,5] at=[50,0,0]',
+      barocadRuntime: {
+        compileBarocad: () => ({
+          ok: true,
+          doc: twoBodyDoc,
+          skippedBlends: [{
+            op: 'fillet',
+            bodyId: 'body',
+            requestedValue: 2,
+            skippedCount: 4,
+            totalCount: 12,
+            status: 'partial',
+            reason: 'inner shell corner skipped',
+          }],
+        }),
+        decompileStudioDocToBarocad: () => ({ source: 'box body', degradedOps: [] }),
+      },
+    });
+    assert.equal(ce1aRep.partCount, 2);
+    const pBrk = ce1aRep.parts.find(p => p.bodyId === 'exA')!;
+    const pPlate = ce1aRep.parts.find(p => p.bodyId === 'exB')!;
+    assert.equal(pBrk.filletChamfer.skipped, 4);
+    assert.equal(pBrk.gates.G2.passed, false);
+    assert.equal(pPlate.filletChamfer.skipped, 0);
+    assert.equal(pPlate.gates.G2.passed, true);
+    assert.equal(ce1aRep.gates.G2.totalSkipped, 4);
+
+    // R2 regression (CE1d): 3-body doc with overlapping [0..10] & [5..15] and disjoint [200..210] -> ONLY overlapping pair gets coplanarOverlap=1
+    const threeBodyDoc: StudioDoc = {
+      ...emptyDoc(),
+      nodes: [
+        { id: 'sk0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] } as unknown as StudioDoc['nodes'][number],
+        { id: 'ex0', kind: 'extrude', sketch: 0, height: 10 } as unknown as StudioDoc['nodes'][number],
+        { id: 'sk1', kind: 'sketch', profile: 'rectangle', min: [5, 0], max: [15, 10] } as unknown as StudioDoc['nodes'][number],
+        { id: 'ex1', kind: 'extrude', sketch: 2, height: 10 } as unknown as StudioDoc['nodes'][number],
+        { id: 'sk2', kind: 'sketch', profile: 'rectangle', min: [200, 0], max: [210, 10] } as unknown as StudioDoc['nodes'][number],
+        { id: 'ex2', kind: 'extrude', sketch: 4, height: 10 } as unknown as StudioDoc['nodes'][number],
+      ],
+    };
+    const ce1dRep = await inspectPart({ doc: threeBodyDoc });
+    assert.equal(ce1dRep.partCount, 3);
+    assert.equal(ce1dRep.parts.find(p => p.bodyId === 'ex0')!.coplanarOverlap, 1);
+    assert.equal(ce1dRep.parts.find(p => p.bodyId === 'ex0')!.gates.G2.passed, false);
+    assert.equal(ce1dRep.parts.find(p => p.bodyId === 'ex1')!.coplanarOverlap, 1);
+    assert.equal(ce1dRep.parts.find(p => p.bodyId === 'ex1')!.gates.G2.passed, false);
+    assert.equal(ce1dRep.parts.find(p => p.bodyId === 'ex2')!.coplanarOverlap, 0);
+    assert.equal(ce1dRep.parts.find(p => p.bodyId === 'ex2')!.gates.G2.passed, true);
+
+    // R2 regression (CE1e): nested subassembly traversal finds leaf part recursively
+    const nestedAsmDoc: StudioDoc = {
+      ...emptyDoc(),
+      instances: [
+        {
+          id: 'subasm',
+          name: 'subassembly_1',
+          position: [0, 0, 0],
+          rotation: [0, 0, 0],
+          doc: {
+            ...emptyDoc(),
+            instances: [
+              {
+                id: 'leaf_box',
+                name: 'leaf_box',
+                position: [10, 0, 0],
+                rotation: [0, 0, 0],
+                doc: validBoxDoc,
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const ce1eRep = await inspectPart({ doc: nestedAsmDoc });
+    assert.equal(ce1eRep.partCount, 1);
+    assert.equal(ce1eRep.parts[0].scope, 'subasm/leaf_box');
+    assert.equal(ce1eRep.parts[0].partName, 'leaf_box');
+    assert.equal(ce1eRep.passed, true);
 
     // Simulated barocad runtime with degraded round-trip op -> Gate G0 MUST FAIL
     const g0FailRep = await inspectPart({

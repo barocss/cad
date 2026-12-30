@@ -556,7 +556,7 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
     for (let i = 0; i < parts.length; i++) {
       for (let j = i + 1; j < parts.length; j++) {
         const gap = aabbGap(parts[i].min, parts[i].max, parts[j].min, parts[j].max);
-        if (gap <= autoAdjacencyMm || parts.length <= 6) {
+        if (gap <= autoAdjacencyMm) {
           pushUnique(parts[i].id, parts[j].id);
         }
       }
@@ -645,7 +645,8 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
     if (airGapMm > maxAirGapMm) failureReasons.push('air_gap_exceeded');
     if (overlapMm3 > maxOverlapMm3) failureReasons.push('overlap_exceeded');
     const status: 'PASS' | 'FAIL' = failureReasons.length === 0 ? 'PASS' : 'FAIL';
-    const strictG1Passed = airGapMm <= maxAirGapMm && overlapMm3 <= strictG1OverlapMm3;
+    const strictG1Passed =
+      status === 'PASS' && overlapMm3 <= Math.min(maxOverlapMm3, strictG1OverlapMm3);
 
     let guidance: string;
     if (failureReasons.includes('air_gap_exceeded')) {

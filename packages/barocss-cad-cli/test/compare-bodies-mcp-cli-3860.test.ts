@@ -260,6 +260,34 @@ test('#6220: measureJoints fails both air gaps (>0.25mm) and solid overlaps (>0.
   assert.equal(autoRep.joints.length, 1);
   assert.equal(autoRep.passed, true);
 
+  // 4b. R2 regression (CE2e): FAIL pair must NEVER report strictG1Passed: true even if strictG1OverlapMm3 > maxOverlapMm3
+  const slightOverlapDoc = makeTwoPartAssembly([0, 0, 9.9999]); // 20*20*0.0001 = 0.04 mm3 overlap
+  const ce2eRep = measureJoints({
+    doc: slightOverlapDoc,
+    pairs: [{ a: 'part_a', b: 'part_b', maxOverlapMm3: 0.005 }],
+    strictG1OverlapMm3: 0.1,
+  });
+  assert.equal(ce2eRep.joints[0].status, 'FAIL');
+  assert.deepEqual(ce2eRep.joints[0].failureReasons, ['overlap_exceeded']);
+  assert.equal(ce2eRep.joints[0].strictG1Passed, false);
+  assert.equal(ce2eRep.gateG1.strictPassed, false);
+
+  // 4c. R2 regression (CE2f): explicit autoAdjacencyMm must NOT pair distant parts even when parts.length <= 6
+  const threePartDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'pA', name: 'pA', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'pB', name: 'pB', doc: makeBoxPartDoc(20, 20, 10), position: [20, 0, 0], rotation: [0, 0, 0], grounded: false },
+      { id: 'pC', name: 'pC', doc: makeBoxPartDoc(20, 20, 10), position: [500, 0, 0], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+  const ce2fRep = measureJoints({ doc: threePartDoc, autoAdjacencyMm: 5 });
+  assert.equal(ce2fRep.pairSelectionMode, 'auto-adjacent');
+  assert.equal(ce2fRep.joints.length, 1);
+  assert.equal(ce2fRep.joints[0].a, 'pA');
+  assert.equal(ce2fRep.joints[0].b, 'pB');
+  assert.equal(ce2fRep.passed, true);
+
   // 5. Refusals on unknown part or self-pair
   assert.throws(
     () => measureJoints({ doc: flushDoc, pairs: [{ a: 'part_a', b: 'missing_part' }] }),

@@ -7,8 +7,8 @@
  * matched kernel limits, and explicit Gate G0 (Integrity) & Gate G2 (Detail) verdicts.
  */
 import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   booleanAnalytic,
   brepEnclosingBounds,
@@ -34,11 +34,22 @@ export const INSPECT_PART_VERSION = 1 as const;
 export const DEFAULT_G0_VOL_REL_ERR_MAX = 1e-6;
 
 export interface BarocadSkippedBlendInfo {
+  readonly line?: number;
   readonly kind?: string;
   readonly op?: string;
+  readonly bodyId?: string;
+  readonly targetName?: string;
+  readonly featureName?: string;
+  readonly requestedValue?: number;
   readonly radius?: number;
+  readonly edgeFilter?: string;
+  readonly status?: 'skipped' | 'partial';
+  readonly appliedCount?: number;
+  readonly skippedCount?: number;
+  readonly totalCount?: number;
   readonly reason?: string;
   readonly message?: string;
+  readonly code?: string;
 }
 
 export interface BarocadRoundTripRuntime {
@@ -153,18 +164,38 @@ export interface InspectPartReport {
 let cachedBarocadRuntime: BarocadRoundTripRuntime | null | undefined;
 
 async function tryLoadBarocadRuntime(): Promise<BarocadRoundTripRuntime | null> {
-  if (cachedBarocadRuntime !== undefined) return cachedBarocadRuntime;
+  if (cachedBarocadRuntime) return cachedBarocadRuntime;
   const candidates: string[] = [
     '@barocss/' + 'barocad',
   ];
-  const distPath = resolve(process.cwd(), 'packages/barocss-barocad/dist/index.js');
-  if (existsSync(distPath)) {
-    candidates.push(pathToFileURL(distPath).href);
+  const seenPaths = new Set<string>();
+  const addFileCandidate = (absPath: string) => {
+    if (seenPaths.has(absPath)) return;
+    seenPaths.add(absPath);
+    if (existsSync(absPath)) {
+      candidates.push(pathToFileURL(absPath).href);
+    }
+  };
+
+  // Resolve relative to this module first (works regardless of process.cwd(), e.g. /tmp)
+  try {
+    const hereDir = dirname(fileURLToPath(import.meta.url));
+    for (const rel of [
+      '../../barocss-barocad/dist/index.js',
+      '../../barocss-barocad/src/index.ts',
+      '../../../barocss-barocad/dist/index.js',
+      '../../../barocss-barocad/src/index.ts',
+      '../../../packages/barocss-barocad/dist/index.js',
+      '../../../packages/barocss-barocad/src/index.ts',
+    ]) {
+      addFileCandidate(resolve(hereDir, rel));
+    }
+  } catch {
+    // Fallback to process.cwd() below
   }
-  const srcPath = resolve(process.cwd(), 'packages/barocss-barocad/src/index.ts');
-  if (existsSync(srcPath)) {
-    candidates.push(pathToFileURL(srcPath).href);
-  }
+
+  addFileCandidate(resolve(process.cwd(), 'packages/barocss-barocad/dist/index.js'));
+  addFileCandidate(resolve(process.cwd(), 'packages/barocss-barocad/src/index.ts'));
 
   for (const specifier of candidates) {
     try {
@@ -183,7 +214,6 @@ async function tryLoadBarocadRuntime(): Promise<BarocadRoundTripRuntime | null> 
       // Try next candidate
     }
   }
-  cachedBarocadRuntime = null;
   return null;
 }
 
@@ -330,10 +360,54 @@ function runSingleDocRoundTrip(
   }
 }
 
+function skippedBlendRefId(sb: BarocadSkippedBlendInfo): string | null {
+  for (const cand of [sb.bodyId, sb.targetName, sb.featureName]) {
+    if (typeof cand === 'string' && cand.trim().length > 0) return cand.trim();
+  }
+  return null;
+}
+
+function doesSkippedBlendMatchBody(
+  sb: BarocadSkippedBlendInfo,
+  bodyId: string,
+  outputId: string,
+  bodyMetaName: string | undefined,
+  partName: string,
+  scope: string,
+  bodyIndex: number,
+  allBodyMetaNames: readonly (string | undefined)[],
+  allBodyIds: readonly string[],
+): boolean {
+  const ref = skippedBlendRefId(sb);
+  if (!ref) {
+    // Unscoped synthetic entry: attribute only to the first body (never duplicate onto unrelated siblings)
+    return bodyIndex === 0;
+  }
+
+  // 1. Direct exact match against bodyId, outputId, bodyMetaName, partName, or scope
+  const directCandidates = new Set<string>([bodyId, outputId, partName, scope]);
+  if (bodyMetaName) directCandidates.add(bodyMetaName);
+  if (directCandidates.has(ref)) return true;
+
+  // 2. If another body in this target has an exact match for `ref`, do not fuzzy-match this body
+  const hasExactElsewhere = allBodyIds.some((id, idx) => id === ref || allBodyMetaNames[idx] === ref);
+  if (hasExactElsewhere) return false;
+
+  // 3. Scoped BaroCAD body name match (e.g. bodyMetaName = "brk.body" or "brk.body_1" matching ref = "body")
+  if (bodyMetaName) {
+    const stripped = bodyMetaName.replace(/_\d+$/, '');
+    if (stripped === ref) return true;
+    if (stripped.endsWith(`.${ref}`) || stripped.endsWith(`/${ref}`)) return true;
+  }
+
+  return false;
+}
+
 function collectFilletChamferDiagnostics(
   nodes: readonly ModelNode[],
   skippedBlends: readonly BarocadSkippedBlendInfo[],
   brepIssues: readonly string[],
+  lineageNodeIndices?: ReadonlySet<number>,
 ): PartFilletChamferDiagnostics {
   let filletCount = 0;
   let chamferCount = 0;
@@ -341,6 +415,7 @@ function collectFilletChamferDiagnostics(
   const diagnostics: string[] = [];
 
   for (let i = 0; i < nodes.length; i++) {
+    if (lineageNodeIndices && !lineageNodeIndices.has(i)) continue;
     const node = nodes[i] as ModelNode & {
       readonly skippedEdges?: readonly string[];
       readonly partial?: boolean;
@@ -366,10 +441,23 @@ function collectFilletChamferDiagnostics(
   }
 
   for (const sb of skippedBlends) {
-    skipped++;
-    const label = sb.kind ?? sb.op ?? 'blend';
+    const rawCount =
+      typeof sb.skippedCount === 'number' && Number.isFinite(sb.skippedCount) && sb.skippedCount >= 0
+        ? Math.floor(sb.skippedCount)
+        : 1;
+    // A completely skipped blend whose edge filter matched 0 edges still represents 1 skipped op
+    const count = rawCount > 0 ? rawCount : 1;
+    skipped += count;
+    const label = sb.op ?? sb.kind ?? 'blend';
+    const val = sb.requestedValue ?? sb.radius;
     const reason = sb.reason ?? sb.message ?? 'edge blend skipped by compiler';
-    diagnostics.push(`${label}${sb.radius !== undefined ? ` r=${sb.radius}` : ''}: ${reason}`);
+    const countSuffix =
+      sb.skippedCount !== undefined
+        ? ` (skipped=${sb.skippedCount}${sb.totalCount !== undefined ? `/${sb.totalCount}` : ''})`
+        : '';
+    diagnostics.push(
+      `${label}${val !== undefined ? ` r=${val}` : ''}${countSuffix}: ${reason}`,
+    );
   }
 
   for (const issue of brepIssues) {
@@ -389,34 +477,73 @@ function collectFilletChamferDiagnostics(
   };
 }
 
-function countCoplanarOverlapIssues(
-  brepIssues: readonly string[],
-  siblingBreps: readonly Brep[],
-): number {
+function collectLineageNodeIndices(nodes: readonly ModelNode[], terminalNodeIdx: number | undefined): ReadonlySet<number> | undefined {
+  if (terminalNodeIdx === undefined || terminalNodeIdx < 0 || terminalNodeIdx >= nodes.length) return undefined;
+  const visited = new Set<number>();
+  const stack: number[] = [terminalNodeIdx];
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    if (idx < 0 || idx >= nodes.length || visited.has(idx)) continue;
+    visited.add(idx);
+    const n = nodes[idx] as unknown as Record<string, unknown>;
+    for (const key of ['target', 'source', 'body', 'tool', 'a', 'b', 'sketch', 'input', 'base', 'solid']) {
+      const ref = n[key];
+      if (typeof ref === 'number' && Number.isInteger(ref)) {
+        stack.push(ref);
+      } else if (ref && typeof ref === 'object' && typeof (ref as { node?: unknown }).node === 'number') {
+        stack.push((ref as { node: number }).node);
+      }
+    }
+  }
+  return visited;
+}
+
+function countIssueCoplanarOverlaps(brepIssues: readonly string[]): number {
   let count = 0;
   for (const issue of brepIssues) {
     if (/\b(coplanar|self[- ]?intersect|sliver|overlapping face|duplicate face)\b/i.test(issue)) {
       count++;
     }
   }
-  if (siblingBreps.length > 1) {
-    for (let i = 0; i < siblingBreps.length; i++) {
-      for (let j = i + 1; j < siblingBreps.length; j++) {
-        try {
-          const inter = booleanAnalytic(siblingBreps[i], siblingBreps[j], 'intersection', { allowEmpty: true });
-          if (inter.faces.length > 0) {
-            const mp = brepMassProperties(inter, 1.0);
-            if (Number.isFinite(mp.volume) && mp.volume > 1e-6) {
-              count++;
-            }
+  return count;
+}
+
+function computeSiblingOverlapCounts(
+  breps: readonly (Brep | undefined)[],
+): readonly number[] {
+  const counts = new Array<number>(breps.length).fill(0);
+  if (breps.length <= 1) return counts;
+
+  const bounds = breps.map((b) => (b ? brepEnclosingBounds(b) : null));
+  for (let i = 0; i < breps.length; i++) {
+    const bi = breps[i];
+    const boxI = bounds[i];
+    if (!bi || !boxI) continue;
+    for (let j = i + 1; j < breps.length; j++) {
+      const bj = breps[j];
+      const boxJ = bounds[j];
+      if (!bj || !boxJ) continue;
+      // Fast AABB disjoint check — never attribute overlap to disjoint bodies
+      const gapX = Math.max(0, Math.max(boxI.min[0] - boxJ.max[0], boxJ.min[0] - boxI.max[0]));
+      const gapY = Math.max(0, Math.max(boxI.min[1] - boxJ.max[1], boxJ.min[1] - boxI.max[1]));
+      const gapZ = Math.max(0, Math.max(boxI.min[2] - boxJ.max[2], boxJ.min[2] - boxI.max[2]));
+      if (gapX > 1e-3 || gapY > 1e-3 || gapZ > 1e-3) continue;
+
+      try {
+        const inter = booleanAnalytic(bi, bj, 'intersection', { allowEmpty: true });
+        if (inter.faces.length > 0) {
+          const mp = brepMassProperties(inter, 1.0);
+          if (Number.isFinite(mp.volume) && mp.volume > 1e-6) {
+            counts[i]++;
+            counts[j]++;
           }
-        } catch {
-          // Ignore boolean refusal on disjoint/degenerate solids
         }
+      } catch {
+        // Ignore boolean refusal on disjoint/tangent/degenerate solids
       }
     }
   }
-  return count;
+  return counts;
 }
 
 /**
@@ -481,18 +608,24 @@ export async function inspectPart(input: InspectPartInput): Promise<InspectPartR
     readonly skippedBlends: readonly BarocadSkippedBlendInfo[];
   }
   const targets: ScopeTarget[] = [];
-  if (rootDoc.nodes.length > 0) {
-    targets.push({ partName: 'base', scope: 'base', doc: rootDoc, skippedBlends: compilerSkippedBlends });
-  }
-  for (const inst of rootDoc.instances ?? []) {
-    if (inst.hidden) continue;
-    targets.push({
-      partName: inst.name || inst.id,
-      scope: inst.id,
-      doc: (inst as PartInstance).doc,
-      skippedBlends: [],
-    });
-  }
+  const collectScopeTargets = (
+    curDoc: StudioDoc,
+    partName: string,
+    scope: string,
+    blends: readonly BarocadSkippedBlendInfo[],
+  ) => {
+    if (curDoc.nodes.length > 0) {
+      targets.push({ partName, scope, doc: curDoc, skippedBlends: blends });
+    }
+    for (const inst of curDoc.instances ?? []) {
+      if (inst.hidden) continue;
+      const pInst = inst as PartInstance;
+      const childScope = scope === 'base' ? pInst.id : `${scope}/${pInst.id}`;
+      const childName = pInst.name || pInst.id;
+      collectScopeTargets(pInst.doc, childName, childScope, blends);
+    }
+  };
+  collectScopeTargets(rootDoc, 'base', 'base', compilerSkippedBlends);
 
   const matchedTargets = partFilter
     ? targets.filter((t) => t.partName === partFilter || t.scope === partFilter)
@@ -517,13 +650,18 @@ export async function inspectPart(input: InspectPartInput): Promise<InspectPartR
     const roundTrip = runSingleDocRoundTrip(target.doc, baselineVol, volRelErrMax, barocadRuntime);
     const featureKinds = target.doc.nodes.map((n) => n.kind);
     const limits = matchLimitsForFeatures(featureKinds);
-    const siblingBreps = snap.outputs.map((o) => o.brep).filter((b): b is Brep => Boolean(b));
+    const outputBreps = snap.outputs.map((o) => o.brep);
+    const siblingOverlapCounts = computeSiblingOverlapCounts(outputBreps);
+    const bodyMetaRecord = (target.doc as StudioDoc & { readonly bodies?: Readonly<Record<string, { readonly name?: string }>> }).bodies;
+    const allBodyIds = snap.outputs.map((o, i) => ev.bodies[i]?.key ?? o.id);
+    const allBodyMetaNames = allBodyIds.map((id) => bodyMetaRecord?.[id]?.name);
 
     for (let idx = 0; idx < snap.outputs.length; idx++) {
       const output = snap.outputs[idx];
       const body = ev.bodies[idx];
       const bodyId = body?.key ?? output.id;
-      if (bodyFilter && bodyId !== bodyFilter && output.id !== bodyFilter) continue;
+      const bodyMetaName = allBodyMetaNames[idx];
+      if (bodyFilter && bodyId !== bodyFilter && output.id !== bodyFilter && bodyMetaName !== bodyFilter) continue;
 
       const rep = checkOutput(output);
       const brep = output.brep;
@@ -557,12 +695,30 @@ export async function inspectPart(input: InspectPartInput): Promise<InspectPartR
         roundNum(bMax[2] - bMin[2], 4),
       ];
 
+      const bodySkippedBlends = target.skippedBlends.filter((sb) =>
+        doesSkippedBlendMatchBody(
+          sb,
+          bodyId,
+          output.id,
+          bodyMetaName,
+          target.partName,
+          target.scope,
+          idx,
+          allBodyMetaNames,
+          allBodyIds,
+        ),
+      );
+      const lineageNodes =
+        snap.outputs.length > 1
+          ? collectLineageNodeIndices(target.doc.nodes, body?.ref?.node)
+          : undefined;
       const filletChamfer = collectFilletChamferDiagnostics(
         target.doc.nodes,
-        target.skippedBlends,
+        bodySkippedBlends,
         rep.issues,
+        lineageNodes,
       );
-      const coplanarOverlap = countCoplanarOverlapIssues(rep.issues, siblingBreps);
+      const coplanarOverlap = countIssueCoplanarOverlaps(rep.issues) + siblingOverlapCounts[idx];
 
       const g0Reasons: string[] = [];
       if (!manifold) g0Reasons.push(`Body "${bodyId}" is not closed manifold (valid=${rep.valid}, openShells=${openShells}, boundaryEdges=${boundaryEdges}).`);

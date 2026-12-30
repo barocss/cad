@@ -4133,7 +4133,7 @@ export const STRUCTURED_MCP_TOOLS: readonly StructuredMcpToolSpec[] = [
         maxHfRatio: { type: 'number', exclusiveMinimum: 0, description: 'Gate G3 maximum allowed rtPtHfRatio (default: 1.35).' },
         hfEps: { type: 'number', exclusiveMinimum: 0, description: 'Denominator floor for Laplacian HF ratio (default: 1e-3).' },
         contactSheetOut: { type: 'string', description: 'Optional workspace-scoped PNG path for an annotated [REF|]RT|PT crop contact sheet.' },
-        contactSheetTilePx: { type: 'integer', minimum: 32, maximum: 512, description: 'Square tile size in pixels for contact sheet (default: 160).' },
+        contactSheetTilePx: { type: 'integer', minimum: 32, maximum: 2048, description: 'Square tile size in pixels for contact sheet (default: 160).' },
       },
       required: ['action', 'rtPath', 'ptPath', 'rois'],
       additionalProperties: false,

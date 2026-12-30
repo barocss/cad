@@ -1392,7 +1392,7 @@ export const DEFAULT_G3_MAX_HF_RATIO = 1.35;
 export const DEFAULT_G3_HF_EPS = 1e-3;
 
 export type CropCoordinateMode = 'auto' | 'normalized' | 'pixel';
-export type CropFlag = 'rt_pt_luma_drift' | 'rt_hf_aliasing_risk';
+export type CropFlag = 'rt_pt_luma_drift' | 'rt_hf_aliasing_risk' | 'empty_foreground';
 
 export interface CropRoiSpec {
   readonly name: string;
@@ -1437,13 +1437,13 @@ export interface CropComparisonEntry {
   readonly pixelRectPt: CropPixelRect;
   readonly pixelRectRef: CropPixelRect | null;
   readonly refLuma: number | null;
-  readonly rtLuma: number;
-  readonly ptLuma: number;
-  readonly rtPtLumaDiff: number;
-  readonly rtHfVar: number;
-  readonly ptHfVar: number;
+  readonly rtLuma: number | null;
+  readonly ptLuma: number | null;
+  readonly rtPtLumaDiff: number | null;
+  readonly rtHfVar: number | null;
+  readonly ptHfVar: number | null;
   readonly refHfVar: number | null;
-  readonly rtPtHfRatio: number;
+  readonly rtPtHfRatio: number | null;
   readonly foregroundPixelsRt: number;
   readonly foregroundPixelsPt: number;
   readonly flags: readonly CropFlag[];
@@ -1540,7 +1540,7 @@ function measureCropStats(
   rect: CropPixelRect,
   excludeBackground: boolean,
   bgWhiteThreshold: number,
-): { readonly luma: number; readonly hfVar: number; readonly foregroundPixels: number } {
+): { readonly luma: number | null; readonly hfVar: number | null; readonly foregroundPixels: number } {
   const { x: rx, y: ry, w: rw, h: rh } = rect;
   const total = rw * rh;
   const lumaGrid = new Float64Array(total);
@@ -1574,7 +1574,15 @@ function measureCropStats(
     }
   }
 
-  const useFg = excludeBackground && fgCount > 0;
+  if (excludeBackground && fgCount === 0) {
+    return {
+      luma: null as number | null,
+      hfVar: null as number | null,
+      foregroundPixels: 0,
+    };
+  }
+
+  const useFg = excludeBackground;
   const meanLuma = useFg ? fgLumaSum / fgCount : allLumaSum / Math.max(1, total);
 
   // Laplacian high-frequency variance: var(4*c - l - r - u - d)
@@ -1615,17 +1623,19 @@ function measureCropStats(
   }
 
   let hfVar = 0;
-  if (useFg && lapCountFg >= 4) {
-    const meanLap = lapSumFg / lapCountFg;
-    hfVar = Math.max(0, lapSqSumFg / lapCountFg - meanLap * meanLap);
+  if (useFg) {
+    if (lapCountFg >= 4) {
+      const meanLap = lapSumFg / lapCountFg;
+      hfVar = Math.max(0, lapSqSumFg / lapCountFg - meanLap * meanLap);
+    }
   } else if (lapCountAll > 0) {
     const meanLap = lapSumAll / lapCountAll;
     hfVar = Math.max(0, lapSqSumAll / lapCountAll - meanLap * meanLap);
   }
 
   return {
-    luma: meanLuma,
-    hfVar,
+    luma: meanLuma as number | null,
+    hfVar: hfVar as number | null,
     foregroundPixels: useFg ? fgCount : total,
   };
 }
@@ -1695,6 +1705,30 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
   if (typeof hfEps !== 'number' || !Number.isFinite(hfEps) || hfEps <= 0) {
     throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'hfEps must be a finite positive number.' });
   }
+  if (
+    typeof bgWhiteThreshold !== 'number' ||
+    !Number.isFinite(bgWhiteThreshold) ||
+    bgWhiteThreshold < 0 ||
+    bgWhiteThreshold > 255
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_PARAMS',
+      message: 'backgroundWhiteThreshold must be a finite number in [0, 255].',
+    });
+  }
+  const tilePxRaw = options.contactSheetTilePx ?? 160;
+  if (
+    typeof tilePxRaw !== 'number' ||
+    !Number.isFinite(tilePxRaw) ||
+    !Number.isInteger(tilePxRaw) ||
+    tilePxRaw < 32 ||
+    tilePxRaw > 2048
+  ) {
+    throw new CliRefusalError({
+      code: 'INVALID_PARAMS',
+      message: 'contactSheetTilePx must be a finite integer in [32, 2048].',
+    });
+  }
 
   const rtImg = decodeReferenceImage(options.rtBytes);
   const ptImg = decodeReferenceImage(options.ptBytes);
@@ -1729,34 +1763,44 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
     const ptStats = measureCropStats(ptImg, rectPt, excludeBackground, bgWhiteThreshold);
     const refStats = refImg && rectRef ? measureCropStats(refImg, rectRef, excludeBackground, bgWhiteThreshold) : null;
 
-    const rtPtLumaDiff = Math.abs(rtStats.luma - ptStats.luma);
-    const rtPtHfRatio =
-      rtStats.hfVar <= hfEps && ptStats.hfVar <= hfEps
-        ? 1.0
-        : rtStats.hfVar / Math.max(ptStats.hfVar, hfEps);
-
     const flags: CropFlag[] = [];
-    if (rtPtLumaDiff > maxLumaDiff) flags.push('rt_pt_luma_drift');
-    if (rtPtHfRatio > maxHfRatio) flags.push('rt_hf_aliasing_risk');
-    const g3Passed = flags.length === 0;
+    const emptyFg =
+      rtStats.luma === null ||
+      ptStats.luma === null ||
+      rtStats.hfVar === null ||
+      ptStats.hfVar === null;
 
-    const rDiff = roundNum(rtPtLumaDiff, 4);
-    const rRatio = roundNum(rtPtHfRatio, 4);
-    if (rDiff > maxObservedLumaDiff) maxObservedLumaDiff = rDiff;
-    if (rRatio > maxObservedHfRatio) maxObservedHfRatio = rRatio;
+    let rDiff: number | null = null;
+    let rRatio: number | null = null;
+    if (emptyFg) {
+      flags.push('empty_foreground');
+    } else {
+      const rtPtLumaDiff = Math.abs(rtStats.luma! - ptStats.luma!);
+      const rtPtHfRatio =
+        rtStats.hfVar! <= hfEps && ptStats.hfVar! <= hfEps
+          ? 1.0
+          : rtStats.hfVar! / Math.max(ptStats.hfVar!, hfEps);
+      if (rtPtLumaDiff > maxLumaDiff) flags.push('rt_pt_luma_drift');
+      if (rtPtHfRatio > maxHfRatio) flags.push('rt_hf_aliasing_risk');
+      rDiff = roundNum(rtPtLumaDiff, 4);
+      rRatio = roundNum(rtPtHfRatio, 4);
+      if (rDiff > maxObservedLumaDiff) maxObservedLumaDiff = rDiff;
+      if (rRatio > maxObservedHfRatio) maxObservedHfRatio = rRatio;
+    }
+    const g3Passed = flags.length === 0;
 
     entries.push({
       name,
       pixelRectRt: rectRt,
       pixelRectPt: rectPt,
       pixelRectRef: rectRef,
-      refLuma: refStats ? roundNum(refStats.luma, 3) : null,
-      rtLuma: roundNum(rtStats.luma, 3),
-      ptLuma: roundNum(ptStats.luma, 3),
+      refLuma: refStats && refStats.luma !== null ? roundNum(refStats.luma, 3) : null,
+      rtLuma: rtStats.luma !== null ? roundNum(rtStats.luma, 3) : null,
+      ptLuma: ptStats.luma !== null ? roundNum(ptStats.luma, 3) : null,
       rtPtLumaDiff: rDiff,
-      rtHfVar: roundNum(rtStats.hfVar, 4),
-      ptHfVar: roundNum(ptStats.hfVar, 4),
-      refHfVar: refStats ? roundNum(refStats.hfVar, 4) : null,
+      rtHfVar: rtStats.hfVar !== null ? roundNum(rtStats.hfVar, 4) : null,
+      ptHfVar: ptStats.hfVar !== null ? roundNum(ptStats.hfVar, 4) : null,
+      refHfVar: refStats && refStats.hfVar !== null ? roundNum(refStats.hfVar, 4) : null,
       rtPtHfRatio: rRatio,
       foregroundPixelsRt: rtStats.foregroundPixels,
       foregroundPixelsPt: ptStats.foregroundPixels,
@@ -1769,7 +1813,7 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
   let contactSheetOut: string | undefined;
   let contactSheetSha256: string | undefined;
   if (options.contactSheetOut && options.contactSheetOut.trim()) {
-    const tilePx = Math.max(32, Math.min(512, Math.floor(options.contactSheetTilePx ?? 160)));
+    const tilePx = tilePxRaw;
     const cols = refImg ? 3 : 2;
     const pad = 8;
     const sheetW = cols * tilePx + (cols + 1) * pad;

@@ -701,9 +701,9 @@ test('#6220: compareImageCrops detects RT/PT luminance drift, HF aliasing risk, 
     assert.equal(passRep.gateG3.passed, true);
     assert.equal(passRep.rois.length, 1);
     assert.deepEqual(passRep.rois[0].flags, []);
-    assert.ok(passRep.rois[0].rtPtLumaDiff <= 3.0, `expected <=3 luma diff, got ${passRep.rois[0].rtPtLumaDiff}`);
-    assert.ok(passRep.rois[0].rtPtHfRatio <= 1.35, `expected <=1.35 HF ratio, got ${passRep.rois[0].rtPtHfRatio}`);
-    assert.ok(passRep.rois[0].refLuma !== null && Math.abs(passRep.rois[0].refLuma - passRep.rois[0].ptLuma) < 1e-6);
+    assert.ok(passRep.rois[0].rtPtLumaDiff !== null && passRep.rois[0].rtPtLumaDiff <= 3.0, `expected <=3 luma diff, got ${passRep.rois[0].rtPtLumaDiff}`);
+    assert.ok(passRep.rois[0].rtPtHfRatio !== null && passRep.rois[0].rtPtHfRatio <= 1.35, `expected <=1.35 HF ratio, got ${passRep.rois[0].rtPtHfRatio}`);
+    assert.ok(passRep.rois[0].refLuma !== null && passRep.rois[0].ptLuma !== null && Math.abs(passRep.rois[0].refLuma - passRep.rois[0].ptLuma) < 1e-6);
     // White border was excluded so foregroundPixels < full ROI area (72*72=5184, inner is 60*60=3600)
     assert.equal(passRep.rois[0].foregroundPixelsRt, 3600);
     assert.equal(passRep.contactSheetOut, sheetPath);
@@ -724,9 +724,55 @@ test('#6220: compareImageCrops detects RT/PT luminance drift, HF aliasing risk, 
     assert.equal(failRep.gateG3.passed, false);
     assert.equal(failRep.gateG3.failCount, 2);
     assert.ok(failRep.rois[0].flags.includes('rt_pt_luma_drift'), `expected luma drift flag, got ${JSON.stringify(failRep.rois[0])}`);
-    assert.ok(failRep.rois[0].rtPtLumaDiff > 30);
+    assert.ok(failRep.rois[0].rtPtLumaDiff !== null && failRep.rois[0].rtPtLumaDiff > 30);
     assert.ok(failRep.rois[1].flags.includes('rt_hf_aliasing_risk'), `expected HF aliasing flag, got ${JSON.stringify(failRep.rois[1])}`);
-    assert.ok(failRep.rois[1].rtPtHfRatio > 1.35);
+    assert.ok(failRep.rois[1].rtPtHfRatio !== null && failRep.rois[1].rtPtHfRatio > 1.35);
+
+    // 2b. R2 regression (CE3e): all-white ROI with excludeBackground=true must NOT fall back to background pixels
+    const allWhitePng = encodeRgbaPng(50, 50, () => [255, 255, 255, 255]);
+    const emptyFgRep = await compareImageCrops({
+      rtBytes: allWhitePng,
+      ptBytes: allWhitePng,
+      excludeBackground: true,
+      coordinateMode: 'pixel',
+      rois: [{ name: 'blank_bg', x: 0, y: 0, w: 50, h: 50 }],
+    });
+    assert.equal(emptyFgRep.passed, false);
+    assert.equal(emptyFgRep.gateG3.passed, false);
+    assert.equal(emptyFgRep.rois[0].foregroundPixelsRt, 0);
+    assert.equal(emptyFgRep.rois[0].foregroundPixelsPt, 0);
+    assert.equal(emptyFgRep.rois[0].rtLuma, null);
+    assert.equal(emptyFgRep.rois[0].ptLuma, null);
+    assert.equal(emptyFgRep.rois[0].rtPtLumaDiff, null);
+    assert.ok(emptyFgRep.rois[0].flags.includes('empty_foreground'));
+
+    // 2c. R2 regression (CE3f/CE3g): strict validation of contactSheetTilePx and backgroundWhiteThreshold
+    for (const badTile of [Number.NaN, 0, -16, 31, 64.5, 4096, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(
+        () => compareImageCrops({
+          rtBytes: rtMatchPng,
+          ptBytes: ptPng,
+          rois: [{ name: 'tile_check', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }],
+          contactSheetOut: sheetPath,
+          contactSheetTilePx: badTile,
+        }),
+        err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_PARAMS',
+        `expected INVALID_PARAMS for contactSheetTilePx=${String(badTile)}`,
+      );
+    }
+    for (const badBg of [-10, -0.1, 255.5, 999, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(
+        () => compareImageCrops({
+          rtBytes: rtMatchPng,
+          ptBytes: ptPng,
+          rois: [{ name: 'bg_check', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }],
+          excludeBackground: true,
+          backgroundWhiteThreshold: badBg,
+        }),
+        err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_PARAMS',
+        `expected INVALID_PARAMS for backgroundWhiteThreshold=${String(badBg)}`,
+      );
+    }
 
     // 3. Adversarial ROI validation refusals
     await assert.rejects(
@@ -794,7 +840,7 @@ test('#6220: compareImageCrops detects RT/PT luminance drift, HF aliasing risk, 
       });
       assert.equal((escRes?.result as { isError: boolean }).isError, true);
 
-      // Non-numeric maxLumaDiff refused even with paramCheck='off'
+      // Non-numeric maxLumaDiff & out-of-range contactSheetTilePx/backgroundWhiteThreshold refused even with paramCheck='off'
       const badNumRes = await mcp.handleMessage({
         jsonrpc: '2.0',
         id: 3,
@@ -811,6 +857,40 @@ test('#6220: compareImageCrops detects RT/PT luminance drift, HF aliasing risk, 
         },
       });
       assert.equal((badNumRes?.result as { isError: boolean }).isError, true);
+
+      const badTileMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'compare_crops',
+            rtPath: rtFile,
+            ptPath: ptFile,
+            contactSheetTilePx: 0,
+            rois: [{ name: 'a', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }],
+          },
+        },
+      });
+      assert.equal((badTileMcp?.result as { isError: boolean }).isError, true);
+
+      const badBgMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'compare_crops',
+            rtPath: rtFile,
+            ptPath: ptFile,
+            backgroundWhiteThreshold: 999,
+            rois: [{ name: 'a', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }],
+          },
+        },
+      });
+      assert.equal((badBgMcp?.result as { isError: boolean }).isError, true);
     } finally {
       mcp.dispose();
     }
