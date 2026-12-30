@@ -224,18 +224,8 @@ export function sideOf(body: Brep, face: Face, extend = false, scaleMM = 1): Sid
 }
 /** Whether (u, v) lies inside the face's region: inside its rings an odd number of times (even-odd), off them by a margin. */
 export function insideFace(side: Side, uv: XY): boolean {
+  if (strictlyInside(side, uv)) return true;
   const px = uv[0], py = uv[1], rings = side.rings, boxes = side.ringBoxes;
-  let inside = false;
-  for (let r = 0; r < rings.length; r++) {
-    const rb = boxes[r];
-    if (py < rb[1] || py >= rb[3] || px < rb[0] - 1e-12 * (1 + Math.abs(rb[0])) || px > rb[2] + 1e-12 * (1 + Math.abs(rb[2]))) continue;
-    const ring = rings[r];
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
-      if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / (yj - yi) + xi) inside = !inside;
-    }
-  }
-  if (inside) return true;
   // (On a ring — a contact on the seam between two halves — counts as inside both.)
   const margin = side.margin, m2 = margin * margin;
   for (let r = 0; r < rings.length; r++) {
@@ -340,11 +330,16 @@ export function contactOk(side: Side, uv: XY, p: Point, check: Check): boolean {
   return false;
 }
 /** Solves a station on any pair of the sides' faces (the last pair first), its contacts inside the faces they lie on. */
-export function stationOn(As: Side[], Bs: Side[], last: [number, number], sigma: number, r: number, X: Point, t: Point, gA: Point, gB: Point, hintA: XY | undefined, hintB: XY | undefined, size: number, check: Check = true): { st: Station; a: number; b: number } | null {
+export function stationOn(
+  As: Side[], Bs: Side[], last: [number, number], sigma: number, r: number, X: Point, t: Point,
+  gA: Point, gB: Point, hintA: XY | undefined, hintB: XY | undefined, size: number, check: Check = true,
+  solve?: (A: Sheet, B: Sheet, seedA: XY, seedB: XY) => Station | null,
+): { st: Station; a: number; b: number } | null {
   let best: { st: Station; a: number; b: number; cost: number } | null = null;
   for (let i = 0; i < As.length; i++) for (let j = 0; j < Bs.length; j++) {
     const a = (last[0] + i) % As.length, b = (last[1] + j) % Bs.length, A = As[a], B = Bs[b];
-    const st = solveStation(A.sheet, sigma, B.sheet, sigma, r, X, t, invertOn(A.sheet, gA, i === 0 ? hintA : undefined), invertOn(B.sheet, gB, j === 0 ? hintB : undefined), size);
+    const seedA = invertOn(A.sheet, gA, i === 0 ? hintA : undefined), seedB = invertOn(B.sheet, gB, j === 0 ? hintB : undefined);
+    const st = solve ? solve(A.sheet, B.sheet, seedA, seedB) : solveStation(A.sheet, sigma, B.sheet, sigma, r, X, t, seedA, seedB, size);
     if (!st || !contactOk(A, st.uvA, st.pA, check) || !contactOk(B, st.uvB, st.pB, check)) continue;
     const cost = dist(st.pA, gA) + dist(st.pB, gB);
     // Fast-path when staying continuously on the previous face pair; when crossing a seam (or if
@@ -606,4 +601,26 @@ export function strictlyInside(side: Side, uv: XY): boolean {
     }
   }
   return inside;
+}
+/** Worst normalized error per break stretch from per-patch contact and section deviations. */
+export function computeStretchWorst(
+  breaksLen: number,
+  cuts: readonly number[],
+  contactStations: readonly number[],
+  patchContacts: readonly number[],
+  patchDeviations: readonly number[],
+  tolMM: number,
+  secTolMM: number,
+): number[] {
+  const stretchWorst = new Array<number>(breaksLen).fill(0);
+  for (let p = 0; p < contactStations.length; p++) {
+    const halfIdx = contactStations[p] / 2;
+    let sk = breaksLen - 1;
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      if (halfIdx >= cuts[k] && halfIdx < cuts[k + 1]) { sk = k; break; }
+    }
+    const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / secTolMM);
+    if (pw > stretchWorst[sk]) stretchWorst[sk] = pw;
+  }
+  return stretchWorst;
 }
