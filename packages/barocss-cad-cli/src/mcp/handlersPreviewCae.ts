@@ -321,6 +321,10 @@ export async function handlePreviewCaeTool(
     }
 
     const hasDiffOut = typeof args.diffOut === 'string' && args.diffOut.trim().length > 0;
+    const hasEdgeOverlayOut = typeof args.edgeOverlayOut === 'string' && args.edgeOverlayOut.trim().length > 0;
+    if (args.edgeOverlayOut !== undefined && !hasEdgeOverlayOut) {
+      return toolRefusal({ code: 'VALUE', message: '`edgeOverlayOut` must be a non-empty string file path.' });
+    }
     const includeDiffImage = typeof args.includeDiffImage === 'boolean' ? args.includeDiffImage : !hasDiffOut;
     const report = await comparePictureAgainstModel(target.doc, ev.bodies, {
       referenceBytes,
@@ -335,6 +339,10 @@ export async function handlePreviewCaeTool(
       ...(backgroundColor ? { backgroundColor } : {}),
       ...(mask !== undefined ? { mask } : {}),
       ...(hasDiffOut ? { diffOut: scopePath(session, args.diffOut as string) } : {}),
+      ...(hasEdgeOverlayOut ? { edgeOverlayOut: scopePath(session, args.edgeOverlayOut as string) } : {}),
+      ...(typeof args.edgeThreshold === 'number' ? { edgeThreshold: args.edgeThreshold } : {}),
+      ...(typeof args.chromaEdgeThreshold === 'number' ? { chromaEdgeThreshold: args.chromaEdgeThreshold } : {}),
+      ...(typeof args.edgeLockThresholdPx === 'number' ? { edgeLockThresholdPx: args.edgeLockThresholdPx } : {}),
       includeDiffImage,
     });
     const reportRecord = report as unknown as Record<string, unknown>;

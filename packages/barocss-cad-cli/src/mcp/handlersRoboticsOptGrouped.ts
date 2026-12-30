@@ -21,9 +21,23 @@ import { rotationMatrix } from '@barocss/cad-model/engine/placement';
 import { isRefusal } from '@barocss/cad-model/engine/refusal';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
-import { compareImageCrops, type CropCoordinateMode, type CropRoiSpec } from '../comparePicture.ts';
+import {
+  compareImageCrops,
+  type CropCoordinateMode,
+  type CropEdgeCompareMode,
+  type CropRoiSpec,
+} from '../comparePicture.ts';
+import { generateKnollingCatalog } from '../knollingCatalog.ts';
 import { inspectPart } from '../inspectPart.ts';
 import { measureJoints, type JointPairSpec } from '../measureJoints.ts';
+import {
+  fitQuadraticVignetteBackground,
+  sampleCylinderSurfaceGenerator,
+  solveApertureAxisFromEllipse,
+  solveUnconstrainedPinholeCamera,
+  type CameraCorrespondence,
+  type PinholeCameraParams,
+} from '../singleViewMetrology.ts';
 import { queryKernelLimits, type KernelLimitDomain, type KernelLimitStatus } from '../kernelLimits.ts';
 import { normalizeMcpFeatures } from '../mcpNormalize.ts';
 import { loadBcadDocument, writeAtomicBytes } from '../refusal.ts';
@@ -785,10 +799,46 @@ export async function handleRoboticsOptGroupedTool(
       const verified = verifyExternalMotionClip(resolved, verifyInput);
       return toolOk({ action, ...(verified as unknown as Record<string, unknown>) });
     }
+    if (action === 'knolling_catalog') {
+      if (args.docPath !== undefined && (typeof args.docPath !== 'string' || !args.docPath.trim())) {
+        return toolRefusal({ code: 'INVALID_PARAMS', message: 'assembly.knolling_catalog `docPath` must be a non-empty string.' });
+      }
+      if (args.sheetOut !== undefined && (typeof args.sheetOut !== 'string' || !args.sheetOut.trim())) {
+        return toolRefusal({ code: 'INVALID_PARAMS', message: 'assembly.knolling_catalog `sheetOut` must be a non-empty string.' });
+      }
+      if (args.docOut !== undefined && (typeof args.docOut !== 'string' || !args.docOut.trim())) {
+        return toolRefusal({ code: 'INVALID_PARAMS', message: 'assembly.knolling_catalog `docOut` must be a non-empty string.' });
+      }
+      const hasInlineSource = typeof args.source === 'string' && args.source.trim().length > 0;
+      const scopedDocPath =
+        typeof args.docPath === 'string' && args.docPath.trim().length > 0
+          ? scopePath(session, args.docPath.trim())
+          : undefined;
+      const scopedSheetOut =
+        typeof args.sheetOut === 'string' && args.sheetOut.trim().length > 0
+          ? scopePath(session, args.sheetOut.trim())
+          : undefined;
+      const scopedDocOut =
+        typeof args.docOut === 'string' && args.docOut.trim().length > 0
+          ? scopePath(session, args.docOut.trim())
+          : undefined;
+      const report = await generateKnollingCatalog({
+        ...(typeof args.columns === 'number' ? { columns: args.columns } : {}),
+        ...(typeof args.paddingMm === 'number' ? { paddingMm: args.paddingMm } : {}),
+        ...(typeof args.view === 'string' ? { view: args.view as Parameters<typeof generateKnollingCatalog>[0]['view'] } : {}),
+        ...(typeof args.tilePx === 'number' ? { tilePx: args.tilePx } : {}),
+        ...(hasInlineSource ? { source: args.source as string } : {}),
+        ...(scopedDocPath ? { docPath: scopedDocPath } : {}),
+        ...(!hasInlineSource && !scopedDocPath ? { doc: session.doc } : {}),
+        ...(scopedSheetOut ? { sheetOut: scopedSheetOut } : {}),
+        ...(scopedDocOut ? { docOut: scopedDocOut } : {}),
+      });
+      return toolOk({ ...report });
+    }
     if (action !== 'measure_joints') {
       return toolRefusal({
         code: 'UNKNOWN_ACTION',
-        message: `Unknown assembly action "${action}". Supported actions: measure_joints, annotate_review, robot_annotate.`,
+        message: `Unknown assembly action "${action}". Supported actions: measure_joints, knolling_catalog, annotate_review, robot_annotate.`,
       });
     }
     if (args.pairs !== undefined && !Array.isArray(args.pairs)) {
@@ -797,7 +847,13 @@ export async function handleRoboticsOptGroupedTool(
         message: 'assembly.measure_joints `pairs` must be an array of { a, b, ... } specs.',
       });
     }
-    for (const numField of ['defaultMaxAirGapMm', 'defaultMaxOverlapMm3', 'strictG1OverlapMm3', 'autoAdjacencyMm'] as const) {
+    if (args.checkFloatingParts !== undefined && typeof args.checkFloatingParts !== 'boolean') {
+      return toolRefusal({
+        code: 'INVALID_PARAMS',
+        message: 'assembly.measure_joints `checkFloatingParts` must be a boolean.',
+      });
+    }
+    for (const numField of ['maxAirGapMm', 'defaultMaxAirGapMm', 'defaultMaxOverlapMm3', 'strictG1OverlapMm3', 'autoAdjacencyMm'] as const) {
       const v = args[numField];
       if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
         return toolRefusal({
@@ -807,32 +863,111 @@ export async function handleRoboticsOptGroupedTool(
       }
     }
     let targetDoc: StudioDoc = session.doc;
-    if (typeof args.docPath === 'string' && args.docPath.trim().length > 0) {
+    if (typeof args.source === 'string' && args.source.trim().length > 0) {
+      const resolved = await resolveRobotAssembly({ source: args.source });
+      targetDoc = resolved.doc;
+    } else if (typeof args.docPath === 'string' && args.docPath.trim().length > 0) {
       const safeDocPath = scopePath(session, args.docPath.trim());
       if (!existsSync(safeDocPath)) {
         return toolRefusal({ code: 'FILE_NOT_FOUND', message: `Document not found: ${args.docPath}` });
       }
-      const loaded = await loadBcadDocument(safeDocPath, { writeBackupOnMigrate: false });
-      if (!loaded.ok) return toolRefusal(loaded.refusal);
-      targetDoc = loaded.doc;
+      if (safeDocPath.toLowerCase().endsWith('.barocad')) {
+        const resolved = await resolveRobotAssembly({ docPath: safeDocPath });
+        targetDoc = resolved.doc;
+      } else {
+        const loaded = await loadBcadDocument(safeDocPath, { writeBackupOnMigrate: false });
+        if (!loaded.ok) return toolRefusal(loaded.refusal);
+        targetDoc = loaded.doc;
+      }
     }
     const report = measureJoints({
       doc: targetDoc,
       ...(Array.isArray(args.pairs) ? { pairs: args.pairs as readonly JointPairSpec[] } : {}),
+      ...(typeof args.maxAirGapMm === 'number' ? { maxAirGapMm: args.maxAirGapMm } : {}),
       ...(typeof args.defaultMaxAirGapMm === 'number' ? { defaultMaxAirGapMm: args.defaultMaxAirGapMm } : {}),
       ...(typeof args.defaultMaxOverlapMm3 === 'number' ? { defaultMaxOverlapMm3: args.defaultMaxOverlapMm3 } : {}),
       ...(typeof args.strictG1OverlapMm3 === 'number' ? { strictG1OverlapMm3: args.strictG1OverlapMm3 } : {}),
       ...(typeof args.autoAdjacencyMm === 'number' ? { autoAdjacencyMm: args.autoAdjacencyMm } : {}),
+      ...(typeof args.checkFloatingParts === 'boolean' ? { checkFloatingParts: args.checkFloatingParts } : {}),
       surface: 'mcp',
     });
     return toolOk({ ...report });
   }
   case 'image': {
     const action = typeof args.action === 'string' ? args.action.trim() : '';
+    if (action === 'vignette_background') {
+      if (typeof args.imagePath !== 'string' || !args.imagePath.trim()) {
+        return toolRefusal({ code: 'INVALID_PARAMS', message: 'image.vignette_background requires a non-empty string `imagePath`.' });
+      }
+      if (args.maskOut !== undefined && (typeof args.maskOut !== 'string' || !args.maskOut.trim())) {
+        return toolRefusal({ code: 'INVALID_PARAMS', message: 'image.vignette_background `maskOut` must be a non-empty string.' });
+      }
+      const safeImagePath = scopePath(session, args.imagePath.trim());
+      if (!existsSync(safeImagePath)) {
+        return toolRefusal({ code: 'FILE_NOT_FOUND', message: `Image not found: ${args.imagePath}` });
+      }
+      const safeMaskOut =
+        typeof args.maskOut === 'string' && args.maskOut.trim().length > 0
+          ? scopePath(session, args.maskOut.trim())
+          : undefined;
+      const report = await fitQuadraticVignetteBackground({
+        imageBytes: readFileSync(safeImagePath),
+        ...(typeof args.borderPx === 'number' ? { borderPx: args.borderPx } : {}),
+        ...(typeof args.borderFraction === 'number' ? { borderFraction: args.borderFraction } : {}),
+        ...(typeof args.threshold === 'number' ? { threshold: args.threshold } : {}),
+        ...(safeMaskOut ? { maskOut: safeMaskOut } : {}),
+      });
+      const { mask: _rawMask, ...summary } = report;
+      void _rawMask;
+      return toolOk({ ...summary });
+    }
+    if (action === 'solve_camera') {
+      const report = solveUnconstrainedPinholeCamera({
+        width: args.width as number,
+        height: args.height as number,
+        correspondences: args.correspondences as readonly CameraCorrespondence[],
+        ...(isRecord(args.initial) ? { initial: args.initial as Partial<PinholeCameraParams> } : {}),
+        ...(typeof args.minFovYDeg === 'number' ? { minFovYDeg: args.minFovYDeg } : {}),
+        ...(typeof args.maxFovYDeg === 'number' ? { maxFovYDeg: args.maxFovYDeg } : {}),
+        ...(typeof args.fixTarget === 'boolean' ? { fixTarget: args.fixTarget } : {}),
+        ...(typeof args.maxIterations === 'number' ? { maxIterations: args.maxIterations } : {}),
+      });
+      return toolOk({ ...report });
+    }
+    if (action === 'solve_aperture_axis') {
+      const report = solveApertureAxisFromEllipse({
+        ...(typeof args.tiltDeg === 'number' ? { tiltDeg: args.tiltDeg } : {}),
+        ...(typeof args.tiltRad === 'number' ? { tiltRad: args.tiltRad } : {}),
+        ...(typeof args.axisRatio === 'number' ? { axisRatio: args.axisRatio } : {}),
+        ...(typeof args.minorPx === 'number' ? { minorPx: args.minorPx } : {}),
+        ...(typeof args.majorPx === 'number' ? { majorPx: args.majorPx } : {}),
+        openSign: args.openSign as -1 | 1,
+        ...(isRecord(args.basis) ? { basis: args.basis as Parameters<typeof solveApertureAxisFromEllipse>[0]['basis'] } : {}),
+        ...(isRecord(args.camera) ? { camera: args.camera as unknown as PinholeCameraParams } : {}),
+        ...(Array.isArray(args.apertureCenter) ? { apertureCenter: args.apertureCenter as [number, number, number] } : {}),
+        ...(typeof args.imageHeight === 'number' ? { imageHeight: args.imageHeight } : {}),
+      });
+      return toolOk({ ...report });
+    }
+    if (action === 'sample_cylinder_generator') {
+      const report = sampleCylinderSurfaceGenerator({
+        origin: args.origin as [number, number, number],
+        axis: args.axis as [number, number, number],
+        radius: args.radius as number,
+        ...(Array.isArray(args.distances) ? { distances: args.distances as readonly number[] } : {}),
+        ...(typeof args.dMin === 'number' ? { dMin: args.dMin } : {}),
+        ...(typeof args.dMax === 'number' ? { dMax: args.dMax } : {}),
+        ...(typeof args.count === 'number' ? { count: args.count } : {}),
+        camera: args.camera as unknown as PinholeCameraParams,
+        width: args.width as number,
+        height: args.height as number,
+      });
+      return toolOk({ ...report });
+    }
     if (action !== 'compare_crops') {
       return toolRefusal({
         code: 'UNKNOWN_ACTION',
-        message: `Unknown image action "${action}". Supported actions: compare_crops.`,
+        message: `Unknown image action "${action}". Supported actions: compare_crops, vignette_background, solve_camera, solve_aperture_axis, sample_cylinder_generator.`,
       });
     }
     if (typeof args.rtPath !== 'string' || !args.rtPath.trim() || typeof args.ptPath !== 'string' || !args.ptPath.trim()) {
@@ -856,7 +991,27 @@ export async function handleRoboticsOptGroupedTool(
         message: 'image.compare_crops `coordinateMode` must be one of: auto, normalized, pixel.',
       });
     }
-    for (const numField of ['backgroundWhiteThreshold', 'maxLumaDiff', 'maxHfRatio', 'hfEps', 'contactSheetTilePx'] as const) {
+    if (
+      args.edgeCompareMode !== undefined &&
+      (typeof args.edgeCompareMode !== 'string' || !['auto', 'rt-vs-pt', 'pt-vs-ref', 'rt-vs-ref'].includes(args.edgeCompareMode))
+    ) {
+      return toolRefusal({
+        code: 'INVALID_PARAMS',
+        message: 'image.compare_crops `edgeCompareMode` must be one of: auto, rt-vs-pt, pt-vs-ref, rt-vs-ref.',
+      });
+    }
+    for (const numField of [
+      'backgroundWhiteThreshold',
+      'maxLumaDiff',
+      'maxHfRatio',
+      'hfEps',
+      'contactSheetTilePx',
+      'edgeThreshold',
+      'chromaEdgeThreshold',
+      'edgeLockThresholdPx',
+      'maxEdgeChamferPx',
+      'minWithin2PxRatio',
+    ] as const) {
       const v = args[numField];
       if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
         return toolRefusal({
@@ -864,6 +1019,12 @@ export async function handleRoboticsOptGroupedTool(
           message: `image.compare_crops \`${numField}\` must be a finite number.`,
         });
       }
+    }
+    if (args.edgeOverlayOut !== undefined && (typeof args.edgeOverlayOut !== 'string' || !args.edgeOverlayOut.trim())) {
+      return toolRefusal({
+        code: 'INVALID_PARAMS',
+        message: 'image.compare_crops `edgeOverlayOut` must be a non-empty string.',
+      });
     }
     const safeRt = scopePath(session, args.rtPath.trim());
     const safePt = scopePath(session, args.ptPath.trim());
@@ -874,6 +1035,10 @@ export async function handleRoboticsOptGroupedTool(
     const safeSheetOut =
       typeof args.contactSheetOut === 'string' && args.contactSheetOut.trim().length > 0
         ? scopePath(session, args.contactSheetOut.trim())
+        : undefined;
+    const safeEdgeOverlayOut =
+      typeof args.edgeOverlayOut === 'string' && args.edgeOverlayOut.trim().length > 0
+        ? scopePath(session, args.edgeOverlayOut.trim())
         : undefined;
     if (!existsSync(safeRt)) {
       return toolRefusal({ code: 'FILE_NOT_FOUND', message: `RT image not found: ${args.rtPath}` });
@@ -895,8 +1060,15 @@ export async function handleRoboticsOptGroupedTool(
       ...(typeof args.maxLumaDiff === 'number' ? { maxLumaDiff: args.maxLumaDiff } : {}),
       ...(typeof args.maxHfRatio === 'number' ? { maxHfRatio: args.maxHfRatio } : {}),
       ...(typeof args.hfEps === 'number' ? { hfEps: args.hfEps } : {}),
+      ...(typeof args.edgeThreshold === 'number' ? { edgeThreshold: args.edgeThreshold } : {}),
+      ...(typeof args.chromaEdgeThreshold === 'number' ? { chromaEdgeThreshold: args.chromaEdgeThreshold } : {}),
+      ...(typeof args.edgeLockThresholdPx === 'number' ? { edgeLockThresholdPx: args.edgeLockThresholdPx } : {}),
+      ...(typeof args.edgeCompareMode === 'string' ? { edgeCompareMode: args.edgeCompareMode as CropEdgeCompareMode } : {}),
+      ...(typeof args.maxEdgeChamferPx === 'number' ? { maxEdgeChamferPx: args.maxEdgeChamferPx } : {}),
+      ...(typeof args.minWithin2PxRatio === 'number' ? { minWithin2PxRatio: args.minWithin2PxRatio } : {}),
       ...(safeSheetOut ? { contactSheetOut: safeSheetOut } : {}),
       ...(typeof args.contactSheetTilePx === 'number' ? { contactSheetTilePx: args.contactSheetTilePx } : {}),
+      ...(safeEdgeOverlayOut ? { edgeOverlayOut: safeEdgeOverlayOut } : {}),
     });
     return toolOk({ ...report });
   }

@@ -9,8 +9,11 @@ import { evaluatePart } from '@barocss/cad-model/engine/evaluate';
 import { dispatchTool } from '@barocss/cad-model/chat/tools';
 import { encodePngBytes, renderPictureView } from '@barocss/cad-model/chat/views';
 import {
+  CORE_MCP_TOOL_NAMES,
   CliRefusalError,
   COMPARE_CROPS_SCHEMA,
+  applyFilletSilhouetteOffset,
+  buildPinholeCameraBasis,
   compareImageCrops,
   comparePictureAgainstModel,
   createMcpDispatcher,
@@ -20,7 +23,13 @@ import {
   decodeReferenceImage,
   detectImageFormat,
   extractForegroundSilhouette,
+  fitQuadraticVignetteBackground,
+  projectPinholePoint,
   runCli,
+  sampleCylinderSurfaceGenerator,
+  solveApertureAxisFromEllipse,
+  solveUnconstrainedPinholeCamera,
+  type PinholeCameraParams,
 } from '../src/index.ts';
 
 // -----------------------------------------------------------------------------
@@ -908,6 +917,458 @@ test('#6220: compareImageCrops detects RT/PT luminance drift, HF aliasing risk, 
     const cliParsed = JSON.parse(readFileSync(outJson, 'utf8')) as { gateG3: { passed: boolean }; rois: Array<{ flags: string[] }> };
     assert.equal(cliParsed.gateG3.passed, false);
     assert.ok(cliParsed.rois[0].flags.includes('rt_hf_aliasing_risk'));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Handbook Tier 2 Item 3: compareImageCrops detects shifted internal parts (same outer silhouette) via 1px RGB + R-B chroma edges, emits Green/Red overlay PNG, computes rtPtLumaRatio & speckle ratio, and enforces workspace sandbox', async () => {
+  const W = 96;
+  const H = 96;
+  // Both images share the EXACT SAME outer gray silhouette [10..86, 10..86] (outer IoU === 1.0),
+  // but image B shifts an inner metallic dark plate AND an iso-luminant brass badge (R-B chroma!) by +8px in X.
+  const makeFixture = (innerShiftX: number, addSpeckle = false) =>
+    encodeRgbaPng(W, H, (x, y) => {
+      if (x < 10 || x >= 86 || y < 10 || y >= 86) return [255, 255, 255, 255];
+      // Outer housing body: neutral steel gray (luma = 140, R-B = 0)
+      let r = 140;
+      let g = 140;
+      let b = 140;
+      // Inner dark bezel block shifted by innerShiftX (luminance edge)
+      if (x >= 22 + innerShiftX && x < 44 + innerShiftX && y >= 22 && y < 48) {
+        r = 55; g = 55; b = 55;
+      }
+      // Iso-luminant brass/amber internal badge shifted by innerShiftX:
+      // 0.2126*190 + 0.7152*135 + 0.0722*42 ≈ 139.97 (same luma ~140 as gray housing, but R-B = +148!)
+      if (x >= 50 + innerShiftX && x < 70 + innerShiftX && y >= 50 && y < 74) {
+        r = 190; g = 135; b = 42;
+      }
+      if (addSpeckle && ((x + y) % 2 === 0)) {
+        r = Math.min(255, r + 24);
+        g = Math.min(255, g + 24);
+        b = Math.min(255, b + 24);
+      }
+      return [r, g, b, 255];
+    });
+
+  const basePng = makeFixture(0, false);
+  const shiftedPng = makeFixture(8, false);
+  const speckledPng = makeFixture(0, true);
+
+  const tmpDir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-edge-overlay-t2-')));
+  try {
+    const lockedOverlayPath = join(tmpDir, 'locked_overlay.png');
+    const driftedOverlayPath = join(tmpDir, 'drifted_overlay.png');
+
+    // 1. Locked pair (0px inner shift): innerOuterEdgeChamferPx === 0, within2PxRatio === 1.0, chromaEdgeChamferPx === 0, ZERO red pixels!
+    const lockedRep = await compareImageCrops({
+      rtBytes: basePng,
+      ptBytes: basePng,
+      coordinateMode: 'pixel',
+      rois: [{ name: 'full_housing', x: 4, y: 4, w: 88, h: 88 }],
+      edgeOverlayOut: lockedOverlayPath,
+      maxEdgeChamferPx: 1.5,
+      minWithin2PxRatio: 0.95,
+    });
+    assert.equal(lockedRep.passed, true);
+    assert.equal(lockedRep.rois[0].innerOuterEdgeChamferPx, 0);
+    assert.equal(lockedRep.rois[0].within2PxRatio, 1);
+    assert.equal(lockedRep.rois[0].chromaEdgeChamferPx, 0);
+    assert.equal(lockedRep.rois[0].chromaWithin2PxRatio, 1);
+    assert.equal(lockedRep.rois[0].rtPtLumaRatio, 1);
+    assert.equal(lockedRep.rois[0].rtPtSpeckleRatio, 1);
+    assert.equal(lockedRep.edgeOverlayOut, lockedOverlayPath);
+    assert.match(lockedRep.edgeOverlaySha256 ?? '', /^[a-f0-9]{64}$/);
+
+    const lockedImg = decodeReferenceImage(readFileSync(lockedOverlayPath));
+    let lockedGreen = 0;
+    let lockedRed = 0;
+    for (let i = 0; i < lockedImg.data.length; i += 4) {
+      if (lockedImg.data[i] === 46 && lockedImg.data[i + 1] === 224 && lockedImg.data[i + 2] === 96) lockedGreen++;
+      if (lockedImg.data[i] === 255 && lockedImg.data[i + 1] === 56 && lockedImg.data[i + 2] === 56) lockedRed++;
+    }
+    assert.ok(lockedGreen > 100, `expected >100 green locked 1px edge pixels, got ${lockedGreen}`);
+    assert.equal(lockedRed, 0, `expected 0 red drifted pixels on locked image, got ${lockedRed}`);
+
+    // 2. Shifted inner part (+8px, IDENTICAL outer silhouette!): caught cleanly by innerOuterEdgeChamferPx, within2PxRatio & chromaEdgeChamferPx!
+    const shiftedRep = await compareImageCrops({
+      rtBytes: shiftedPng,
+      ptBytes: basePng,
+      coordinateMode: 'pixel',
+      rois: [{ name: 'full_housing', x: 4, y: 4, w: 88, h: 88 }],
+      edgeOverlayOut: driftedOverlayPath,
+      maxEdgeChamferPx: 1.5,
+      minWithin2PxRatio: 0.9,
+    });
+    assert.equal(shiftedRep.passed, false);
+    assert.ok(shiftedRep.rois[0].flags.includes('inner_outer_edge_drift'));
+    assert.ok(
+      shiftedRep.rois[0].innerOuterEdgeChamferPx > 1.5,
+      `expected innerOuterEdgeChamferPx > 1.5 px for 8px inner shift, got ${shiftedRep.rois[0].innerOuterEdgeChamferPx}`,
+    );
+    assert.ok(
+      shiftedRep.rois[0].within2PxRatio < 0.85,
+      `expected within2PxRatio < 0.85 for 8px inner shift, got ${shiftedRep.rois[0].within2PxRatio}`,
+    );
+    assert.ok(
+      shiftedRep.rois[0].chromaEdgeChamferPx !== null && shiftedRep.rois[0].chromaEdgeChamferPx > 4.0,
+      `expected R-B chromaEdgeChamferPx > 4.0 px on shifted iso-luminant brass badge, got ${shiftedRep.rois[0].chromaEdgeChamferPx}`,
+    );
+    const driftedImg = decodeReferenceImage(readFileSync(driftedOverlayPath));
+    let driftedRed = 0;
+    let driftedGreen = 0;
+    for (let i = 0; i < driftedImg.data.length; i += 4) {
+      if (driftedImg.data[i] === 46 && driftedImg.data[i + 1] === 224 && driftedImg.data[i + 2] === 96) driftedGreen++;
+      if (driftedImg.data[i] === 255 && driftedImg.data[i + 1] === 56 && driftedImg.data[i + 2] === 56) driftedRed++;
+    }
+    assert.ok(driftedGreen > 100, `outer locked silhouette should remain green, got ${driftedGreen}`);
+    assert.ok(driftedRed > 40, `shifted inner parts should render red (>2px drifted), got ${driftedRed}`);
+
+    // 3. Speckle energy ratio & luma ratio check on RT checkerboard speckle vs clean PT
+    const speckleRep = await compareImageCrops({
+      rtBytes: speckledPng,
+      ptBytes: basePng,
+      coordinateMode: 'pixel',
+      rois: [{ name: 'body', x: 14, y: 14, w: 68, h: 68 }],
+    });
+    assert.ok(
+      speckleRep.rois[0].rtPtLumaRatio !== null && speckleRep.rois[0].rtPtLumaRatio > 1.05,
+      `expected rtPtLumaRatio > 1.05, got ${speckleRep.rois[0].rtPtLumaRatio}`,
+    );
+    assert.ok(
+      speckleRep.rois[0].rtPtSpeckleRatio !== null && speckleRep.rois[0].rtPtSpeckleRatio > 5.0,
+      `expected rtPtSpeckleRatio > 5.0 for speckled RT vs smooth PT, got ${speckleRep.rois[0].rtPtSpeckleRatio}`,
+    );
+
+    // 4. MCP workspace sandbox blocks edgeOverlayOut path escape
+    const rtFile = join(tmpDir, 'rt.png');
+    const ptFile = join(tmpDir, 'pt.png');
+    writeFileSync(rtFile, shiftedPng);
+    writeFileSync(ptFile, basePng);
+    const mcp = await createMcpDispatcher({
+      workspaceDir: tmpDir,
+      allowedDirs: [tmpDir],
+      toolExposure: 'full',
+      loadEnvPlugins: false,
+      paramCheck: 'off',
+    });
+    try {
+      const escapeRes = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'compare_crops',
+            rtPath: 'rt.png',
+            ptPath: 'pt.png',
+            coordinateMode: 'pixel',
+            rois: [{ name: 'full', x: 4, y: 4, w: 88, h: 88 }],
+            edgeOverlayOut: '../outside_overlay.png',
+          },
+        },
+      });
+      assert.equal((escapeRes?.result as { isError: boolean }).isError, true);
+    } finally {
+      mcp.dispose();
+    }
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Handbook Tier 2 Item 5: Single-View Metrology (vignette fit, unconstrained telephoto fovY=12.5 deg camera solver, aperture ellipse 3D axis, cylinder surface generator) & grouped MCP image actions preserve CORE_MCP_TOOL_NAMES === 10', async () => {
+  assert.equal(CORE_MCP_TOOL_NAMES.size, 10);
+
+  // 1. 6-term quadratic vignette background fit
+  const VW = 80;
+  const VH = 60;
+  const trueCoeffs = [-42, -34, 14, -9, 7, 228] as const;
+  const vigPng = encodeRgbaPng(VW, VH, (x, y) => {
+    const xn = (2 * x) / (VW - 1) - 1;
+    const yn = (2 * y) / (VH - 1) - 1;
+    const bg = Math.max(0, Math.min(255, Math.round(
+      trueCoeffs[0] * xn * xn +
+      trueCoeffs[1] * yn * yn +
+      trueCoeffs[2] * xn * yn +
+      trueCoeffs[3] * xn +
+      trueCoeffs[4] * yn +
+      trueCoeffs[5],
+    )));
+    // Dark foreground square at [24..55, 16..43]
+    if (x >= 24 && x <= 55 && y >= 16 && y <= 43) {
+      return [35, 38, 42, 255];
+    }
+    return [bg, bg, bg, 255];
+  });
+  const vigRep = await fitQuadraticVignetteBackground({
+    imageBytes: vigPng,
+    borderPx: 6,
+    threshold: 20,
+  });
+  assert.equal(vigRep.ok, true);
+  assert.ok(vigRep.borderRmsRgb[0] < 0.6, `expected borderRms < 0.6, got ${vigRep.borderRmsRgb[0]}`);
+  for (let k = 0; k < 6; k++) {
+    assert.ok(
+      Math.abs(vigRep.coefficients.r[k] - trueCoeffs[k]) < 0.5,
+      `coeff[${k}] mismatch: expected ${trueCoeffs[k]}, got ${vigRep.coefficients.r[k]}`,
+    );
+  }
+  assert.deepEqual(vigRep.bbox, { minX: 24, minY: 16, maxX: 55, maxY: 43, width: 32, height: 28 });
+  assert.equal(vigRep.foregroundPixels, 32 * 28);
+
+  // 2. Unconstrained telephoto pinhole camera solver (true fovY = 12.5 deg < 16 deg!) + fillet silhouette offset
+  const W = 1200;
+  const H = 900;
+  const gtCamera: PinholeCameraParams = {
+    azDeg: 37.5,
+    elDeg: 22.0,
+    dist: 960,
+    target: [12, -8, 42],
+    fovYDeg: 12.5,
+  };
+  // Verify exact analytical fillet offset formula: Delta_xy = r_f(1 - sin el), Delta_z = r_f(1 - cos el)
+  const elRad = (gtCamera.elDeg * Math.PI) / 180;
+  const filletPt = applyFilletSilhouetteOffset([50, 0, 80], [0, 0, 0], gtCamera.elDeg, { filletRadius: 4.0, outwardXY: [1, 0] });
+  assert.ok(Math.abs(filletPt[0] - (50 - 4.0 * (1 - Math.sin(elRad)))) < 1e-12);
+  assert.ok(Math.abs(filletPt[2] - (80 - 4.0 * (1 - Math.cos(elRad)))) < 1e-12);
+
+  // 8 3D bounding-box corners of an espresso/lamp chassis (4 bottom corners + 4 top corners with r_f = 3.5 mm)
+  const worldPts: Array<{ readonly id: string; readonly p: [number, number, number]; readonly rf?: number }> = [
+    { id: 'b0', p: [-60, -45, 0] },
+    { id: 'b1', p: [84, -45, 0] },
+    { id: 'b2', p: [84, 35, 0] },
+    { id: 'b3', p: [-60, 35, 0] },
+    { id: 't0', p: [-60, -45, 95], rf: 3.5 },
+    { id: 't1', p: [84, -45, 95], rf: 3.5 },
+    { id: 't2', p: [84, 35, 95], rf: 3.5 },
+    { id: 't3', p: [-60, 35, 95], rf: 3.5 },
+  ];
+  const correspondences = worldPts.map((item) => {
+    const proj = projectPinholePoint(
+      gtCamera,
+      W,
+      H,
+      item.p,
+      item.rf ? { filletRadius: item.rf } : undefined,
+    );
+    return {
+      id: item.id,
+      worldPoint: item.p,
+      pixel: [proj.u, proj.v] as [number, number],
+      ...(item.rf ? { filletRadius: item.rf } : {}),
+    };
+  });
+
+  // Intentionally initialize at a wide fovY=24 deg and shifted pose to prove unconstrained recovery to 12.5 deg!
+  const camSolved = solveUnconstrainedPinholeCamera({
+    width: W,
+    height: H,
+    correspondences,
+    initial: { azDeg: 25, elDeg: 15, dist: 500, target: [0, 0, 50], fovYDeg: 24 },
+  });
+  assert.equal(camSolved.converged, true);
+  assert.ok(camSolved.rmsPx < 0.05, `expected rmsPx < 0.05 px, got ${camSolved.rmsPx}`);
+  assert.ok(
+    Math.abs(camSolved.camera.fovYDeg - 12.5) < 0.1,
+    `expected telephoto fovYDeg = 12.5 within 0.1 deg, got ${camSolved.camera.fovYDeg}`,
+  );
+  assert.ok(Math.abs(camSolved.camera.azDeg - 37.5) < 0.1, `azDeg mismatch: ${camSolved.camera.azDeg}`);
+  assert.ok(Math.abs(camSolved.camera.elDeg - 22.0) < 0.1, `elDeg mismatch: ${camSolved.camera.elDeg}`);
+
+  // 2b. Noisy telephoto photo regression (R2): fovY = 11.2 deg with +/-0.2 px pixel jitter -> MUST report converged: true and rmsPx < 0.5
+  const noisyGtCam: PinholeCameraParams = {
+    azDeg: 41.0,
+    elDeg: 19.5,
+    dist: 1080,
+    target: [10, -5, 45],
+    fovYDeg: 11.2,
+  };
+  const jitterOffsets: readonly (readonly [number, number])[] = [
+    [0.18, -0.15], [-0.19, 0.14], [0.12, 0.19], [-0.16, -0.17],
+    [-0.14, 0.18], [0.20, 0.11], [-0.17, -0.13], [0.15, -0.19],
+  ];
+  const noisyCorrs = worldPts.map((item, idx) => {
+    const proj = projectPinholePoint(noisyGtCam, W, H, item.p, item.rf ? { filletRadius: item.rf } : undefined);
+    const [ju, jv] = jitterOffsets[idx];
+    return {
+      id: item.id,
+      worldPoint: item.p,
+      pixel: [proj.u + ju, proj.v + jv] as [number, number],
+      ...(item.rf ? { filletRadius: item.rf } : {}),
+    };
+  });
+  const noisySolved = solveUnconstrainedPinholeCamera({
+    width: W,
+    height: H,
+    correspondences: noisyCorrs,
+    initial: { azDeg: 32, elDeg: 14, dist: 650, target: [0, 0, 40], fovYDeg: 22 },
+  });
+  assert.equal(noisySolved.converged, true, `expected converged=true on +/-0.2px noisy photo, got rmsPx=${noisySolved.rmsPx}`);
+  assert.ok(noisySolved.rmsPx < 0.5, `expected rmsPx < 0.5 on +/-0.2px jitter, got ${noisySolved.rmsPx}`);
+  assert.ok(
+    Math.abs(noisySolved.camera.fovYDeg - 11.2) < 0.3,
+    `expected noisy telephoto fovYDeg ~ 11.2, got ${noisySolved.camera.fovYDeg}`,
+  );
+
+  // 3. Aperture ellipse (alpha, b/a) -> exact 3D unit axis within < 1e-6 rad for BOTH openSign = +1 and -1
+  const camBasis = buildPinholeCameraBasis(gtCamera, H);
+  for (const openSign of [1, -1] as const) {
+    // Ground-truth tilted 3D axis
+    const rawAxis = [0.32, -0.51, 0.798436] as const;
+    const nRaw = Math.hypot(rawAxis[0], rawAxis[1], rawAxis[2]);
+    const gtAxis = [rawAxis[0] / nRaw, rawAxis[1] / nRaw, rawAxis[2] / nRaw] as const;
+    // Project onto camera basis (sRight, sUp, vCam = dCam)
+    const dotV = gtAxis[0] * camBasis.dCam[0] + gtAxis[1] * camBasis.dCam[1] + gtAxis[2] * camBasis.dCam[2];
+    const alignedGt = (openSign * dotV >= 0 ? gtAxis : [-gtAxis[0], -gtAxis[1], -gtAxis[2]]) as [number, number, number];
+    const compV = alignedGt[0] * camBasis.dCam[0] + alignedGt[1] * camBasis.dCam[1] + alignedGt[2] * camBasis.dCam[2];
+    const compR = alignedGt[0] * camBasis.right[0] + alignedGt[1] * camBasis.right[1] + alignedGt[2] * camBasis.right[2];
+    const compU = alignedGt[0] * camBasis.up[0] + alignedGt[1] * camBasis.up[1] + alignedGt[2] * camBasis.up[2];
+    const axisRatio = Math.abs(compV); // sin(theta_open) = b/a
+    const tiltRad = Math.atan2(compR, compU);
+
+    const apRes = solveApertureAxisFromEllipse({
+      tiltRad,
+      axisRatio,
+      openSign,
+      camera: gtCamera,
+      imageHeight: H,
+    });
+    const dotErr = Math.max(-1, Math.min(1,
+      apRes.axis[0] * alignedGt[0] + apRes.axis[1] * alignedGt[1] + apRes.axis[2] * alignedGt[2],
+    ));
+    const angularErrRad = Math.acos(dotErr);
+    assert.ok(
+      angularErrRad < 1e-6,
+      `expected aperture axis angular error < 1e-6 rad (openSign=${openSign}), got ${angularErrRad}`,
+    );
+  }
+
+  // 4. Tilted cylinder surface generator scan + degenerate view-axis refusal
+  const genRep = sampleCylinderSurfaceGenerator({
+    origin: [0, 0, 20],
+    axis: [0.3, 0.2, 0.932738],
+    radius: 18,
+    dMin: 0,
+    dMax: 80,
+    count: 5,
+    camera: gtCamera,
+    width: W,
+    height: H,
+  });
+  assert.equal(genRep.samples.length, 5);
+  // Radial normal must be strictly orthogonal to cylinder axis
+  const nDotA =
+    genRep.radialNormal[0] * genRep.axis[0] +
+    genRep.radialNormal[1] * genRep.axis[1] +
+    genRep.radialNormal[2] * genRep.axis[2];
+  assert.ok(Math.abs(nDotA) < 1e-5, `expected n_rad perp a, got dot=${nDotA}`);
+  assert.ok(genRep.samples.every((s) => s.inBounds && s.depth > 0));
+  assert.throws(
+    () => sampleCylinderSurfaceGenerator({
+      origin: [0, 0, 0],
+      axis: camBasis.dCam,
+      radius: 10,
+      distances: [0, 10],
+      camera: gtCamera,
+      width: W,
+      height: H,
+    }),
+    (err) => err instanceof CliRefusalError && err.refusal.code === 'DEGENERATE_VIEW_AXIS',
+  );
+
+  // 5. MCP grouped `image` tool end-to-end across all 4 metrology actions + sandbox escape refusal
+  const tmpDir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-metrology-mcp-t2-')));
+  try {
+    const vigFile = join(tmpDir, 'studio.png');
+    const maskOut = join(tmpDir, 'fg_mask.png');
+    writeFileSync(vigFile, vigPng);
+
+    const mcp = await createMcpDispatcher({
+      workspaceDir: tmpDir,
+      allowedDirs: [tmpDir],
+      toolExposure: 'full',
+      loadEnvPlugins: false,
+      paramCheck: 'off',
+    });
+    try {
+      const vigMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: { action: 'vignette_background', imagePath: 'studio.png', borderPx: 6, threshold: 20, maskOut: 'fg_mask.png' },
+        },
+      });
+      assert.equal((vigMcp?.result as { isError: boolean }).isError, false);
+      assert.equal(detectImageFormat(readFileSync(maskOut)), 'png');
+
+      const escapeMaskMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: { action: 'vignette_background', imagePath: 'studio.png', maskOut: '../escape_mask.png' },
+        },
+      });
+      assert.equal((escapeMaskMcp?.result as { isError: boolean }).isError, true);
+
+      const camMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'solve_camera',
+            width: W,
+            height: H,
+            correspondences,
+            initial: { azDeg: 25, elDeg: 15, dist: 500, target: [0, 0, 50], fovYDeg: 24 },
+          },
+        },
+      });
+      const camPayload = (camMcp?.result as { isError: boolean; structuredContent: { camera: PinholeCameraParams; rmsPx: number } });
+      assert.equal(camPayload.isError, false);
+      assert.ok(Math.abs(camPayload.structuredContent.camera.fovYDeg - 12.5) < 0.1);
+      assert.ok(camPayload.structuredContent.rmsPx < 0.05);
+
+      const apMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: { action: 'solve_aperture_axis', tiltDeg: 15, axisRatio: 0.5, openSign: 1, camera: gtCamera, imageHeight: H },
+        },
+      });
+      assert.equal((apMcp?.result as { isError: boolean }).isError, false);
+
+      const genMcp = await mcp.handleMessage({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+          name: 'image',
+          arguments: {
+            action: 'sample_cylinder_generator',
+            origin: [0, 0, 20],
+            axis: [0, 0, 1],
+            radius: 15,
+            distances: [0, 25, 50],
+            camera: gtCamera,
+            width: W,
+            height: H,
+          },
+        },
+      });
+      assert.equal((genMcp?.result as { isError: boolean }).isError, false);
+    } finally {
+      mcp.dispose();
+    }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -63,6 +63,7 @@ import {
   verifyExternalMotionClip,
 } from './robotSim2Real.ts';
 import { measureJoints, type JointPairSpec } from './measureJoints.ts';
+import { generateKnollingCatalog } from './knollingCatalog.ts';
 import {
   queryKernelLimits,
   type KernelLimitDomain,
@@ -199,9 +200,12 @@ Usage:
       Sim2Real UsdPhysics OpenUSD export with multi_convex collision decomposition and #4928 Stop-for-Review robot annotation / external motion-clip verification (JSON).
 
   barocss-cad measure-joints <file.bcad> [--pairs <json|@file>] [--max-air-gap <mm>] [--max-overlap <mm3>] [--out <report.json>]
-      Evidence-based joint air-gap & interference measurer returning airGapMm, overlapMm3, contactWorldPos, correctionDeltaMm, guidance, and Gate G1 verdict (JSON).
+      Evidence-based joint air-gap & interference measurer returning airGapMm, overlapMm3, airGapFailures, contactWorldPos, correctionDeltaMm, guidance, and Gate G1 verdict (JSON).
 
-  barocss-cad compare-crops --rt <rt.png|jpg> --pt <pt.png|jpg> [--ref <ref.png|jpg>] --rois <json|@file> [--coord-mode auto|normalized|pixel] [--max-luma-diff <n>] [--max-hf-ratio <n>] [--no-exclude-bg] [--contact-sheet <out.png>] [--out <report.json>]
+  barocss-cad knolling-catalog <file.barocad|file.bcad> [--columns <n>] [--padding <mm>] [--tile-px <px>] [--sheet-out <out.png>] [--doc-out <out.bcad>] [--out <report.json>]
+      Single-part exploded Knolling catalog isolating every part on a deterministic grid with monolithic solid checks and optional PNG/BCAD export (JSON).
+
+  barocss-cad compare-crops --rt <rt.png|jpg> --pt <pt.png|jpg> [--ref <ref.png|jpg>] --rois <json|@file> [--coord-mode auto|normalized|pixel] [--max-luma-diff <n>] [--max-hf-ratio <n>] [--no-exclude-bg] [--contact-sheet <out.png>] [--edge-overlay-out <out.png>] [--out <report.json>]
       Evidence-based RT vs PT (and optional reference) ROI crop luminance & Laplacian high-frequency variance comparator with Gate G3 verdict (JSON).
 
   barocss-cad query-limits [--query <text>] [--domain kernel|grammar|shader|decompile|pbr|assembly] [--status supported|limited|unsupported] [--out <report.json>]
@@ -3695,7 +3699,7 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       const report = measureJoints({
         doc: loaded.doc,
         ...(pairs ? { pairs } : {}),
-        ...(maxAirGapRaw !== undefined ? { defaultMaxAirGapMm: Number(maxAirGapRaw) } : {}),
+        ...(maxAirGapRaw !== undefined ? { maxAirGapMm: Number(maxAirGapRaw), defaultMaxAirGapMm: Number(maxAirGapRaw) } : {}),
         ...(maxOverlapRaw !== undefined ? { defaultMaxOverlapMm3: Number(maxOverlapRaw) } : {}),
         surface: 'cli',
       });
@@ -3710,6 +3714,40 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
     }
   }
 
+  if (sub === 'knolling-catalog') {
+    const target = rest.find((a, idx) => !a.startsWith('-') && (idx === 0 || !['--columns', '--padding', '--tile-px', '--view', '--sheet-out', '--doc-out', '--out', '-o'].includes(rest[idx - 1])));
+    const columnsRaw = getFlagValue(rest, ['--columns']);
+    const paddingRaw = getFlagValue(rest, ['--padding']);
+    const tilePxRaw = getFlagValue(rest, ['--tile-px']);
+    const viewRaw = getFlagValue(rest, ['--view']);
+    const sheetOut = getFlagValue(rest, ['--sheet-out']);
+    const docOut = getFlagValue(rest, ['--doc-out']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    if (!target) {
+      writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'knolling-catalog requires <file.barocad|file.bcad>.' } });
+      return 2;
+    }
+    try {
+      const report = await generateKnollingCatalog({
+        docPath: resolve(target),
+        ...(columnsRaw !== undefined ? { columns: Number(columnsRaw) } : {}),
+        ...(paddingRaw !== undefined ? { paddingMm: Number(paddingRaw) } : {}),
+        ...(tilePxRaw !== undefined ? { tilePx: Number(tilePxRaw) } : {}),
+        ...(viewRaw ? { view: viewRaw as Parameters<typeof generateKnollingCatalog>[0]['view'] } : {}),
+        ...(sheetOut ? { sheetOut: resolve(sheetOut) } : {}),
+        ...(docOut ? { docOut: resolve(docOut) } : {}),
+      });
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(report);
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'KNOLLING_CATALOG_FAILED') });
+      return 1;
+    }
+  }
+
   if (sub === 'compare-crops') {
     const rtPath = getFlagValue(rest, ['--rt']);
     const ptPath = getFlagValue(rest, ['--pt']);
@@ -3719,6 +3757,7 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
     const maxLumaRaw = getFlagValue(rest, ['--max-luma-diff']);
     const maxHfRaw = getFlagValue(rest, ['--max-hf-ratio']);
     const contactSheetOut = getFlagValue(rest, ['--contact-sheet', '--contact-sheet-out']);
+    const edgeOverlayOut = getFlagValue(rest, ['--edge-overlay-out', '--edge-overlay']);
     const outPath = getFlagValue(rest, ['--out', '-o']);
     if (!rtPath || !ptPath || !roisRaw) {
       writeOut({
@@ -3745,6 +3784,7 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
         ...(maxLumaRaw !== undefined ? { maxLumaDiff: Number(maxLumaRaw) } : {}),
         ...(maxHfRaw !== undefined ? { maxHfRatio: Number(maxHfRaw) } : {}),
         ...(contactSheetOut ? { contactSheetOut: resolve(contactSheetOut) } : {}),
+        ...(edgeOverlayOut ? { edgeOverlayOut: resolve(edgeOverlayOut) } : {}),
       });
       if (outPath) {
         writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));

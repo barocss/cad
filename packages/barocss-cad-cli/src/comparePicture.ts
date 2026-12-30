@@ -3,6 +3,15 @@ import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { sha256Hex } from '@barocss/cad-model/util/digest';
 import { decodeReferenceImage, type DecodedRgbaImage } from './imageCodec.ts';
+import {
+  compareInnerOuterEdges1px,
+  computeCropSpeckleEnergy,
+  DEFAULT_CHROMA_EDGE_THRESHOLD,
+  DEFAULT_EDGE_GRADIENT_THRESHOLD,
+  DEFAULT_EDGE_LOCK_PX,
+  sampleCropRgba,
+  writeEdgeOverlaySheetPng,
+} from './compareCrops.ts';
 import { CliRefusalError, roundNum, writeAtomicBytes } from './refusal.ts';
 
 export type PictureAlignMode = 'bbox-fit' | 'pixel';
@@ -126,6 +135,11 @@ export interface ComparePictureOptions {
   mask?: BinaryMaskInput;
   diffOut?: string;
   includeDiffImage?: boolean;
+  /** Optional workspace-scoped PNG path for Green (<=2px locked) / Red (>2px drifted) 1px inner+outer edge overlay. */
+  edgeOverlayOut?: string;
+  edgeThreshold?: number;
+  chromaEdgeThreshold?: number;
+  edgeLockThresholdPx?: number;
 }
 
 export interface ComparePictureReport {
@@ -172,10 +186,16 @@ export interface ComparePictureReport {
     edge95HausdorffDistancePx: number;
     normalizedEdgeChamfer: number;
     normalizedEdgeHausdorff: number;
+    innerOuterEdgeChamferPx: number;
+    within2PxRatio: number;
+    chromaEdgeChamferPx: number | null;
+    chromaWithin2PxRatio: number | null;
   };
   diffImageSha256?: string;
   diffOut?: string;
   diffImage?: string;
+  edgeOverlayOut?: string;
+  edgeOverlaySha256?: string;
 }
 
 export interface ExtractedMask {
@@ -1237,6 +1257,76 @@ export async function comparePictureAgainstModel(
     renSil.bbox,
     alignMode,
   );
+  const alignedRefRgba = new Uint8ClampedArray(renDecoded.width * renDecoded.height * 4);
+  for (let i = 0; i < alignedRefRgba.length; i += 4) {
+    alignedRefRgba[i] = 255;
+    alignedRefRgba[i + 1] = 255;
+    alignedRefRgba[i + 2] = 255;
+    alignedRefRgba[i + 3] = 255;
+  }
+  if (alignMode === 'pixel') {
+    for (let y = 0; y < renDecoded.height; y++) {
+      const sy = Math.min(refDecoded.height - 1, Math.floor(((y + 0.5) * refDecoded.height) / renDecoded.height));
+      for (let x = 0; x < renDecoded.width; x++) {
+        const sx = Math.min(refDecoded.width - 1, Math.floor(((x + 0.5) * refDecoded.width) / renDecoded.width));
+        const sOff = (sy * refDecoded.width + sx) * 4;
+        const dOff = (y * renDecoded.width + x) * 4;
+        alignedRefRgba[dOff] = refDecoded.data[sOff];
+        alignedRefRgba[dOff + 1] = refDecoded.data[sOff + 1];
+        alignedRefRgba[dOff + 2] = refDecoded.data[sOff + 2];
+        alignedRefRgba[dOff + 3] = refDecoded.data[sOff + 3];
+      }
+    }
+  } else {
+    const scale = Math.min(renSil.bbox.width / refSil.bbox.width, renSil.bbox.height / refSil.bbox.height);
+    const alignedW = refSil.bbox.width * scale;
+    const alignedH = refSil.bbox.height * scale;
+    const offsetX = renSil.bbox.minX + (renSil.bbox.width - alignedW) / 2;
+    const offsetY = renSil.bbox.minY + (renSil.bbox.height - alignedH) / 2;
+    const yStart = Math.max(0, Math.floor(offsetY));
+    const yEnd = Math.min(renDecoded.height - 1, Math.ceil(offsetY + alignedH));
+    const xStart = Math.max(0, Math.floor(offsetX));
+    const xEnd = Math.min(renDecoded.width - 1, Math.ceil(offsetX + alignedW));
+    for (let y = yStart; y <= yEnd; y++) {
+      const sy = Math.floor(refSil.bbox.minY + (y + 0.5 - offsetY) / scale);
+      if (sy < refSil.bbox.minY || sy > refSil.bbox.maxY || sy < 0 || sy >= refDecoded.height) continue;
+      for (let x = xStart; x <= xEnd; x++) {
+        const sx = Math.floor(refSil.bbox.minX + (x + 0.5 - offsetX) / scale);
+        if (sx < refSil.bbox.minX || sx > refSil.bbox.maxX || sx < 0 || sx >= refDecoded.width) continue;
+        const sOff = (sy * refDecoded.width + sx) * 4;
+        const dOff = (y * renDecoded.width + x) * 4;
+        alignedRefRgba[dOff] = refDecoded.data[sOff];
+        alignedRefRgba[dOff + 1] = refDecoded.data[sOff + 1];
+        alignedRefRgba[dOff + 2] = refDecoded.data[sOff + 2];
+        alignedRefRgba[dOff + 3] = refDecoded.data[sOff + 3];
+      }
+    }
+  }
+  const innerOuterEdgeRes = compareInnerOuterEdges1px(
+    renDecoded.data,
+    alignedRefRgba,
+    renDecoded.width,
+    renDecoded.height,
+    {
+      edgeThreshold: options.edgeThreshold ?? DEFAULT_EDGE_GRADIENT_THRESHOLD,
+      chromaEdgeThreshold: options.chromaEdgeThreshold ?? DEFAULT_CHROMA_EDGE_THRESHOLD,
+      edgeLockThresholdPx: options.edgeLockThresholdPx ?? DEFAULT_EDGE_LOCK_PX,
+    },
+  );
+  let edgeOverlayOut: string | undefined;
+  let edgeOverlaySha256: string | undefined;
+  if (options.edgeOverlayOut && options.edgeOverlayOut.trim()) {
+    const writtenOverlay = await writeEdgeOverlaySheetPng(options.edgeOverlayOut.trim(), [
+      {
+        rgba: innerOuterEdgeRes.overlayRgba,
+        width: innerOuterEdgeRes.width,
+        height: innerOuterEdgeRes.height,
+        passed: innerOuterEdgeRes.metrics.within2PxRatio >= 0.9,
+      },
+    ]);
+    edgeOverlayOut = writtenOverlay.path;
+    edgeOverlaySha256 = writtenOverlay.sha256;
+  }
   const alignedRefBbox = boundingBoxOfMask(alignedRefMask, renDecoded.width, renDecoded.height) ?? renSil.bbox;
 
   let intersectionPixels = 0;
@@ -1374,10 +1464,15 @@ export async function comparePictureAgainstModel(
       edge95HausdorffDistancePx,
       normalizedEdgeChamfer: roundNum(edgeChamferDistancePx / bboxDiag, 6),
       normalizedEdgeHausdorff: roundNum(edgeHausdorffDistancePx / bboxDiag, 6),
+      innerOuterEdgeChamferPx: innerOuterEdgeRes.metrics.innerOuterEdgeChamferPx,
+      within2PxRatio: innerOuterEdgeRes.metrics.within2PxRatio,
+      chromaEdgeChamferPx: innerOuterEdgeRes.metrics.chromaEdgeChamferPx,
+      chromaWithin2PxRatio: innerOuterEdgeRes.metrics.chromaWithin2PxRatio,
     },
     ...(diffImageSha256 ? { diffImageSha256 } : {}),
     ...(diffOut ? { diffOut } : {}),
     ...(diffImage ? { diffImage } : {}),
+    ...(edgeOverlayOut ? { edgeOverlayOut, edgeOverlaySha256 } : {}),
   };
 }
 
@@ -1392,7 +1487,12 @@ export const DEFAULT_G3_MAX_HF_RATIO = 1.35;
 export const DEFAULT_G3_HF_EPS = 1e-3;
 
 export type CropCoordinateMode = 'auto' | 'normalized' | 'pixel';
-export type CropFlag = 'rt_pt_luma_drift' | 'rt_hf_aliasing_risk' | 'empty_foreground';
+export type CropEdgeCompareMode = 'auto' | 'rt-vs-pt' | 'pt-vs-ref' | 'rt-vs-ref';
+export type CropFlag =
+  | 'rt_pt_luma_drift'
+  | 'rt_hf_aliasing_risk'
+  | 'empty_foreground'
+  | 'inner_outer_edge_drift';
 
 export interface CropRoiSpec {
   readonly name: string;
@@ -1422,6 +1522,20 @@ export interface CompareCropsOptions {
   readonly contactSheetOut?: string;
   /** Per-tile square dimension in pixels for contact sheet output (default 160). */
   readonly contactSheetTilePx?: number;
+  /** Optional PNG destination for Green (<=2px locked) / Red (>2px drifted) 1px inner+outer gradient edge overlay. */
+  readonly edgeOverlayOut?: string;
+  /** Scharr gradient threshold (0..255) for RGB 1px edges (default 15.0). */
+  readonly edgeThreshold?: number;
+  /** Scharr gradient threshold (0..510) for R-B chroma 1px edges (default 15.0). */
+  readonly chromaEdgeThreshold?: number;
+  /** Distance threshold in pixels for Green vs Red edge lock classification (default 2.0 px). */
+  readonly edgeLockThresholdPx?: number;
+  /** Which image pair to compare for 1px inner+outer edges (default 'auto': pt-vs-ref when refBytes given, else rt-vs-pt). */
+  readonly edgeCompareMode?: CropEdgeCompareMode;
+  /** Optional hard gate threshold for max innerOuterEdgeChamferPx (fails ROI with inner_outer_edge_drift if exceeded). */
+  readonly maxEdgeChamferPx?: number;
+  /** Optional hard gate threshold for min within2PxRatio in [0..1] (fails ROI with inner_outer_edge_drift if below). */
+  readonly minWithin2PxRatio?: number;
 }
 
 export interface CropPixelRect {
@@ -1440,10 +1554,18 @@ export interface CropComparisonEntry {
   readonly rtLuma: number | null;
   readonly ptLuma: number | null;
   readonly rtPtLumaDiff: number | null;
+  readonly rtPtLumaRatio: number | null;
   readonly rtHfVar: number | null;
   readonly ptHfVar: number | null;
   readonly refHfVar: number | null;
   readonly rtPtHfRatio: number | null;
+  readonly rtSpeckleEnergy: number | null;
+  readonly ptSpeckleEnergy: number | null;
+  readonly rtPtSpeckleRatio: number | null;
+  readonly innerOuterEdgeChamferPx: number;
+  readonly within2PxRatio: number;
+  readonly chromaEdgeChamferPx: number | null;
+  readonly chromaWithin2PxRatio: number | null;
   readonly foregroundPixelsRt: number;
   readonly foregroundPixelsPt: number;
   readonly flags: readonly CropFlag[];
@@ -1472,10 +1594,15 @@ export interface CompareCropsReport {
     readonly maxHfRatioLimit: number;
     readonly maxObservedLumaDiff: number;
     readonly maxObservedHfRatio: number;
+    readonly maxObservedSpeckleRatio: number;
+    readonly meanInnerOuterEdgeChamferPx: number;
+    readonly minWithin2PxRatio: number;
     readonly failingRois: readonly string[];
   };
   readonly contactSheetOut?: string;
   readonly contactSheetSha256?: string;
+  readonly edgeOverlayOut?: string;
+  readonly edgeOverlaySha256?: string;
 }
 
 const FORBIDDEN_ROI_NAMES = new Set(['__proto__', 'constructor', 'prototype', 'toString', 'valueOf']);
@@ -1730,14 +1857,44 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
     });
   }
 
+  const edgeThreshold = options.edgeThreshold ?? DEFAULT_EDGE_GRADIENT_THRESHOLD;
+  const chromaEdgeThreshold = options.chromaEdgeThreshold ?? DEFAULT_CHROMA_EDGE_THRESHOLD;
+  const edgeLockThresholdPx = options.edgeLockThresholdPx ?? DEFAULT_EDGE_LOCK_PX;
+  const edgeCompareMode: CropEdgeCompareMode = options.edgeCompareMode ?? 'auto';
+  if (typeof edgeThreshold !== 'number' || !Number.isFinite(edgeThreshold) || edgeThreshold < 0) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'edgeThreshold must be a finite non-negative number.' });
+  }
+  if (typeof chromaEdgeThreshold !== 'number' || !Number.isFinite(chromaEdgeThreshold) || chromaEdgeThreshold < 0) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'chromaEdgeThreshold must be a finite non-negative number.' });
+  }
+  if (typeof edgeLockThresholdPx !== 'number' || !Number.isFinite(edgeLockThresholdPx) || edgeLockThresholdPx < 0) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'edgeLockThresholdPx must be a finite non-negative number.' });
+  }
+  if (
+    options.maxEdgeChamferPx !== undefined &&
+    (typeof options.maxEdgeChamferPx !== 'number' || !Number.isFinite(options.maxEdgeChamferPx) || options.maxEdgeChamferPx < 0)
+  ) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'maxEdgeChamferPx must be a finite non-negative number.' });
+  }
+  if (
+    options.minWithin2PxRatio !== undefined &&
+    (typeof options.minWithin2PxRatio !== 'number' || !Number.isFinite(options.minWithin2PxRatio) || options.minWithin2PxRatio < 0 || options.minWithin2PxRatio > 1)
+  ) {
+    throw new CliRefusalError({ code: 'INVALID_PARAMS', message: 'minWithin2PxRatio must be a finite number in [0, 1].' });
+  }
+
   const rtImg = decodeReferenceImage(options.rtBytes);
   const ptImg = decodeReferenceImage(options.ptBytes);
   const refImg = options.refBytes ? decodeReferenceImage(options.refBytes) : null;
 
   const seenNames = new Set<string>();
   const entries: CropComparisonEntry[] = [];
+  const overlayTiles: Array<{ readonly rgba: Uint8ClampedArray; readonly width: number; readonly height: number; readonly passed: boolean }> = [];
   let maxObservedLumaDiff = 0;
   let maxObservedHfRatio = 0;
+  let maxObservedSpeckleRatio = 0;
+  let sumEdgeChamferPx = 0;
+  let minWithin2PxRatio = 1;
 
   for (const roi of options.rois) {
     if (!roi || typeof roi !== 'object' || typeof roi.name !== 'string' || !roi.name.trim() || FORBIDDEN_ROI_NAMES.has(roi.name.trim())) {
@@ -1763,6 +1920,31 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
     const ptStats = measureCropStats(ptImg, rectPt, excludeBackground, bgWhiteThreshold);
     const refStats = refImg && rectRef ? measureCropStats(refImg, rectRef, excludeBackground, bgWhiteThreshold) : null;
 
+    // Sample RGBA crops for speckle energy + inner/outer 1px RGB & R-B chroma edge comparison
+    const rtCropRgba = sampleCropRgba(rtImg, rectRt, rectRt.w, rectRt.h);
+    const ptCropRgba = sampleCropRgba(ptImg, rectPt, rectPt.w, rectPt.h);
+    const rtSpeckle = computeCropSpeckleEnergy(rtCropRgba, rectRt.w, rectRt.h, excludeBackground, bgWhiteThreshold);
+    const ptSpeckle = computeCropSpeckleEnergy(ptCropRgba, rectPt.w, rectPt.h, excludeBackground, bgWhiteThreshold);
+
+    const useRefTarget = (edgeCompareMode === 'pt-vs-ref' || edgeCompareMode === 'rt-vs-ref' || (edgeCompareMode === 'auto' && refImg !== null)) && refImg !== null && rectRef !== null;
+    const candImg = useRefTarget && edgeCompareMode !== 'rt-vs-ref' ? ptImg : rtImg;
+    const candRect = useRefTarget && edgeCompareMode !== 'rt-vs-ref' ? rectPt : rectRt;
+    const targImg = useRefTarget ? refImg : ptImg;
+    const targRect = useRefTarget ? rectRef : rectPt;
+    const edgeW = Math.max(candRect.w, targRect.w);
+    const edgeH = Math.max(candRect.h, targRect.h);
+    const edgeCandRgba = sampleCropRgba(candImg, candRect, edgeW, edgeH);
+    const edgeTargRgba = sampleCropRgba(targImg, targRect, edgeW, edgeH);
+    const edgeRes = compareInnerOuterEdges1px(edgeCandRgba, edgeTargRgba, edgeW, edgeH, {
+      edgeThreshold,
+      chromaEdgeThreshold,
+      edgeLockThresholdPx,
+    });
+    sumEdgeChamferPx += edgeRes.metrics.innerOuterEdgeChamferPx;
+    if (edgeRes.metrics.within2PxRatio < minWithin2PxRatio) {
+      minWithin2PxRatio = edgeRes.metrics.within2PxRatio;
+    }
+
     const flags: CropFlag[] = [];
     const emptyFg =
       rtStats.luma === null ||
@@ -1771,23 +1953,51 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
       ptStats.hfVar === null;
 
     let rDiff: number | null = null;
+    let rLumaRatio: number | null = null;
     let rRatio: number | null = null;
+    let rSpeckleRatio: number | null = null;
     if (emptyFg) {
       flags.push('empty_foreground');
     } else {
       const rtPtLumaDiff = Math.abs(rtStats.luma! - ptStats.luma!);
+      const rtPtLumaRatio =
+        rtStats.luma! <= 1e-3 && ptStats.luma! <= 1e-3
+          ? 1.0
+          : rtStats.luma! / Math.max(ptStats.luma!, 1e-3);
       const rtPtHfRatio =
         rtStats.hfVar! <= hfEps && ptStats.hfVar! <= hfEps
           ? 1.0
           : rtStats.hfVar! / Math.max(ptStats.hfVar!, hfEps);
+      const spRt = rtSpeckle ?? 0;
+      const spPt = ptSpeckle ?? 0;
+      const rtPtSpeckleRatio =
+        spRt <= hfEps && spPt <= hfEps
+          ? 1.0
+          : spRt / Math.max(spPt, hfEps);
+
       if (rtPtLumaDiff > maxLumaDiff) flags.push('rt_pt_luma_drift');
       if (rtPtHfRatio > maxHfRatio) flags.push('rt_hf_aliasing_risk');
       rDiff = roundNum(rtPtLumaDiff, 4);
+      rLumaRatio = roundNum(rtPtLumaRatio, 4);
       rRatio = roundNum(rtPtHfRatio, 4);
+      rSpeckleRatio = roundNum(rtPtSpeckleRatio, 4);
       if (rDiff > maxObservedLumaDiff) maxObservedLumaDiff = rDiff;
       if (rRatio > maxObservedHfRatio) maxObservedHfRatio = rRatio;
+      if (rSpeckleRatio > maxObservedSpeckleRatio) maxObservedSpeckleRatio = rSpeckleRatio;
+    }
+    if (
+      (options.maxEdgeChamferPx !== undefined && edgeRes.metrics.innerOuterEdgeChamferPx > options.maxEdgeChamferPx) ||
+      (options.minWithin2PxRatio !== undefined && edgeRes.metrics.within2PxRatio < options.minWithin2PxRatio)
+    ) {
+      flags.push('inner_outer_edge_drift');
     }
     const g3Passed = flags.length === 0;
+    overlayTiles.push({
+      rgba: edgeRes.overlayRgba,
+      width: edgeRes.width,
+      height: edgeRes.height,
+      passed: g3Passed && edgeRes.metrics.within2PxRatio >= (options.minWithin2PxRatio ?? 0.9),
+    });
 
     entries.push({
       name,
@@ -1798,10 +2008,18 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
       rtLuma: rtStats.luma !== null ? roundNum(rtStats.luma, 3) : null,
       ptLuma: ptStats.luma !== null ? roundNum(ptStats.luma, 3) : null,
       rtPtLumaDiff: rDiff,
+      rtPtLumaRatio: rLumaRatio,
       rtHfVar: rtStats.hfVar !== null ? roundNum(rtStats.hfVar, 4) : null,
       ptHfVar: ptStats.hfVar !== null ? roundNum(ptStats.hfVar, 4) : null,
       refHfVar: refStats && refStats.hfVar !== null ? roundNum(refStats.hfVar, 4) : null,
       rtPtHfRatio: rRatio,
+      rtSpeckleEnergy: rtSpeckle !== null ? roundNum(rtSpeckle, 4) : null,
+      ptSpeckleEnergy: ptSpeckle !== null ? roundNum(ptSpeckle, 4) : null,
+      rtPtSpeckleRatio: rSpeckleRatio,
+      innerOuterEdgeChamferPx: edgeRes.metrics.innerOuterEdgeChamferPx,
+      within2PxRatio: edgeRes.metrics.within2PxRatio,
+      chromaEdgeChamferPx: edgeRes.metrics.chromaEdgeChamferPx,
+      chromaWithin2PxRatio: edgeRes.metrics.chromaWithin2PxRatio,
       foregroundPixelsRt: rtStats.foregroundPixels,
       foregroundPixelsPt: ptStats.foregroundPixels,
       flags,
@@ -1844,6 +2062,14 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
     writeAtomicBytes(contactSheetOut, pngBytes);
   }
 
+  let edgeOverlayOut: string | undefined;
+  let edgeOverlaySha256: string | undefined;
+  if (options.edgeOverlayOut && options.edgeOverlayOut.trim()) {
+    const writtenOverlay = await writeEdgeOverlaySheetPng(options.edgeOverlayOut.trim(), overlayTiles);
+    edgeOverlayOut = writtenOverlay.path;
+    edgeOverlaySha256 = writtenOverlay.sha256;
+  }
+
   const failingRois = entries.filter((e) => !e.g3Passed).map((e) => e.name);
   const g3Passed = failingRois.length === 0;
 
@@ -1868,8 +2094,12 @@ export async function compareImageCrops(options: CompareCropsOptions): Promise<C
       maxHfRatioLimit: maxHfRatio,
       maxObservedLumaDiff,
       maxObservedHfRatio,
+      maxObservedSpeckleRatio,
+      meanInnerOuterEdgeChamferPx: roundNum(sumEdgeChamferPx / Math.max(1, entries.length), 4),
+      minWithin2PxRatio: roundNum(minWithin2PxRatio, 6),
       failingRois,
     },
     ...(contactSheetOut ? { contactSheetOut, contactSheetSha256 } : {}),
+    ...(edgeOverlayOut ? { edgeOverlayOut, edgeOverlaySha256 } : {}),
   };
 }
