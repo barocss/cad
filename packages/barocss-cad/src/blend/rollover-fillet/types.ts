@@ -11,8 +11,14 @@ export type FilletOverflowStrategy =
   | 'cliff-rollover'
   | 'consume-narrow-face'
   | 'chained-wave'
+  | 'partial-skip'
   | 'tangent-skip'
   | 'unfeasible';
+
+export interface SkippedFilletEdge {
+  readonly edgeName: string;
+  readonly diagnostic: KernelDiagnostic;
+}
 
 export interface PostBooleanChainHealOptions {
   /** Maximum angular deviation in degrees for merging C1-tangent/colinear split edges (default: 2.0). */
@@ -82,6 +88,12 @@ export interface ResilientFilletOptions {
   readonly allowFaceConsumption?: boolean;
   /** Allow multi-wave sequential execution for post-boolean multi-chain selections (default: true). */
   readonly allowChainedWaves?: boolean;
+  /**
+   * When true, if full-selection fillet fails because one or more edges exceed their adjacent
+   * narrow face / curvature limit, apply the fillet to the valid subset and report every skipped
+   * edge with its exact `KernelDiagnostic` in `skippedEdges` (default: false, fail-closed).
+   */
+  readonly allowPartialSkip?: boolean;
   /** Chain healing options for post-boolean split/sliver edges. */
   readonly healOptions?: PostBooleanChainHealOptions;
   /**
@@ -107,6 +119,8 @@ export interface ResilientFilletResult {
   readonly consumedFaceNames: readonly string[];
   readonly bridgedSliverEdges: readonly string[];
   readonly droppedTangentEdges: readonly string[];
+  /** Edges skipped under `allowPartialSkip: true`, each paired with its exact `KernelDiagnostic`. */
+  readonly skippedEdges?: readonly SkippedFilletEdge[];
   readonly analysis: FilletOverflowAnalysisReport;
   readonly volumeBeforeMM3: number;
   readonly volumeAfterMM3: number;

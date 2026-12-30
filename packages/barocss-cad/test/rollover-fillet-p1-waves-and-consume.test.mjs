@@ -214,3 +214,116 @@ test('5. chained-wave multi-chain fillet records appliedWaveEdges accurately in 
   const lineageSources = generatedFaceSourceEdges(res.brep, 'f5b_stair');
   assert.deepEqual(lineageSources, [...res.appliedEdgeNames], 'lineage generatedSourceEdges must match appliedEdgeNames');
 });
+
+test('6. #4942: opt-in allowPartialSkip skips unfeasible narrow-face edge with exact KernelDiagnostic while preserving default fail-closed', () => {
+  // Stepped block: 40x30x20 main block with a narrow 2mm deep lower shelf at z=2 (x in [0,40], y in [28,30]).
+  const main = makeBox(0, 0, 0, 40, 30, 20, 'st');
+  const cut = makeBox(0, 28, 2, 40, 30, 20, 'cut');
+  const stepped = booleanAnalytic(main, cut, 'difference', { id: 'step' });
+
+  const topEdge = edgesMatching(stepped, n => n.includes('st.top') && n.includes('st.side0'))[0];
+  const shelfEdge = edgesMatching(stepped, n => n.includes('st.bottom') && n.includes('st.side1'))[0];
+  assert.ok(topEdge && shelfEdge, 'must find both top 20mm wall edge and narrow 2mm shelf edge');
+
+  // 6a. Default (allowPartialSkip: false) remains strictly fail-closed with RADIUS_EXCEEDS_FACE diagnostic!
+  assert.throws(
+    () => filletEdgesResilient(stepped, [topEdge, shelfEdge], 5.0, { id: 'f6_closed', allowOverflow: false }),
+    err => err instanceof BrepError && kernelDiagnosticOf(err)?.diagnosticCode === 'RADIUS_EXCEEDS_FACE',
+    'default allowPartialSkip:false must fail closed with RADIUS_EXCEEDS_FACE',
+  );
+
+  // 6b. Opt-in allowPartialSkip: true fillets the feasible top edge cleanly and reports the skipped shelf edge!
+  const partial = filletEdgesResilient(stepped, [topEdge, shelfEdge], 5.0, {
+    id: 'f6_partial',
+    allowOverflow: false,
+    allowPartialSkip: true,
+  });
+  assert.equal(partial.strategy, 'partial-skip');
+  assertWatertightSolid(partial.brep, '6b partial-skip stepped block');
+  assert.deepEqual(partial.appliedEdgeNames, [topEdge]);
+  assert.equal(partial.skippedEdges?.length, 1);
+  assert.equal(partial.skippedEdges?.[0]?.edgeName, shelfEdge);
+  assert.equal(partial.skippedEdges?.[0]?.diagnostic.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+  assert.equal(partial.skippedEdges?.[0]?.diagnostic.limit, 2);
+  assert.ok(partial.warnings.length > 0, 'partial-skip must record explicit warning naming skipped edges');
+  // Exact closed-form volume removed by R=5 quarter-cylinder fillet along 40mm top edge: (1 - pi/4) * R^2 * L
+  const expectedDelta = -(1 - Math.PI / 4) * 25 * 40;
+  assert.ok(
+    Math.abs(partial.volumeDeltaMM3 - expectedDelta) < 1e-3,
+    `partial-skip volume delta ${partial.volumeDeltaMM3} != expected ${expectedDelta}`,
+  );
+
+  // 6c. Per-chain runtime partial-skip fallback: two thin-plate opposing edges where wave 1 consumes side0
+  // -> wave 1 succeeds and wave 2 is skipped with exact CHAIN_WAVE_UNRESOLVED diagnostic!
+  const plate = makeBox(0, 0, 0, 40, 30, 4, 'pt');
+  const chainPartial = filletEdgesResilient(plate, ['pt.side0|pt.top', 'pt.bottom|pt.side0'], 6.0, {
+    id: 'f6c_chain_partial',
+    allowOverflow: true,
+    allowFaceConsumption: false,
+    allowChainedWaves: true,
+    allowPartialSkip: true,
+  });
+  assert.equal(chainPartial.strategy, 'partial-skip');
+  assertWatertightSolid(chainPartial.brep, '6c runtime per-chain partial-skip');
+  assert.equal(chainPartial.appliedEdgeNames.length, 1);
+  assert.equal(chainPartial.skippedEdges?.length, 1);
+  assert.equal(chainPartial.skippedEdges?.[0]?.diagnostic.diagnosticCode, 'CHAIN_WAVE_UNRESOLVED');
+
+  // 6d. Unfeasible multi-edge cube (10x10x10, R=12 exceeds every face) must preserve RADIUS_EXCEEDS_FACE
+  // instead of clobbering it with CHAIN_WAVE_UNRESOLVED!
+  const cube10 = makeBox(0, 0, 0, 10, 10, 10, 'c10');
+  assert.throws(
+    () => filletEdgesResilient(cube10, ['c10.side0|c10.top', 'c10.side2|c10.top'], 12.0, {
+      id: 'f6d_unfeasible_diag',
+      allowOverflow: true,
+      allowChainedWaves: true,
+    }),
+    err => err instanceof BrepError && kernelDiagnosticOf(err)?.diagnosticCode === 'RADIUS_EXCEEDS_FACE',
+    'unfeasible multi-edge fillet must preserve RADIUS_EXCEEDS_FACE diagnostic',
+  );
+
+  // 6e. Macro (100x) and micro (0.01x) normalized solids must unscale skippedEdges diagnostics back to original mm (#6280 R2)!
+  for (const scaleFactor of [100, 0.01]) {
+    const sMain = makeBox(0, 0, 0, 40 * scaleFactor, 30 * scaleFactor, 20 * scaleFactor, 'ms');
+    const sCut = makeBox(0, 28 * scaleFactor, 2 * scaleFactor, 40 * scaleFactor, 30 * scaleFactor, 20 * scaleFactor, 'mc');
+    const sStepped = booleanAnalytic(sMain, sCut, 'difference', { id: 'mstep' });
+    const sTop = edgesMatching(sStepped, n => n.includes('ms.top') && n.includes('ms.side0'))[0];
+    const sShelf = edgesMatching(sStepped, n => n.includes('ms.bottom') && n.includes('ms.side1'))[0];
+    assert.ok(sTop && sShelf);
+    const reqR = 5 * scaleFactor;
+    const expectedLimit = 2 * scaleFactor;
+    const sPartial = filletEdgesResilient(sStepped, [sTop, sShelf], reqR, {
+      id: scaleFactor >= 1 ? 'f6e_macro' : 'f6e_micro',
+      allowOverflow: false,
+      allowPartialSkip: true,
+    });
+    assert.equal(sPartial.strategy, 'partial-skip');
+    assert.equal(sPartial.skippedEdges?.length, 1);
+    const diag = sPartial.skippedEdges[0].diagnostic;
+    assert.equal(diag.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+    assert.ok(
+      Math.abs((diag.measured ?? 0) - reqR) <= Math.max(1e-4, reqR * 1e-4),
+      `scale=${scaleFactor}: skipped diagnostic measured=${diag.measured} != ${reqR}`,
+    );
+    assert.ok(
+      Math.abs((diag.limit ?? 0) - expectedLimit) <= Math.max(1e-4, expectedLimit * 1e-4),
+      `scale=${scaleFactor}: skipped diagnostic limit=${diag.limit} != ${expectedLimit}`,
+    );
+    // Also verify thrown fail-closed diagnostics unscale cleanly on micro/macro solids!
+    assert.throws(
+      () => filletEdgesResilient(sStepped, [sTop, sShelf], reqR, {
+        id: scaleFactor >= 1 ? 'f6e_macro_fail' : 'f6e_micro_fail',
+        allowOverflow: false,
+        allowPartialSkip: false,
+      }),
+      err => {
+        const d = kernelDiagnosticOf(err);
+        return err instanceof BrepError
+          && d?.diagnosticCode === 'RADIUS_EXCEEDS_FACE'
+          && Math.abs((d.measured ?? 0) - reqR) <= Math.max(1e-4, reqR * 1e-4)
+          && Math.abs((d.limit ?? 0) - expectedLimit) <= Math.max(1e-4, expectedLimit * 1e-4);
+      },
+      `scale=${scaleFactor}: fail-closed diagnostic must unscale back to original mm units`,
+    );
+  }
+});

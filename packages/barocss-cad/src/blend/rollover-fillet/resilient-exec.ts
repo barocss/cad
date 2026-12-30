@@ -1,5 +1,5 @@
 import { BrepError, type Brep, type BrepCheckReport, brepInput, brepGeometry, checkBrepStrict } from '../../brep/brep-core.js';
-import { BarocssError, kernelDiagnosticOf, makeDiagnostic } from '../../core/barocss-error.js';
+import { BarocssError, type KernelDiagnostic, kernelDiagnosticOf, makeDiagnostic } from '../../core/barocss-error.js';
 import { isAbortError, withOperationDeadline, type OperationDeadline } from '../../core/cancel.js';
 import { transformBrep } from '../../brep/brep-transform.js';
 import { attachOperationLineage } from '../../brep/brep-lineage.js';
@@ -8,11 +8,12 @@ import { finishBrepEdges } from '../edge-finish.js';
 import {
   type FilletOverflowStrategy,
   type ResilientFilletOptions,
+  type SkippedFilletEdge,
   RESILIENT_FILLET_BUDGET_MS,
   RESILIENT_FILLET_STRATEGY_BUDGET_MS,
   type ResilientFilletResult,
 } from './types.js';
-import { rolloverSafeVolume } from './topology.js';
+import { canonicalFacePairKey, rolloverSafeVolume } from './topology.js';
 import { healPostBooleanFilletChains } from './chain-heal.js';
 import { analyzeFilletOverflow } from './overflow-analysis.js';
 import {
@@ -134,11 +135,44 @@ export function filletEdgesResilientWithin(
               : {}),
           }
         : undefined;
-      const inner = filletEdgesResilient(scaledInputWithTol, edgeNames, radiusMM * normScale, {
-        ...options,
-        ...(scaledHealOpts ? { healOptions: scaledHealOpts } : {}),
-        __normalized: true,
-      } as ResilientFilletOptions);
+      const unscaleDiag = (d: KernelDiagnostic): KernelDiagnostic => {
+        const isMm = d.unit === 'mm';
+        const unscaledCtx =
+          isMm && d.context && typeof d.context.safeMax === 'number' && Number.isFinite(d.context.safeMax)
+            ? { ...d.context, safeMax: +(d.context.safeMax * invScale).toFixed(6) }
+            : d.context;
+        return {
+          ...d,
+          ...(isMm && d.measured !== undefined ? { measured: +(d.measured * invScale).toFixed(6) } : {}),
+          ...(isMm && d.limit !== undefined ? { limit: +(d.limit * invScale).toFixed(6) } : {}),
+          ...(d.location
+            ? {
+                location: [
+                  d.location[0] * invScale + cx,
+                  d.location[1] * invScale + cy,
+                  d.location[2] * invScale + cz,
+                ] as const,
+              }
+            : {}),
+          ...(unscaledCtx ? { context: unscaledCtx } : {}),
+        };
+      };
+      let inner: ResilientFilletResult;
+      try {
+        inner = filletEdgesResilient(scaledInputWithTol, edgeNames, radiusMM * normScale, {
+          ...options,
+          ...(scaledHealOpts ? { healOptions: scaledHealOpts } : {}),
+          __normalized: true,
+        } as ResilientFilletOptions);
+      } catch (err) {
+        if (err instanceof BrepError) {
+          const origDiag = kernelDiagnosticOf(err);
+          if (origDiag) {
+            throw new BrepError(err.code, err.message.replace(/^B-rep:\s*/, ''), err.report, err.reason, unscaleDiag(origDiag));
+          }
+        }
+        throw err;
+      }
       const unscaledRaw = transformBrep(inner.brep, {
         matrix: [invScale, 0, 0, 0, invScale, 0, 0, 0, invScale],
         offset: [cx, cy, cz],
@@ -150,10 +184,35 @@ export function filletEdgesResilientWithin(
         edges: unscaledRaw.edges.map(e => ({ ...e, tolerance: Math.max(outTol, e.tolerance * invScale) })),
       };
       const volFactor = invScale * invScale * invScale;
+      const unscaledSkipped = inner.skippedEdges?.map(s => ({
+        edgeName: s.edgeName,
+        diagnostic: unscaleDiag(s.diagnostic),
+      }));
+      const unscaledAnalysis = {
+        ...inner.analysis,
+        radiusMM,
+        maxDirectRadiusMM: Number.isFinite(inner.analysis.maxDirectRadiusMM)
+          ? +(inner.analysis.maxDirectRadiusMM * invScale).toFixed(6)
+          : inner.analysis.maxDirectRadiusMM,
+        edges: inner.analysis.edges.map(e => ({
+          ...e,
+          requiredSetbackMM: +(e.requiredSetbackMM * invScale).toFixed(6),
+          faceReachesMM: [
+            Number.isFinite(e.faceReachesMM[0]) ? +(e.faceReachesMM[0] * invScale).toFixed(6) : e.faceReachesMM[0],
+            Number.isFinite(e.faceReachesMM[1]) ? +(e.faceReachesMM[1] * invScale).toFixed(6) : e.faceReachesMM[1],
+          ] as readonly [number, number],
+          minReachMM: Number.isFinite(e.minReachMM) ? +(e.minReachMM * invScale).toFixed(6) : e.minReachMM,
+          maxDirectRadiusMM: Number.isFinite(e.maxDirectRadiusMM) ? +(e.maxDirectRadiusMM * invScale).toFixed(6) : e.maxDirectRadiusMM,
+          ...(e.diagnostic ? { diagnostic: unscaleDiag(e.diagnostic) } : {}),
+        })),
+        diagnostics: inner.analysis.diagnostics.map(unscaleDiag),
+      };
       return {
         ...inner,
         brep: unscaledBrep,
         radiusMM,
+        ...(unscaledSkipped ? { skippedEdges: unscaledSkipped } : {}),
+        analysis: unscaledAnalysis,
         volumeBeforeMM3: inner.volumeBeforeMM3 * volFactor,
         volumeAfterMM3: inner.volumeAfterMM3 * volFactor,
         volumeDeltaMM3: inner.volumeDeltaMM3 * volFactor,
@@ -166,6 +225,7 @@ export function filletEdgesResilientWithin(
   const allowOverflow = options.allowOverflow ?? true;
   const allowFaceConsumption = options.allowFaceConsumption ?? allowOverflow;
   const allowChainedWaves = options.allowChainedWaves ?? true;
+  const allowPartialSkip = options.allowPartialSkip ?? false;
   const volBefore = rolloverSafeVolume(body);
   const warnings: string[] = [];
 
@@ -200,6 +260,7 @@ export function filletEdgesResilientWithin(
     check: BrepCheckReport,
     consumedFaceNames: readonly string[] = analysis.consumedFaceNames,
     bridgedSliverEdges: readonly string[] = heal.bridgedSliverEdges,
+    skippedEdges?: readonly SkippedFilletEdge[],
   ): ResilientFilletResult => ({
     brep: attachOperationLineage(outBrep, [body], opId, 'fillet', { generatedSourceEdges: appliedEdgeNames }),
     strategy,
@@ -209,6 +270,7 @@ export function filletEdgesResilientWithin(
     consumedFaceNames,
     bridgedSliverEdges,
     droppedTangentEdges: heal.droppedTangentEdges,
+    ...(skippedEdges && skippedEdges.length > 0 ? { skippedEdges } : {}),
     analysis,
     volumeBeforeMM3: volBefore,
     volumeAfterMM3,
@@ -271,8 +333,15 @@ export function filletEdgesResilientWithin(
     }
   }
 
-  // Strategy 4: Multi-wave sequential execution across healed post-boolean chains
-  if (allowChainedWaves && heal.chains.length > 1) {
+  // Strategy 4: Multi-wave sequential execution across healed post-boolean chains.
+  // Skip when the static overflow analysis already proved the radius unfeasible AND a prior strategy
+  // emitted an exact RADIUS_EXCEEDS_FACE / RADIUS_EXCEEDS_CIRCLE diagnostic (avoids clobbering the
+  // true radius-limit diagnostic with a secondary CHAIN_WAVE_UNRESOLVED error, #4942).
+  const priorRadiusLimitCode = kernelDiagnosticOf(lastError)?.diagnosticCode;
+  const hasExactRadiusLimitFailure =
+    analysis.recommendedStrategy === 'unfeasible'
+    && (priorRadiusLimitCode === 'RADIUS_EXCEEDS_FACE' || priorRadiusLimitCode === 'RADIUS_EXCEEDS_CIRCLE');
+  if (allowChainedWaves && heal.chains.length > 1 && !hasExactRadiusLimitFailure) {
     let cur = body;
     const appliedWaveEdges: string[] = [];
     let wavesOk = true;
@@ -329,6 +398,160 @@ export function filletEdgesResilientWithin(
       }
     } catch {
       // Keep lastError from Strategies 1–4.
+    }
+  }
+
+  // Strategy 6 (opt-in): Partial-skip with explicit per-edge KernelDiagnostic attribution (#4942).
+  // Never drops edges silently: every skipped edge is recorded in `skippedEdges` with its exact diagnostic.
+  if (allowPartialSkip && targetNames.length > 1) {
+    const skipped: SkippedFilletEdge[] = [];
+    const feasibleNames: string[] = [];
+    const analysisByEdge = new Map(analysis.edges.map(e => [e.edgeName, e]));
+    for (const name of targetNames) {
+      const entry = analysisByEdge.get(name);
+      if (entry && entry.recommendedStrategy === 'unfeasible') {
+        skipped.push({
+          edgeName: name,
+          diagnostic:
+            entry.diagnostic
+            ?? makeDiagnostic(
+              'RADIUS_EXCEEDS_FACE',
+              [name, ...(entry.narrowFaceName ? [entry.narrowFaceName] : [])],
+              `Fillet radius ${+radiusMM.toFixed(4)} mm exceeds edge ${name} reach (${+entry.minReachMM.toFixed(4)} mm).`,
+              radiusMM,
+              Number.isFinite(entry.maxDirectRadiusMM) ? +entry.maxDirectRadiusMM.toFixed(6) : 0,
+              'mm',
+            ),
+        });
+      } else {
+        feasibleNames.push(name);
+      }
+    }
+
+    // Attempt full feasible subset first when static analysis already isolated unfeasible edges.
+    if (feasibleNames.length > 0 && skipped.length > 0) {
+      try {
+        const subRes = filletEdgesResilientWithin(
+          body,
+          feasibleNames,
+          radiusMM,
+          { ...options, allowPartialSkip: false },
+          deadline,
+        );
+        warnings.push(`Skipped ${skipped.length} unfeasible edge(s): ${skipped.map(s => s.edgeName).join(', ')}`);
+        return makeResult(
+          subRes.brep,
+          'partial-skip',
+          subRes.appliedEdgeNames,
+          subRes.volumeAfterMM3,
+          subRes.check,
+          subRes.consumedFaceNames,
+          subRes.bridgedSliverEdges,
+          skipped,
+        );
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+      }
+    }
+
+    // Deterministic per-chain partial-skip fallback: apply each valid chain in order, skipping any
+    // chain whose geometry overflows or fails strict manifold check with full diagnostic attribution.
+    let cur = body;
+    const appliedPartial: string[] = [];
+    const chainSkipped: SkippedFilletEdge[] = [...skipped];
+    const skippedSet = new Set(chainSkipped.map(s => s.edgeName));
+    for (let ci = 0; ci < heal.chains.length; ci++) {
+      const chainEdges = heal.chains[ci].edgeNames.filter(n => !skippedSet.has(n));
+      if (chainEdges.length === 0) continue;
+      const liveEdges = appliedPartial.length === 0 ? chainEdges : resolveWaveEdgesOnBody(cur, chainEdges);
+      if (liveEdges.length === 0) {
+        for (const ename of chainEdges) {
+          chainSkipped.push({
+            edgeName: ename,
+            diagnostic: makeDiagnostic(
+              'CHAIN_WAVE_UNRESOLVED',
+              [ename],
+              `Edge ${ename} was consumed or invalidated by an earlier fillet chain.`,
+              radiusMM,
+              undefined,
+              'mm',
+            ),
+          });
+        }
+        continue;
+      }
+      try {
+        const curBrep = cur;
+        const nextBrep = withinStrategyBudget(deadline, `partial-chain-${ci}`, () => finishBrepEdges(curBrep, liveEdges, radiusMM, 'fillet', `${opId}_p${ci}`, {
+          overflow: allowOverflow ? 'auto' : 'none',
+          rollOver: allowOverflow,
+          keepTopEdge: allowOverflow,
+        }));
+        const val = validateFilletSolid(nextBrep, body.bodies.length);
+        if (val.ok) {
+          cur = nextBrep;
+          for (const ename of liveEdges) appliedPartial.push(ename);
+          if (liveEdges.length < chainEdges.length) {
+            const liveSet = new Set(liveEdges);
+            const livePairSet = new Set(liveEdges.map(canonicalFacePairKey));
+            for (const ename of chainEdges) {
+              if (!liveSet.has(ename) && !livePairSet.has(canonicalFacePairKey(ename))) {
+                chainSkipped.push({
+                  edgeName: ename,
+                  diagnostic: makeDiagnostic(
+                    'CHAIN_WAVE_UNRESOLVED',
+                    [ename],
+                    `Edge ${ename} was consumed or invalidated by an earlier fillet chain.`,
+                    radiusMM,
+                    undefined,
+                    'mm',
+                  ),
+                });
+              }
+            }
+          }
+        } else {
+          for (const ename of chainEdges) {
+            chainSkipped.push({
+              edgeName: ename,
+              diagnostic: makeDiagnostic(
+                'FILLET_TOPOLOGY_REFUSED',
+                [ename],
+                `Filleting edge ${ename} at ${+radiusMM.toFixed(4)} mm failed strict manifold validation (${val.check.issues[0] ?? 'invalid B-Rep'}).`,
+                radiusMM,
+                undefined,
+                'mm',
+              ),
+            });
+          }
+        }
+      } catch (err) {
+        if (isAbortError(err)) throw err;
+        const errDiag = kernelDiagnosticOf(err);
+        for (const ename of chainEdges) {
+          chainSkipped.push({
+            edgeName: ename,
+            diagnostic:
+              errDiag
+                ? { ...errDiag, entityIds: errDiag.entityIds?.length ? errDiag.entityIds : [ename] }
+                : makeDiagnostic(
+                    'RADIUS_EXCEEDS_FACE',
+                    [ename],
+                    err instanceof Error ? err.message : String(err),
+                    radiusMM,
+                    undefined,
+                    'mm',
+                  ),
+          });
+        }
+      }
+    }
+    if (appliedPartial.length > 0 && chainSkipped.length > 0) {
+      const val = validateFilletSolid(cur, body.bodies.length);
+      if (val.ok) {
+        warnings.push(`Skipped ${chainSkipped.length} edge(s): ${chainSkipped.map(s => s.edgeName).join(', ')}`);
+        return makeResult(cur, 'partial-skip', appliedPartial, val.volume, val.check, [], heal.bridgedSliverEdges, chainSkipped);
+      }
     }
   }
 

@@ -483,3 +483,165 @@ test('#3683-3: 4-sided single-quad mixed G0/G1/G2 continuity satisfies left/righ
   assert.ok(g1Count >= 2, `expected left (G1) & right (G2) edges to pass G1, got ${g1Count}`);
   assert.ok(g2Count >= 1, `expected right (G2) edge to pass G2, got ${g2Count}`);
 });
+
+test('#4942/#3683-2 exact rational circular arc preservation on radial-star, single-quad, and tilted SE(3) dome (<1e-12 mm)', () => {
+  const R = 15;
+  const H = 20;
+  const w = Math.SQRT1_2;
+  const quadCorners = [
+    [[R, 0], [R, R], [0, R]],
+    [[0, R], [-R, R], [-R, 0]],
+    [[-R, 0], [-R, -R], [0, -R]],
+    [[0, -R], [R, -R], [R, 0]],
+  ];
+  const makeArc = (idx, reverseInput = false) => {
+    const pts = quadCorners[idx].map(([x, y]) => [x, y, H]);
+    return {
+      kind: 'curve',
+      id: `rat_arc_${idx}`,
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: reverseInput ? [...pts].reverse() : pts,
+      weights: [1, w, 1],
+    };
+  };
+
+  // 1. Single-quad 4-sided rational circular dome (reversing edge 1 to exercise reversed knot insertion!)
+  const quadFill = createNSidedFillPatch({
+    id: 'rat_quad4',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `rq_${i}`,
+      curve: makeArc(i, i === 1),
+      continuity: 'G0',
+    })),
+    passingPoints: [[0, 0, H + 4]],
+    topology: 'single-quad',
+  });
+  assert.equal(quadFill.topology, 'single-quad');
+  assert.equal(quadFill.patches.length, 1);
+  const quadSurf = quadFill.patches[0];
+  let maxQuadRimErr = 0;
+  for (let s = 0; s <= 16; s++) {
+    const t = s / 16;
+    for (const pt of [
+      evaluateSurface(quadSurf, t, 0),
+      evaluateSurface(quadSurf, t, 1),
+      evaluateSurface(quadSurf, 0, t),
+      evaluateSurface(quadSurf, 1, t),
+    ]) {
+      const rErr = Math.abs(Math.hypot(pt[0], pt[1]) - R);
+      const zErr = Math.abs(pt[2] - H);
+      maxQuadRimErr = Math.max(maxQuadRimErr, rErr, zErr);
+    }
+  }
+  assert.ok(maxQuadRimErr < 1e-12, `single-quad rational rim must be exact (<1e-12 mm), got ${maxQuadRimErr}`);
+
+  // 2. Tilted off-origin SE(3) radial-star rational circular dome: exact rim <1e-12 mm & strict B-Rep valid!
+  const ax = 0.42, ay = -0.35;
+  const cx = Math.cos(ax), sx = Math.sin(ax), cy = Math.cos(ay), sy = Math.sin(ay);
+  const off = [17.5, -11.2, 8.4];
+  const xform = ([x, y, z]) => {
+    const x1 = cy * x + sy * z;
+    const z1 = -sy * x + cy * z;
+    const y2 = cx * y - sx * z1;
+    const z2 = sx * y + cx * z1;
+    return [x1 + off[0], y2 + off[1], z2 + off[2]];
+  };
+  const tiltedWalls = [0, 1, 2, 3].map((idx) => ({
+    kind: 'surface',
+    id: `twall_${idx}`,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: quadCorners[idx].map(([x, y]) => [xform([x, y, 0]), xform([x, y, H])]),
+    weights: [[1, 1], [w, w], [1, 1]],
+  }));
+  const botCenter = xform([0, 0, 0]);
+  const tiltedBot = [0, 1, 2, 3].map((idx) => ({
+    kind: 'surface',
+    id: `tbot_${idx}`,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: quadCorners[idx].map(([x, y]) => [xform([x, y, 0]), botCenter]),
+    weights: [[1, 1], [w, w], [1, 1]],
+  }));
+  const tiltedFill = createNSidedFillPatch({
+    id: 'rat_tilted',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `trim_${i}`,
+      curve: {
+        kind: 'curve',
+        id: `tarc_${i}`,
+        degree: 2,
+        knots: [0, 0, 0, 1, 1, 1],
+        controlPoints: quadCorners[i].map(([x, y]) => xform([x, y, H])),
+        weights: [1, w, 1],
+      },
+      continuity: 'G1',
+      supportSurface: tiltedWalls[i],
+    })),
+    topology: 'radial-star',
+    sewWithSurfaces: [...tiltedBot, ...tiltedWalls],
+  });
+  assert.equal(tiltedFill.strictCheck.valid, true, `tilted rational dome failed strictCheck: ${tiltedFill.strictCheck.issues.join('; ')}`);
+  assert.ok(tiltedFill.edgeContinuity.every((c) => c.isG0 && c.isG1 && c.maxTangentAngleDeg < 0.5));
+
+  // 3. Wide-sweep 175° rational quad arcs (multiplicative Coons weights stay strictly > 0, zero rim gap, #6280 R2)
+  const sweepRad = (175 * Math.PI) / 180;
+  const halfSweep = sweepRad / 2;
+  const wWide = Math.cos(halfSweep); // ~0.0436 (additive Coons would go negative < -0.8!)
+  const bulgeH = (10 * Math.tan(halfSweep)) * 0.5; // middle pole offset for 175° circular arc on chord length 20
+  const makeWideArc = (idArc, a, b, outDir) => {
+    const mid = [(a[0] + b[0]) / 2 + outDir[0] * bulgeH, (a[1] + b[1]) / 2 + outDir[1] * bulgeH, (a[2] + b[2]) / 2 + outDir[2] * bulgeH];
+    return {
+      kind: 'curve',
+      id: idArc,
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [a, mid, b],
+      weights: [1, wWide, 1],
+    };
+  };
+  const c0 = [-10, -10, 0], c1 = [10, -10, 0], c2 = [10, 10, 0], c3 = [-10, 10, 0];
+  const wideArcs = [
+    makeWideArc('wa0', c0, c1, [0, -1, 0]),
+    makeWideArc('wa1', c1, c2, [1, 0, 0]),
+    makeWideArc('wa2', c2, c3, [0, 1, 0]),
+    makeWideArc('wa3', c3, c0, [-1, 0, 0]),
+  ];
+  const wideQuad = createNSidedFillPatch({
+    id: 'rat_quad_175',
+    edges: wideArcs.map((curve, i) => ({ id: `we_${i}`, curve, continuity: 'G0' })),
+    topology: 'single-quad',
+  });
+  const ws = wideQuad.patches[0];
+  assert.ok(ws.weights.every((row) => row.every((val) => Number.isFinite(val) && val > 0)), 'all quad weights must be strictly positive');
+  let maxWideErr = 0;
+  for (let s = 0; s <= 16; s++) {
+    const t = s / 16;
+    const checks = [
+      [evaluateSurface(ws, t, 0), wideArcs[0], t],
+      [evaluateSurface(ws, 1, t), wideArcs[1], t],
+      [evaluateSurface(ws, 1 - t, 1), wideArcs[2], t],
+      [evaluateSurface(ws, 0, 1 - t), wideArcs[3], t],
+    ];
+    for (const [sp, arc, u] of checks) {
+      // Exact rational quadratic Bezier evaluation at u
+      const b0 = (1 - u) * (1 - u);
+      const b1 = 2 * u * (1 - u) * wWide;
+      const b2 = u * u;
+      const den = b0 + b1 + b2;
+      const cp = arc.controlPoints;
+      const ap = [
+        (b0 * cp[0][0] + b1 * cp[1][0] + b2 * cp[2][0]) / den,
+        (b0 * cp[0][1] + b1 * cp[1][1] + b2 * cp[2][1]) / den,
+        (b0 * cp[0][2] + b1 * cp[1][2] + b2 * cp[2][2]) / den,
+      ];
+      maxWideErr = Math.max(maxWideErr, Math.hypot(sp[0] - ap[0], sp[1] - ap[1], sp[2] - ap[2]));
+    }
+  }
+  assert.ok(maxWideErr < 1e-11, `175° quad rational rim gap must be < 1e-11 mm, got ${maxWideErr}`);
+});

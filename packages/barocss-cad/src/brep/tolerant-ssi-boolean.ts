@@ -38,7 +38,7 @@ import {
 import { transformBrep } from './brep-transform.js';
 import { brepMassProperties } from './solid-mass.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
-import { dist, scale, dot, div3, solveDenseLinear } from '../core/vec3.js';
+import { dist, dot, div3, solveDenseLinear } from '../core/vec3.js';
 
 export interface EntityToleranceViolation {
   readonly id: string;
@@ -1604,14 +1604,34 @@ function bboxOverlaps3(a: BBox3, b: BBox3, tol: number): boolean {
   );
 }
 
-function detectNearCoplanarShift(
+function canScaleBrepAlongAxis(b: Brep, axis: readonly [number, number, number]): boolean {
+  for (const f of b.faces) {
+    const desc = analyticOfFace(f);
+    if (!desc) return false;
+    if (desc.kind === 'plane') continue;
+    if (desc.kind === 'cylinder' || desc.kind === 'cone') {
+      if (Math.abs(Math.abs(dot3(desc.axis, axis)) - 1) > 1e-6) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Computes an exact SO(3)-invariant affine snap map aligning near-coplanar planar faces of `b`
+ * onto overlapping planar faces of `a` across up to 3 mutually orthogonal normal directions (#4942).
+ * Handles both single-plane translation and dual-ended axial snap (eliminating paper-thin
+ * residual micro-skins when both top and bottom faces drift within `snapTolMM`, or when one
+ * end is flush and the opposing end drifts).
+ */
+function detectNearCoplanarAffineMap(
   a: Brep,
   b: Brep,
   snapTolMM: number,
   bboxA: ReadonlyMap<string, BBox3>,
   bboxB: ReadonlyMap<string, BBox3>,
-  exactFlushNormals: readonly [number, number, number][],
-): [number, number, number] | null {
+): { readonly matrix: [number, number, number, number, number, number, number, number, number]; readonly offset: [number, number, number] } | null {
   if (snapTolMM <= 0) return null;
   const planesA: { readonly n: [number, number, number]; readonly d: number; readonly bbox: BBox3 }[] = [];
   const planesB: { readonly n: [number, number, number]; readonly d: number; readonly bbox: BBox3 }[] = [];
@@ -1619,37 +1639,145 @@ function detectNearCoplanarShift(
     const desc = analyticOfFace(f);
     const box = bboxA.get(f.id);
     if (desc?.kind === 'plane' && box !== undefined) {
-      const n = desc.normal;
-      planesA.push({ n, d: dot3(n, desc.origin), bbox: box });
+      planesA.push({ n: desc.normal, d: dot3(desc.normal, desc.origin), bbox: box });
     }
   }
   for (const f of b.faces) {
     const desc = analyticOfFace(f);
     const box = bboxB.get(f.id);
     if (desc?.kind === 'plane' && box !== undefined) {
-      const n = desc.normal;
-      planesB.push({ n, d: dot3(n, desc.origin), bbox: box });
+      planesB.push({ n: desc.normal, d: dot3(desc.normal, desc.origin), bbox: box });
     }
   }
-  let bestShift: [number, number, number] | null = null;
-  let bestMag = Infinity;
+
+  interface AxisGroup {
+    readonly axis: [number, number, number];
+    readonly pairs: { readonly dA: number; readonly dB: number; readonly gap: number }[];
+  }
+  const groups: AxisGroup[] = [];
   for (const pa of planesA) {
-    // Do not shift along a normal direction that already has an exact overlapping flush contact.
-    if (exactFlushNormals.some(fn => Math.abs(Math.abs(dot3(fn, pa.n)) - 1) <= 1e-6)) continue;
     for (const pb of planesB) {
       const alignment = dot3(pa.n, pb.n);
       if (Math.abs(Math.abs(alignment) - 1) > 1e-6) continue;
       if (!bboxOverlaps3(pa.bbox, pb.bbox, snapTolMM)) continue;
-      const dB = alignment > 0 ? pb.d : -pb.d;
-      const gap = pa.d - dB;
-      const mag = Math.abs(gap);
-      if (mag > 1e-10 && mag <= snapTolMM && mag < bestMag) {
-        bestMag = mag;
-        bestShift = scale(pa.n, gap);
+      let grp = groups.find(g => Math.abs(Math.abs(dot3(g.axis, pa.n)) - 1) <= 1e-6);
+      if (!grp) {
+        grp = { axis: [pa.n[0], pa.n[1], pa.n[2]], pairs: [] };
+        groups.push(grp);
+      }
+      const sA = dot3(grp.axis, pa.n) >= 0 ? 1 : -1;
+      const sB = dot3(grp.axis, pb.n) >= 0 ? 1 : -1;
+      const dA = sA * pa.d;
+      const dB = sB * pb.d;
+      const gap = dA - dB;
+      if (Math.abs(gap) <= snapTolMM) {
+        grp.pairs.push({ dA, dB, gap });
       }
     }
   }
-  return bestShift;
+
+  // Pick up to 3 mutually orthogonal axes that have at least one near-coplanar (non-zero) drift.
+  const axisOps: { readonly axis: [number, number, number]; readonly s: number; readonly c: number }[] = [];
+  for (const grp of groups) {
+    if (axisOps.length >= 3) break;
+    if (axisOps.some(op => Math.abs(dot3(op.axis, grp.axis)) > 1e-6)) continue;
+
+    // Deduplicate plane pairs by distinct dB plane (within 2 * snapTolMM), keeping smallest |gap|.
+    const distinct: { dA: number; dB: number; gap: number }[] = [];
+    for (const pair of grp.pairs) {
+      const existing = distinct.find(e => Math.abs(e.dB - pair.dB) <= snapTolMM * 2);
+      if (!existing) {
+        distinct.push({ ...pair });
+      } else if (Math.abs(pair.gap) < Math.abs(existing.gap)) {
+        existing.dA = pair.dA;
+        existing.dB = pair.dB;
+        existing.gap = pair.gap;
+      }
+    }
+    const drifted = distinct.filter(e => Math.abs(e.gap) > 1e-10);
+    if (drifted.length === 0) continue;
+
+    if (distinct.length === 1) {
+      // Single near-coplanar plane along this axis -> pure rigid 1D shift.
+      axisOps.push({ axis: grp.axis, s: 1, c: distinct[0].gap });
+      continue;
+    }
+
+    // Multiple distinct planes along this axis (e.g., dual-ended through-pocket micro-skin,
+    // or one exact flush end + one drifted end).
+    let lo = distinct[0];
+    let hi = distinct[0];
+    for (const e of distinct) {
+      if (e.dB < lo.dB) lo = e;
+      if (e.dB > hi.dB) hi = e;
+    }
+    const spanB = hi.dB - lo.dB;
+    const spanA = hi.dA - lo.dA;
+    // If all planes drifted by nearly the same amount, use pure rigid translation.
+    if (Math.abs(hi.gap - lo.gap) <= 1e-10) {
+      axisOps.push({ axis: grp.axis, s: 1, c: lo.gap });
+      continue;
+    }
+    const s = spanB > 10 * snapTolMM && spanA > 10 * snapTolMM ? spanA / spanB : NaN;
+    if (
+      Number.isFinite(s)
+      && Math.abs(s - 1) <= 1e-2
+      && canScaleBrepAlongAxis(b, grp.axis)
+    ) {
+      const c = lo.dA - s * lo.dB;
+      // Bound worst-case displacement across the full extent of `b` along `grp.axis` so axial
+      // snapping of a thin flange never distorts distant geometry (e.g. a 100 mm shaft, #6280 R2).
+      let bMin = Infinity;
+      let bMax = -Infinity;
+      for (let vi = 0; vi < b.vertices.length; vi++) {
+        const proj = dot3(b.vertices[vi].point, grp.axis);
+        if (proj < bMin) bMin = proj;
+        if (proj > bMax) bMax = proj;
+      }
+      const maxGlobalDisp = Number.isFinite(bMin) && Number.isFinite(bMax)
+        ? Math.max(Math.abs((s - 1) * bMin + c), Math.abs((s - 1) * bMax + c))
+        : Infinity;
+      const allImproved =
+        maxGlobalDisp <= snapTolMM * 2
+        && distinct.every(e => Math.abs((s * e.dB + c) - e.dA) <= Math.max(Math.abs(e.gap), 1e-9));
+      if (allImproved) {
+        axisOps.push({ axis: grp.axis, s, c });
+        continue;
+      }
+    }
+    // Fallback when axial scaling isn't allowed (e.g. non-axisymmetric curved faces):
+    // only translate if no exact flush plane exists along this axis.
+    const hasExactFlush = distinct.some(e => Math.abs(e.gap) <= 1e-10);
+    if (!hasExactFlush) {
+      let best = drifted[0];
+      for (const e of drifted) {
+        if (Math.abs(e.gap) < Math.abs(best.gap)) best = e;
+      }
+      axisOps.push({ axis: grp.axis, s: 1, c: best.gap });
+    }
+  }
+
+  if (axisOps.length === 0) return null;
+
+  // Compose orthogonal 1D affine maps: M = I + sum_k (s_k - 1) * (u_k ⊗ u_k), t = sum_k c_k * u_k.
+  const matrix: [number, number, number, number, number, number, number, number, number] = [
+    1, 0, 0,
+    0, 1, 0,
+    0, 0, 1,
+  ];
+  const offset: [number, number, number] = [0, 0, 0];
+  for (const { axis: u, s, c } of axisOps) {
+    const ds = s - 1;
+    if (Math.abs(ds) > 0) {
+      matrix[0] += ds * u[0] * u[0]; matrix[1] += ds * u[0] * u[1]; matrix[2] += ds * u[0] * u[2];
+      matrix[3] += ds * u[1] * u[0]; matrix[4] += ds * u[1] * u[1]; matrix[5] += ds * u[1] * u[2];
+      matrix[6] += ds * u[2] * u[0]; matrix[7] += ds * u[2] * u[1]; matrix[8] += ds * u[2] * u[2];
+    }
+    offset[0] += c * u[0];
+    offset[1] += c * u[1];
+    offset[2] += c * u[2];
+  }
+  return { matrix, offset };
 }
 
 function collectFlushPlanarNormals(
@@ -1835,9 +1963,8 @@ export function booleanTolerant(
   const bboxA = buildFaceBboxMap(workA);
   const bboxB = buildFaceBboxMap(workB);
 
-  const exactFlushNormals = collectFlushPlanarNormals(workA, workB, 1e-10, bboxA, bboxB);
-  const coplanarShift = detectNearCoplanarShift(workA, workB, nearCoplanarSnapMM, bboxA, bboxB, exactFlushNormals);
-  if (coplanarShift !== null) degeneraciesDetected.push('near-coplanar-drift');
+  const coplanarMap = detectNearCoplanarAffineMap(workA, workB, nearCoplanarSnapMM, bboxA, bboxB);
+  if (coplanarMap !== null) degeneraciesDetected.push('near-coplanar-drift');
   const equalCyl = detectEqualRadiusCylinderPair(workA, workB, equalDiameterEpsilonMM, bboxA, bboxB);
   if (equalCyl) degeneraciesDetected.push('equal-diameter-cylinder-pair');
   const curvedTangent = detectCurvedTangentDegeneracy(workA, workB, equalDiameterEpsilonMM, bboxA, bboxB);
@@ -1880,9 +2007,9 @@ export function booleanTolerant(
   // Proactive near-coplanar snap (#4333): when near-coplanar drift within nearCoplanarSnapMM is detected,
   // snap into exact plane alignment first so micro-slivers (which otherwise pass booleanAnalytic with
   // sliver faces & watertight T-junctions) are eliminated instead of returned silently via 'direct'.
-  if (coplanarShift !== null) {
+  if (coplanarMap !== null) {
     try {
-      const snappedB = transformBrep(workB, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: coplanarShift });
+      const snappedB = transformBrep(workB, coplanarMap);
       const res = booleanAnalytic(workA, snappedB, operation, analyticOpts);
       const finalized = finalize(res, 'coplanar-snapped');
       if (finalized.checkReport.valid) return finalized;
