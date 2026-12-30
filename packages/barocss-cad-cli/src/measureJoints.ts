@@ -10,6 +10,7 @@ import {
   booleanAnalytic,
   brepEnclosingBounds,
   brepMassProperties,
+  measureMinClearance,
   transformBrep,
   type Brep,
   type EvidenceReport,
@@ -337,6 +338,74 @@ function closestMeshPair(
   };
 }
 
+interface BrepClearancePairResult extends ClosestSurfacePair {
+  readonly interferingVolumeMm3: number;
+}
+
+/**
+ * Measures exact surface-to-surface clearance across two sets of world-placed B-Rep solids using
+ * `@barocss/cad`'s `measureMinClearance` (which includes `#6222` analytical coaxial/parallel
+ * cylindrical bore refinement), falling back to `closestMeshPair` only if a B-Rep is unavailable
+ * or rejected as empty/degenerate.
+ */
+function measureBrepPairClearance(
+  brepsA: readonly Brep[],
+  brepsB: readonly Brep[],
+  meshesA: readonly BodyResult['mesh'][],
+  meshesB: readonly BodyResult['mesh'][],
+): BrepClearancePairResult {
+  let bestDist = Infinity;
+  let bestA: Vec3 = [0, 0, 0];
+  let bestB: Vec3 = [0, 0, 0];
+  let interferingVolumeMm3 = 0;
+  let anyMeasured = false;
+
+  for (const bA of brepsA) {
+    for (const bB of brepsB) {
+      try {
+        const res = measureMinClearance(bA, bB, {
+          touchToleranceMm: 1e-3,
+          computeExactVolume: true,
+        });
+        anyMeasured = true;
+        if (
+          res.interfering &&
+          typeof res.exactIntersectionVolumeMm3 === 'number' &&
+          Number.isFinite(res.exactIntersectionVolumeMm3) &&
+          res.exactIntersectionVolumeMm3 > 0
+        ) {
+          interferingVolumeMm3 += res.exactIntersectionVolumeMm3;
+        }
+        const d = res.interfering ? 0 : res.minClearanceMm;
+        if (Number.isFinite(d) && d < bestDist) {
+          bestDist = d;
+          bestA = [res.closestPointA[0], res.closestPointA[1], res.closestPointA[2]];
+          bestB = [res.closestPointB[0], res.closestPointB[1], res.closestPointB[2]];
+        }
+      } catch {
+        // Ignore degenerate/empty B-Rep and fall back to triangle mesh clearance below
+      }
+    }
+  }
+
+  if (anyMeasured && Number.isFinite(bestDist)) {
+    return {
+      distance: bestDist,
+      pointA: bestA,
+      pointB: bestB,
+      interferingVolumeMm3,
+    };
+  }
+
+  const meshClosest = closestMeshPair(meshesA, meshesB);
+  return {
+    distance: meshClosest.distance,
+    pointA: meshClosest.pointA,
+    pointB: meshClosest.pointB,
+    interferingVolumeMm3: 0,
+  };
+}
+
 function collectWorldParts(doc: StudioDoc): readonly WorldPartSolid[] {
   const solved = solveDoc(doc).doc;
   const parts: WorldPartSolid[] = [];
@@ -395,12 +464,13 @@ function collectWorldParts(doc: StudioDoc): readonly WorldPartSolid[] {
       if (breps.length > 0) {
         // Also register per-body entries when multi-body base doc has no instances
         if (id === 'base' && (curDoc.instances?.length ?? 0) === 0 && breps.length > 1) {
+          const bodyMeta = (curDoc as StudioDoc & { readonly bodies?: Readonly<Record<string, { readonly name?: string }>> }).bodies;
           for (let i = 0; i < breps.length; i++) {
             const bKey = ev.bodies[i]?.key ?? `body_${i}`;
             const mb = meshes[i].bounds;
             parts.push({
               id: bKey,
-              name: bKey,
+              name: bodyMeta?.[bKey]?.name || bKey,
               breps: [breps[i]],
               meshes: [meshes[i]],
               min: [mb.min[0], mb.min[1], mb.min[2]],
@@ -623,15 +693,39 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
         [ovMaxX, ovMaxY, ovMaxZ],
       );
     } else {
-      const closest = closestMeshPair(partA.meshes, partB.meshes);
-      airGapMm = closest.distance;
-      contactWorldPos = [
-        0.5 * (closest.pointA[0] + closest.pointB[0]),
-        0.5 * (closest.pointA[1] + closest.pointB[1]),
-        0.5 * (closest.pointA[2] + closest.pointB[2]),
-      ];
-      // Vector to move B onto A to close air gap
-      correctionDeltaMm = subVec3(closest.pointA, closest.pointB);
+      const closest = measureBrepPairClearance(partA.breps, partB.breps, partA.meshes, partB.meshes);
+      if (closest.interferingVolumeMm3 > 1e-6) {
+        overlapMm3 = closest.interferingVolumeMm3;
+        airGapMm = 0;
+        contactWorldPos = [
+          0.5 * (closest.pointA[0] + closest.pointB[0]),
+          0.5 * (closest.pointA[1] + closest.pointB[1]),
+          0.5 * (closest.pointA[2] + closest.pointB[2]),
+        ];
+        correctionDeltaMm = computeOverlapReliefDelta(
+          partA,
+          partB,
+          [
+            Math.max(partA.min[0], partB.min[0]),
+            Math.max(partA.min[1], partB.min[1]),
+            Math.max(partA.min[2], partB.min[2]),
+          ],
+          [
+            Math.min(partA.max[0], partB.max[0]),
+            Math.min(partA.max[1], partB.max[1]),
+            Math.min(partA.max[2], partB.max[2]),
+          ],
+        );
+      } else {
+        airGapMm = closest.distance;
+        contactWorldPos = [
+          0.5 * (closest.pointA[0] + closest.pointB[0]),
+          0.5 * (closest.pointA[1] + closest.pointB[1]),
+          0.5 * (closest.pointA[2] + closest.pointB[2]),
+        ];
+        // Vector to move B onto A to close air gap
+        correctionDeltaMm = subVec3(closest.pointA, closest.pointB);
+      }
     }
 
     const rGap = roundNum(airGapMm, 4);
