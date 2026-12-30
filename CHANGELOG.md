@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.147] - 2026-12-30
+
+### Added (`@barocss/cad-cli`, `@barocss/barocad`, `@barocss/gpu`)
+- **Evidence-Based 3D Verification MCP/CLI Gates (#6224, closes #6220)**: Added `inspect_part`, `measure_joints`, `compare_crops`, and `query_limits` MCP/CLI verification tools with structured Gate `G0–G3` verdicts.
+- **BaroCAD Prompt COTS & Mirror Guidance (#6216, closes #6215)**: Documented `#6135` COTS macros (`tube`, `annulus`, `clamp_ring`, `panel_socket`) and the `place ... mirror=` pre-mirror seed reflection rule in `BAROCAD_SYSTEM_PROMPT`, and upgraded decompiled rotation angles to 9-decimal compound Euler round-trip precision.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`, `@barocss/gpu`)
+- **Smooth NURBS Shell on Spline Lofts & Continuous Domes (#6225, closes #6210)**: Preserved smooth NURBS B-Rep topology (`family: 'curved'/'shell'`) when shelling mixed-count closed-spline `loft smooth=true` and `face_dome continuous=true` bodies.
+- **Analytic Arc Sweep Path Decompilation (#6219, closes #6213)**: Preserved open circular arc `sweep` paths during `decompileStudioDocToBarocad` as exact analytic `move + arc` chains without `corner_r` polyline degradation.
+- **WebGPU RT `leather_grain` & `wire_mesh` Transparency (#6218, closes #6214)**: Added Toksvig specular anti-aliasing for `leather_grain` and `wire_mesh open_area=` open-back aperture transparency (including per-face `paint_face` materials).
+- **Explicit 2D/3D Profile Offset Preservation in `sweep` (#6217, closes #6212)**: Preserved explicit 2D/3D profile sketch offsets in `sweep`, achieving `0.000 mm³` interference and exact assembly clearance.
+
 ## [0.5.146] - 2026-12-30
 
 ### Added (`@barocss/cad`, `@barocss/cad-model`, `@barocss/barocad`, `@barocss/gpu`, `@barocss/cad-cli`, `@barocss/cad-cae`, `@barocss/physics`)
