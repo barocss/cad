@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { brepMassProperties, brepSurfaceArea, checkBrep, transformBrep, prismaticFromProfile, transformPrismatic, brepFromPrismatic, isSolidMassError } from '../dist/index.js';
+import { brepMassProperties, brepSurfaceArea, checkBrep, transformBrep, prismaticFromProfile, transformPrismatic, brepFromPrismatic, isSolidMassError, evaluateCadPart, subdBrep } from '../dist/index.js';
 import { brepQuadratureIntegrals, wholePatchTest } from '../dist/brep/brep-mass-quadrature.js';
 import { nativeCylinderNodes, assertNearRational } from './helpers/native-quadrature-oracle.mjs';
 import { rational, fromNumber, add, div } from './helpers/prismatic-mass-oracle.mjs';
@@ -77,4 +77,49 @@ test('native quadrature: density refusal and explicit tessellated option keep th
   for (const density of [0, -1, NaN, Infinity]) assert.throws(() => brepMassProperties(brep, density), isSolidMassError);
   const mass = brepMassProperties(brep, 1, { quadratureSegments: 0, segmentsPerQuarter: 8 });
   assert.equal(mass.method, 'tessellated'); assert.ok(mass.volume > 0); assert.ok(mass.volumeBound >= 0);
+});
+
+test('strip quadrature: multi-span C0/G1-knot trim curves on oblique SubD splits preserve volume and SE(3) invariance', () => {
+  const h = 10;
+  const cage = {
+    positions: [-h, -h, 0, h, -h, 0, h, h, 0, -h, h, 0, -h, -h, 20, h, -h, 20, h, h, 20, -h, h, 20],
+    faces: [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]],
+    creases: [[4, 5], [5, 6], [6, 7], [7, 4]],
+  };
+  const baseBrep = subdBrep(cage, { id: 's' });
+  const baseMass = brepMassProperties(baseBrep, 1);
+  assert.equal(baseMass.method, 'quadrature');
+
+  const countInteriorKnots = (curve) => {
+    const t0 = curve.knots[curve.degree], t1 = curve.knots[curve.knots.length - curve.degree - 1];
+    return new Set(curve.knots.filter(k => k > t0 + 1e-12 && k < t1 - 1e-12)).size;
+  };
+
+  for (const [normal, at] of [[[1, 0, 1], 18], [[1, 0, 1], 25], [[1, 1, 2], 40]]) {
+    const snap = evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [{ id: 's', kind: 'subd', cage }, { id: 'sp', kind: 'split', target: 's', normal, at }],
+      outputs: ['sp'],
+    });
+    assert.equal(snap.outputs.length, 2);
+    const [b0, b1] = [snap.outputs[0].brep, snap.outputs[1].brep];
+    assertStructure(b0); assertStructure(b1);
+    const multiSpanEdges = [...b0.edges, ...b1.edges].filter(e => countInteriorKnots(e.curve) >= 3);
+    assert.ok(multiSpanEdges.length > 0, `expected multi-span marched cut edges for split ${normal} at=${at}`);
+
+    const m0 = brepMassProperties(b0, 1), m1 = brepMassProperties(b1, 1);
+    assert.equal(m0.method, 'quadrature'); assert.equal(m1.method, 'quadrature');
+    assert.ok(Math.abs(m0.volume + m1.volume - baseMass.volume) < 1e-6,
+      `split ${normal} at=${at}: ${m0.volume + m1.volume} vs ${baseMass.volume}`);
+
+    // SE(3) invariance: off-origin translation + orthonormal rotation preserves exact split volume parity
+    const rot = [0.8, 0, 0.6, 0, 1, 0, -0.6, 0, 0.8];
+    const offset = [75, -40, 25];
+    const r0 = brepMassProperties(transformBrep(b0, { matrix: rot, offset }), 1);
+    const r1 = brepMassProperties(transformBrep(b1, { matrix: rot, offset }), 1);
+    assert.equal(r0.method, 'quadrature'); assert.equal(r1.method, 'quadrature');
+    assert.ok(Math.abs(r0.volume - m0.volume) < 1e-6, `SE(3) piece0 drift: ${r0.volume} vs ${m0.volume}`);
+    assert.ok(Math.abs(r1.volume - m1.volume) < 1e-6, `SE(3) piece1 drift: ${r1.volume} vs ${m1.volume}`);
+    assert.ok(Math.abs(r0.volume + r1.volume - baseMass.volume) < 1e-6);
+  }
 });
