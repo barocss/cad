@@ -3,6 +3,7 @@ import type { EvalResult } from '@barocss/cad-model/engine';
 import {
   cloneEnvWithSymbols,
   combineAdditiveDim,
+  evaluateBarocadComparison,
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from './expr.js';
@@ -362,17 +363,7 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
       }
       const lhs = lhsDet.value;
       const rhs = rhsDet.value;
-      const passed = dc.op === '<'
-        ? lhs < rhs
-        : dc.op === '<='
-          ? lhs <= rhs
-          : dc.op === '>'
-            ? lhs > rhs
-            : dc.op === '>='
-              ? lhs >= rhs
-              : dc.op === '=='
-                ? Math.abs(lhs - rhs) < 1e-6
-                : Math.abs(lhs - rhs) >= 1e-6;
+      const passed = evaluateBarocadComparison(lhs, dc.op, rhs);
       if (minWallHit) {
         const loc = minWallHit.measured.location;
         const mw = minWallHit.measured.minWallMm;
