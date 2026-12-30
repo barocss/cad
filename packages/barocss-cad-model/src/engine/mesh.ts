@@ -599,6 +599,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
   // Duplicate vertex IDs invalidate this authority rather than silently selecting a map entry.
   const meshPoints = brep.source.family === 'mesh' && new Set(brep.vertices.map(v => v.id)).size === brep.vertices.length
     ? new Map(brep.vertices.filter(v => v.id && v.point.length === 3 && v.point.every(Number.isFinite)).map(v => [v.id, v.point])) : null;
+  const mergedInto = new Map<number, number>();
   for (const e of mesh.edges) {
     const fs = facesOfEdge.get(e.edgeId) ?? [], pts: Vec3[] = [];
     for (let k = 0; k < e.points.length; k += 3) pts.push([e.points[k], e.points[k + 1], e.points[k + 2]]);
@@ -632,14 +633,18 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     const a = kept ? pts[kept[0]] : pts[0], z = kept ? pts[kept[kept.length - 1] + 1] : pts[pts.length - 1], dir = norm(sub(z, a));
     const fa = displayOf.get(fs[0])!, fb = openBoundary ? fa : displayOf.get(fs[1])!;
     // Pieces between the same two faces show as one edge: collinear straight pieces (grid vertices split
-    // them), and curved pieces joined end to end (a circle in halves).
+    // them), and curved pieces joined end to end (a circle in halves). Collect every matching chain so
+    // a bridging piece arriving out of order fuses both existing chains cleanly (order-independent).
     const key = fa < fb ? fa * F + fb : fb * F + fa, same = byPair.get(key);
-    let mate: DisplayEdge | undefined;
+    const matches: DisplayEdge[] = [];
     if (same) for (const d of same) {
       if (Boolean(d.boundary) !== openBoundary) continue;
-      if (straight ? d.straight && len(cross(norm(sub(d.b, d.a)), dir)) < 1e-9 && len(cross(sub(a, d.a), dir)) < 1e-6 : !d.straight && (near(d.a, a) || near(d.a, z) || near(d.b, a) || near(d.b, z))) { mate = d; break; }
+      if (straight ? d.straight && len(cross(norm(sub(d.b, d.a)), dir)) < 1e-9 && len(cross(sub(a, d.a), dir)) < 1e-6 : !d.straight && (near(d.a, a) || near(d.a, z) || near(d.b, a) || near(d.b, z))) {
+        matches.push(d);
+      }
     }
-    if (mate) {
+    if (matches.length > 0) {
+      const mate = matches[0];
       if (straight) {
         const ext = [mate.a, mate.b, a, z], d0 = norm(sub(mate.b, mate.a)), t = ext.map(p => dot(sub(p, mate.a), d0));
         mate.a = ext[t.indexOf(Math.min(...t))]; mate.b = ext[t.indexOf(Math.max(...t))];
@@ -659,6 +664,25 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       if (mate.nativeLength !== undefined && pieceLength !== undefined) mate.nativeLength += pieceLength;
       else delete mate.nativeLength;
       mate.names.push(name);
+      for (let mi = 1; mi < matches.length; mi++) {
+        const other = matches[mi];
+        if (straight) {
+          const ext = [mate.a, mate.b, other.a, other.b], d0 = norm(sub(mate.b, mate.a)), t = ext.map(p => dot(sub(p, mate.a), d0));
+          mate.a = ext[t.indexOf(Math.min(...t))]; mate.b = ext[t.indexOf(Math.max(...t))];
+        } else if (!near(other.a, other.b)) {
+          const ends = [mate.a, mate.b, other.a, other.b].filter((p, k, all) => all.filter(q => near(p, q)).length === 1);
+          if (ends.length === 2) [mate.a, mate.b] = ends; else mate.b = mate.a;
+        }
+        if (!other.nativeCircle || !mate.nativeCircle || !sameNativeCircle(mate.nativeCircle, other.nativeCircle)) delete mate.nativeCircle;
+        if (mate.nativeLength !== undefined && other.nativeLength !== undefined) mate.nativeLength += other.nativeLength;
+        else delete mate.nativeLength;
+        mate.names.push(...other.names);
+        if (same) {
+          const pos = same.indexOf(other);
+          if (pos >= 0) same.splice(pos, 1);
+        }
+        mergedInto.set(other.index, mate.index);
+      }
       emitSegments(mate.index);
       continue;
     }
@@ -701,6 +725,27 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     }
     edges.push(made); if (same) same.push(made); else byPair.set(key, [made]);
     emitSegments(index);
+  }
+  if (mergedInto.size > 0) {
+    const resolveEdge = (idx: number): number => {
+      let cur = idx;
+      while (mergedInto.has(cur)) cur = mergedInto.get(cur)!;
+      return cur;
+    };
+    const remap = new Int32Array(edges.length);
+    const compacted: DisplayEdge[] = [];
+    for (const edge of edges) {
+      if (mergedInto.has(edge.index)) continue;
+      const nextIdx = compacted.length;
+      remap[edge.index] = nextIdx;
+      edge.index = nextIdx;
+      compacted.push(edge);
+    }
+    edges.length = 0;
+    edges.push(...compacted);
+    for (let k = 0; k < segmentEdge.length; k++) {
+      segmentEdge[k] = remap[resolveEdge(segmentEdge[k])];
+    }
   }
   if (nativePrism && brep.faces.length === 4) for (const edge of edges) {
     const frame = nativeClosedCircularFilletRim(brep, edge, b.faces);

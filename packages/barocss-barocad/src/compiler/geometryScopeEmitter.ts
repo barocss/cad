@@ -61,6 +61,7 @@ import {
   buildSweepCurvePathFromSketch,
   parsePathSpec,
 } from './pathAndSweepBuilders.js';
+import { computeMaxSweepBendExtent } from './sweepBendClearance.js';
 import { tryEmitPrimitiveOrPipeDomeStrut } from './pipeDomeStrutBuilders.js';
 import { tryEmitScaleTicksStatement } from './scaleTicksBuilder.js';
 import { buildAxisAwareRevolveSplineProfile, splinePointsCrossRevolveAxis } from './revolveSplineProfile.js';
@@ -818,6 +819,7 @@ export function emitGeometryLines(
           pathId,
           () => computeProfileRadialExtent(profileSk),
           explicitSmooth,
+          (pts3D) => computeMaxSweepBendExtent(profileSk, pts3D),
         );
         if (sectionLaw) {
           curvePath = elevateStraightPathForSectionLaw(curvePath);

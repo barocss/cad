@@ -3899,3 +3899,107 @@ test('#5833, #5842, #5855: tube/annulus, clamp_ring, and panel_socket macros com
     }
   }
 });
+
+test('anisotropic flat-strap 3D sweep corner_r checks exact RMF bend-plane reach rather than circumradius', () => {
+  // 10x4 mm flat strap bending in the 4 mm thickness plane (half-thickness = 2.0 mm < corner_r = 3.0 mm < circumradius = 5.39 mm)
+  const strapOk = `
+sketch prof on xy:
+  rect w=10 h=4
+sketch route on yz:
+  path [[0, 0], [0, 30], [20, 30], [20, 0]] corner_r=3.0
+sweep strap profile=prof path=route
+`;
+  const res = compileBarocad(strapOk);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  const breps = partBreps(res.doc);
+  assert.equal(breps.length, 1);
+  assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+  const vol = brepMassProperties(breps[0].brep, 1).volume;
+  const expectedPappus = 10 * 4 * (2 * (30 - 3) + (20 - 6) + Math.PI * 3);
+  assert.ok(
+    Math.abs(vol - expectedPappus) / expectedPappus < 1e-4,
+    `flat strap sweep volume ${vol.toFixed(4)} must match Pappus ${expectedPappus.toFixed(4)}`,
+  );
+  const rt = verifyBarocadScript(strapOk, { checkRoundTrip: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.ok((rt.roundTripVolRelErr ?? Infinity) < 1e-9);
+  const fp = verifyBarocadRoundTripFixedPoint(strapOk);
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.exactTextFixedPoint, true);
+
+  // Ellipse (rx=6, ry=2) and slot (w=12, h=4) bending in their 4 mm thin plane also succeed with corner_r=3.0
+  for (const profileLine of ['ellipse rx=6 ry=2', 'slot w=12 h=4']) {
+    const src = `
+sketch prof on xy:
+  ${profileLine}
+sketch route on yz:
+  path [[0, 0], [0, 30], [20, 30], [20, 0]] corner_r=3.0
+sweep strap profile=prof path=route
+`;
+    const vr = verifyBarocadScript(src, { checkRoundTrip: true });
+    assert.equal(vr.ok, true, `${profileLine} flat bend failed: ${vr.errors.join('; ')}`);
+    assert.ok((vr.roundTripVolRelErr ?? Infinity) < 1e-9);
+  }
+
+  // Adversarial refusal 1: flipped 4x10 mm strap bends in the 10 mm plane (half-extent = 5.00 mm >= 3.0 mm)
+  const flipped = compileBarocad(`
+sketch prof on xy:
+  rect w=4 h=10
+sketch route on yz:
+  path [[0, 0], [0, 30], [20, 30], [20, 0]] corner_r=3.0
+sweep strap profile=prof path=route
+`);
+  assert.equal(flipped.ok, false, '4x10 strap bending in 10 mm plane must be refused');
+  if (!flipped.ok) {
+    assert.match(flipped.errors.join(' '), /corner_r \(3 mm\) must exceed profile radius \(5\.00 mm\)/);
+  }
+
+  // Adversarial refusal 2: 3D multi-bend path where bend 1 is in thin axis (2 mm) and bend 2 is in wide axis (5 mm)
+  const multi3d = compileBarocad(`
+sketch prof on xy:
+  rect w=10 h=4
+sketch route on xy:
+  path [[0, 0, 0], [0, 0, 30], [0, 20, 30], [20, 20, 30]] corner_r=3.0
+sweep strap profile=prof path=route
+`);
+  assert.equal(multi3d.ok, false, '3D path bending in wide axis at corner 2 must be refused');
+  if (!multi3d.ok) {
+    assert.match(multi3d.errors.join(' '), /corner_r \(3 mm\) must exceed profile radius \(5\.00 mm\)/);
+  }
+
+  // Adversarial 3: 45-deg diagonal bend has projected reach (5 + 2)/sqrt(2) = 4.95 mm
+  const diagTight = compileBarocad(`
+sketch prof on xy:
+  rect w=10 h=4
+sketch route on xy:
+  path [[0, 0, 0], [0, 0, 30], [20, 20, 30]] corner_r=4.5
+sweep strap profile=prof path=route
+`);
+  assert.equal(diagTight.ok, false, '45-deg bend with corner_r=4.5 < 4.95 mm must be refused');
+  if (!diagTight.ok) {
+    assert.match(diagTight.errors.join(' '), /corner_r \(4\.5 mm\) must exceed profile radius \(4\.95 mm\)/);
+  }
+  const diagOk = verifyBarocadScript(`
+sketch prof on xy:
+  rect w=10 h=4
+sketch route on xy:
+  path [[0, 0, 0], [0, 0, 30], [20, 20, 30]] corner_r=5.2
+sweep strap profile=prof path=route
+`, { checkRoundTrip: true });
+  assert.equal(diagOk.ok, true, diagOk.errors.join('; '));
+
+  // Adversarial 4: exact inner-wall boundary corner_r == 2.0 mm must still be refused
+  const exactBoundary = compileBarocad(`
+sketch prof on xy:
+  rect w=10 h=4
+sketch route on yz:
+  path [[0, 0], [0, 30], [20, 30], [20, 0]] corner_r=2.0
+sweep strap profile=prof path=route
+`);
+  assert.equal(exactBoundary.ok, false, 'corner_r == half-thickness must be refused');
+  if (!exactBoundary.ok) {
+    assert.match(exactBoundary.errors.join(' '), /corner_r \(2 mm\) must exceed profile radius \(2\.00 mm\)/);
+  }
+});
