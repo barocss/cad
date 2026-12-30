@@ -980,6 +980,8 @@ function dualBvhMinDistance(
   initBestA: Point,
   initBestB: Point,
   ignoreCrossing = false,
+  skipTriPair?: (ta: number, tb: number) => boolean,
+  acceptCandidate?: (ta: number, tb: number, ptA: Point, ptB: Point) => boolean,
 ): { bestSq: number; bestA: Point; bestB: Point; strictCrossing: boolean; crossingPairSagitta: number } {
   const PA = prepA.mesh.positions;
   const IA = prepA.mesh.indices;
@@ -1018,6 +1020,7 @@ function dualBvhMinDistance(
 
           for (let kb = startB; kb < startB + cntB; kb++) {
             const tb = bvhB.triOrder[kb];
+            if (skipTriPair && skipTriPair(ta, tb)) continue;
             const bb = prepB.triBounds[tb];
             const boxD2 = aabbDistSq(ba, bb);
             if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
@@ -1036,7 +1039,7 @@ function dualBvhMinDistance(
               bestB = res.ptB;
               break;
             }
-            if (res.distSq < bestSq) {
+            if (res.distSq < bestSq && (!acceptCandidate || acceptCandidate(ta, tb, res.ptA, res.ptB))) {
               bestSq = res.distSq;
               bestA = res.ptA;
               bestB = res.ptB;
@@ -1938,6 +1941,224 @@ function certifyWatertightCurvedClearance(
   return null;
 }
 
+function isPointInInnerBoreChordSliver(
+  pt: Point,
+  triIdx: number,
+  prep: PreparedMesh,
+  innerCyls: readonly AnalyticCylinderFace[],
+  touchTol: number,
+): boolean {
+  const P = prep.mesh.positions;
+  const I = prep.mesh.indices;
+  const i0 = I[3 * triIdx] * 3, i1 = I[3 * triIdx + 1] * 3, i2 = I[3 * triIdx + 2] * 3;
+  const v0: Point = [P[i0], P[i0 + 1], P[i0 + 2]];
+  const v1: Point = [P[i1], P[i1 + 1], P[i1 + 2]];
+  const v2: Point = [P[i2], P[i2 + 1], P[i2 + 2]];
+  const radDistSq = (q: Point, c: AnalyticCylinderFace): number => {
+    const dq = sub(q, c.origin);
+    const z = dot(dq, c.axis);
+    return Math.max(0, dot(dq, dq) - z * z);
+  };
+  for (let ci = 0; ci < innerCyls.length; ci++) {
+    const c = innerCyls[ci];
+    const zPt = dotSub(pt, c.origin, c.axis);
+    if (zPt < c.zMin - touchTol - 1e-4 || zPt > c.zMax + touchTol + 1e-4) continue;
+    const rPt = Math.sqrt(radDistSq(pt, c));
+    if (rPt >= c.radius - 1e-6 || rPt < c.radius - c.sagitta * 1.25 - touchTol - 1e-4) continue;
+    const rVertMin = c.radius - 1e-5;
+    const rVertMinSq = rVertMin * rVertMin;
+    if (
+      radDistSq(v0, c) >= rVertMinSq &&
+      radDistSq(v1, c) >= rVertMinSq &&
+      radDistSq(v2, c) >= rVertMinSq
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Computes exact analytic parallel-cylinder clearance (outer-outer and inner bore vs outer shaft)
+ * across two non-interfering B-Reps, eliminating polygonal chordal sagitta under-reporting on
+ * coaxial/eccentric bores (e.g. involute gear bore vs mating shaft pin, #6222) while still letting
+ * any genuine closer non-cylindrical feature (keyway, flange, planar cap, skew face) win via dual-BVH.
+ */
+function refineAnalyticParallelCylinderClearance(
+  prepA: PreparedMesh,
+  prepB: PreparedMesh,
+  touchTol: number,
+  currentDist: number,
+  sagBound: number,
+  forceReplace: boolean,
+): { readonly dist: number; readonly ptA: Point; readonly ptB: Point } | null {
+  const nCylA = prepA.cylinders.length;
+  const nCylB = prepB.cylinders.length;
+  if (nCylA === 0 || nCylB === 0) return null;
+
+  const onFace = (pt: Point, prep: PreparedMesh, c: AnalyticCylinderFace): boolean => {
+    const tolM = c.sagitta * 1.25 + touchTol + 1e-4;
+    const tolSq = tolM * tolM;
+    const P = prep.mesh.positions;
+    const I = prep.mesh.indices;
+    for (let t = c.triStart; t < c.triEnd; t++) {
+      const tb = prep.triBounds[t];
+      if (
+        pt[0] < tb.minX - tolM || pt[0] > tb.maxX + tolM ||
+        pt[1] < tb.minY - tolM || pt[1] > tb.maxY + tolM ||
+        pt[2] < tb.minZ - tolM || pt[2] > tb.maxZ + tolM
+      ) continue;
+      const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
+      const q = closestPointOnTriangle(
+        pt,
+        [P[i0], P[i0 + 1], P[i0 + 2]],
+        [P[i1], P[i1 + 1], P[i1 + 2]],
+        [P[i2], P[i2 + 1], P[i2 + 2]],
+      );
+      if (distSqPt(pt, q) <= tolSq) return true;
+    }
+    return false;
+  };
+
+  const midRadialDir = (prep: PreparedMesh, c: AnalyticCylinderFace, origin: Point, axis: Point): Point | null => {
+    const nTri = Math.max(0, c.triEnd - c.triStart);
+    if (nTri <= 0) return null;
+    const P = prep.mesh.positions;
+    const I = prep.mesh.indices;
+    const tMid = c.triStart + (nTri >> 1);
+    const i0 = I[3 * tMid] * 3, i1 = I[3 * tMid + 1] * 3, i2 = I[3 * tMid + 2] * 3;
+    const cx = (P[i0] + P[i1] + P[i2]) / 3 - origin[0];
+    const cy = (P[i0 + 1] + P[i1 + 1] + P[i2 + 1]) / 3 - origin[1];
+    const cz = (P[i0 + 2] + P[i1 + 2] + P[i2 + 2]) / 3 - origin[2];
+    const pr = subScaled([cx, cy, cz], axis, dot([cx, cy, cz], axis));
+    return len(pr) > 1e-9 ? unit(pr) : null;
+  };
+
+  let exactBest = Infinity;
+  let exactA: Point = [0, 0, 0];
+  let exactB: Point = [0, 0, 0];
+  const coveredCylPairs = new Set<number>();
+
+  for (let ai = 0; ai < nCylA; ai++) {
+    const cA = prepA.cylinders[ai];
+    for (let bi = 0; bi < nCylB; bi++) {
+      const cB = prepB.cylinders[bi];
+      const align = dot(cA.axis, cB.axis);
+      if (Math.abs(align) < 1 - 1e-7) continue;
+      const axis = cA.axis;
+      const bOriginRel = sub(cB.origin, cA.origin);
+      const bAxialShift = dot(bOriginRel, axis);
+      const bZMin = align > 0 ? bAxialShift + cB.zMin : bAxialShift - cB.zMax;
+      const bZMax = align > 0 ? bAxialShift + cB.zMax : bAxialShift - cB.zMin;
+      const zLo = Math.max(cA.zMin, bZMin);
+      const zHi = Math.min(cA.zMax, bZMax);
+      const dz = zLo <= zHi ? 0 : zLo - zHi;
+      const radialVec = subScaled(bOriginRel, axis, bAxialShift);
+      const dAxis = len(radialVec);
+      const zA = zLo <= zHi ? 0.5 * (zLo + zHi) : (cA.zMax < bZMin ? cA.zMax : cA.zMin);
+      const zB = zLo <= zHi ? zA : (cA.zMax < bZMin ? bZMin : bZMax);
+
+      let mode: 0 | 1 | 2 | 3 = 0;
+      let radialGap = Infinity;
+      if (!cA.isInner && !cB.isInner && dAxis >= cA.radius + cB.radius - touchTol) {
+        mode = 1;
+        radialGap = Math.max(0, dAxis - cA.radius - cB.radius);
+      } else if (cA.isInner && !cB.isInner && dAxis + cB.radius <= cA.radius + touchTol) {
+        mode = 2;
+        radialGap = Math.max(0, cA.radius - cB.radius - dAxis);
+      } else if (!cA.isInner && cB.isInner && dAxis + cA.radius <= cB.radius + touchTol) {
+        mode = 3;
+        radialGap = Math.max(0, cB.radius - cA.radius - dAxis);
+      }
+      if (mode === 0) continue;
+
+      // By triangle inequality, every point pair on (cA, cB) has distance >= hypot(radialGap, dz).
+      coveredCylPairs.add(ai * nCylB + bi);
+      const gap = Math.hypot(radialGap, dz);
+      if (gap >= exactBest) continue;
+
+      const candidateDirs: Point[] = [];
+      if (dAxis > 1e-12) {
+        candidateDirs.push(scale(radialVec, 1 / dAxis));
+      } else {
+        const dB = midRadialDir(prepB, cB, cA.origin, axis);
+        if (dB) candidateDirs.push(dB);
+        const dA = midRadialDir(prepA, cA, cA.origin, axis);
+        if (dA) candidateDirs.push(dA);
+        candidateDirs.push(Math.abs(axis[0]) < 0.9 ? unitCross(axis, [1, 0, 0]) : unitCross(axis, [0, 1, 0]));
+      }
+
+      for (let di = 0; di < candidateDirs.length; di++) {
+        const rawDir = candidateDirs[di];
+        const dir = mode === 3 && dAxis > 1e-12 ? neg(rawDir) : rawDir;
+        const pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
+        const pBOnCyl = mode === 1
+          ? addScaled(addScaled(cA.origin, axis, zB), dir, dAxis - cB.radius)
+          : mode === 2
+            ? addScaled(addScaled(cA.origin, axis, zB), dir, dAxis + cB.radius)
+            : addScaled(addScaled(cA.origin, axis, zB), dir, cB.radius - dAxis);
+        if (onFace(pAOnCyl, prepA, cA) && onFace(pBOnCyl, prepB, cB)) {
+          exactBest = gap;
+          exactA = pAOnCyl;
+          exactB = pBOnCyl;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!Number.isFinite(exactBest)) return null;
+  if (!forceReplace && exactBest <= currentDist) {
+    return { dist: exactBest, ptA: exactA, ptB: exactB };
+  }
+  if (!forceReplace && exactBest - currentDist > sagBound + touchTol * 2 + 1e-4) {
+    return null;
+  }
+
+  const triCylA = new Int32Array(prepA.triCount).fill(-1);
+  const innerCylsA: AnalyticCylinderFace[] = [];
+  for (let ai = 0; ai < nCylA; ai++) {
+    const c = prepA.cylinders[ai];
+    if (c.isInner) innerCylsA.push(c);
+    for (let t = c.triStart; t < c.triEnd && t < prepA.triCount; t++) triCylA[t] = ai;
+  }
+  const triCylB = new Int32Array(prepB.triCount).fill(-1);
+  const innerCylsB: AnalyticCylinderFace[] = [];
+  for (let bi = 0; bi < nCylB; bi++) {
+    const c = prepB.cylinders[bi];
+    if (c.isInner) innerCylsB.push(c);
+    for (let t = c.triStart; t < c.triEnd && t < prepB.triCount; t++) triCylB[t] = bi;
+  }
+
+  const skipTriPair = (ta: number, tb: number): boolean => {
+    const ci = triCylA[ta];
+    const cj = triCylB[tb];
+    return ci >= 0 && cj >= 0 && coveredCylPairs.has(ci * nCylB + cj);
+  };
+  const acceptCandidate = (ta: number, tb: number, ptA: Point, ptB: Point): boolean => {
+    if (innerCylsA.length > 0 && isPointInInnerBoreChordSliver(ptA, ta, prepA, innerCylsA, touchTol)) return false;
+    if (innerCylsB.length > 0 && isPointInInnerBoreChordSliver(ptB, tb, prepB, innerCylsB, touchTol)) return false;
+    return true;
+  };
+  const verifyRes = dualBvhMinDistance(
+    prepA,
+    prepB,
+    touchTol,
+    false,
+    exactBest * exactBest,
+    exactA,
+    exactB,
+    true,
+    skipTriPair,
+    acceptCandidate,
+  );
+  return {
+    dist: Math.sqrt(Math.max(0, verifyRes.bestSq)),
+    ptA: verifyRes.bestA,
+    ptB: verifyRes.bestB,
+  };
+}
+
 function measurePreparedClearance(
   prepA: PreparedMesh,
   prepB: PreparedMesh,
@@ -1947,9 +2168,7 @@ function measurePreparedClearance(
   computeExactVolume = false,
 ): ClearanceResult3D {
   const PA = prepA.mesh.positions;
-  const IA = prepA.mesh.indices;
   const PB = prepB.mesh.positions;
-  const IB = prepB.mesh.indices;
   const boxGapSq = aabbDistSq(prepA.bounds, prepB.bounds);
   const aabbOverlap = boxGapSq <= touchTol * touchTol;
   const seeded = seedUpperBoundClearance(PA, PB, prepA.bounds, prepB.bounds);
@@ -2156,150 +2375,33 @@ function measurePreparedClearance(
         finalA = certifiedMeshClearance.closestPointA;
         finalB = certifiedMeshClearance.closestPointB;
       } else {
-      let exactBest = Infinity;
-      let exactA: Point = bestA;
-      let exactB: Point = bestB;
-
-      // Exact analytic clearance across parallel cylindrical faces (outer-outer and inner bore vs outer pin).
-      for (const cA of prepA.cylinders) {
-        for (const cB of prepB.cylinders) {
-          const align = dot(cA.axis, cB.axis);
-          if (Math.abs(align) < 1 - 1e-7) continue;
-          const axis = cA.axis;
-          const bOriginRel = sub(cB.origin, cA.origin);
-          const bAxialShift = dot(bOriginRel, axis);
-          const bZMin = align > 0 ? bAxialShift + cB.zMin : bAxialShift - cB.zMax;
-          const bZMax = align > 0 ? bAxialShift + cB.zMax : bAxialShift - cB.zMin;
-          const zLo = Math.max(cA.zMin, bZMin);
-          const zHi = Math.min(cA.zMax, bZMax);
-          const dz = zLo <= zHi ? 0 : zLo - zHi;
-          const radialVec = subScaled(bOriginRel, axis, bAxialShift);
-          const dAxis = len(radialVec);
-          let radialGap = Infinity;
-          let dir: Point;
-          if (dAxis > 1e-12) {
-            dir = scale(radialVec, 1 / dAxis);
-          } else {
-            // Coaxial cylinders: aim at cB's actual angular midpoint (handles split half-cylinders at any rotation).
-            let cx = 0, cy = 0, cz = 0;
-            const nTri = Math.max(0, cB.triEnd - cB.triStart);
-            if (nTri > 0) {
-              const tMid = cB.triStart + (nTri >> 1);
-              const i0 = IB[3 * tMid] * 3, i1 = IB[3 * tMid + 1] * 3, i2 = IB[3 * tMid + 2] * 3;
-              cx = (PB[i0] + PB[i1] + PB[i2]) / 3 - cA.origin[0];
-              cy = (PB[i0 + 1] + PB[i1 + 1] + PB[i2 + 1]) / 3 - cA.origin[1];
-              cz = (PB[i0 + 2] + PB[i1 + 2] + PB[i2 + 2]) / 3 - cA.origin[2];
-            }
-            const pr = subScaled([cx, cy, cz], axis, dot([cx, cy, cz], axis));
-            dir = len(pr) > 1e-9 ? unit(pr) : (Math.abs(axis[0]) < 0.9 ? unitCross(axis, [1, 0, 0]) : unitCross(axis, [0, 1, 0]));
-          }
-          let pAOnCyl: Point | null = null;
-          let pBOnCyl: Point | null = null;
-          const zA = zLo <= zHi ? 0.5 * (zLo + zHi) : (cA.zMax < bZMin ? cA.zMax : cA.zMin);
-          const zB = zLo <= zHi ? zA : (cA.zMax < bZMin ? bZMin : bZMax);
-          if (!cA.isInner && !cB.isInner) {
-            radialGap = Math.max(0, dAxis - cA.radius - cB.radius);
-            pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
-            pBOnCyl = addScaled(addScaled(cA.origin, axis, zB), dir, dAxis - cB.radius);
-          } else if (cA.isInner && !cB.isInner && cA.radius >= cB.radius) {
-            radialGap = Math.max(0, cA.radius - cB.radius - dAxis);
-            pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
-            pBOnCyl = addScaled(addScaled(cA.origin, axis, zB), dir, dAxis + cB.radius);
-          } else if (!cA.isInner && cB.isInner && cB.radius >= cA.radius) {
-            radialGap = Math.max(0, cB.radius - cA.radius - dAxis);
-            dir = neg(dir);
-            pAOnCyl = addScaled(addScaled(cA.origin, axis, zA), dir, cA.radius);
-            pBOnCyl = addScaled(addScaled(cA.origin, axis, zB), dir, cB.radius - dAxis);
-          }
-          if (pAOnCyl && pBOnCyl) {
-            const onFace = (pt: Point, prep: PreparedMesh, c: AnalyticCylinderFace): boolean => {
-              const tolM = c.sagitta * 1.25 + touchTol + 1e-4;
-              const tolSq = tolM * tolM;
-              const P = prep.mesh.positions;
-              const I = prep.mesh.indices;
-              for (let t = c.triStart; t < c.triEnd; t++) {
-                const tb = prep.triBounds[t];
-                if (
-                  pt[0] < tb.minX - tolM || pt[0] > tb.maxX + tolM ||
-                  pt[1] < tb.minY - tolM || pt[1] > tb.maxY + tolM ||
-                  pt[2] < tb.minZ - tolM || pt[2] > tb.maxZ + tolM
-                ) continue;
-                const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
-                const q = closestPointOnTriangle(
-                  pt,
-                  [P[i0], P[i0 + 1], P[i0 + 2]],
-                  [P[i1], P[i1 + 1], P[i1 + 2]],
-                  [P[i2], P[i2 + 1], P[i2 + 2]],
-                );
-                if (distSqPt(pt, q) <= tolSq) return true;
-              }
-              return false;
-            };
-            if (onFace(pAOnCyl, prepA, cA) && onFace(pBOnCyl, prepB, cB)) {
-              const gap = Math.hypot(radialGap, dz);
-              if (gap < exactBest) {
-                exactBest = gap;
-                exactA = pAOnCyl;
-                exactB = pBOnCyl;
-              }
-            }
+        const refined = refineAnalyticParallelCylinderClearance(
+          prepA,
+          prepB,
+          touchTol,
+          finalDist,
+          sagBound,
+          strictCrossing || contained,
+        );
+        if (refined) {
+          finalDist = refined.dist;
+          finalA = refined.ptA;
+          finalB = refined.ptB;
+        } else if (exactAabbDisjoint && exactAabbGapSq === 0) {
+          // Exact flush contact on an axis-aligned separating plane: skip fine tessellation.
+          finalDist = 0;
+        } else if (strictCrossing || contained) {
+          // Non-cylindrical curved false-positive: re-measure at higher angular resolution with dual-BVH acceleration.
+          const fineSegs = clamp(prepA.segs * 3, 24, 48);
+          const fineA = prepareClearanceMesh(prepA.brep, fineSegs);
+          const fineB = prepareClearanceMesh(prepB.brep, fineSegs);
+          const fineRes = dualBvhMinDistance(fineA, fineB, touchTol, false, Infinity, finalA, finalB, true);
+          if (Number.isFinite(fineRes.bestSq)) {
+            finalDist = Math.sqrt(Math.max(0, fineRes.bestSq));
+            finalA = fineRes.bestA;
+            finalB = fineRes.bestB;
           }
         }
-      }
-
-      // Also check non-cylindrical triangle pairs so planar caps/walls closer than the cylinder pair win.
-      if (prepA.cylinders.length > 0 && prepB.cylinders.length > 0 && (strictCrossing || contained)) {
-        const triA = prepA.nonCylTriIndices;
-        const triB = prepB.nonCylTriIndices;
-        let nonCylBestSq = exactBest * exactBest;
-        for (let ai = 0; ai < triA.length; ai++) {
-          const ta = triA[ai];
-          const ba = prepA.triBounds[ta];
-          if (aabbDistSq(ba, prepB.bounds) >= nonCylBestSq) continue;
-          const ia0 = IA[3 * ta] * 3, ia1 = IA[3 * ta + 1] * 3, ia2 = IA[3 * ta + 2] * 3;
-          const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
-          const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
-          const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
-          for (let bi = 0; bi < triB.length; bi++) {
-            const tb = triB[bi];
-            if (aabbDistSq(ba, prepB.triBounds[tb]) >= nonCylBestSq) continue;
-            const ib0 = IB[3 * tb] * 3, ib1 = IB[3 * tb + 1] * 3, ib2 = IB[3 * tb + 2] * 3;
-            const res = trianglePairDistance(
-              a0, a1, a2,
-              [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]],
-              [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]],
-              [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]],
-              touchTol,
-            );
-            if (res.distSq < nonCylBestSq) {
-              nonCylBestSq = res.distSq;
-              exactBest = Math.sqrt(Math.max(0, res.distSq));
-              exactA = res.ptA;
-              exactB = res.ptB;
-            }
-          }
-        }
-      }
-
-      if (Number.isFinite(exactBest)) {
-        finalDist = exactBest;
-        finalA = exactA;
-        finalB = exactB;
-      } else if (exactAabbDisjoint && exactAabbGapSq === 0) {
-        // Exact flush contact on an axis-aligned separating plane: skip fine tessellation.
-        finalDist = 0;
-      } else if (strictCrossing || contained) {
-        // Non-cylindrical curved false-positive: re-measure at higher angular resolution with dual-BVH acceleration.
-        const fineSegs = clamp(prepA.segs * 3, 24, 48);
-        const fineA = prepareClearanceMesh(prepA.brep, fineSegs);
-        const fineB = prepareClearanceMesh(prepB.brep, fineSegs);
-        const fineRes = dualBvhMinDistance(fineA, fineB, touchTol, false, Infinity, finalA, finalB, true);
-        if (Number.isFinite(fineRes.bestSq)) {
-          finalDist = Math.sqrt(Math.max(0, fineRes.bestSq));
-          finalA = fineRes.bestA;
-          finalB = fineRes.bestB;
-        }
-      }
       }
     }
   }
@@ -2343,12 +2445,34 @@ function measurePreparedClearance(
         } else {
           exactIntersectionVolumeMm3 = 0;
         }
+        if ((exactIntersectionVolumeMm3 ?? 0) <= 1e-6 && !planarCrossingExact && sagBound > touchTol * 0.5) {
+          interfering = false;
+        }
       } catch (err) {
         if (outerCancelled) throw err;
         exactVolumeDeferred = true;
       }
     } else {
       exactVolumeDeferred = true;
+    }
+  }
+
+  // Always refine non-interfering parallel analytic cylinder pairs (e.g. gear bore vs coaxial/eccentric shaft pin,
+  // or cylinder + arc_collar saddle) so coarse-tessellation chordal sagitta never under- or over-reports clearance (#6222).
+  // Skip when `certifiedMeshClearance` already refined a curved NURBS pair at fine angular resolution (#6146).
+  if (!interfering && !certifiedMeshClearance && prepA.cylinders.length > 0 && prepB.cylinders.length > 0) {
+    const refined = refineAnalyticParallelCylinderClearance(
+      prepA,
+      prepB,
+      touchTol,
+      finalDist,
+      sagBound,
+      strictCrossing || contained,
+    );
+    if (refined) {
+      finalDist = refined.dist;
+      finalA = refined.ptA;
+      finalB = refined.ptB;
     }
   }
 

@@ -316,6 +316,7 @@ function measurePreparedPair(
   pairBudgetMs?: number,
   maxDistanceMm?: number,
   exactBudgetState?: ExactBudgetState,
+  tightClearanceMm = DEFAULT_TIGHT_CLEARANCE_MM,
 ): MeasuredPairResult | null {
   const boxGap = aabbGapMm(a.aabb, b.aabb);
   if (maxDistanceMm !== undefined && boxGap > Math.max(maxDistanceMm, touchTol)) {
@@ -338,7 +339,7 @@ function measurePreparedPair(
     }
     if (!np.intersecting && !np.contained && !np.budgetExceeded) {
       runExactBoolean = false;
-      if (maxDistanceMm !== undefined && np.minDistUpper > touchTol + 0.05) {
+      if (maxDistanceMm !== undefined && np.minDistUpper > Math.max(touchTol + 0.05, tightClearanceMm)) {
         return { minClearanceMm: np.minDistUpper, interferenceVolumeMm3: 0, interfering: false };
       }
       if (maxDistanceMm !== undefined && np.minDistUpper <= touchTol) {
@@ -426,8 +427,8 @@ function measurePreparedPair(
         if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
         return { minClearanceMm: 0, interferenceVolumeMm3: vol, interfering: true, exactVolumeStatus: 'measured' };
       }
-      // Curved-mesh chord false positive: fall through to non-Boolean clearance distance below.
-      runExactBoolean = false;
+      // Curved-mesh chord false positive: fall through to exact curved clearance distance below.
+      runExactBoolean = hasCurved;
     } catch (err) {
       if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
       if (isBooleanBudgetError(err)) {
@@ -780,7 +781,7 @@ export function analyzeBarocadAssemblyClearance(
     if (a.decalOfKey === b.key || b.decalOfKey === a.key) return;
     if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) return;
     if (aabbGapMm(a.aabb, b.aabb) <= 0.05) coplanarPairs.push([i, j]);
-    const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState);
+    const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState, tightClearanceMm);
     if (!measured) return;
     let status: BarocadClearanceStatus;
     let opticalContainmentHint: string | undefined;
