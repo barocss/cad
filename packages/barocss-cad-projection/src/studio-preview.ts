@@ -38,6 +38,10 @@ export interface StudioPreviewSectionPlane {
   readonly offset: number;
   /** Optional linear RGB color for generated solid cutaway cap polygons (defaults to CAD amber `#f5b938`). */
   readonly capColor?: readonly [number, number, number];
+  /** Optional linear RGB color for cut-edge contour outline along section cap boundaries. */
+  readonly outlineColor?: readonly [number, number, number];
+  /** Optional section outline stroke width in output pixels (`0.5..8`, default `1.8`). */
+  readonly outlineWidth?: number;
 }
 
 export interface StudioPreviewFaceRange {
@@ -300,6 +304,7 @@ const DEFAULT_SECTION_CAP_LINEAR: readonly [number, number, number] = [0.916, 0.
 function applySectionMeshes(
   meshes: readonly StudioPreviewMesh[],
   section: StudioPreviewSectionPlane,
+  capMeshSet: Set<StudioPreviewMesh>,
 ): StudioPreviewMesh[] {
   const capColor = section.capColor ?? DEFAULT_SECTION_CAP_LINEAR;
   const out: StudioPreviewMesh[] = [];
@@ -348,6 +353,7 @@ function applySectionMeshes(
           bodyId: m.bodyId,
         }
       : null;
+    if (cap) capMeshSet.add(cap);
     return { clipped, cap };
   };
 
@@ -394,7 +400,7 @@ function applySectionMeshes(
       { normal: section.normal, offset: section.offset, capFaceIndex: maxFace + 1 },
     );
     if (capRes.cap.triangleCount > 0) {
-      out.push({
+      const capMesh: StudioPreviewMesh = {
         positions: capRes.cap.positions,
         normals: capRes.cap.normals,
         indices: capRes.cap.indices,
@@ -404,7 +410,9 @@ function applySectionMeshes(
         roughness: 0.56,
         clearcoat: 0,
         bodyId: bid,
-      });
+      };
+      capMeshSet.add(capMesh);
+      out.push(capMesh);
     }
   }
   return out;
@@ -630,9 +638,11 @@ export class ArenaStudioRenderer {
     const explodedMeshes = options.explode && options.explode > 0
       ? applyExplodeMeshes(rawMeshes, options.explode)
       : rawMeshes;
+    const capMeshSet = new Set<StudioPreviewMesh>();
     const meshes = options.section
-      ? applySectionMeshes(explodedMeshes, options.section)
+      ? applySectionMeshes(explodedMeshes, options.section, capMeshSet)
       : explodedMeshes;
+    const capFaceTags = new Set<number>();
 
     const W = this.internalW;
     const H = this.internalH;
@@ -1047,6 +1057,9 @@ export class ArenaStudioRenderer {
           triFace[t] = t;
         }
       }
+      if (capMeshSet.has(mesh) && triCount > 0) {
+        capFaceTags.add(bodyTagBase + (triFace[0] & 0xffff));
+      }
 
       // Build or copy vertex normals for smooth curved-face shading
       const hasExplicitNormals = Boolean(mesh.normals && mesh.normals.length >= vCount * 3);
@@ -1317,6 +1330,11 @@ export class ArenaStudioRenderer {
     // Screen-space B-Rep feature crease, silhouette, and stepped-cliff / pocket cavity pass (in linear space before Pass 2 glass!)
     if (options.edges !== false) {
       this.applyEdgeCreasePass(options.creaseAngleDeg ?? 18);
+    }
+
+    // Crisp cut-edge contour outline along generated section cap boundaries (parity with WebGPU clipOutline).
+    if (options.section?.outlineColor && capFaceTags.size > 0) {
+      this.applySectionOutlinePass(capFaceTags, options.section.outlineColor, options.section.outlineWidth ?? 1.8);
     }
 
     // Pass 2: Optical glass / frosted translucent acrylic / nested bubble compositing in linear HDR space.
@@ -2250,6 +2268,58 @@ export class ArenaStudioRenderer {
           linR[idx] = linR[idx] * keep + edgeLinR * k;
           linG[idx] = linG[idx] * keep + edgeLinG * k;
           linB[idx] = linB[idx] * keep + edgeLinB * k;
+        }
+      }
+    }
+  }
+
+  private applySectionOutlinePass(
+    capFaceTags: ReadonlySet<number>,
+    outlineColor: readonly [number, number, number],
+    rawWidth: number,
+  ): void {
+    const widthPx = Number.isFinite(rawWidth) ? Math.min(8, Math.max(0.5, rawWidth)) : 1.8;
+    if (!(widthPx > 0)) return;
+    const W = this.internalW;
+    const H = this.internalH;
+    const { faceBuf, linR, linG, linB } = this;
+    const rPx = Math.max(1, Math.min(16, Math.round(widthPx * this.ssaa)));
+    const r2 = rPx * rPx;
+    const outR = clamp01(outlineColor[0]);
+    const outG = clamp01(outlineColor[1]);
+    const outB = clamp01(outlineColor[2]);
+    // Precompute circular neighborhood offsets once per call (small disk, <= ~200 taps).
+    const offX: number[] = [];
+    const offY: number[] = [];
+    for (let dy = -rPx; dy <= rPx; dy++) {
+      for (let dx = -rPx; dx <= rPx; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        if (dx * dx + dy * dy <= r2) {
+          offX.push(dx);
+          offY.push(dy);
+        }
+      }
+    }
+    const nOff = offX.length;
+    for (let y = 0; y < H; y++) {
+      const row = y * W;
+      for (let x = 0; x < W; x++) {
+        const idx = row + x;
+        const f0 = faceBuf[idx];
+        if (f0 < 0 || !capFaceTags.has(f0)) continue;
+        let isBorder = false;
+        for (let k = 0; k < nOff; k++) {
+          const nx = x + offX[k];
+          const ny = y + offY[k];
+          if (nx < 0 || nx >= W || ny < 0 || ny >= H || faceBuf[ny * W + nx] !== f0) {
+            isBorder = true;
+            break;
+          }
+        }
+        if (isBorder) {
+          linR[idx] = outR;
+          linG[idx] = outG;
+          linB[idx] = outB;
         }
       }
     }

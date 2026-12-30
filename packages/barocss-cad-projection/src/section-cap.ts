@@ -50,53 +50,157 @@ interface Pt2 {
   v: number;
 }
 
-/** 9-neighbor 2D spatial welder (avoids single-cell rounding seams across cell boundaries). */
-class SpatialWelder2D {
-  private readonly invCell: number;
-  private readonly tolSq: number;
-  private readonly buckets = new Map<string, number[]>();
-  readonly points: Pt2[] = [];
+interface RawSeg2D {
+  readonly au: number;
+  readonly av: number;
+  readonly bu: number;
+  readonly bv: number;
+}
 
-  constructor(tol: number) {
-    const safeTol = Number.isFinite(tol) && tol > 1e-12 ? tol : 1e-5;
-    this.invCell = 1 / safeTol;
-    this.tolSq = safeTol * safeTol;
+interface WeldedGraph2D {
+  readonly points: Pt2[];
+  readonly edges: { a: number; b: number; count: number }[];
+  readonly unbalanced: number;
+  readonly tol: number;
+}
+
+/**
+ * Order-independent transitive 9-neighbor spatial welder using Disjoint-Set Union-Find.
+ * Unlike greedy nearest-neighbor insertion, identical coordinates always map to the same
+ * cluster regardless of triangle emission order or closely spaced micro-facets (e.g. small
+ * revolved axis pinholes sliced by a section plane).
+ */
+function weldCutSegments2D(rawSegs: readonly RawSeg2D[], tol: number): WeldedGraph2D {
+  const m = rawSegs.length;
+  if (m === 0) return { points: [], edges: [], unbalanced: 0, tol };
+  const safeTol = Number.isFinite(tol) && tol > 1e-12 ? tol : 1e-6;
+  const invCell = 1 / safeTol;
+  const tolSq = safeTol * safeTol;
+  const nEndpoints = m * 2;
+  const eu = new Float64Array(nEndpoints);
+  const ev = new Float64Array(nEndpoints);
+  const parent = new Int32Array(nEndpoints);
+  for (let i = 0; i < m; i++) {
+    const s = rawSegs[i];
+    const ia = i * 2;
+    const ib = ia + 1;
+    eu[ia] = s.au;
+    ev[ia] = s.av;
+    eu[ib] = s.bu;
+    ev[ib] = s.bv;
+    parent[ia] = ia;
+    parent[ib] = ib;
   }
 
-  add(u: number, v: number): number {
-    const cx = Math.floor(u * this.invCell);
-    const cy = Math.floor(v * this.invCell);
-    let bestId = -1;
-    let bestD2 = this.tolSq;
+  const find = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let cur = x;
+    while (parent[cur] !== r) {
+      const next = parent[cur];
+      parent[cur] = r;
+      cur = next;
+    }
+    return r;
+  };
+  const union = (a: number, b: number): void => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) {
+      if (ra < rb) parent[rb] = ra;
+      else parent[ra] = rb;
+    }
+  };
+
+  // 9-neighbor spatial grid to find every pair of endpoints within `safeTol`.
+  const buckets = new Map<string, number[]>();
+  for (let i = 0; i < nEndpoints; i++) {
+    const u = eu[i];
+    const v = ev[i];
+    const cx = Math.floor(u * invCell);
+    const cy = Math.floor(v * invCell);
     for (let dy = -1; dy <= 1; dy++) {
       for (let dx = -1; dx <= 1; dx++) {
-        const list = this.buckets.get(`${cx + dx},${cy + dy}`);
+        const list = buckets.get(`${cx + dx},${cy + dy}`);
         if (!list) continue;
-        for (let i = 0; i < list.length; i++) {
-          const id = list[i];
-          const pt = this.points[id];
-          const du = pt.u - u;
-          const dv = pt.v - v;
-          const d2 = du * du + dv * dv;
-          if (d2 <= bestD2) {
-            bestD2 = d2;
-            bestId = id;
+        for (let k = 0; k < list.length; k++) {
+          const j = list[k];
+          const du = eu[j] - u;
+          const dv = ev[j] - v;
+          if (du * du + dv * dv <= tolSq) {
+            union(i, j);
           }
         }
       }
     }
-    if (bestId >= 0) return bestId;
-    const id = this.points.length;
-    this.points.push({ u, v });
     const key = `${cx},${cy}`;
-    let bucket = this.buckets.get(key);
+    let bucket = buckets.get(key);
     if (!bucket) {
       bucket = [];
-      this.buckets.set(key, bucket);
+      buckets.set(key, bucket);
     }
-    bucket.push(id);
-    return id;
+    bucket.push(i);
   }
+
+  // Assign canonical cluster IDs and cluster centroids.
+  const rootToCluster = new Map<number, number>();
+  const sumU: number[] = [];
+  const sumV: number[] = [];
+  const counts: number[] = [];
+  const clusterOf = new Int32Array(nEndpoints);
+  for (let i = 0; i < nEndpoints; i++) {
+    const r = find(i);
+    let cid = rootToCluster.get(r);
+    if (cid === undefined) {
+      cid = sumU.length;
+      rootToCluster.set(r, cid);
+      sumU.push(0);
+      sumV.push(0);
+      counts.push(0);
+    }
+    sumU[cid] += eu[i];
+    sumV[cid] += ev[i];
+    counts[cid] += 1;
+    clusterOf[i] = cid;
+  }
+  const points: Pt2[] = new Array<Pt2>(sumU.length);
+  for (let cid = 0; cid < sumU.length; cid++) {
+    const inv = 1 / counts[cid];
+    points[cid] = { u: sumU[cid] * inv, v: sumV[cid] * inv };
+  }
+
+  // Cancel opposite coincident edges (e.g. from dropped coplanar faces) and count degree imbalance.
+  const edgeCounts = new Map<string, { a: number; b: number; count: number }>();
+  for (let i = 0; i < m; i++) {
+    const a = clusterOf[i * 2];
+    const b = clusterOf[i * 2 + 1];
+    if (a === b) continue;
+    const revKey = `${b}->${a}`;
+    const rev = edgeCounts.get(revKey);
+    if (rev && rev.count > 0) {
+      rev.count--;
+      if (rev.count === 0) edgeCounts.delete(revKey);
+      continue;
+    }
+    const key = `${a}->${b}`;
+    const cur = edgeCounts.get(key);
+    if (cur) cur.count++;
+    else edgeCounts.set(key, { a, b, count: 1 });
+  }
+
+  const outDeg = new Int32Array(points.length);
+  const inDeg = new Int32Array(points.length);
+  const edges: { a: number; b: number; count: number }[] = [];
+  for (const e of edgeCounts.values()) {
+    edges.push(e);
+    outDeg[e.a] += e.count;
+    inDeg[e.b] += e.count;
+  }
+  let unbalanced = 0;
+  for (let i = 0; i < points.length; i++) {
+    unbalanced += Math.abs(outDeg[i] - inDeg[i]);
+  }
+  return { points, edges, unbalanced, tol: safeTol };
 }
 
 function normalize3(x: number, y: number, z: number, fallback: readonly [number, number, number]): [number, number, number] {
@@ -390,41 +494,29 @@ function triangulateSimpleCCW(poly: readonly Pt2[]): [number, number, number][] 
 }
 
 function chainDirectedLoops2D(
-  welder: SpatialWelder2D,
-  rawEdges: readonly [number, number][],
+  graph: WeldedGraph2D,
+  maxGapTol: number,
 ): Pt2[][] {
-  // Cancel opposite coincident edges (e.g. from coplanar triangles) and count multiplicity.
-  const edgeCounts = new Map<string, { a: number; b: number; count: number }>();
-  for (let i = 0; i < rawEdges.length; i++) {
-    const [a, b] = rawEdges[i];
-    if (a === b) continue;
-    const revKey = `${b}->${a}`;
-    const rev = edgeCounts.get(revKey);
-    if (rev && rev.count > 0) {
-      rev.count--;
-      if (rev.count === 0) edgeCounts.delete(revKey);
-      continue;
-    }
-    const key = `${a}->${b}`;
-    const cur = edgeCounts.get(key);
-    if (cur) cur.count++;
-    else edgeCounts.set(key, { a, b, count: 1 });
-  }
-
+  const pts = graph.points;
   const adj = new Map<number, number[]>();
-  for (const e of edgeCounts.values()) {
-    for (let c = 0; c < e.count; c++) {
-      let list = adj.get(e.a);
-      if (!list) {
-        list = [];
-        adj.set(e.a, list);
-      }
-      list.push(e.b);
+  const outDeg = new Int32Array(pts.length);
+  const inDeg = new Int32Array(pts.length);
+  let totalEdges = 0;
+  for (let i = 0; i < graph.edges.length; i++) {
+    const e = graph.edges[i];
+    outDeg[e.a] += e.count;
+    inDeg[e.b] += e.count;
+    totalEdges += e.count;
+    let list = adj.get(e.a);
+    if (!list) {
+      list = [];
+      adj.set(e.a, list);
     }
+    for (let c = 0; c < e.count; c++) list.push(e.b);
   }
 
   const loops: Pt2[][] = [];
-  const pts = welder.points;
+  const openChains: number[][] = [];
 
   const popNext = (curr: number, prev: number): number => {
     const list = adj.get(curr);
@@ -444,7 +536,6 @@ function chainDirectedLoops2D(
       let turn = outAng - inAng;
       while (turn <= -Math.PI) turn += Math.PI * 2;
       while (turn > Math.PI) turn -= Math.PI * 2;
-      // Prefer leftmost (largest positive turn -> smallest Math.PI - turn).
       const score = Math.PI - turn;
       if (score < bestTurn) {
         bestTurn = score;
@@ -456,28 +547,88 @@ function chainDirectedLoops2D(
     return chosen;
   };
 
+  const traceFrom = (start: number): void => {
+    const chain: number[] = [start];
+    const visitedPos = new Map<number, number>([[start, 0]]);
+    let curr = start;
+    let prev = -1;
+    let guard = totalEdges + 8;
+    while (guard-- > 0) {
+      const next = popNext(curr, prev);
+      if (next < 0) {
+        if (chain.length >= 2) openChains.push(chain);
+        break;
+      }
+      const loopAt = visitedPos.get(next);
+      if (loopAt !== undefined) {
+        const closed = chain.slice(loopAt);
+        if (closed.length >= 3) {
+          loops.push(closed.map((id) => pts[id]));
+        }
+        // Preserve any prefix before the cycle so open-chain stitching does not lose segments.
+        if (loopAt >= 1) {
+          openChains.push(chain.slice(0, loopAt + 1));
+        }
+        break;
+      }
+      visitedPos.set(next, chain.length);
+      chain.push(next);
+      prev = curr;
+      curr = next;
+    }
+  };
+
+  // Trace from open source vertices (outDeg > inDeg) first so maximal open chains stay intact.
+  for (let v = 0; v < pts.length; v++) {
+    while (outDeg[v] > inDeg[v] && (adj.get(v)?.length ?? 0) > 0) {
+      outDeg[v]--;
+      traceFrom(v);
+    }
+  }
   for (const start of adj.keys()) {
     while ((adj.get(start)?.length ?? 0) > 0) {
-      const chain: number[] = [start];
-      const visitedPos = new Map<number, number>([[start, 0]]);
-      let curr = start;
-      let prev = -1;
-      let guard = rawEdges.length + 8;
-      while (guard-- > 0) {
-        const next = popNext(curr, prev);
-        if (next < 0) break;
-        const loopAt = visitedPos.get(next);
-        if (loopAt !== undefined) {
-          const closed = chain.slice(loopAt);
-          if (closed.length >= 3) {
-            loops.push(closed.map((id) => pts[id]));
+      traceFrom(start);
+    }
+  }
+
+  // Fallback for slightly non-watertight meshes: stitch open chains across micro-gaps.
+  if (openChains.length > 0 && maxGapTol > 0) {
+    const maxGapSq = maxGapTol * maxGapTol;
+    const active = openChains.slice();
+    let stitchGuard = active.length * active.length + 16;
+    while (active.length > 0 && stitchGuard-- > 0) {
+      let bestI = -1;
+      let bestJ = -1;
+      let bestD2 = maxGapSq;
+      for (let i = 0; i < active.length; i++) {
+        const endPt = pts[active[i][active[i].length - 1]];
+        for (let j = 0; j < active.length; j++) {
+          if (i === j && active[i].length < 3) continue;
+          const startPt = pts[active[j][0]];
+          const du = endPt.u - startPt.u;
+          const dv = endPt.v - startPt.v;
+          const d2 = du * du + dv * dv;
+          if (d2 <= bestD2) {
+            bestD2 = d2;
+            bestI = i;
+            bestJ = j;
           }
-          break;
         }
-        visitedPos.set(next, chain.length);
-        chain.push(next);
-        prev = curr;
-        curr = next;
+      }
+      if (bestI < 0) break;
+      if (bestI === bestJ) {
+        const closed = active[bestI];
+        active.splice(bestI, 1);
+        if (closed.length >= 3) loops.push(closed.map((id) => pts[id]));
+      } else {
+        const merged = active[bestI].concat(active[bestJ]);
+        if (bestI < bestJ) {
+          active[bestI] = merged;
+          active.splice(bestJ, 1);
+        } else {
+          active[bestJ] = merged;
+          active.splice(bestI, 1);
+        }
       }
     }
   }
@@ -608,9 +759,14 @@ export function clipMeshWithSectionCap(
     ];
   };
 
-  const weldTol = Math.max(1e-5, diag * 1e-5);
-  const welder = new SpatialWelder2D(weldTol);
-  const rawCutEdges: [number, number][] = [];
+  const rawCutSegs: RawSeg2D[] = [];
+  const pushRawCutSeg = (au: number, av: number, bu: number, bv: number): void => {
+    const du = bu - au;
+    const dv = bv - av;
+    if (du * du + dv * dv > 1e-16) {
+      rawCutSegs.push({ au, av, bu, bv });
+    }
+  };
 
   for (let t = 0; t + 2 < idx.length; t += 3) {
     const i0 = idx[t];
@@ -649,12 +805,9 @@ export function clipMeshWithSectionCap(
         const [u0, v0p] = projectTo2D(v0.p);
         const [u1, v1p] = projectTo2D(v1.p);
         const [u2, v2p] = projectTo2D(v2.p);
-        const id0 = welder.add(u0, v0p);
-        const id1 = welder.add(u1, v1p);
-        const id2 = welder.add(u2, v2p);
-        if (id0 !== id1) rawCutEdges.push([id0, id1]);
-        if (id1 !== id2) rawCutEdges.push([id1, id2]);
-        if (id2 !== id0) rawCutEdges.push([id2, id0]);
+        pushRawCutSeg(u0, v0p, u1, v1p);
+        pushRawCutSeg(u1, v1p, u2, v2p);
+        pushRawCutSeg(u2, v2p, u0, v0p);
       }
     }
     const poly: ClipVert[] = [];
@@ -725,21 +878,36 @@ export function clipMeshWithSectionCap(
         const dx = pExit[0] - pEnter[0];
         const dy = pExit[1] - pEnter[1];
         const dz = pExit[2] - pEnter[2];
-        if (dx * dx + dy * dy + dz * dz > 1e-14) {
+        if (dx * dx + dy * dy + dz * dz > 1e-16) {
           const [u0, v0p] = projectTo2D(pEnter);
           const [u1, v1p] = projectTo2D(pExit);
-          const idA = welder.add(u0, v0p);
-          const idB = welder.add(u1, v1p);
-          if (idA !== idB) {
-            rawCutEdges.push([idA, idB]);
-          }
+          pushRawCutSeg(u0, v0p, u1, v1p);
         }
       }
     }
   }
 
-  // 3. Chain directed 2D cut segments into closed loops, classify outer CCW vs hole CW, bridge & ear-clip.
-  const rawLoops = chainDirectedLoops2D(welder, rawCutEdges);
+  // 3. Weld raw 2D cut segments with tight-first transitive 9-neighbor Union-Find, chain directed
+  //    loops (with micro-gap stitching fallback), classify outer CCW vs hole CW, bridge & ear-clip.
+  const tolCandidates = [
+    Math.max(1e-7, diag * 1e-7),
+    Math.max(1e-6, diag * 1e-6),
+    Math.max(1e-5, diag * 1e-5),
+    Math.max(1e-4, diag * 1e-4),
+  ];
+  let bestGraph = weldCutSegments2D(rawCutSegs, tolCandidates[0]);
+  if (bestGraph.unbalanced > 0) {
+    for (let ti = 1; ti < tolCandidates.length; ti++) {
+      const cand = weldCutSegments2D(rawCutSegs, tolCandidates[ti]);
+      if (cand.edges.length > 0 && cand.unbalanced < bestGraph.unbalanced) {
+        bestGraph = cand;
+        if (bestGraph.unbalanced === 0) break;
+      }
+    }
+  }
+  const weldTol = bestGraph.tol;
+  const maxGapTol = Math.max(1e-2, diag * 5e-3);
+  const rawLoops = chainDirectedLoops2D(bestGraph, maxGapTol);
   const tolSq = weldTol * weldTol;
   const areaEps = Math.max(1e-8, diag * diag * 1e-10);
   const cleanedLoops: { pts: Pt2[]; area: number }[] = [];
