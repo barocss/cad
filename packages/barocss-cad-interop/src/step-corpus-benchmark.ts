@@ -153,12 +153,68 @@ export interface StepCorpusEntryEvaluationResult {
   readonly mismatches: readonly string[];
 }
 
-export interface StepGoldenCorpusSuiteReport {
-  readonly allPassed: boolean;
-  readonly totalEntries: number;
-  readonly passedEntries: number;
-  readonly failedEntries: number;
-  readonly results: readonly StepCorpusEntryEvaluationResult[];
+type StepOptionalVolumeDownstreamSpec =
+  | {
+      readonly kind: 'fillet';
+      readonly targetPartName?: string;
+      readonly edgeNearPointMM: readonly [number, number, number];
+      readonly edgeAxis: 'x' | 'y' | 'z';
+      readonly radiusMM: number;
+      readonly expectedRemovedVolumeMM3?: number;
+      readonly minRemovedVolumeMM3?: number;
+    }
+  | {
+      readonly kind: 'chamfer';
+      readonly targetPartName?: string;
+      readonly edgeNearPointMM: readonly [number, number, number];
+      readonly edgeAxis: 'x' | 'y' | 'z';
+      readonly distanceMM: number;
+      readonly expectedRemovedVolumeMM3?: number;
+      readonly minRemovedVolumeMM3?: number;
+    }
+  | {
+      readonly kind: 'hole';
+      readonly targetPartName?: string;
+      readonly centerXYMM: readonly [number, number];
+      readonly radiusMM: number;
+      readonly zMinMM: number;
+      readonly zMaxMM: number;
+      readonly expectedRemovedVolumeMM3?: number;
+      readonly minRemovedVolumeMM3?: number;
+    }
+  | {
+      readonly kind: 'boolean-cut-box';
+      readonly targetPartName?: string;
+      readonly minMM: readonly [number, number, number];
+      readonly maxMM: readonly [number, number, number];
+      readonly expectedRemovedVolumeMM3?: number;
+      readonly minRemovedVolumeMM3?: number;
+    };
+
+export interface StepCurvedNurbsCorpusCaseInput {
+  readonly id: string;
+  readonly partName: string;
+  readonly brep: Brep;
+  readonly densityGPerCm3: number;
+  readonly schema?: StepSchema;
+  readonly maxVolumeRelError?: number;
+  readonly downstreamModification: StepOptionalVolumeDownstreamSpec;
+}
+
+export interface StepCurvedNurbsCorpusResult {
+  readonly id: string;
+  readonly partName: string;
+  readonly schema: StepSchema;
+  readonly stepSha256: string;
+  readonly inputStrictValid: boolean;
+  readonly healedStrictValid: boolean;
+  readonly healedWatertight: boolean;
+  readonly volumeInputMM3: number;
+  readonly volumeImportedMM3: number;
+  readonly initialRoundTripVolumeRelError: number;
+  readonly downstreamModification: StepDownstreamModificationReport;
+  readonly passed: boolean;
+  readonly mismatches: readonly string[];
 }
 
 function collectBrepColors(brep: Brep, target: Set<string>): void {
@@ -235,10 +291,18 @@ function pickEdgeOnBrep(
   return bestKey;
 }
 
+export interface StepGoldenCorpusSuiteReport {
+  readonly allPassed: boolean;
+  readonly totalEntries: number;
+  readonly passedEntries: number;
+  readonly failedEntries: number;
+  readonly results: readonly StepCorpusEntryEvaluationResult[];
+}
+
 function runDownstreamModificationLoop(
   healedByPartName: ReadonlyMap<string, { readonly healedBrep: Brep; readonly watertight: boolean }>,
   defaultPartName: string,
-  spec: StepDownstreamModificationSpec,
+  spec: StepOptionalVolumeDownstreamSpec,
   densityGPerCm3: number,
   maxRelErr: number,
 ): StepDownstreamModificationReport {
@@ -283,7 +347,10 @@ function runDownstreamModificationLoop(
 
     const modifiedStrictValid = checkBrep(modifiedBrep, { strict: true }).valid;
     const volumeModifiedMM3 = brepMassProperties(modifiedBrep, densityGPerCm3).volume;
-    const volumeExpectedAfterMM3 = volumeBeforeMM3 - spec.expectedRemovedVolumeMM3;
+    const removedMM3 = volumeBeforeMM3 - volumeModifiedMM3;
+    const volumeExpectedAfterMM3 = spec.expectedRemovedVolumeMM3 !== undefined
+      ? volumeBeforeMM3 - spec.expectedRemovedVolumeMM3
+      : volumeModifiedMM3;
 
     const exportedStep = exportStep([modifiedBrep], {
       name: `${targetName}_modified`,
@@ -296,7 +363,9 @@ function runDownstreamModificationLoop(
     const reImportedWatertight = reHealed.after.watertight;
     const volumeReImportedMM3 = brepMassProperties(reImportedBrep, densityGPerCm3).volume;
 
-    const modificationVolumeRelError = Math.abs(volumeModifiedMM3 - volumeExpectedAfterMM3) / Math.max(volumeExpectedAfterMM3, 1e-6);
+    const modificationVolumeRelError = spec.expectedRemovedVolumeMM3 !== undefined
+      ? Math.abs(volumeModifiedMM3 - volumeExpectedAfterMM3) / Math.max(volumeExpectedAfterMM3, 1e-6)
+      : (removedMM3 >= (spec.minRemovedVolumeMM3 ?? 1e-3) ? 0 : 1);
     const roundTripVolumeRelError = Math.abs(volumeReImportedMM3 - volumeModifiedMM3) / Math.max(volumeModifiedMM3, 1e-6);
 
     const passed =
@@ -563,5 +632,70 @@ export function evaluateStepGoldenCorpus(
     passedEntries,
     failedEntries: results.length - passedEntries,
     results,
+  };
+}
+
+/**
+ * Evaluates a curved NURBS golden corpus case end-to-end:
+ * `STEP Export -> STEP Import -> Heal -> Watertight & volRelErr <= maxVolumeRelError -> Downstream Op (Hole / Boolean Cut / Fillet / Chamfer) -> STEP Export -> Re-Import -> Heal -> Watertight & volRelErr <= maxVolumeRelError`.
+ */
+export function evaluateCurvedNurbsStepCorpusCase(
+  input: StepCurvedNurbsCorpusCaseInput,
+): StepCurvedNurbsCorpusResult {
+  const schema: StepSchema = input.schema ?? 'AP242';
+  const maxRelErr = input.maxVolumeRelError ?? 1e-6;
+  const mismatches: string[] = [];
+
+  const inputStrictValid = checkBrep(input.brep, { strict: true }).valid;
+  if (!inputStrictValid) mismatches.push(`Input curved NURBS B-Rep '${input.id}' is not strict-valid`);
+  const volumeInputMM3 = brepMassProperties(input.brep, input.densityGPerCm3).volume;
+
+  const stepText = exportStep([input.brep], {
+    name: input.partName,
+    schema,
+    surfaceColour: (b, f) => f?.color ?? b.bodies[0]?.color,
+  });
+  const stepSha256 = computeStepSha256Hex(stepText);
+  const imported = importStepWithReport(stepText, { id: `curved_${input.id}` });
+  const healed = healStepBrep(imported.brep);
+  const healedBrep = healed.healedBrep;
+  const healedWatertight = healed.after.watertight;
+  const healedStrictValid = checkBrep(healedBrep, { strict: true }).valid;
+  const volumeImportedMM3 = brepMassProperties(healedBrep, input.densityGPerCm3).volume;
+  const initialRoundTripVolumeRelError = Math.abs(volumeImportedMM3 - volumeInputMM3) / Math.max(volumeInputMM3, 1e-6);
+
+  if (!healedWatertight || !healedStrictValid) {
+    mismatches.push(`Imported & healed curved NURBS '${input.id}' failed watertight/strict gate (watertight=${healedWatertight}, strict=${healedStrictValid})`);
+  }
+  if (initialRoundTripVolumeRelError > maxRelErr) {
+    mismatches.push(`Initial STEP round-trip volume relErr ${initialRoundTripVolumeRelError.toExponential(3)} exceeds ${maxRelErr.toExponential(2)}`);
+  }
+
+  const healedMap = new Map([[input.partName, { healedBrep, watertight: healedWatertight }]]);
+  const downstreamModification = runDownstreamModificationLoop(
+    healedMap,
+    input.partName,
+    { ...input.downstreamModification, targetPartName: input.partName },
+    input.densityGPerCm3,
+    maxRelErr,
+  );
+  if (!downstreamModification.passed) {
+    mismatches.push(`Downstream curved op (${downstreamModification.kind}) failed: ${downstreamModification.failureReason ?? 'unknown'}`);
+  }
+
+  return {
+    id: input.id,
+    partName: input.partName,
+    schema,
+    stepSha256,
+    inputStrictValid,
+    healedStrictValid,
+    healedWatertight,
+    volumeInputMM3,
+    volumeImportedMM3,
+    initialRoundTripVolumeRelError,
+    downstreamModification,
+    passed: mismatches.length === 0,
+    mismatches,
   };
 }

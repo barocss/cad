@@ -86,6 +86,9 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
         if (parts.curvedOpenSupported(fInit)) continue;
         return refuse(`[SHELL_OPENING_NOT_PLANAR] the opened face ${fInit.name} lies beside a smooth region and is not a plane: opening there is not supported yet`);
       }
+      // A planar cap meeting every adjacent kept face smoothly (e.g. filleted loft cap opened) needs no prism extension:
+      // the adjacent smooth region's normal-ruled rim bands already exit perpendicularly through the cap plane.
+      if (parts.allSmoothOpen(fInit)) continue;
       work = splitDenseFaceEdges(work, fInit);
       const f = work.faces.find(x => x.name === f0.name)!;
       const prism = prismOn(work, f, g.n, g.o, 2 * t, `${id}_x${exits.indexOf(f0)}`);
@@ -115,9 +118,19 @@ function shellBy(body: Brep, t: number, open: ReadonlySet<string>, id: string): 
     }
     let built: { slab: Brep; report: OffsetCavityReport };
     if (parts.trimmedRegions.has(k)) {
-      const untrimmed = untrimNurbsRegion(work, R, `${id}_ut${k}`);
-      if (!untrimmed) return refuse(`[SHELL_FACE_KIND] trimmed NURBS region ${k} cannot be untrimmed for shelling`);
-      built = regionSlab(untrimmed, new Set(untrimmed.faces.map(f => f.id)), t, `${id}_g${k}`, id);
+      const hasNativeTrimmed = [...R].every(fid => offsetFace(work, work.faces.find(x => x.id === fid)!, true));
+      const hasInteriorSmoothTrim = hasNativeTrimmed && [...R].some(fid => {
+        const f = work.faces.find(x => x.id === fid)!;
+        return !offsetFace(work, f) && parts.neighbours(f).some(g => R.has(g.id) && offsetFace(work, g));
+      });
+      const untrimmed = hasInteriorSmoothTrim ? null : untrimNurbsRegion(work, R, `${id}_ut${k}`);
+      if (untrimmed) {
+        built = regionSlab(untrimmed, new Set(untrimmed.faces.map(f => f.id)), t, `${id}_g${k}`, id);
+      } else if (hasNativeTrimmed) {
+        built = regionSlab(work, R, t, `${id}_g${k}`, id, rimExtend.size ? { rimExtend } : undefined);
+      } else {
+        return refuse(`[SHELL_FACE_KIND] trimmed NURBS region ${k} cannot be untrimmed for shelling`);
+      }
     } else {
       built = regionSlab(work, R, t, `${id}_g${k}`, id, rimExtend.size ? { rimExtend } : undefined);
     }
@@ -455,8 +468,21 @@ function partsOf(body: Brep, open: ReadonlySet<string>) {
     }
     return hasSmooth;
   };
+  const allSmoothOpen = (fOpen: BrepFace): boolean => {
+    let count = 0;
+    for (const lid of fOpen.loops) for (const cid of loops.get(lid)!.coedges) {
+      const eid = coedges.get(cid)!.edge;
+      const other = (facesOf.get(eid) ?? []).find(g => g !== fOpen && keptIds.has(g.id));
+      if (!other) continue;
+      if (bandOf.has(other.id) || planarSlabOfMap.has(other.id) || !regionOf.has(other.id)) return false;
+      const ang = allAngles.get(eid);
+      if (ang === undefined || ang > SMOOTH_EDGE) return false;
+      count++;
+    }
+    return count > 0;
+  };
   const neighbours = (f: BrepFace) => f.loops.flatMap(lid => loops.get(lid)!.coedges.flatMap(cid => (facesOf.get(coedges.get(cid)!.edge) ?? []).filter(g => g !== f)));
-  return { size, bands, planarSlabs, regions, regionOf, neighbours, concaveRegionEdges, trimmedRegions, openSharpRegionEdges, curvedOpenSupported };
+  return { size, bands, planarSlabs, regions, regionOf, neighbours, concaveRegionEdges, trimmedRegions, openSharpRegionEdges, curvedOpenSupported, allSmoothOpen };
 }
 
 /** A plane's band: from t inside it to 1.37 t out, a square of half-side L round the origin's foot. */

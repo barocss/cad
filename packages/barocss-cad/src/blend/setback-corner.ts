@@ -1,8 +1,7 @@
 import { buildBrep, lineCurve, type Brep, type BrepEdge, type BrepFaceInput, type BrepLoopInput, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
 import { throwIfCancelled } from '../core/cancel.js';
-import type { BrepEdgeInput, BrepVertexInput } from '../brep/freeform-surface-utils.js';
+import type { BrepEdgeInput } from '../brep/freeform-surface-utils.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Curve, Point } from '../types.js';
 import { isStraightCurve, normalOf } from './edge-finish-reach.js';
@@ -10,7 +9,7 @@ import { fitCornerHeightGraph } from './setback-graph.js';
 import type { FilletCornerReport } from './rolling-ball.js';
 import { SETBACK_G1_ANGULAR_BOUND_DEG, SETBACK_MAX_POLE_GRID, unitSurfaceNormal, projectPointToSurface } from '../brep/setback-audit.js';
 import { type BoundarySegmentInfo } from './setback-fit.js';
-import { type SetbackTopologyContext, type SetbackFinishOptions, type EdgeStripData, type FreeEndCap, type CornerStar, setbackRefuse, gid, closestParamOnSegment, buildStripData, filletArcAt, buildFreeEndCap, buildCornerStar, finalizeCornerStarSectors, buildFilletCylinderSurface } from './setback-strip.js';
+import { type SetbackTopologyContext, type SetbackFinishOptions, type EdgeStripData, type FreeEndCap, type CornerStar, setbackRefuse, gid, closestParamOnSegment, buildStripData, filletArcAt, buildFreeEndCap, buildCornerStar, finalizeCornerStarSectors, buildFilletCylinderSurface, createBlendTopologyBuilder, rebuildUnfilletedEdgeCoedge } from './setback-strip.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
@@ -372,64 +371,7 @@ export function tryBuildLocalSetbackSolid(
   const starByVertexId = new Map(stars.map(st => [st.vertexId, st]));
   const angularBoundDeg = options.cornerBoundDeg ?? SETBACK_G1_ANGULAR_BOUND_DEG;
 
-  // Canonical B-rep assembly: vertices, edges, and twin coedges shared across all faces
-  // using a 27-neighbor spatial-hash vertex welder (zero half-integer boundary splits).
-  const vertexSpatial = new SpatialVertexIndex27(1e-7);
-  const vertices: BrepVertexInput[] = [];
-  const vertexById = new Map<string, BrepVertexInput>();
-  let vSeq = 0;
-  const ensureVertex = (p: Point, tol = 1e-5): BrepVertexInput => {
-    const existingIdx = vertexSpatial.findPoint(p);
-    if (existingIdx >= 0) {
-      const existing = vertices[existingIdx];
-      if (tol > (existing.tolerance ?? 1e-5)) {
-        (existing as { tolerance?: number }).tolerance = tol;
-      }
-      return existing;
-    }
-    vertexSpatial.getOrInsertPoint(p);
-    const v: BrepVertexInput = { id: `${id}.sv${++vSeq}`, point: [...p], tolerance: tol };
-    vertices.push(v);
-    vertexById.set(v.id, v);
-    return v;
-  };
-
-  const edgeBySegKey = new Map<string, BrepEdgeInput>();
-  const edges: BrepEdgeInput[] = [];
-  let eSeq = 0;
-  const ensureEdge = (
-    segKey: string,
-    curve: Curve,
-    vStart: Point,
-    vEnd: Point,
-    name: string,
-    tol = 1e-5,
-  ): { readonly edge: BrepEdgeInput; readonly forward: boolean } => {
-    const va = ensureVertex(vStart, tol);
-    const vb = ensureVertex(vEnd, tol);
-    const kFwd = `${segKey}:${va.id}->${vb.id}`;
-    const kRev = `${segKey}:${vb.id}->${va.id}`;
-    const eFwd = edgeBySegKey.get(kFwd);
-    if (eFwd) {
-      if (tol > (eFwd.tolerance ?? 1e-5)) (eFwd as { tolerance?: number }).tolerance = tol;
-      return { edge: eFwd, forward: true };
-    }
-    const eRev = edgeBySegKey.get(kRev);
-    if (eRev) {
-      if (tol > (eRev.tolerance ?? 1e-5)) (eRev as { tolerance?: number }).tolerance = tol;
-      return { edge: eRev, forward: false };
-    }
-    const edge: BrepEdgeInput = {
-      id: `${id}.se${++eSeq}`,
-      name,
-      vertices: [va.id, vb.id],
-      curve,
-      tolerance: tol,
-    };
-    edgeBySegKey.set(kFwd, edge);
-    edges.push(edge);
-    return { edge, forward: true };
-  };
+  const { vertices, vertexById, edges, ensureEdge, orientTo, makeLoopInput } = createBlendTopologyBuilder(id, 's', 1e-7);
 
   interface CornerEdgePair {
     readonly arcEdge: BrepEdgeInput; // fPrev -> fCurr around star
@@ -439,13 +381,6 @@ export function tryBuildLocalSetbackSolid(
   }
   const starEdgePairs = new Map<CornerStar, readonly CornerEdgePair[]>();
   const facesAll: BrepFaceInput[] = [];
-  const makeLoopInput = (
-    kind: 'outer' | 'inner',
-    orientedEdges: readonly { readonly edge: BrepEdgeInput; readonly sense: 'forward' | 'reversed'; readonly pcurve?: Curve | null }[],
-  ): BrepLoopInput => ({
-    kind,
-    uses: orientedEdges.map(({ edge, sense, pcurve }) => ({ edge: edge.id, sense, pcurve })),
-  });
 
   // Helper to obtain the exact contact end point of `strip` on planar face `fid` at vertex end (`v0` or `v1`).
   const contactAtEnd = (strip: EdgeStripData, fid: string, isStart: boolean): Point => {
@@ -774,6 +709,7 @@ export function tryBuildLocalSetbackSolid(
   const shellPrefix = `${body.bodies[0].id}/${body.shells[0].id}/`;
   const origFaceOutId = (fid: string, idx: number) => fid.startsWith(shellPrefix) ? fid.slice(shellPrefix.length) : `${id}.of${idx}`;
   let lineSeq = 0;
+  const nextLineSeq = () => ++lineSeq;
 
   for (let fIdx = 0; fIdx < body.faces.length; fIdx++) {
     const origFace = body.faces[fIdx];
@@ -804,61 +740,10 @@ export function tryBuildLocalSetbackSolid(
           const cRes = ensureEdge(`contact:${curStrip.edge.id}:${faceId}`, lineCurve(gid(`${id}.cf_${++lineSeq}`), pA, pB), pA, pB, `${id}.cf_${fIdx}`, 1e-5);
           newCoedges.push({ edge: cRes.edge, sense: cRes.forward ? 'forward' : 'reversed' });
         } else {
-          // Unfilleted edge: shorten start or end if a free-end fillet on faceId touches its endpoint vertex.
-          let pStart = origVertexById.get(cur.startV)!.point;
-          let pEnd = origVertexById.get(cur.endV)!.point;
-          const trimPointAt = (vId: string): Point | null => {
-            const adj = ctx.atVertex.get(vId) ?? [];
-            for (const cand of adj) {
-              const st = stripsByEdgeId.get(cand.id);
-              if (!st || (st.f0Id !== faceId && st.f1Id !== faceId)) continue;
-              const isSt = st.v0 === vId;
-              if (st.freeEnd0 && isSt) return faceId === st.f0Id ? st.freeEnd0.p0 : st.freeEnd0.p1;
-              if (st.freeEnd1 && !isSt) return faceId === st.f0Id ? st.freeEnd1.p0 : st.freeEnd1.p1;
-            }
-            return null;
-          };
-          pStart = trimPointAt(cur.startV) ?? pStart;
-          pEnd = trimPointAt(cur.endV) ?? pEnd;
-          // Also check if another edge in a free-end cap lands directly on this vertex on F_end:
-          const capAtStart = freeCapsOnFaceAtVertex.get(`${faceId}:${cur.startV}`);
-          if (capAtStart) {
-            for (const cap of capAtStart) {
-              const st = [...stripsByEdgeId.values()].find(s => s.freeEnd0 === cap || s.freeEnd1 === cap)!;
-              const curFaces = ctx.facesOf(cur.e);
-              if (curFaces.includes(st.f0Id)) pStart = cap.p0;
-              else if (curFaces.includes(st.f1Id)) pStart = cap.p1;
-            }
-          }
-          const capAtEnd = freeCapsOnFaceAtVertex.get(`${faceId}:${cur.endV}`);
-          if (capAtEnd) {
-            for (const cap of capAtEnd) {
-              const st = [...stripsByEdgeId.values()].find(s => s.freeEnd0 === cap || s.freeEnd1 === cap)!;
-              const curFaces = ctx.facesOf(cur.e);
-              if (curFaces.includes(st.f0Id)) pEnd = cap.p0;
-              else if (curFaces.includes(st.f1Id)) pEnd = cap.p1;
-            }
-          }
-
-          const origA = origVertexById.get(cur.startV)!.point;
-          const origB = origVertexById.get(cur.endV)!.point;
-          const unchanged = pStart.every((x, k) => x === origA[k]) && pEnd.every((x, k) => x === origB[k]);
-          const forward = cur.c.sense === 'forward';
-          const start = forward ? pStart : pEnd, end = forward ? pEnd : pStart;
-          let curve = cur.e.curve;
-          if (!unchanged) {
-            if (!isStraightCurve(cur.e.curve)) {
-              setbackRefuse('VERTEX_BLEND_UNSUPPORTED', 'CAPABILITY', 'A free setback end cannot shorten a curved adjacent edge', makeDiagnostic('VERTEX_BLEND_UNSUPPORTED', [cur.e.name ?? cur.e.id], undefined, undefined, undefined, undefined, origA));
-            }
-            const newVec = sub(pEnd, pStart);
-            if (!(len(newVec) > 1e-4 && dot(newVec, sub(origB, origA)) > 0)) {
-              setbackRefuse('RADIUS_EXCEEDS_FACE', 'GEOMETRY', 'The setback collapses an adjacent edge', makeDiagnostic('RADIUS_EXCEEDS_FACE', [origFace.name ?? faceId, cur.e.name ?? cur.e.id], undefined, undefined, undefined, undefined, origA));
-            }
-            curve = lineCurve(gid(`${id}.ol_${++lineSeq}`), start, end);
-          }
-          // Pcurves follow the native edge parameter, including on reversed uses.
-          const { edge } = ensureEdge(`orig:${cur.e.id}`, curve, start, end, cur.e.name ?? cur.e.id, cur.e.tolerance);
-          newCoedges.push({ edge, sense: cur.c.sense, pcurve: unchanged ? cur.c.pcurve : null });
+          newCoedges.push(rebuildUnfilletedEdgeCoedge({
+            id, faceId, faceName: origFace.name ?? faceId, cur, ctx, stripsByEdgeId, freeCapsOnFaceAtVertex, origVertexById, ensureEdge,
+            nextLineSeq, kindLabel: 'setback',
+          }));
         }
 
         // Handle transition across vertex nxt.startV (= cur.endV) between cur and nxt on `faceId`.
@@ -871,9 +756,7 @@ export function tryBuildLocalSetbackSolid(
               const pair = starEdgePairs.get(star)![pairIdx];
               const trimEnd = contactAtEnd(curStrip, faceId, vId === curStrip.v0);
               const trimStartNxt = contactAtEnd(nxtStrip, faceId, vId === nxtStrip.v0);
-              const v0Pt = (vertexById.get(pair.trimEdge.vertices[0]) ?? vertices.find(v => v.id === pair.trimEdge.vertices[0])!).point;
-              const sense: 'forward' | 'reversed' = dist(v0Pt, trimEnd) <= dist(v0Pt, trimStartNxt) ? 'forward' : 'reversed';
-              newCoedges.push({ edge: pair.trimEdge, sense });
+              newCoedges.push({ edge: pair.trimEdge, sense: orientTo(pair.trimEdge, trimEnd, trimStartNxt) });
             }
           }
         } else if (!curStrip && !nxtStrip) {
@@ -888,8 +771,7 @@ export function tryBuildLocalSetbackSolid(
               const endPt = startPt === cap.p0 ? cap.p1 : startPt === cap.p1 ? cap.p0 : null;
               if (startPt && endPt) {
                 const capEdgeRes = ensureEdge(`freeEnd:${st.edge.id}:${vId}`, cap.curve, cap.p0, cap.p1, `${id}.cap_${vId}`, 1e-5);
-                const v0Pt = (vertexById.get(capEdgeRes.edge.vertices[0]) ?? vertices.find(v => v.id === capEdgeRes.edge.vertices[0])!).point;
-                newCoedges.push({ edge: capEdgeRes.edge, sense: dist(v0Pt, startPt) <= dist(v0Pt, endPt) ? 'forward' : 'reversed' });
+                newCoedges.push({ edge: capEdgeRes.edge, sense: orientTo(capEdgeRes.edge, startPt, endPt) });
               }
             }
           }

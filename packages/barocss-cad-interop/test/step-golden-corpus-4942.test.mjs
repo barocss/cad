@@ -18,9 +18,11 @@ function loadInteropBenchmarkModule() {
         contents: `
           export {
             computeStepSha256Hex,
+            evaluateCurvedNurbsStepCorpusCase,
             evaluateStepCorpusEntry,
             evaluateStepGoldenCorpus,
           } from ${JSON.stringify(interopEntry)};
+          export { evaluateCadPart } from '@barocss/cad';
         `,
         resolveDir: testDir,
         loader: 'ts',
@@ -201,4 +203,160 @@ test('#4942 Track 3 & #4919: Loss Classification gate rejects silent entity drop
   assert.equal(rOrphan.passed, false);
   assert.equal(rOrphan.lossClassification.countsByCategory['dropped-solid-entity'], 1);
   assert.equal(rOrphan.lossClassification.silentDropFree, false);
+});
+
+test('#4942 Track 3 Phase 4: Curved NURBS Golden Corpus (loft+fillet+shell organic housing, 3D swept pipe, revolve+hole) passes Export -> Import -> Heal -> Downstream Op -> Re-Export -> Re-Import with volRelErr <= 1e-6', async () => {
+  const { evaluateCadPart, evaluateCurvedNurbsStepCorpusCase } = await loadInteropBenchmarkModule();
+
+  const closedQuadBSpline = (pts) => {
+    const n = pts.length;
+    return Array.from({ length: n }, (_, i) => {
+      const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n];
+      const p0 = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+      const p2 = [0.5 * (b[0] + c[0]), 0.5 * (b[1] + c[1])];
+      return { kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, b, p2], weights: [1, 1, 1] };
+    });
+  };
+  const regOval = (n, rx, ry) => Array.from({ length: n }, (_, i) => {
+    const th = (2 * Math.PI * i) / n;
+    return [rx * Math.cos(th), ry * Math.sin(th)];
+  });
+
+  // 1. Curved organic housing: mixed-count smooth spline loft (6->8->6) -> top rim fillet (r=2.0) -> open-bottom shell (t=1.0)
+  const housingBase = [
+    { id: 'k0', kind: 'sketch', profile: 'loop', segments: closedQuadBSpline(regOval(6, 20, 16)) },
+    { id: 'k1', kind: 'sketch', profile: 'loop', segments: closedQuadBSpline(regOval(8, 25, 21)) },
+    { id: 'k2', kind: 'sketch', profile: 'loop', segments: closedQuadBSpline(regOval(6, 17, 14)) },
+    { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 'k0', z: 0 }, { sketch: 'k1', z: 24 }, { sketch: 'k2', z: 48 }] },
+  ];
+  const lfBrep = evaluateCadPart({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features: housingBase }).outputs.at(-1).brep;
+  const faceOfLoop = new Map(lfBrep.loops.map((lp) => [lp.id, lp.face]));
+  const edgeById = new Map(lfBrep.edges.map((e) => [e.id, e]));
+  const topCapId = lfBrep.faces.find((f) => f.name === 'lf.top').id;
+  const topRimEdges = [...new Set(lfBrep.coedges.filter((c) => faceOfLoop.get(c.loop) === topCapId).map((c) => c.edge))].map((id) => edgeById.get(id).name);
+
+  const housingBrep = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      ...housingBase,
+      { id: 'fl', kind: 'fillet', target: 'lf', edges: topRimEdges, radius: 2.0 },
+      { id: 'sh', kind: 'shell', target: 'fl', thickness: 1.0, open: ['lf.bottom'] },
+    ],
+  }).outputs.at(-1).brep;
+
+  const housingRes = evaluateCurvedNurbsStepCorpusCase({
+    id: 'curved-loft-fillet-shell-housing-ap242',
+    partName: 'ORGANIC_LOFT_FILLET_SHELL_HOUSING',
+    brep: housingBrep,
+    densityGPerCm3: 2.7,
+    schema: 'AP242',
+    maxVolumeRelError: 1e-6,
+    downstreamModification: {
+      kind: 'hole',
+      centerXYMM: [0, 0],
+      radiusMM: 3.0,
+      zMinMM: 45,
+      zMaxMM: 51,
+      expectedRemovedVolumeMM3: Math.PI * 9 * 1.0,
+    },
+  });
+  assert.equal(housingRes.passed, true, `Organic loft+fillet+shell STEP corpus failed: ${housingRes.mismatches.join(' | ')}`);
+  assert.equal(housingRes.healedWatertight, true);
+  assert.equal(housingRes.healedStrictValid, true);
+  assert.ok(housingRes.initialRoundTripVolumeRelError <= 1e-6);
+  assert.ok(housingRes.downstreamModification.roundTripVolumeRelError <= 1e-6);
+
+  // 2. 3D swept curved pipe (circular cross-section swept along 3D cubic B-spline spine) + downstream boolean port cut
+  const pipeBrep = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      { id: 'sec', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6 },
+      {
+        id: 'pipe',
+        kind: 'sweep-curve',
+        sketch: 'sec',
+        path: {
+          kind: 'nurbs',
+          degree: 3,
+          knots: [0, 0, 0, 0, 1, 1, 1, 1],
+          controlPoints: [[0, 0, 0], [0, 0, 22], [18, 12, 42], [38, 18, 56]],
+          weights: [1, 1, 1, 1],
+        },
+      },
+    ],
+  }).outputs.at(-1).brep;
+
+  const pipeRes = evaluateCurvedNurbsStepCorpusCase({
+    id: 'curved-3d-swept-pipe-ap242',
+    partName: 'CURVED_3D_SWEPT_PIPE',
+    brep: pipeBrep,
+    densityGPerCm3: 7.85,
+    schema: 'AP242',
+    maxVolumeRelError: 1e-6,
+    downstreamModification: {
+      kind: 'boolean-cut-box',
+      minMM: [-2, -10, 4],
+      maxMM: [2, 10, 12],
+      minRemovedVolumeMM3: 100,
+    },
+  });
+  assert.equal(pipeRes.passed, true, `3D swept pipe STEP corpus failed: ${pipeRes.mismatches.join(' | ')}`);
+  assert.equal(pipeRes.healedWatertight, true);
+  assert.equal(pipeRes.healedStrictValid, true);
+  assert.ok(pipeRes.initialRoundTripVolumeRelError <= 1e-6);
+  assert.ok(pipeRes.downstreamModification.roundTripVolumeRelError <= 1e-6);
+
+  // 3. Revolved curved flanged nozzle (cylindrical flange + concave toroidal neck) + downstream flange bolt hole
+  const nozzleBrep = evaluateCadPart({
+    format: 'barocss-cad-part',
+    version: 1,
+    units: 'mm',
+    parameters: {},
+    features: [
+      {
+        id: 'prof',
+        kind: 'sketch',
+        plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+        profile: 'loop',
+        segments: [
+          { kind: 'line', start: [8, 0] },
+          { kind: 'line', start: [26, 0] },
+          { kind: 'line', start: [26, 6] },
+          { kind: 'arc', start: [18, 6], center: [18, 14], direction: 'cw' },
+          { kind: 'line', start: [10, 14] },
+          { kind: 'line', start: [10, 24] },
+          { kind: 'line', start: [8, 24] },
+        ],
+      },
+      { id: 'nozzle', kind: 'revolve', sketch: 'prof', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+    ],
+  }).outputs.at(-1).brep;
+
+  const nozzleRes = evaluateCurvedNurbsStepCorpusCase({
+    id: 'curved-revolve-nozzle-hole-ap242',
+    partName: 'REVOLVED_CURVED_FLANGED_NOZZLE',
+    brep: nozzleBrep,
+    densityGPerCm3: 7.85,
+    schema: 'AP242',
+    maxVolumeRelError: 1e-6,
+    downstreamModification: {
+      kind: 'hole',
+      centerXYMM: [21, 0],
+      radiusMM: 2.5,
+      zMinMM: -1,
+      zMaxMM: 8,
+      expectedRemovedVolumeMM3: Math.PI * 6.25 * 6.0,
+    },
+  });
+  assert.equal(nozzleRes.passed, true, `Revolve+hole STEP corpus failed: ${nozzleRes.mismatches.join(' | ')}`);
+  assert.equal(nozzleRes.healedWatertight, true);
+  assert.equal(nozzleRes.healedStrictValid, true);
+  assert.ok(nozzleRes.initialRoundTripVolumeRelError <= 1e-6);
+  assert.ok(nozzleRes.downstreamModification.roundTripVolumeRelError <= 1e-6);
 });
