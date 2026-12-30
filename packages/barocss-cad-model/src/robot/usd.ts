@@ -15,6 +15,11 @@ import { symmetricEigen3 } from '@barocss/cad';
 import { mimicInSI, type JointTree } from './joints';
 import { type Mat3, type V3 } from './inertia';
 import { frameExportNames, namer, num, robotParts, type UrdfPart, type UrdfRefusal } from './urdf';
+import {
+  validateMultiConvexOptions,
+  validateRobotCollisionMode,
+  type LinkCollisionBuildOptions,
+} from './collisionProxy';
 import { quatOf, type MjcfClosure } from './mjcf';
 import { auditContinuumExportHonesty } from './continuum';
 import { matTranspose as tr } from '../engine/vec3';
@@ -38,9 +43,23 @@ function meshLines(pad: string, positions: ArrayLike<number>, indices: ArrayLike
   return [`${pad}point3f[] points = [${pts.join(', ')}]`, `${pad}int[] faceVertexCounts = [${new Array(indices.length / 3).fill(3).join(', ')}]`, `${pad}int[] faceVertexIndices = [${idx.join(', ')}]`];
 }
 
+export type UsdExportOptions = LinkCollisionBuildOptions;
+
 /** The robot as a .usda stage, or what refuses it. */
-export function exportUsd(tree: JointTree, partOf: (part: string) => UrdfPart | null, robotName: string, closures: readonly MjcfClosure[] = []): UsdResult {
-  const parts = robotParts(tree, partOf);
+export function exportUsd(
+  tree: JointTree,
+  partOf: (part: string) => UrdfPart | null,
+  robotName: string,
+  closures: readonly MjcfClosure[] = [],
+  options?: UsdExportOptions,
+): UsdResult {
+  if (options) {
+    const modeErr = validateRobotCollisionMode(options.collisionMode, 'collisionMode');
+    if (modeErr) return { ok: false, refusals: [{ code: 'COLLISION_OVERRIDE_INVALID', message: modeErr }] };
+    const mcErr = validateMultiConvexOptions(options.multiConvex);
+    if (mcErr) return { ok: false, refusals: [{ code: 'COLLISION_OVERRIDE_INVALID', message: mcErr }] };
+  }
+  const parts = robotParts(tree, partOf, options ? { collisionMode: options.collisionMode, multiConvex: options.multiConvex } : undefined);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes } = parts, notes = closures.length >= tree.loops.length ? parts.notes.filter(n => !/A tree format/.test(n)) : [...parts.notes];
   const linkName = namer(), jointName = namer(), names = { links: {} as Record<string, string>, joints: {} as Record<string, string> };
@@ -78,6 +97,20 @@ export function exportUsd(tree: JointTree, partOf: (part: string) => UrdfPart | 
           ...meshLines('            ', col.positions, col.indices),
           '        }',
         );
+      } else if (col.kind === 'multi_convex') {
+        for (let hi = 0; hi < col.hulls.length; hi++) {
+          const hull = col.hulls[hi];
+          out.push(
+            `        def Mesh "collision_${hi}" (`,
+            '            prepend apiSchemas = ["PhysicsCollisionAPI", "PhysicsMeshCollisionAPI"]',
+            '        )',
+            '        {',
+            '            uniform token physics:approximation = "convexHull"',
+            '            uniform token purpose = "guide"',
+            ...meshLines('            ', hull.positions, hull.indices),
+            '        }',
+          );
+        }
       } else if (col.kind === 'box') {
         out.push(
           '        def Cube "collision" (',

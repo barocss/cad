@@ -12,6 +12,12 @@ import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { encodeBinaryStl } from '@barocss/cad';
 import { esc, frameExportNames, namer, num, nums, robotParts, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
+import {
+  validateMultiConvexOptions,
+  validateRobotCollisionMode,
+  type MultiConvexOptions,
+  type RobotCollisionMode,
+} from './collisionProxy';
 import { buildContinuumMjcfFragments } from './continuum';
 import { matTranspose as tr } from '../engine/vec3';
 
@@ -51,6 +57,8 @@ export interface MjcfExportOptions {
   readonly defaultArmature?: number;
   readonly defaultFrictionloss?: number;
   readonly defaultActuatorKind?: MjcfActuatorKind;
+  readonly collisionMode?: RobotCollisionMode;
+  readonly multiConvex?: MultiConvexOptions;
 }
 const VALID_MJCF_ACTUATOR_KINDS = new Set<string>(['motor', 'position', 'velocity']);
 
@@ -76,6 +84,10 @@ function validateMjcfExportOptions(options?: MjcfExportOptions): { code: UrdfRef
   checkNonNeg('defaultArmature', options.defaultArmature);
   checkNonNeg('defaultFrictionloss', options.defaultFrictionloss);
   checkKind('defaultActuatorKind', options.defaultActuatorKind);
+  const modeErr = validateRobotCollisionMode(options.collisionMode, 'collisionMode');
+  if (modeErr) refusals.push({ code: 'COLLISION_OVERRIDE_INVALID', message: modeErr });
+  const mcErr = validateMultiConvexOptions(options.multiConvex);
+  if (mcErr) refusals.push({ code: 'COLLISION_OVERRIDE_INVALID', message: mcErr });
   if (options.jointControls) {
     for (const [key, ctrl] of Object.entries(options.jointControls)) {
       if (!ctrl) continue;
@@ -110,7 +122,7 @@ export function exportMjcf(
 ): MjcfResult {
   const optRefusals = validateMjcfExportOptions(options);
   if (optRefusals.length) return { ok: false, refusals: optRefusals };
-  const parts = robotParts(tree, partOf);
+  const parts = robotParts(tree, partOf, options ? { collisionMode: options.collisionMode, multiConvex: options.multiConvex } : undefined);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes, notes } = parts;
   const linkName = namer(), jointName = namer(), names = { links: {} as Record<string, string>, joints: {} as Record<string, string> };
@@ -128,6 +140,12 @@ export function exportMjcf(
       const label = m.collision.mode === 'convex_hull' ? 'convex hull' : m.collision.mode;
       files.push({ path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(m.collision.positions, m.collision.indices, `barocss ${n} ${label} (m)`) });
       assets.push(`    <mesh name="${n}_collision" file="${n}_collision.stl"/>`);
+    } else if (m.collision.kind === 'multi_convex') {
+      for (let hi = 0; hi < m.collision.hulls.length; hi++) {
+        const hull = m.collision.hulls[hi];
+        files.push({ path: `meshes/${n}_collision_${hi}.stl`, data: encodeBinaryStl(hull.positions, hull.indices, `barocss ${n} multi_convex ${hi} (m)`) });
+        assets.push(`    <mesh name="${n}_collision_${hi}" file="${n}_collision_${hi}.stl"/>`);
+      }
     }
   }
   const children = new Map<string, typeof tree.joints>();
@@ -158,6 +176,10 @@ export function exportMjcf(
       const col = m.collision;
       if (col.kind === 'mesh') {
         body.push(`${pad}  <geom name="${n}_collision" type="mesh" mesh="${n}_collision" group="3"/>`);
+      } else if (col.kind === 'multi_convex') {
+        for (let hi = 0; hi < col.hulls.length; hi++) {
+          body.push(`${pad}  <geom name="${n}_collision_${hi}" type="mesh" mesh="${n}_collision_${hi}" group="3"/>`);
+        }
       } else if (col.kind === 'box') {
         body.push(`${pad}  <geom name="${n}_collision" type="box" pos="${nums(col.centerM)}" size="${nums([col.sizeM[0] * 0.5, col.sizeM[1] * 0.5, col.sizeM[2] * 0.5])}" group="3"/>`);
       } else if (col.kind === 'cylinder') {

@@ -483,6 +483,15 @@ export function emitDecompiledMates(
     if (m.expressions?.limitsMin !== undefined && m.expressions?.limitsMax !== undefined) {
       parts.push(`limits=[${fmtNum(Number(m.expressions.limitsMin))}, ${fmtNum(Number(m.expressions.limitsMax))}]`);
     }
+    if (m.expressions?.effort !== undefined) {
+      parts.push(`effort=${fmtNum(Number(m.expressions.effort))}`);
+    }
+    if (m.expressions?.velocity !== undefined) {
+      parts.push(`velocity=${fmtNum(Number(m.expressions.velocity))}`);
+    }
+    if (m.expressions?.damping !== undefined) {
+      parts.push(`damping=${fmtNum(Number(m.expressions.damping))}`);
+    }
     mateLines.push(parts.join(' '));
   }
   if (mateLines.length > 0) {

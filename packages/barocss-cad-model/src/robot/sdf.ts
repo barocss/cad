@@ -13,6 +13,11 @@ import { encodeBinaryStl } from '@barocss/cad';
 import { mimicInSI, type JointTree } from './joints';
 import type { Mat3, V3 } from './inertia';
 import { esc, frameExportNames, namer, num, nums, robotParts, rpyOf, type UrdfFile, type UrdfPart, type UrdfRefusal } from './urdf';
+import {
+  validateMultiConvexOptions,
+  validateRobotCollisionMode,
+  type LinkCollisionBuildOptions,
+} from './collisionProxy';
 import type { MjcfClosure } from './mjcf';
 import { auditContinuumExportHonesty } from './continuum';
 import { matTranspose as tr } from '../engine/vec3';
@@ -22,9 +27,23 @@ export type SdfResult =
   | { ok: true; sdf: string; files: UrdfFile[]; names: { links: Record<string, string>; joints: Record<string, string> }; notes: string[]; frames: Map<string, { R: Mat3; o: V3 }> }
   | { ok: false; refusals: { code: UrdfRefusal; message: string }[] };
 
+export type SdfExportOptions = LinkCollisionBuildOptions;
+
 /** The robot as an SDF document and its mesh files, or what refuses it. */
-export function exportSdf(tree: JointTree, partOf: (part: string) => UrdfPart | null, modelName: string, closures: readonly MjcfClosure[] = []): SdfResult {
-  const parts = robotParts(tree, partOf);
+export function exportSdf(
+  tree: JointTree,
+  partOf: (part: string) => UrdfPart | null,
+  modelName: string,
+  closures: readonly MjcfClosure[] = [],
+  options?: SdfExportOptions,
+): SdfResult {
+  if (options) {
+    const modeErr = validateRobotCollisionMode(options.collisionMode, 'collisionMode');
+    if (modeErr) return { ok: false, refusals: [{ code: 'COLLISION_OVERRIDE_INVALID', message: modeErr }] };
+    const mcErr = validateMultiConvexOptions(options.multiConvex);
+    if (mcErr) return { ok: false, refusals: [{ code: 'COLLISION_OVERRIDE_INVALID', message: mcErr }] };
+  }
+  const parts = robotParts(tree, partOf, options ? { collisionMode: options.collisionMode, multiConvex: options.multiConvex } : undefined);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes } = parts, notes = closures.length >= tree.loops.length ? parts.notes.filter(n => !/A tree format/.test(n)) : parts.notes;
   const linkName = namer(), jointName = namer(), names = { links: {} as Record<string, string>, joints: {} as Record<string, string> };
@@ -51,6 +70,13 @@ export function exportSdf(tree: JointTree, partOf: (part: string) => UrdfPart | 
         const label = col.mode === 'convex_hull' ? 'convex hull' : col.mode;
         files.push({ path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(col.positions, col.indices, `barocss ${n} ${label} (m)`) });
         out.push(`      <collision name="collision"><geometry><mesh><uri>meshes/${n}_collision.stl</uri></mesh></geometry></collision>`);
+      } else if (col.kind === 'multi_convex') {
+        for (let hi = 0; hi < col.hulls.length; hi++) {
+          const hull = col.hulls[hi];
+          const path = `meshes/${n}_collision_${hi}.stl`;
+          files.push({ path, data: encodeBinaryStl(hull.positions, hull.indices, `barocss ${n} multi_convex ${hi} (m)`) });
+          out.push(`      <collision name="collision_${hi}"><geometry><mesh><uri>${path}</uri></mesh></geometry></collision>`);
+        }
       } else if (col.kind === 'box') {
         out.push(`      <collision name="collision"><pose>${nums(col.centerM)} 0 0 0</pose><geometry><box><size>${nums(col.sizeM)}</size></box></geometry></collision>`);
       } else if (col.kind === 'cylinder') {

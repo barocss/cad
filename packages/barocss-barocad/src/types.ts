@@ -215,6 +215,9 @@ export interface BarocadMateSpec {
   readonly at?: readonly [number, number, number];
   readonly limits?: readonly [number, number];
   readonly ratio?: number;
+  readonly effort?: number;
+  readonly velocity?: number;
+  readonly damping?: number;
 }
 
 export interface BarocadGearMeshingPeerSpec {
