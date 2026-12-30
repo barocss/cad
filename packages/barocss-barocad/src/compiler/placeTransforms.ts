@@ -1,10 +1,13 @@
 import {
+  assertAllowedKvKeys,
+  diagnoseStatementIdentifierError,
   eulerXYZToMat3,
   evalAngleExpr,
   evalScalarExpr,
   mat3ToEulerXYZ,
   mulMat3,
   mulMat3Vec3,
+  parseColor,
   parseIdent,
   parseKvArgs,
   parseStrictBool,
@@ -14,6 +17,139 @@ import {
 import type { BodyRecord, GeometryScopeSpec, Mat3, PlacePatternSpec, PlaceStatement, ScopeTransformFrame, SliceEvaluatorContext } from './types.js';
 
 export type MirrorPlane = 'xy' | 'xz' | 'yz';
+
+const PLACE_STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const VALID_PLACE_KEYS: ReadonlySet<string> = new Set([
+  'at',
+  'rot',
+  'color',
+  'material',
+  'mirror',
+  'mirror_keep',
+  'pattern',
+]);
+
+/**
+ * Finds all top-level `as` keyword positions in a `place` argument tail
+ * (strictly outside quotes and `()`/`[]`/`{}` brackets, not preceded or followed by `=`).
+ */
+function findTopLevelAsClauses(raw: string): { start: number; end: number }[] {
+  const hits: { start: number; end: number }[] = [];
+  let quote: '"' | "'" | null = null;
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let lastNonWs = '';
+  const len = raw.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = raw[i];
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < len) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      lastNonWs = ch;
+      continue;
+    }
+    if (ch === '(') { paren++; lastNonWs = ch; continue; }
+    if (ch === ')') { if (paren > 0) paren--; lastNonWs = ch; continue; }
+    if (ch === '[') { bracket++; lastNonWs = ch; continue; }
+    if (ch === ']') { if (bracket > 0) bracket--; lastNonWs = ch; continue; }
+    if (ch === '{') { brace++; lastNonWs = ch; continue; }
+    if (ch === '}') { if (brace > 0) brace--; lastNonWs = ch; continue; }
+    if (/\s/.test(ch)) continue;
+
+    if (paren === 0 && bracket === 0 && brace === 0) {
+      const prevBoundary = i === 0 || /\s/.test(raw[i - 1]);
+      if (
+        prevBoundary
+        && lastNonWs !== '='
+        && (ch === 'a' || ch === 'A')
+        && (raw[i + 1] === 's' || raw[i + 1] === 'S')
+        && (i + 2 === len || /\s/.test(raw[i + 2]))
+      ) {
+        let j = i + 2;
+        while (j < len && /\s/.test(raw[j])) j++;
+        if (raw[j] !== '=') {
+          hits.push({ start: i, end: i + 2 });
+          lastNonWs = raw[i + 1];
+          i += 1;
+          continue;
+        }
+      }
+    }
+    lastNonWs = ch;
+  }
+  return hits;
+}
+
+/**
+ * Parses a `place` statement supporting both leading and trailing `as <alias>`:
+ * - `place <partOrSubasm> [as <alias>] [key=value ...]`
+ * - `place <partOrSubasm> [key=value ...] [as <alias>]`
+ */
+export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | null {
+  if (!/^place\b/i.test(text)) return null;
+  const m = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\s+(.*))?$/i);
+  if (!m) {
+    const idErr = diagnoseStatementIdentifierError(text);
+    throw new Error(idErr ?? `Invalid place syntax "${text}" (expected place <partOrSubasm> [as <alias>] ...)`);
+  }
+  const [, partName, leadingAlias, rawRest] = m;
+  let alias = leadingAlias;
+  let kvSource = rawRest?.trim() ?? '';
+
+  if (kvSource) {
+    const asHits = findTopLevelAsClauses(kvSource);
+    if (asHits.length > 0) {
+      if (leadingAlias) {
+        throw new Error(`Duplicate "as" alias in place (already specified "as ${leadingAlias}")`);
+      }
+      if (asHits.length > 1) {
+        throw new Error('Duplicate "as" alias in place (specify "as <alias>" at most once)');
+      }
+      const hit = asHits[0];
+      const before = kvSource.slice(0, hit.start).trim();
+      const after = kvSource.slice(hit.end).trim();
+      if (!after) {
+        throw new Error('Missing alias identifier after "as" in place (expected place <partOrSubasm> [as <alias>] ...)');
+      }
+      const afterTokens = after.split(/\s+/);
+      if (!PLACE_STRICT_IDENT_RE.test(afterTokens[0])) {
+        throw new Error(`Invalid identifier "${afterTokens[0]}" in place (expected [A-Za-z_][A-Za-z0-9_]*)`);
+      }
+      if (afterTokens.length > 1) {
+        throw new Error(
+          `Invalid place syntax "${text}" (place "as <alias>" must appear immediately after <partOrSubasm> or at the end of the line)`,
+        );
+      }
+      alias = afterTokens[0];
+      kvSource = before;
+    }
+  }
+
+  const kv = kvSource ? parseKvArgs(kvSource) : {};
+  assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
+  const { mirror, mirrorKeep } = parsePlaceMirrorOptions(kv);
+  const pattern = parsePlacePatternOpt(kv.pattern);
+  return {
+    lineNo,
+    partName,
+    alias,
+    atRaw: kv.at,
+    rotRaw: kv.rot,
+    color: parseColor(kv.color),
+    materialName: parseIdent(kv.material),
+    ...(mirror ? { mirror, mirrorKeep } : {}),
+    ...(pattern ? { pattern } : {}),
+  };
+}
 
 const MIRROR_SIGNS: Readonly<Record<MirrorPlane, readonly [number, number, number]>> = {
   xy: [1, 1, -1],

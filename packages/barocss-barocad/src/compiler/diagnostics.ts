@@ -4,6 +4,7 @@
  */
 import { matchSpecificGeometryRefusal } from './diagnosticsGeometryRules.js';
 import { buildGeometryRefusedDiagnostic, REDUCE_PARAM_ORDER } from './diagnosticGeometryRefusal.js';
+import { matchInvalidBooleanDiagnostic, matchSyntaxDiagnostic } from './diagnosticsSyntaxRules.js';
 
 export type BarocadDiagnosticKind =
   | 'unknown_parameter'
@@ -472,22 +473,9 @@ export function classifyBarocadError(
   const msg = String(message ?? '');
   const loc = extractLineAndStatement(msg, context);
 
-  // 0. Explicit unrecognized-statement syntax errors must never be shadowed by rules 1-4 (e.g. `subtract`, `NaN`, `unknown option`).
-  if (/^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?Unrecognized statement\b/i.test(msg)) {
-    const isArraySyntax = /Unterminated\s+[^\n]*(?:\[|array)|\bpolygon\b|\[/i.test(msg);
-    return {
-      kind: 'syntax_error',
-      severity: 'error',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'check_syntax',
-        hint: isArraySyntax
-          ? 'Check statement syntax, keyword spelling, quotes, and bracket balance, and keep arrays on a single line.'
-          : 'Check statement syntax, keyword spelling, required arguments, quotes, and bracket balance on this line.',
-      },
-    };
-  }
+  // 0. Pure lexer/parser syntax errors (unrecognized statements, invalid/missing identifiers, duplicate `as`, invalid syntax, unterminated tokens) must never be shadowed by rules 1-4 (e.g. `subtract`, `union`, `NaN`, `fillet`).
+  const syntaxDiag = matchSyntaxDiagnostic(msg, loc);
+  if (syntaxDiag) return syntaxDiag;
 
   // 0b. Decompile/recompile round-trip topology/volume/metadata mismatch (#5924, #6024), failed design check (#5922),
   // spec version / circular param / arc radius mismatch diagnostics (#6080).
@@ -862,8 +850,10 @@ export function classifyBarocadError(
       },
     };
   }
+  const boolDiag = matchInvalidBooleanDiagnostic(msg, loc, suggestClosestIdentifier);
+  if (boolDiag) return boolDiag;
   if (
-    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number|boolean)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|is supported only with mode=decal|Invalid (?:boolean|number|length|angle|dimension|radius|thickness|count|maxTotalInstances|maxImportDepth|maxImportReads)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
+    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|is supported only with mode=decal|Invalid (?:number|length|angle|dimension|radius|thickness|count|maxTotalInstances|maxImportDepth|maxImportReads)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
   ) {
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {

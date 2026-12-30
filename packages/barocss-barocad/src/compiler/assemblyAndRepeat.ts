@@ -7,8 +7,8 @@ import {
   type NestedPlacementEntry, type NestedRepeatBlock,
 } from './parseHelpers.js';
 import {
-  composeReflectedAffine, composeScopeProjectFrame, expandPlaceStatement, parsePlaceMirrorOptions,
-  parsePlacePatternOpt, reflectEulerXYZ, reflectVec3, resolveChildProjectFrame, type MirrorPlane,
+  composeReflectedAffine, composeScopeProjectFrame, expandPlaceStatement, parsePlaceLine,
+  reflectEulerXYZ, reflectVec3, resolveChildProjectFrame, type MirrorPlane,
 } from './placeTransforms.js';
 import { resolveRepeatPoints3D } from './patternSpreadHelper.js';
 import type {
@@ -22,7 +22,6 @@ export const MAX_SUBASSEMBLY_DEPTH = 8;
 export const MAX_REPEAT_NESTING_DEPTH = 6;
 
 const VALID_TEMPLATE_KEYS: ReadonlySet<string> = new Set(['color', 'material', 'at', 'rot']);
-const VALID_PLACE_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'color', 'material', 'mirror', 'mirror_keep', 'pattern']);
 
 class AssemblyBudgetError extends Error {
   constructor(message: string) {
@@ -95,31 +94,6 @@ export function partitionBarocadSourceLines(
   let seenRenderBlock = false;
   let skipRejectedBlock = false;
   const allRepeatBlocks: NestedRepeatBlock[] = [];
-
-  const parsePlaceLine = (lineNo: number, text: string): PlaceStatement | null => {
-    if (!/^place\b/i.test(text)) return null;
-    const m = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\s+(.*))?$/i);
-    if (!m) {
-      const idErr = diagnoseStatementIdentifierError(text);
-      throw new Error(idErr ?? `Invalid place syntax "${text}" (expected place <partOrSubasm> [as <alias>] ...)`);
-    }
-    const [, partName, alias, rest] = m;
-    const kv = rest ? parseKvArgs(rest) : {};
-    assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
-    const { mirror, mirrorKeep } = parsePlaceMirrorOptions(kv);
-    const pattern = parsePlacePatternOpt(kv.pattern);
-    return {
-      lineNo,
-      partName,
-      alias,
-      atRaw: kv.at,
-      rotRaw: kv.rot,
-      color: parseColor(kv.color),
-      materialName: parseIdent(kv.material),
-      ...(mirror ? { mirror, mirrorKeep } : {}),
-      ...(pattern ? { pattern } : {}),
-    };
-  };
 
   for (let i = 0; i < rawLines.length; i++) {
     const lineNo = i + 1;
