@@ -192,3 +192,46 @@ test('#3899: CadViewport demotes 2d-hlr fallback to error UI + onBackendChange("
   assert.equal(host.container.querySelector('[data-cad-viewport-fallback="2d"]'), null);
   assert.ok(host.container.querySelector('[data-cad-viewport-error="true"] button'));
 });
+
+test('#6282: ViewportHlrFallback rejects non-finite dimensions and CadViewport sanitizes Infinity/NaN fallback sizes', async t => {
+  const sdk = await loadSource(t, 'src/sdk.ts');
+  const fallbackMod = await loadSource(t, 'src/sdk-viewport-hlr-fallback.tsx');
+  const dsl = await loadSource(t, 'src/dsl.ts');
+  const host = mount(t);
+
+  const snapshot = dsl.evaluateCadElement(h(dsl.Box, { id: 'b_6282', width: 20, depth: 15, height: 10 }));
+
+  for (const [badW, badH] of [[Infinity, 300], [NaN, 300], [400, -10], [400, Infinity]]) {
+    const errs = [];
+    await host.render(
+      h(fallbackMod.ViewportHlrFallback, {
+        snapshot,
+        view: 'iso',
+        width: badW,
+        height: badH,
+        onError: err => errs.push(err),
+      }),
+    );
+    await React.act(async () => { await Promise.resolve(); });
+    assert.equal(errs.length, 1, `expected onError for invalid dimensions (${badW}, ${badH})`);
+    assert.ok(errs[0] instanceof RangeError, `expected RangeError, got ${errs[0]?.name}`);
+    assert.equal(host.container.querySelector('svg'), null, 'must never emit malformed <svg width="Infinity|NaN">');
+    assert.equal(host.container.querySelector('[data-cad-drawing="ready"]'), null);
+  }
+
+  // CadViewport sanitizes non-finite width/height to finite positive fallback dimensions
+  await host.render(
+    h(sdk.CadViewport, {
+      snapshot,
+      fallbackTo2D: true,
+      width: Infinity,
+      height: NaN,
+      createViewer: async () => { throw new Error('WebGPU unavailable'); },
+    }),
+  );
+  await React.act(async () => { await Promise.resolve(); });
+  const svg = host.container.querySelector('[data-cad-viewport-fallback="2d"] svg');
+  assert.ok(svg, 'expected sanitized 2D HLR fallback SVG');
+  assert.equal(svg.getAttribute('width'), '480');
+  assert.equal(svg.getAttribute('height'), '360');
+});

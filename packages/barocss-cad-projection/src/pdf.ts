@@ -3,6 +3,7 @@ import { isBreakLineEdge } from './break-view.js';
 import { explodeTrailLineStyle, isExplodeTrailEdge, isPhantomOverlayEdge } from './overlay.js';
 import { validateCurve } from './curves.js';
 import { faceGuideStrokes, type FaceGuideStyle } from './face-guide-strokes.js';
+import type { ProjectedFill } from './fill-visibility.js';
 import { checkedProjectedFills } from './fill-selection.js';
 import type { ProjectionDocument } from './project.js';
 import { compileSectionViewCallouts, type CompiledSectionCallouts } from './section-views.js';
@@ -130,7 +131,7 @@ export const PDF_WRITER_VERSION = 'barocss-projection-pdf-v1';
 export const ENGINEERING_REPORT_PDF_VERSION = 'barocss-engineering-report-pdf-v1';
 
 const MM_TO_PT = 72 / 25.4;
-const PDF_HEADER_BYTES = Object.freeze([
+const PDF_HEADER_BYTES = /*#__PURE__*/ Object.freeze([
   0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a, // %PDF-1.4\n
   0x25, 0xe2, 0xe3, 0xcf, 0xd3, 0x0a, // binary comment marker
 ]);
@@ -141,32 +142,32 @@ interface RgbTriple {
   readonly b: number;
 }
 
-const PDF_COLORS = Object.freeze({
-  border: Object.freeze({ r: 0.08, g: 0.1, b: 0.14 }),
-  visible: Object.freeze({ r: 0.06, g: 0.09, b: 0.14 }),
-  hidden: Object.freeze({ r: 0.42, g: 0.46, b: 0.52 }),
-  center: Object.freeze({ r: 0.12, g: 0.42, b: 0.72 }),
-  phantom: Object.freeze({ r: 0.22, g: 0.36, b: 0.56 }),
-  dim: Object.freeze({ r: 0.1, g: 0.34, b: 0.24 }),
-  hatch: Object.freeze({ r: 0.34, g: 0.38, b: 0.44 }),
-  faceGuide: Object.freeze({ r: 0.62, g: 0.66, b: 0.72 }),
-  breakLine: Object.freeze({ r: 0.2, g: 0.25, b: 0.33 }),
-  cellFrame: Object.freeze({ r: 0.82, g: 0.85, b: 0.89 }),
-  titleBg: Object.freeze({ r: 0.96, g: 0.97, b: 0.98 }),
-  labelText: Object.freeze({ r: 0.22, g: 0.26, b: 0.32 }),
-  mutedText: Object.freeze({ r: 0.42, g: 0.46, b: 0.52 }),
-  headerDark: Object.freeze({ r: 0.09, g: 0.13, b: 0.2 }),
-  white: Object.freeze({ r: 1, g: 1, b: 1 }),
-  passFill: Object.freeze({ r: 0.11, g: 0.56, b: 0.32 }),
-  warnFill: Object.freeze({ r: 0.82, g: 0.52, b: 0.08 }),
-  failFill: Object.freeze({ r: 0.78, g: 0.16, b: 0.18 }),
-  infoFill: Object.freeze({ r: 0.18, g: 0.44, b: 0.76 }),
-  passTint: Object.freeze({ r: 0.91, g: 0.98, b: 0.94 }),
-  warnTint: Object.freeze({ r: 0.99, g: 0.96, b: 0.88 }),
-  failTint: Object.freeze({ r: 0.99, g: 0.91, b: 0.91 }),
+const PDF_COLORS = /*#__PURE__*/ Object.freeze({
+  border: /*#__PURE__*/ Object.freeze({ r: 0.08, g: 0.1, b: 0.14 }),
+  visible: /*#__PURE__*/ Object.freeze({ r: 0.06, g: 0.09, b: 0.14 }),
+  hidden: /*#__PURE__*/ Object.freeze({ r: 0.42, g: 0.46, b: 0.52 }),
+  center: /*#__PURE__*/ Object.freeze({ r: 0.12, g: 0.42, b: 0.72 }),
+  phantom: /*#__PURE__*/ Object.freeze({ r: 0.22, g: 0.36, b: 0.56 }),
+  dim: /*#__PURE__*/ Object.freeze({ r: 0.1, g: 0.34, b: 0.24 }),
+  hatch: /*#__PURE__*/ Object.freeze({ r: 0.34, g: 0.38, b: 0.44 }),
+  faceGuide: /*#__PURE__*/ Object.freeze({ r: 0.62, g: 0.66, b: 0.72 }),
+  breakLine: /*#__PURE__*/ Object.freeze({ r: 0.2, g: 0.25, b: 0.33 }),
+  cellFrame: /*#__PURE__*/ Object.freeze({ r: 0.82, g: 0.85, b: 0.89 }),
+  titleBg: /*#__PURE__*/ Object.freeze({ r: 0.96, g: 0.97, b: 0.98 }),
+  labelText: /*#__PURE__*/ Object.freeze({ r: 0.22, g: 0.26, b: 0.32 }),
+  mutedText: /*#__PURE__*/ Object.freeze({ r: 0.42, g: 0.46, b: 0.52 }),
+  headerDark: /*#__PURE__*/ Object.freeze({ r: 0.09, g: 0.13, b: 0.2 }),
+  white: /*#__PURE__*/ Object.freeze({ r: 1, g: 1, b: 1 }),
+  passFill: /*#__PURE__*/ Object.freeze({ r: 0.11, g: 0.56, b: 0.32 }),
+  warnFill: /*#__PURE__*/ Object.freeze({ r: 0.82, g: 0.52, b: 0.08 }),
+  failFill: /*#__PURE__*/ Object.freeze({ r: 0.78, g: 0.16, b: 0.18 }),
+  infoFill: /*#__PURE__*/ Object.freeze({ r: 0.18, g: 0.44, b: 0.76 }),
+  passTint: /*#__PURE__*/ Object.freeze({ r: 0.91, g: 0.98, b: 0.94 }),
+  warnTint: /*#__PURE__*/ Object.freeze({ r: 0.99, g: 0.96, b: 0.88 }),
+  failTint: /*#__PURE__*/ Object.freeze({ r: 0.99, g: 0.91, b: 0.91 }),
 });
 
-const PDF_LINE_WIDTHS_MM = Object.freeze({
+const PDF_LINE_WIDTHS_MM = /*#__PURE__*/ Object.freeze({
   border: 0.5,
   titleGrid: 0.25,
   visible: 0.35,
@@ -180,31 +181,31 @@ const PDF_LINE_WIDTHS_MM = Object.freeze({
   cellFrame: 0.15,
 });
 
-const DASH_PATTERNS_PT = Object.freeze({
+const DASH_PATTERNS_PT = /*#__PURE__*/ Object.freeze({
   solid: '[] 0 d',
   hidden: '[4 3] 0 d',
   center: '[8 2 1.5 2] 0 d',
   phantom: '[10 1.5 1.5 1.5 1.5 1.5] 0 d',
 });
 
-const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
-const BOM_HEADERS_MM: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
-const BOM_HEADERS_IN: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
-const PMI_COLUMN_RATIOS: readonly number[] = Object.freeze([0.11, 0.28, 0.27, 0.14, 0.20]);
-const PMI_HEADERS: readonly string[] = Object.freeze(['SYM', 'PMI / GD&T', 'SPECIFICATION', 'DATUMS', 'TARGET FACE']);
-const REPORT_KPI_RATIOS: readonly number[] = Object.freeze([0.16, 0.32, 0.2, 0.18, 0.14]);
-const REPORT_KPI_HEADERS: readonly string[] = Object.freeze(['CATEGORY', 'METRIC', 'MEASURED', 'LIMIT', 'STATUS']);
-const REPORT_BC_RATIOS: readonly number[] = Object.freeze([0.18, 0.28, 0.54]);
-const REPORT_BC_HEADERS: readonly string[] = Object.freeze(['TYPE', 'LABEL', 'SPECIFICATION']);
-const REPORT_STRESS_PALETTE: readonly RgbTriple[] = Object.freeze([
-  Object.freeze({ r: 0.16, g: 0.48, b: 0.84 }),
-  Object.freeze({ r: 0.16, g: 0.66, b: 0.54 }),
-  Object.freeze({ r: 0.86, g: 0.68, b: 0.14 }),
-  Object.freeze({ r: 0.88, g: 0.38, b: 0.12 }),
-  Object.freeze({ r: 0.78, g: 0.16, b: 0.18 }),
+const BOM_COLUMN_RATIOS: readonly number[] = /*#__PURE__*/ Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
+const BOM_HEADERS_MM: readonly string[] = /*#__PURE__*/ Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const BOM_HEADERS_IN: readonly string[] = /*#__PURE__*/ Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
+const PMI_COLUMN_RATIOS: readonly number[] = /*#__PURE__*/ Object.freeze([0.11, 0.28, 0.27, 0.14, 0.20]);
+const PMI_HEADERS: readonly string[] = /*#__PURE__*/ Object.freeze(['SYM', 'PMI / GD&T', 'SPECIFICATION', 'DATUMS', 'TARGET FACE']);
+const REPORT_KPI_RATIOS: readonly number[] = /*#__PURE__*/ Object.freeze([0.16, 0.32, 0.2, 0.18, 0.14]);
+const REPORT_KPI_HEADERS: readonly string[] = /*#__PURE__*/ Object.freeze(['CATEGORY', 'METRIC', 'MEASURED', 'LIMIT', 'STATUS']);
+const REPORT_BC_RATIOS: readonly number[] = /*#__PURE__*/ Object.freeze([0.18, 0.28, 0.54]);
+const REPORT_BC_HEADERS: readonly string[] = /*#__PURE__*/ Object.freeze(['TYPE', 'LABEL', 'SPECIFICATION']);
+const REPORT_STRESS_PALETTE: readonly RgbTriple[] = /*#__PURE__*/ Object.freeze([
+  /*#__PURE__*/ Object.freeze({ r: 0.16, g: 0.48, b: 0.84 }),
+  /*#__PURE__*/ Object.freeze({ r: 0.16, g: 0.66, b: 0.54 }),
+  /*#__PURE__*/ Object.freeze({ r: 0.86, g: 0.68, b: 0.14 }),
+  /*#__PURE__*/ Object.freeze({ r: 0.88, g: 0.38, b: 0.12 }),
+  /*#__PURE__*/ Object.freeze({ r: 0.78, g: 0.16, b: 0.18 }),
 ]);
 
-const WINANSI_SPECIAL_OCTAL: Readonly<Record<number, string>> = Object.freeze({
+const WINANSI_SPECIAL_OCTAL: Readonly<Record<number, string>> = /*#__PURE__*/ Object.freeze({
   0x00b0: '\\260', // °
   0x00b1: '\\261', // ±
   0x00d7: '\\327', // ×
@@ -1466,6 +1467,7 @@ function sa_drawShopAnnotationsPdf(stream: PdfContentStream, compiled: CompiledS
 function buildDrawingPdfContent(
   input: ProjectionDocument | DrawingSheetInput,
   options: PdfRenderOptions = {},
+  checkFills?: (fills: readonly ProjectedFill[]) => readonly ProjectedFill[],
 ): {
   readonly contentStream: string;
   readonly widthPt: number;
@@ -1516,8 +1518,8 @@ function buildDrawingPdfContent(
     }
 
     // 2a. Vector face fills beneath edges
-    if (includeFills && view.fills?.length) {
-      const checked = checkedProjectedFills(view.fills);
+    if (includeFills && checkFills && view.fills?.length) {
+      const checked = checkFills(view.fills);
       for (const fill of checked) {
         const rgb = parseHexColor(fill.color);
         if (!rgb) continue;
@@ -1667,8 +1669,8 @@ function buildDrawingPdfContent(
     } else if (detail.borderRadiusMm !== undefined) {
       stream.clipCircleMm(detail.centerMm[0], detail.centerMm[1], detail.borderRadiusMm);
     }
-    if (includeFills && detail.fills?.length) {
-      const checked = checkedProjectedFills(detail.fills);
+    if (includeFills && checkFills && detail.fills?.length) {
+      const checked = checkFills(detail.fills);
       for (const fill of checked) {
         const rgb = parseHexColor(fill.color);
         if (!rgb) continue;
@@ -1847,7 +1849,7 @@ export function renderPdf(
   input: ProjectionDocument | DrawingSheetInput,
   options: PdfRenderOptions = {},
 ): PdfRenderResult {
-  const built = buildDrawingPdfContent(input, options);
+  const built = buildDrawingPdfContent(input, options, checkedProjectedFills);
   const { bytes, text } = assemblePdf14(built.widthPt, built.heightPt, built.contentStream, built.title);
 
   return {
@@ -1875,6 +1877,15 @@ export function renderPdfBytes(
   options: PdfRenderOptions = {},
 ): Uint8Array {
   return renderPdf(input, options).bytes;
+}
+
+/** Tree-shakeable wireframe-only PDF byte renderer (skips fill polygon validation when no fills exist). */
+export function renderPdfBytesWireframe(
+  input: ProjectionDocument | DrawingSheetInput,
+  options: PdfRenderOptions = {},
+): Uint8Array {
+  const built = buildDrawingPdfContent(input, options);
+  return assemblePdf14(built.widthPt, built.heightPt, built.contentStream, built.title).bytes;
 }
 
 // ---- Automated Engineering Verification PDF Report (#3371 P0 #2) ----
@@ -2427,7 +2438,7 @@ export function renderEngineeringReportPdf(
       displayUnit,
       ...(reportCustomFields.length > 0 ? { customFields: reportCustomFields } : {}),
       ...input.viewOptions,
-    });
+    }, checkedProjectedFills);
     pages.push({
       widthPt: drawingBuilt.widthPt,
       heightPt: drawingBuilt.heightPt,

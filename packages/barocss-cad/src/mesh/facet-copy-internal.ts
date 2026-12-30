@@ -1,6 +1,8 @@
 // Leaf helper for converting mixed exact+facet B-rep bodies into facet-only copies for STEP/mesh export
 // without pulling the full facet-boolean / analytic-boolean stack into export-only bundles.
-import { isFacetFace, mergeBreps, type Brep, checkBrepStrict } from '../brep/brep-core.js';
+import { isFacetFace, mergeBreps, brepEdgeMaps, type Brep } from '../brep/brep-core.js';
+import { checkBrepTopology } from '../brep/brep-check-topology.js';
+import { checkFacetBrepStrictGeometry } from '../brep/brep-edge-surface-gap.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { classifyPointInFacets } from './facet-bvh.js';
@@ -92,7 +94,12 @@ export function facetedCopy(a: Brep, segmentsPerQuarter = 32): Brep {
     return Object.assign({}, f, { name: k ? `${src.name}#${k + 1}` : src.name });
   });
   const out: Brep = { ...body, faces };
-  const report = checkBrepStrict(out);
-  if (report.issues.length > 0) throw facetBooleanError('GEOMETRY', `the result is not valid: ${report.issues[0]}`);
+  const report = checkBrepTopology(out);
+  const issues = [...report.issues];
+  if (out.faces.length === 0) issues.push('topology: B-rep has no faces (empty result)');
+  checkFacetBrepStrictGeometry(out, brepEdgeMaps(out), (kind, detail) => {
+    if (issues.length < 32) issues.push(`${kind}: ${detail}`);
+  });
+  if (issues.length > 0) throw facetBooleanError('GEOMETRY', `the result is not valid: ${issues[0]}`);
   return out;
 }

@@ -285,7 +285,7 @@ export interface SheetDimensionsMm {
 }
 
 /** Standard ISO A-series and ANSI drawing sheet dimensions in landscape orientation (mm). */
-export const SHEET_SIZES_MM: Readonly<Record<SheetSizeName, SheetDimensionsMm>> = Object.freeze({
+export const SHEET_SIZES_MM: Readonly<Record<SheetSizeName, SheetDimensionsMm>> = /*#__PURE__*/ Object.freeze({
   A4: Object.freeze({ widthMm: 297, heightMm: 210 }),
   A3: Object.freeze({ widthMm: 420, heightMm: 297 }),
   A2: Object.freeze({ widthMm: 594, heightMm: 420 }),
@@ -298,11 +298,11 @@ export const SHEET_SIZES_MM: Readonly<Record<SheetSizeName, SheetDimensionsMm>> 
 });
 
 /** ISO 5455 preferred engineering drawing scales (descending). */
-export const STANDARD_SCALES: readonly number[] = Object.freeze([
+export const STANDARD_SCALES: readonly number[] = /*#__PURE__*/ Object.freeze([
   50, 20, 10, 5, 2, 1, 0.5, 0.25, 0.2, 0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001,
 ]);
 
-export const DEFAULT_SHEET_VIEW_LABELS: Readonly<Record<string, string>> = Object.freeze({
+export const DEFAULT_SHEET_VIEW_LABELS: Readonly<Record<string, string>> = /*#__PURE__*/ Object.freeze({
   front: 'FRONT',
   back: 'BACK',
   top: 'TOP',
@@ -316,9 +316,9 @@ export const DEFAULT_SHEET_VIEW_LABELS: Readonly<Record<string, string>> = Objec
   custom: 'CUSTOM',
 });
 
-const THIRD_ANGLE_FOUR_IDS: readonly string[] = Object.freeze(['top', 'iso', 'front', 'right']);
-const FIRST_ANGLE_FOUR_IDS: readonly string[] = Object.freeze(['front', 'right', 'top', 'iso']);
-const FOUR_VIEW_KEY_SET: ReadonlySet<string> = new Set(['front', 'top', 'right', 'iso']);
+const THIRD_ANGLE_FOUR_IDS: readonly string[] = /*#__PURE__*/ Object.freeze(['top', 'iso', 'front', 'right']);
+const FIRST_ANGLE_FOUR_IDS: readonly string[] = /*#__PURE__*/ Object.freeze(['front', 'right', 'top', 'iso']);
+const FOUR_VIEW_KEY_SET: ReadonlySet<string> = /*#__PURE__*/ new Set(['front', 'top', 'right', 'iso']);
 
 export interface DrawingTitleBlockFieldToggles {
   readonly partNumber?: boolean;
@@ -604,7 +604,7 @@ export interface SectionHatchPatternSpec {
   readonly alternateDashed?: boolean;
 }
 
-export const ISO_128_HATCH_PRESETS: Readonly<Record<SectionHatchMaterial, SectionHatchPatternSpec>> = Object.freeze({
+export const ISO_128_HATCH_PRESETS: Readonly<Record<SectionHatchMaterial, SectionHatchPatternSpec>> = /*#__PURE__*/ Object.freeze({
   steel: Object.freeze({ material: 'steel', angleDeg: 45, spacingMm: 2.5 }),
   aluminum: Object.freeze({ material: 'aluminum', angleDeg: 45, spacingMm: 3.6, pairedOffsetRatio: 0.28 }),
   plastic: Object.freeze({ material: 'plastic', angleDeg: 45, crossAngleDeg: 135, spacingMm: 2.5 }),

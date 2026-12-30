@@ -209,7 +209,11 @@ function expandBoundsForDimensions(
   return { min: [minX, minY], max: [maxX, maxY] };
 }
 
-function layout(doc: ProjectionDocument, options: RenderOptions) {
+function layout(
+  doc: ProjectionDocument,
+  options: RenderOptions,
+  checkFills?: (fills: readonly ProjectedFill[]) => readonly ProjectedFill[],
+) {
   if (!doc.views.length || doc.views.length > 6) throw new Error('Render one to six projections.');
   const cols = doc.views.length === 1 ? 1 : doc.views.length <= 4 ? 2 : 3, rows = Math.ceil(doc.views.length / cols);
   const width = options.width ?? cols * 500, height = options.height ?? rows * 500, padding = options.padding ?? 28;
@@ -227,7 +231,7 @@ function layout(doc: ProjectionDocument, options: RenderOptions) {
     return {
       id,
       projection,
-      ...(fills === undefined ? {} : { fills: checkedProjectedFills(fills) }),
+      ...(fills === undefined ? {} : { fills: checkFills ? checkFills(fills) : fills }),
       ...(rasterFills === undefined ? {} : { rasterFills }),
       x,
       y,
@@ -437,9 +441,28 @@ function renderSvgDimension(
     + `</g>`;
 }
 
-/** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
-export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
-  const base = layout(doc, options);
+interface SvgFillHelpers {
+  readonly checkFills: (fills: readonly ProjectedFill[]) => readonly ProjectedFill[];
+  readonly renderFills: (
+    doc: ProjectionDocument,
+    fills: readonly ProjectedFill[] | undefined,
+    scale: number,
+    compactFills: boolean,
+    semantic: boolean,
+  ) => string;
+}
+
+const DEFAULT_SVG_FILL_HELPERS: SvgFillHelpers = /*#__PURE__*/ Object.freeze({
+  checkFills: checkedProjectedFills,
+  renderFills: renderFillInk,
+});
+
+function renderSvgCore(
+  doc: ProjectionDocument,
+  options: RenderOptions = {},
+  fillHelpers?: SvgFillHelpers,
+): string {
+  const base = layout(doc, options, fillHelpers?.checkFills);
   const semantic = options.semanticMetadata === true;
   const padding = options.padding ?? 28;
   const calloutsByView = new Map<string, string[]>();
@@ -509,7 +532,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       const clipGeom = isRectDetailRegion(built.region)
         ? `<rect x="${cx - built.region.width / 2}" y="${cy - built.region.height / 2}" width="${built.region.width}" height="${built.region.height}"/>`
         : `<circle cx="${cx}" cy="${cy}" r="${built.region.radius}"/>`;
-      const detailFillInk = renderFillInk(doc, parentCell.fills, detailScale, options.compactFills === true, semantic);
+      const detailFillInk = fillHelpers ? fillHelpers.renderFills(doc, parentCell.fills, detailScale, options.compactFills === true, semantic) : '';
       const guides = faceGuideStrokes(built.projection, detailScale, options.faceGuideStyle);
       let dPaths = '';
       const isSpecialOverlay = (edge: ProjectedEdge) => isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge);
@@ -562,7 +585,7 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
       throw new Error('SVG export requires vector fills (use fillMode: "vector").');
     }
     const guides = faceGuideStrokes(cell.projection, cell.scale, options.faceGuideStyle);
-    const fillInk = renderFillInk(doc, cell.fills, cell.scale, options.compactFills === true, semantic);
+    const fillInk = fillHelpers ? fillHelpers.renderFills(doc, cell.fills, cell.scale, options.compactFills === true, semantic) : '';
     let paths = '';
     const isSpecialEdge = (edge: ProjectedEdge) => isPhantomOverlayEdge(edge) || isExplodeTrailEdge(edge);
     for (const visible of [false, true]) {
@@ -660,7 +683,17 @@ export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}):
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"><style>path{vector-effect:non-scaling-stroke}</style><rect width="100%" height="100%" fill="white"/>${groups}${detailGroups.join('')}${balloonsSvg}${bomSvg}</svg>`;
 }
 
-const SVG_BOM_RATIOS: readonly number[] = Object.freeze([0.08, 0.21, 0.30, 0.17, 0.12, 0.12]);
+/** SVG uses exact kernel arc geometry. Visibility and non-circular curves retain kernel accuracy limits. */
+export function renderSvg(doc: ProjectionDocument, options: RenderOptions = {}): string {
+  return renderSvgCore(doc, options, DEFAULT_SVG_FILL_HELPERS);
+}
+
+/** Tree-shakeable wireframe-only SVG renderer (skips fill polygon validation/compaction helpers when no fills exist). */
+export function renderSvgWireframe(doc: ProjectionDocument, options: RenderOptions = {}): string {
+  return renderSvgCore(doc, options);
+}
+
+const SVG_BOM_RATIOS: readonly number[] = /*#__PURE__*/ Object.freeze([0.08, 0.21, 0.30, 0.17, 0.12, 0.12]);
 
 function renderBomTableSvgPx(
   x: number,
@@ -1234,7 +1267,7 @@ export function renderDrawingSheetSvg(
 
 /** CPU image, with antialiased lines and 64-step-per-turn arc samples. No DOM, GPU, or canvas. */
 export async function renderPng(doc: ProjectionDocument, options: RenderOptions = {}): Promise<Uint8Array> {
-  const { width, height, cells } = layout(doc, options), rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+  const { width, height, cells } = layout(doc, options, checkedProjectedFills), rgba = new Uint8ClampedArray(width * height * 4).fill(255);
   for (const cell of cells) {
     if (cell.fills?.length) rasterFillPolygons(rgba, width, height, cell.fills, cell.scale, cell.ox, cell.oy, cell.x, cell.y, cell.w, cell.h);
     else if (cell.rasterFills?.length) rasterFillMeshes(rgba, width, height, cell.rasterFills, cell.projection, cell.scale, cell.ox, cell.oy, cell.x, cell.y, cell.w, cell.h);

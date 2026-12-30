@@ -1,4 +1,4 @@
-import { buildBrep, checkBrep, lineCurve, tessellateBrep } from '@barocss/cad/brep';
+import { assertValidBrep, buildBrep, lineCurve, tessellateBrep } from '@barocss/cad/brep';
 import { facetBrepsFromTriangles } from '@barocss/cad/mesh';
 import { curveDomain, extractSurfaceBoundary, surfaceDomain, surfaceEvaluator, type Brep, type HiddenLineCurve, type Point, type Surface } from '@barocss/cad';
 import type { ProjectionItem, ProjectionTrimLoop } from './scene-types.js';
@@ -27,8 +27,15 @@ export function adaptProjectionItem(item: ProjectionItem, options: GeometryAdapt
   if (item.kind === 'empty') return { ...result, empty: projectionEmptyReason(item.reason) };
   if (item.kind === 'hidden' || item.hidden) return { ...result, empty: 'The item is hidden.' };
   if (item.kind === 'brep') {
-    const report = checkBrep(item.brep);
-    if (!report.valid) throw new Error(`Invalid native B-rep: ${report.issues.join('; ')}`);
+    try {
+      assertValidBrep(item.brep);
+    } catch (cause) {
+      const details = (cause as { details?: { issues?: readonly string[] } } | null)?.details;
+      const reason = Array.isArray(details?.issues) && details.issues.length
+        ? details.issues.join('; ')
+        : (cause instanceof Error ? cause.message : String(cause));
+      throw new Error(`Invalid native B-rep: ${reason}`);
+    }
     if ([item.brep.bodies, item.brep.shells, item.brep.faces, item.brep.loops, item.brep.coedges, item.brep.edges, item.brep.vertices].every(topology => topology.length === 0)) return { ...result, empty: 'The valid native B-rep is an empty result.' };
     if (!item.brep.faces.length && !item.brep.edges.length) throw new Error('The native B-rep contains no geometry.');
     result.breps.push(item.brep); return result;
@@ -51,8 +58,7 @@ export function adaptProjectionItem(item: ProjectionItem, options: GeometryAdapt
   if (!item.trims?.length) {
     try {
       const sheet = untrimmedSheet(item.surface);
-      const report = checkBrep(sheet);
-      if (!report.valid) throw new Error(report.issues.join('; '));
+      assertValidBrep(sheet);
       tessellateBrep(sheet, { segmentsPerQuarter: 4 });
       result.breps.push(sheet); return result;
     } catch (cause) {

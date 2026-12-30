@@ -145,7 +145,7 @@ export interface CachedEdgeEndpointGap {
   readonly g0: number;
   readonly g1: number;
 }
-const edgeEndpointCache = new Map<string, CachedEdgeEndpointGap>();
+const edgeEndpointCache = /*#__PURE__*/ new Map<string, CachedEdgeEndpointGap>();
 
 export function edgeEndpointKey(curveHash: string, p0: Point, p1: Point): string {
   compositeHasher.reset();
@@ -164,7 +164,7 @@ export function setCachedEdgeEndpointGap(key: string, g0: number, g1: number): v
 }
 
 // 2. Coedge pcurve sampling (stores raw maxGap across pcurveSamples, checked against e.tolerance at lookup)
-const pcurveSampleCache = new Map<string, number>();
+const pcurveSampleCache = /*#__PURE__*/ new Map<string, number>();
 
 export function pcurveSampleKey(surfaceDigest: string, coedge: BrepCoedge, curveHash: string, samples: number, cachedPcurveHash?: string): string {
   const pcurveHash = cachedPcurveHash ?? pcurveDigest(coedge.pcurve!);
@@ -186,7 +186,7 @@ export function setCachedPcurveGap(key: string, maxGap: number): void {
 }
 
 // 3. Per-face loop winding & orientation check (`loopVectorAreaWith` + `loopWindsInDomain`)
-const faceWindingCache = new Set<string>();
+const faceWindingCache = /*#__PURE__*/ new Set<string>();
 
 export function faceWindingKey(
   face: BrepFace,
@@ -229,7 +229,7 @@ export interface CachedStrictFaceResult {
   readonly faceMaxGap: number;
   readonly planarWidth: number;
 }
-const strictFaceCache = new Map<string, CachedStrictFaceResult>();
+const strictFaceCache = /*#__PURE__*/ new Map<string, CachedStrictFaceResult>();
 
 export function strictFaceKey(
   face: BrepFace,
@@ -281,7 +281,7 @@ export function setCachedStrictFace(key: string, faceMaxGap: number, planarWidth
 }
 
 // 5. `strictGeometry` `lensGap` 2-edge face cache (valid-only; includes adjacent face surfaces on both edges)
-const strictLensCache = new Set<string>();
+const strictLensCache = /*#__PURE__*/ new Set<string>();
 
 export function beginStrictLensKey(faceSurfaceHash: string, faceSense: string, curve1Hash: string, curve2Hash: string): void {
   lensHasher.reset();

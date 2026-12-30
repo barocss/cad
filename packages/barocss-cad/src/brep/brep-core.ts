@@ -45,9 +45,12 @@ export {
 } from './brep-types-internal.js';
 
 export {
+  assertValidBrep,
+} from './brep-check-topology.js';
+
+export {
   checkBrep,
   checkBrepStrict,
-  assertValidBrep,
 } from './brep-check-internal.js';
 
 export {

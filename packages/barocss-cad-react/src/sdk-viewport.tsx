@@ -21,7 +21,7 @@ import {
   type ViewerOptions,
   type ViewerPick,
 } from '@barocss/viewer';
-import { CadDrawing } from './sdk-drawing.js';
+import { ViewportHlrFallback } from './sdk-viewport-hlr-fallback.js';
 
 export { resolvePreferredRendererBackend };
 export type { ViewerBackendPreference };
@@ -552,8 +552,8 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
     }
   }, []);
 
-  const fallbackW = typeof width === 'number' && width > 0 ? width : 480;
-  const fallbackH = typeof height === 'number' && height > 0 ? height : 360;
+  const fallbackW = typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 480;
+  const fallbackH = typeof height === 'number' && Number.isFinite(height) && height > 0 ? height : 360;
 
   const [hlrFallbackFailed, setHlrFallbackFailed] = React.useState(false);
   React.useEffect(() => {
@@ -650,10 +650,9 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
       />
       {show2DHlrFallback && snapshot ? (
         <div style={FALLBACK_WRAPPER_STYLE} data-cad-viewport-fallback="2d">
-          <CadDrawing
+          <ViewportHlrFallback
             snapshot={snapshot}
             view={fallbackView}
-            hiddenLines
             width={fallbackW}
             height={fallbackH}
             onError={handleHlrFallbackError}

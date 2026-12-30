@@ -1,4 +1,4 @@
-import { checkBrep, tessellateBrep } from '@barocss/cad/brep';
+import { assertValidBrep, tessellateBrep } from '@barocss/cad/brep';
 import { meshVolume, type Brep, type BrepProjection, type ProjectedXY } from '@barocss/cad';
 import { polygonAreaSign, roundedZeroAreaHull, removeExactPolygonSpurs } from './polygon-area.js';
 
@@ -646,9 +646,18 @@ export function visibleTriangleFills(input: readonly FillTriangle[], requestedLi
  * transforms. Unknown/raw mesh winding, open/multiple shells and uncertain volume
  * deliberately keep the ordinary two-sided visibility path.
  */
+function isValidBrepTopology(brep: Brep): boolean {
+  try {
+    assertValidBrep(brep);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function closedOutwardNative(brep: Brep, mesh: ReturnType<typeof tessellateBrep>): boolean {
   if (brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== 1 || brep.shells.length !== 1 || !brep.shells[0].closed
-    || /mesh|facet|triangle/i.test(brep.source.family) || brep.faces.some(face => face.surface.kind === 'facets' || /\.facet\d+$/.test(face.name ?? '')) || !checkBrep(brep).valid) return false;
+    || /mesh|facet|triangle/i.test(brep.source.family) || brep.faces.some(face => face.surface.kind === 'facets' || /\.facet\d+$/.test(face.name ?? '')) || !isValidBrepTopology(brep)) return false;
   if (!mesh.positions.length) return false;
   const centered = new Float64Array(mesh.positions.length), origin = mesh.positions.subarray(0, 3);
   let span = 0;

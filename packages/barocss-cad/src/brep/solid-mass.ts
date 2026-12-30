@@ -332,9 +332,9 @@ function fromCentreAt(I: readonly number[], c: Point): number[] {
 
 // ---- Fast exact signed volume via analytic Stokes/divergence integrals (#3591) ------------------------
 
-const FAST_G8 = gauss(8);
-const fastVolumeCache = new WeakMap<Brep, number>();
-const _fvPt = new Float64Array(3);
+const FAST_G8 = /*#__PURE__*/ gauss(8);
+const fastVolumeCache = /*#__PURE__*/ new WeakMap<Brep, number>();
+const _fvPt = /*#__PURE__*/ new Float64Array(3);
 
 function distinctCurveKnots(knots: readonly number[], t0: number, t1: number): number[] {
   const out = [t0];

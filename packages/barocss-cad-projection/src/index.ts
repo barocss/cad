@@ -64,6 +64,7 @@ export type { Brep, BrepProjection, HiddenLineView, ProjectedCurve } from '@baro
 export { projectBreps, projectFourViews, projectSixViews } from './project.js';
 export type { FillMode, MultiViewMode, ProjectionCamera, ProjectionOptions, ProjectionDiagnostic, ProjectionDocument, ProjectionView, ProjectionFillSelection, FillSelectionReceipt } from './project.js';
 export { projectGeometry, projectGeometryFourViews, projectGeometrySixViews, ProjectionSceneError } from './scene.js';
+export { projectGeometryWireframe, projectGeometryFourViewsWireframe } from './scene-core.js';
 export type { ProjectionItem, ProjectionTrimLoop, SceneProjectionOptions, ProjectionCoverage, ProjectionCoverageView, GeometryProjectionDocument, SceneFillSelection } from './scene-types.js';
 export { projectionGeometryFromDirect, projectDirectGeometry, projectionGeometryFromModel, projectModel, ProjectionSourceError } from './direct.js';
 export type { ProjectionDirectData, ProjectionDirectObject, ProjectionSourceIssue } from './direct.js';
