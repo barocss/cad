@@ -226,6 +226,32 @@ export function tryBuildCreasedSeamConvexRing(
 
   // 3. Locate exact seam exit/entry stations (sL, sR) and build shared seam bridge sections.
   const seamCount = closed ? m : m - 1;
+  // Fast pre-check: locate every shared seam edge once and verify at least one seam actually has a sub-rim
+  // normal crease (> 0.05 deg) before running the expensive 60-step rolling-ball bisection across all seams (#6232).
+  const seamEdges: Edge[] = [];
+  for (let k = 0; k < seamCount; k++) {
+    const A = sides[k], Anext = sides[(k + 1) % m];
+    const seamEdge = body.edges.find(e => {
+      const fids = (usesOf.get(e.id) ?? []).map(u => u.face.id);
+      return fids.length === 2 && fids.includes(A.face.id) && fids.includes(Anext.face.id);
+    });
+    if (!seamEdge) return null;
+    seamEdges.push(seamEdge);
+  }
+  if (!eqCylPole.some(Boolean)) {
+    let anyCrease = false;
+    for (let k = 0; k < seamCount && !anyCrease; k++) {
+      const A = sides[k], Anext = sides[(k + 1) % m];
+      const [et0, et1] = curveDomain(seamEdges[k].curve);
+      for (const f of [0.01, 0.05, 0.2, 0.5, 0.8, 0.95, 0.99]) {
+        const pt = evaluateCurve(seamEdges[k].curve, et0 + (et1 - et0) * f);
+        const nL = normalOn(A.sheet, ...invertOn(A.sheet, pt));
+        const nR = normalOn(Anext.sheet, ...invertOn(Anext.sheet, pt));
+        if (dot(nL, nR) < minCreaseCos) { anyCrease = true; break; }
+      }
+    }
+    if (!anyCrease) return null;
+  }
   for (let k = 0; k < seamCount; k++) {
     const nextIdx = (k + 1) % m;
     const sStart = path.starts[k];
@@ -239,11 +265,7 @@ export function tryBuildCreasedSeamConvexRing(
 
     const A = sides[k];
     const Anext = sides[nextIdx];
-    const seamEdge = body.edges.find(e => {
-      const fids = (usesOf.get(e.id) ?? []).map(u => u.face.id);
-      return fids.length === 2 && fids.includes(A.face.id) && fids.includes(Anext.face.id);
-    });
-    if (!seamEdge) return null;
+    const seamEdge = seamEdges[k];
 
     const isG1Rim = dot(edgePaths[k].at(edgePaths[k].length).t, edgePaths[nextIdx].at(0).t) >= 1 - 1e-4;
     const nAEndL = normalOn(A.sheet, ...invertOn(A.sheet, edgePaths[k].at(edgePaths[k].length).X));

@@ -774,3 +774,67 @@ test('#4942 Phase 4: smooth spline loft -> rolling-ball fillet -> shell preserve
     );
   }
 });
+
+test('#6231: tapered rounded-rect loft smooth=true + bottom fillet converges without 4096-station stall and shells watertight with compact cells', () => {
+  const roundedRectSegs = (w, h, r) => {
+    const hw = w / 2, hh = h / 2;
+    return [
+      { kind: 'line', start: [-(hw - r), -hh] },
+      { kind: 'arc', start: [hw - r, -hh], center: [hw - r, -(hh - r)], direction: 'ccw' },
+      { kind: 'line', start: [hw, -(hh - r)] },
+      { kind: 'arc', start: [hw, hh - r], center: [hw - r, hh - r], direction: 'ccw' },
+      { kind: 'line', start: [hw - r, hh] },
+      { kind: 'arc', start: [-(hw - r), hh], center: [-(hw - r), hh - r], direction: 'ccw' },
+      { kind: 'line', start: [-hw, hh - r] },
+      { kind: 'arc', start: [-hw, -(hh - r)], center: [-(hw - r), -(hh - r)], direction: 'ccw' },
+    ];
+  };
+  const loftFeats = (plane) => [
+    { id: 's0', kind: 'sketch', profile: 'loop', ...(plane ? { plane } : {}), segments: roundedRectSegs(50, 30, 4) },
+    { id: 's1', kind: 'sketch', profile: 'loop', ...(plane ? { plane } : {}), segments: roundedRectSegs(36, 22, 6) },
+    { id: 'lf', kind: 'loft', sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 35 }], smooth: true },
+  ];
+
+  const base = evaluatePart(loftFeats()).outputs[0].brep;
+  const faceOfLoop = new Map(base.loops.map(lp => [lp.id, lp.face]));
+  const edgeById = new Map(base.edges.map(e => [e.id, e]));
+  const botFid = base.faces.find(f => f.name === 'lf.bottom').id;
+  const botEdges = [...new Set(base.coedges.filter(c => faceOfLoop.get(c.loop) === botFid).map(c => c.edge))].map(id => edgeById.get(id).name);
+  assert.equal(botEdges.length, 8);
+
+  // 1. Bottom fillet r=3 + open-top shell t=2.5 (t < r): watertight smooth NURBS, compact face count, exact STEP RT
+  const sh = evaluatePart([
+    ...loftFeats(),
+    { id: 'fl', kind: 'fillet', target: 'lf', edges: botEdges, radius: 3 },
+    { id: 'sh', kind: 'shell', target: 'fl', thickness: 2.5, open: ['lf.top'] },
+  ]).outputs[0].brep;
+  assert.equal(checkBrep(sh, { strict: true }).valid, true, 'tapered rounded-rect bottom-fillet shell strict B-Rep failed');
+  assert.equal(sh.faces.filter(isFacetFace).length, 0);
+  assert.ok(sh.faces.length < 150, `expected compact offset cell count (< 150), got ${sh.faces.length}`);
+  const vol = brepMassProperties(sh, 1).volume;
+  const rtBrep = importStep(exportStep(sh, { name: 'tapered_rrect_fillet_shell' }));
+  assert.equal(checkBrep(rtBrep, { strict: true }).valid, true);
+  const rtVol = brepMassProperties(rtBrep, 1).volume;
+  assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6, `STEP RT drift ${Math.abs(rtVol - vol) / vol}`);
+
+  // 2. SE(3) off-origin tilted frame invariance
+  const tiltedPlane = { origin: [-24, 38, 17], normal: [0.6, -0.48, 0.64], xAxis: [0.8, 0.36, -0.48] };
+  const shTilted = evaluatePart([
+    ...loftFeats(tiltedPlane),
+    { id: 'fl', kind: 'fillet', target: 'lf', edges: botEdges, radius: 3 },
+    { id: 'sh', kind: 'shell', target: 'fl', thickness: 2.5, open: ['lf.top'] },
+  ]).outputs[0].brep;
+  assert.equal(checkBrep(shTilted, { strict: true }).valid, true);
+  const volTilted = brepMassProperties(shTilted, 1).volume;
+  assert.ok(Math.abs(volTilted - vol) / vol <= 1e-5, `SE(3) drift ${Math.abs(volTilted - vol) / vol}`);
+
+  // 3. t >= r (t=3.5 >= r=3) refuses cleanly with [OFFSET_FOLDS]
+  assert.throws(
+    () => evaluatePart([
+      ...loftFeats(),
+      { id: 'fl', kind: 'fillet', target: 'lf', edges: botEdges, radius: 3 },
+      { id: 'sh', kind: 'shell', target: 'fl', thickness: 3.5, open: ['lf.top'] },
+    ]),
+    err => /OFFSET_FOLDS/.test(String(err?.code) + ' ' + String(err?.message)),
+  );
+});

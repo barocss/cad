@@ -3292,3 +3292,85 @@ test('#6221: mixed-point closed spline loft + fillet compiles without APPROX_TOL
     assert.equal(checkBrep(shBrep, { strict: true }).valid, true);
   }
 });
+
+test('#6231 & #6232: tapered rounded-rect loft bottom fillet + shell converges without skipped blends and mixed-spline loft->fillet->shell stays fast', () => {
+  // #6231 exact repro: tapered rounded-rect loft smooth=true + fillet r=3 edges=bottom + shell t=2.5 open=top
+  const repro6231 = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  rect w=50 h=30 r=4',
+    'sketch s1 on xy at=[0, 0, 35]:',
+    '  rect w=36 h=22 r=6',
+    'loft body from [s0, s1] smooth=true',
+    'fillet body r=3 edges=bottom',
+    'shell body t=2.5 open=top',
+  ].join('\n');
+  const t0 = performance.now();
+  const c6231 = compileBarocad(repro6231);
+  const ms6231 = performance.now() - t0;
+  assert.equal(c6231.ok, true, c6231.ok ? '' : c6231.errors.join('; '));
+  if (!c6231.ok) return;
+  assert.equal(
+    c6231.warnings.some((w) => /APPROX_TOLERANCE_NOT_MET|skipped/i.test(w)),
+    false,
+    `#6231 unexpected skipped-blend warning: ${c6231.warnings.join('; ')}`,
+  );
+  assert.ok(ms6231 < 8000, `#6231 compile took ${ms6231.toFixed(0)} ms`);
+  const b6231 = partBreps(c6231.doc)[0].brep;
+  assert.equal(checkBrep(b6231, { strict: true }).valid, true);
+  const v6231 = verifyBarocadScript(repro6231, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6231.ok, true, v6231.errors.join('; '));
+  assert.ok((v6231.roundTripVolRelErr ?? 1) <= 1e-6, `#6231 RT drift ${v6231.roundTripVolRelErr}`);
+
+  // #6231 variants: edges=top + shell open=bottom, r=2/r=4, and t=3.5 >= r=3 [OFFSET_FOLDS] refusal
+  const topVariant = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  rect w=50 h=30 r=4',
+    'sketch s1 on xy at=[0, 0, 35]:',
+    '  rect w=36 h=22 r=6',
+    'loft body from [s0, s1] smooth=true',
+    'fillet body r=3 edges=top',
+    'shell body t=2.5 open=bottom',
+  ].join('\n');
+  const cTop = compileBarocad(topVariant);
+  assert.equal(cTop.ok, true, cTop.ok ? '' : cTop.errors.join('; '));
+  if (cTop.ok) {
+    assert.equal(cTop.warnings.length, 0, cTop.warnings.join('; '));
+    assert.equal(checkBrep(partBreps(cTop.doc)[0].brep, { strict: true }).valid, true);
+  }
+
+  const ref6231 = repro6231.replace('shell body t=2.5 open=top', 'shell body t=3.5 open=top');
+  const cRef6231 = compileBarocad(ref6231);
+  assert.equal(cRef6231.ok, false, '#6231 t=3.5 >= r=3 must refuse with OFFSET_FOLDS');
+  if (!cRef6231.ok) {
+    assert.match(cRef6231.errors.join(' '), /OFFSET_FOLDS/);
+  }
+
+  // #6232 exact repro (t=2 >= r=1.5 refuses cleanly & fast with OFFSET_FOLDS) + valid t=1.0 < r=1.5
+  const base6232 = [
+    'sketch s0 on yz at=[-30,0,0]:',
+    '  spline [[-14,0],[0,0],[14,0],[12,18],[-12,18]] closed=true',
+    'sketch s1 on yz at=[0,0,0]:',
+    '  spline [[-20,0],[-8,0],[8,0],[20,0],[18,24],[0,28],[-18,24]] closed=true',
+    'sketch s2 on yz at=[30,0,0]:',
+    '  spline [[-12,0],[0,0],[12,0],[10,16],[-10,16]] closed=true',
+    'loft hull from [s0,s1,s2] smooth=true',
+    'fillet hull r=1.5 edges=top',
+  ].join('\n');
+  const tRef0 = performance.now();
+  const c6232Ref = compileBarocad(`${base6232}\nshell hull t=2 open=top`);
+  const ms6232Ref = performance.now() - tRef0;
+  assert.equal(c6232Ref.ok, false, '#6232 t=2 >= r=1.5 must refuse with OFFSET_FOLDS');
+  if (!c6232Ref.ok) {
+    assert.match(c6232Ref.errors.join(' '), /OFFSET_FOLDS/);
+  }
+  assert.ok(ms6232Ref < 8000, `#6232 refusal took ${ms6232Ref.toFixed(0)} ms`);
+
+  const c6232Ok = compileBarocad(`${base6232}\nshell hull t=1.0 open=top`);
+  assert.equal(c6232Ok.ok, true, c6232Ok.ok ? '' : c6232Ok.errors.join('; '));
+  if (c6232Ok.ok) {
+    assert.equal(c6232Ok.warnings.length, 0, c6232Ok.warnings.join('; '));
+    const b6232 = partBreps(c6232Ok.doc)[0].brep;
+    assert.equal(checkBrep(b6232, { strict: true }).valid, true);
+    assert.ok(b6232.faces.length < 300, `expected compact offset cell count (< 300), got ${b6232.faces.length}`);
+  }
+});

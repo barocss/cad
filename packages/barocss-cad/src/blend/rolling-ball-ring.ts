@@ -294,23 +294,47 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     breaks.sort((p, q) => p.s - q.s);
   }
   // Multi-edge spine curvature jumps (e.g. a quarter-circle arc meeting a straight edge on a variable-radius
-  // fillet where the contact already crossed onto the next plane before the spine finished the arc, #4344):
-  // place a patch break at each interior spine junction not already within 2h of a break so the cubic loft
-  // never spans a C0 tangent/curvature kink in the rolling-ball trajectory.
-  if (!chamfer && prof && path.starts.length > 1 && breaks.length > 0) {
-    const stops = path.starts.slice(1).map(x => closed ? ((x % L) + L) % L : x);
+  // fillet or tapered rounded-rect loft where the slanted wall seam shifts the face-pair break off the rim
+  // junction, #4344, #6231): place a patch break at each interior spine junction so the cubic loft never
+  // spans a C¹ curvature discontinuity (like straight↔arc) that cannot be absorbed by Hermite reparameterization.
+  if (!chamfer && path.starts.length > 1 && breaks.length > 0) {
+    const stops = (closed ? path.starts : path.starts.slice(1)).map(x => closed ? ((x % L) + L) % L : x);
+    const minGap = prof ? 2 * h : Math.min(2 * h, Math.max(1e-4 * L, 0.02 * rMin));
+    const stretchNeedsSplit = (x: number, kIdx: number): boolean => {
+      if (prof) return true;
+      const a0 = breaks[kIdx].s, a1 = kIdx + 1 < breaks.length ? breaks[kIdx + 1].s : closed ? breaks[0].s + L : s1;
+      const dS = a1 - a0, e0 = at(a0), e1 = at(a1), ch = sub(e1.X, e0.X), chL = len(ch);
+      // If Hermite reparameterization already smoothly spans this stretch (e.g. closed spline loft #6221/#6232),
+      // keep the single stretch so we don't needlessly multiply patch count.
+      const canHermite = !quarterContact && (closed || (a0 >= 0 && a1 <= L)) && dS > 1e-6 * L && chL > 0.5 * dS
+        && dot(e0.t, e1.t) > 0.25 && dot(e0.t, ch) > 0.5 * chL && dot(e1.t, ch) > 0.5 * chL
+        && [0.25, 0.5, 0.75].every(f => dist(hermiteStation(e0, e1, f, dS).X, at(a0 + f * dS).X) <= 0.25 * rMin);
+      if (canHermite) return false;
+      const eps = Math.min(1e-3 * Math.max(1, rMin), 0.1 * h);
+      if (!(eps > 1e-9)) return false;
+      if (!closed && (x - 2 * eps < s0 || x + 2 * eps > s1)) return false;
+      const tL = at(x - eps).t, tL2 = at(x - 2 * eps).t;
+      const tR = at(x + eps).t, tR2 = at(x + 2 * eps).t;
+      if (dot(tL, tR) < 1 - 1e-4) return true;
+      const dkx = (tR2[0] - tR[0] - (tL[0] - tL2[0])) / eps;
+      const dky = (tR2[1] - tR[1] - (tL[1] - tL2[1])) / eps;
+      const dkz = (tR2[2] - tR[2] - (tL[2] - tL2[2])) / eps;
+      return Math.hypot(dkx, dky, dkz) * rMin > 0.05;
+    };
     const added: { s: number; a: number; b: number }[] = [];
     for (const x of stops) {
-      if (!closed && !(x > s0 + 2 * h && x < s1 - 2 * h)) continue;
+      if (!closed && !(x > s0 + minGap && x < s1 - minGap)) continue;
       const nearExisting = (b: { s: number }) => {
         const d = Math.abs(b.s - x);
-        return d < 2 * h || (closed && L - d < 2 * h);
+        return d < minGap || (closed && L - d < minGap);
       };
       if (breaks.some(nearExisting) || added.some(nearExisting)) continue;
       // Find the exact face-pair owner from the stretch containing x (handling closed wraparound).
-      const prevs = breaks.filter(b => b.s <= x);
-      const owner = prevs.length ? prevs.reduce((best, b) => b.s > best.s ? b : best) : breaks.reduce((best, b) => b.s > best.s ? b : best);
-      added.push({ s: x, a: owner.a, b: owner.b });
+      let ownerIdx = -1;
+      for (let bi = 0; bi < breaks.length; bi++) if (breaks[bi].s <= x && (ownerIdx < 0 || breaks[bi].s > breaks[ownerIdx].s)) ownerIdx = bi;
+      if (ownerIdx < 0) for (let bi = 0; bi < breaks.length; bi++) if (ownerIdx < 0 || breaks[bi].s > breaks[ownerIdx].s) ownerIdx = bi;
+      if (!stretchNeedsSplit(x, ownerIdx)) continue;
+      added.push({ s: x, a: breaks[ownerIdx].a, b: breaks[ownerIdx].b });
     }
     if (added.length) {
       breaks.push(...added);
@@ -410,7 +434,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     const nextN = 2 * Math.ceil(N * Math.max(tries ? 1.25 : 2, 1.15 * positionalRate, 1.15 * tangentRate) / 2);
     const globalNext = stretchFrac.map(f => Math.max(4, 2 * Math.round(nextN * f / 2)));
     const globalTotal = globalNext.reduce((acc, c) => acc + c, 0);
-    const globalCap = chamfer && breaks.length >= 6 ? 512 : 2048;
+    const globalCap = breaks.length >= 6 ? 512 : 2048;
     if (fitNeedsGlobal || (!usedPerStretch && globalTotal <= globalCap)) {
       N = nextN;
       for (let k = 0; k < breaks.length; k++) stretchCounts[k] = Math.max(stretchCounts[k], globalNext[k]);
