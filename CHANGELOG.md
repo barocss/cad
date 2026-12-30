@@ -4,6 +4,24 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.149] - 2026-12-30
+
+### Added (`@barocss/gpu`, `@barocss/cad-cli`, `@barocss/cad-cae`, `@barocss/barocad`, `@barocss/cad-model`, `@barocss/physics`)
+- **Dual Studio Glass/Metal Environment & 3D Cathedral `wood_grain` (#6264)**: Separated clean glass transmission backdrop lobe from opaque metal negative-fill reflections under `studio-warm` (`var<storage,> = 8 <= 8`) and upgraded `wood_grain` to 3D concentric growth-ring cathedral albedo veins + open-pore roughness across RT and PT.
+- **Reverse-CAD Metrology, 1px Edge Overlay, Floating-Part Gate & Knolling Catalog (#6263)**: Added inner+outer `1px` RGB & `R-B` chroma edge overlays + RT/PT speckle ratio, `measure_joints` floating-part `air_gap > 0.25 mm` FAIL gate, automatic single-part Knolling catalog, and 4 Single-View Metrology utilities.
+- **BaroCAD Robotics, Sim2Real USD/Multi-Convex & Stop-for-Review (#6260, #6261, part of #4419, #3459, #4928)**: Lowered articulated `.barocad` `mate` statements to `doc.robot`, added deterministic `multi_convex` collision decomposition across URDF/MJCF/USD/SDF, wired `export_usd` + direct `.barocad` input + 2-stage Stop-for-Review `annotate_review` into `cad-cli`.
+- **End-to-End CAM Pipeline & Watertight B-Rep STEP Soft-Jaw Solids (#6259, part of #4712, #3463, #3464)**: Wired `cam_plan`, `cam_soft_jaw` (exact B-Rep STEP AP242), `cam_simulate_stock`, `cam_backplot`, and `cam_emit_gcode` (enforcing `gcode-release-gate`) into `cad-cli` MCP/CLI.
+- **Implicit Stiff MBD Integrator (#6258, part of #4419)**: Added A-stable/L-stable 2nd-order implicit TR-BDF2 integrator to `@barocss/physics` `mbd-solver.ts` for ultra-stiff Hertzian cam-followers.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`, `@barocss/cad-model`, `@barocss/cad-cli`)
+- **6.0x Multi-Part Curved Assembly Round-Trip Speedup (#6253, closes #6248)**: Eliminated redundant multi-part B-Rep re-evaluation, `O(N^2)` decompiler prefix slices, and duplicate curved clearance CSG (`15.05s -> 3.07s`, curved clearance `9.7x` faster).
+- **Anisotropic Flat-Strap `sweep` `corner_r`, G1 Rounded-Loop Guard & Order-Independent `DisplayEdge` Chaining (#6265)**: Replaced isotropic circumradius check with RMF bend-plane directional extent, tightened G1 tangency guard (`|cross| <= 1e-8`), and fixed out-of-order `DisplayEdge` chain merging.
+- **Kernel & CLI Precision Fixes (#6243, #6244, #6246, #6255, #6257)**: Analytical `measureJoints` SSOT (#6233), IEEE-754 1-ULP Z-gap welding (#6237), tapered rounded-rect loft bottom fillet convergence & `loft->fillet->shell` speedup (#6231, #6232), 3 pre-existing rollover-fillet/linked-relink test fixes (#4942), and off-center planar `scale_ticks` bore clearance.
+
+### Changed (`@barocss/cad`, SDK Workspace)
+- **Root Barrel Subpath Split & Monolith Modularization (#6245, #6247, #6249-#6251, closes #3543, #3544)**: Split `@barocss/cad` root barrel into 5 domain subpaths and modularized all 12 monolithic v0.5.0 files into `<450L` submodules with zero API drift.
+- **SDK Legacy Hygiene Burn-Down (#6252, #6254, #6256, #6262, part of #3545)**: Reduced exact duplicate functions (`706 -> 282`) and nested declarations (`189 -> 50`) while keeping `@barocss/cad-react/sdk#export` at `259.9 / 260.0 KB`.
+
 ## [0.5.148] - 2026-12-30
 
 ### Added (`@barocss/cad`, `@barocss/cad-interop`, `@barocss/barocad`, `@barocss/cad-cli`)
