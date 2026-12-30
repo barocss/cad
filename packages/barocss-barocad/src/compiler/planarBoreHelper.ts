@@ -1,5 +1,6 @@
 import { type Brep } from '@barocss/cad-model/engine';
 import type { BarocadFaceDirection } from '../types.js';
+import type { ArcSweepSpec } from './builderSharedHelpers.js';
 import { parseVec2 } from './parseHelpers.js';
 
 export interface PlanarInnerBoreSpec {
@@ -249,30 +250,252 @@ export function parsePlanarScaleTicksOffset(
   return [uv[0], uv[1]];
 }
 
-/** Applies a 2D face-local `at=[u, v]` offset to a planar `scale_ticks` host and validates face bounds. */
+const FULL_CIRCLE_ARC: ArcSweepSpec = { startDeg: 0, spanDeg: 360, clockwise: false };
+
+const CARDINAL_TRIG: readonly (readonly [number, number, number])[] = [
+  [0, 1, 0],
+  [90, 0, 1],
+  [180, -1, 0],
+  [270, 0, -1],
+];
+
+export interface ArcTrigExtrema {
+  readonly isFullCircle: boolean;
+  readonly a0Deg: number;
+  readonly a1Deg: number;
+  readonly minCos: number;
+  readonly maxCos: number;
+  readonly minSin: number;
+  readonly maxSin: number;
+}
+
+function cosSinDeg(deg: number): readonly [number, number] {
+  const mod = ((deg % 360) + 360) % 360;
+  if (Math.abs(mod) <= 1e-12 || Math.abs(mod - 360) <= 1e-12) return [1, 0];
+  if (Math.abs(mod - 90) <= 1e-12) return [0, 1];
+  if (Math.abs(mod - 180) <= 1e-12) return [-1, 0];
+  if (Math.abs(mod - 270) <= 1e-12) return [0, -1];
+  const rad = (deg * Math.PI) / 180;
+  return [Math.cos(rad), Math.sin(rad)];
+}
+
+/** Exact closed-arc angle membership test modulo 360° for `a0Deg <= a1Deg`. */
+export function angleInClosedArc(phiDeg: number, a0Deg: number, a1Deg: number): boolean {
+  if (!Number.isFinite(phiDeg) || !Number.isFinite(a0Deg) || !Number.isFinite(a1Deg)) return false;
+  if (a1Deg - a0Deg >= 360 - 1e-6) return true;
+  const eps = 1e-9;
+  return Math.ceil((a0Deg - eps - phiDeg) / 360) <= (a1Deg + eps - phiDeg) / 360;
+}
+
+/** Computes exact analytic min/max cosine and sine over the closed arc interval. */
+export function computeArcTrigExtrema(arc: ArcSweepSpec): ArcTrigExtrema {
+  if (!Number.isFinite(arc.startDeg) || !Number.isFinite(arc.spanDeg) || arc.spanDeg <= 0) {
+    throw new Error('Invalid arc sweep specification (startDeg and spanDeg must be finite with spanDeg > 0)');
+  }
+  if (arc.spanDeg >= 360 - 1e-6) {
+    return {
+      isFullCircle: true,
+      a0Deg: arc.startDeg,
+      a1Deg: arc.startDeg + 360,
+      minCos: -1,
+      maxCos: 1,
+      minSin: -1,
+      maxSin: 1,
+    };
+  }
+  const a0Deg = arc.clockwise ? arc.startDeg - arc.spanDeg : arc.startDeg;
+  const a1Deg = arc.clockwise ? arc.startDeg : arc.startDeg + arc.spanDeg;
+  const [c0, s0] = cosSinDeg(a0Deg);
+  const [c1, s1] = cosSinDeg(a1Deg);
+  let minCos = Math.min(c0, c1);
+  let maxCos = Math.max(c0, c1);
+  let minSin = Math.min(s0, s1);
+  let maxSin = Math.max(s0, s1);
+  for (const [deg, c, s] of CARDINAL_TRIG) {
+    if (angleInClosedArc(deg, a0Deg, a1Deg)) {
+      if (c < minCos) minCos = c;
+      if (c > maxCos) maxCos = c;
+      if (s < minSin) minSin = s;
+      if (s > maxSin) maxSin = s;
+    }
+  }
+  return { isFullCircle: false, a0Deg, a1Deg, minCos, maxCos, minSin, maxSin };
+}
+
+/**
+ * Computes exact necessary-and-sufficient radial bounds `[minAllowedR, maxAllowedR]` so that
+ * every point `(du + r*cos(theta), dv + r*sin(theta))` for `theta in arc` stays inside the planar face.
+ */
+export function computePlanarArcRadiusBounds(
+  host: Pick<PlanarOffsetHostLike, 'isCircular' | 'maxRadius' | 'halfU' | 'halfV'>,
+  du: number,
+  dv: number,
+  arc: ArcSweepSpec = FULL_CIRCLE_ARC,
+): { readonly minAllowedR: number; readonly maxAllowedR: number } {
+  if (
+    !Number.isFinite(du) ||
+    !Number.isFinite(dv) ||
+    !Number.isFinite(host.maxRadius) ||
+    !Number.isFinite(host.halfU) ||
+    !Number.isFinite(host.halfV)
+  ) {
+    return { minAllowedR: Infinity, maxAllowedR: -Infinity };
+  }
+  const extrema = computeArcTrigExtrema(arc);
+  if (host.isCircular) {
+    const faceR = host.maxRadius;
+    const distSq = du * du + dv * dv;
+    const dist = Math.sqrt(distSq);
+    let maxProj = 0;
+    if (dist > 1e-12) {
+      if (extrema.isFullCircle) {
+        maxProj = dist;
+      } else {
+        const [c0, s0] = cosSinDeg(extrema.a0Deg);
+        const [c1, s1] = cosSinDeg(extrema.a1Deg);
+        maxProj = Math.max(du * c0 + dv * s0, du * c1 + dv * s1);
+        const phiDeg = (Math.atan2(dv, du) * 180) / Math.PI;
+        if (angleInClosedArc(phiDeg, extrema.a0Deg, extrema.a1Deg)) {
+          maxProj = Math.max(maxProj, dist);
+        }
+      }
+    }
+    const disc = maxProj * maxProj - (distSq - faceR * faceR);
+    if (!Number.isFinite(disc) || disc < -1e-9) {
+      return { minAllowedR: Infinity, maxAllowedR: -Infinity };
+    }
+    const root = Math.sqrt(Math.max(0, disc));
+    return { minAllowedR: Math.max(0, -maxProj - root), maxAllowedR: -maxProj + root };
+  }
+  let rLo = 0;
+  let rHi = Infinity;
+  const constraints: readonly (readonly [number, number])[] = [
+    [extrema.maxCos, host.halfU - du],
+    [-extrema.minCos, host.halfU + du],
+    [extrema.maxSin, host.halfV - dv],
+    [-extrema.minSin, host.halfV + dv],
+  ];
+  for (const [a, b] of constraints) {
+    if (a > 1e-12) {
+      const ub = b / a;
+      if (ub < rHi) rHi = ub;
+    } else if (a < -1e-12) {
+      const lb = b / a;
+      if (lb > rLo) rLo = lb;
+    } else if (b < -1e-6) {
+      return { minAllowedR: Infinity, maxAllowedR: -Infinity };
+    }
+  }
+  return { minAllowedR: rLo, maxAllowedR: rHi };
+}
+
+function pointToRadialSegmentDist(
+  bx: number,
+  by: number,
+  cosT: number,
+  sinT: number,
+  innerR: number,
+  outerR: number,
+): number {
+  const tProj = bx * cosT + by * sinT;
+  const tClamped = Math.min(outerR, Math.max(innerR, tProj));
+  return Math.hypot(bx - tClamped * cosT, by - tClamped * sinT);
+}
+
+/** Exact minimum Euclidean distance from `(bx, by)` to the annular sector `[innerR, outerR] x arc`. */
+export function distanceToAnnularSector(
+  bx: number,
+  by: number,
+  innerR: number,
+  outerR: number,
+  arc: ArcSweepSpec = FULL_CIRCLE_ARC,
+): number {
+  const dB = Math.hypot(bx, by);
+  if (dB <= 1e-12) return innerR;
+  const extrema = computeArcTrigExtrema(arc);
+  const phiDeg = (Math.atan2(by, bx) * 180) / Math.PI;
+  if (extrema.isFullCircle || angleInClosedArc(phiDeg, extrema.a0Deg, extrema.a1Deg)) {
+    if (dB < innerR) return innerR - dB;
+    if (dB > outerR) return dB - outerR;
+    return 0;
+  }
+  const [c0, s0] = cosSinDeg(extrema.a0Deg);
+  const [c1, s1] = cosSinDeg(extrema.a1Deg);
+  return Math.min(
+    pointToRadialSegmentDist(bx, by, c0, s0, innerR, outerR),
+    pointToRadialSegmentDist(bx, by, c1, s1, innerR, outerR),
+  );
+}
+
+/** Applies a 2D face-local `at=[u, v]` offset and arc sweep bounds to a planar `scale_ticks` host. */
 export function applyPlanarScaleTicksOffset<T extends PlanarOffsetHostLike>(
   host: T,
   offset: readonly [number, number] | undefined,
   sideRaw: BarocadFaceDirection,
   targetId: string,
-): { readonly host: T; readonly boreOffset: number; readonly boreRadius: number; readonly hasNonZeroAt: boolean } {
+  arc: ArcSweepSpec = FULL_CIRCLE_ARC,
+): {
+  readonly host: T;
+  readonly boreOffset: number;
+  readonly boreRadius: number;
+  readonly boreCenter: readonly [number, number];
+  readonly nonCoaxialBores: readonly PlanarInnerBoreSpec[];
+  readonly minAllowedR: number;
+  readonly hasNonZeroAt: boolean;
+} {
   const boreRadius = host.minRadius;
   const rawBoreCenter = host.boreCenterOffset;
   const boreDu = rawBoreCenter && Number.isFinite(rawBoreCenter[0]) ? rawBoreCenter[0] : 0;
   const boreDv = rawBoreCenter && Number.isFinite(rawBoreCenter[1]) ? rawBoreCenter[1] : 0;
-  if (!offset) return { host, boreOffset: 0, boreRadius, hasNonZeroAt: false };
-  const [du, dv] = offset;
+  const du = offset ? offset[0] : 0;
+  const dv = offset ? offset[1] : 0;
   const dist = Math.hypot(du, dv);
-  if (dist <= 1e-6) return { host, boreOffset: 0, boreRadius, hasNonZeroAt: false };
-  const localMaxR = host.isCircular
-    ? host.maxRadius - dist
-    : Math.min(host.halfU - Math.abs(du), host.halfV - Math.abs(dv));
-  if (!Number.isFinite(localMaxR) || localMaxR <= 0.2) {
+  const collectNonCoaxial = (skipPrimary: boolean): PlanarInnerBoreSpec[] => {
+    const out: PlanarInnerBoreSpec[] = [];
+    if (!host.innerBores || host.innerBores.length === 0) return out;
+    for (const b of host.innerBores) {
+      if (!Number.isFinite(b.radius) || b.radius <= 0 || !Number.isFinite(b.du) || !Number.isFinite(b.dv)) continue;
+      if (Math.hypot(du - b.du, dv - b.dv) <= 1e-3) continue;
+      if (skipPrimary && boreRadius > 0 && Math.hypot(b.du - boreDu, b.dv - boreDv) <= 1e-3 && Math.abs(b.radius - boreRadius) <= 1e-3) {
+        continue;
+      }
+      out.push(b);
+    }
+    return out;
+  };
+  if (dist <= 1e-6) {
+    const bounds = computePlanarArcRadiusBounds(host, 0, 0, arc);
+    const localMaxR = Number.isFinite(bounds.maxAllowedR) && bounds.maxAllowedR > host.maxRadius
+      ? bounds.maxAllowedR
+      : host.maxRadius;
+    return {
+      host: localMaxR !== host.maxRadius ? { ...host, maxRadius: localMaxR } : host,
+      boreOffset: 0,
+      boreRadius,
+      boreCenter: [boreDu, boreDv],
+      nonCoaxialBores: collectNonCoaxial(true),
+      minAllowedR: 0,
+      hasNonZeroAt: false,
+    };
+  }
+  const bounds = computePlanarArcRadiusBounds(host, du, dv, arc);
+  const localMaxR = bounds.maxAllowedR;
+  const minAllowedR = bounds.minAllowedR;
+  const availableSpan = localMaxR - minAllowedR;
+  if (
+    !Number.isFinite(localMaxR) ||
+    !Number.isFinite(minAllowedR) ||
+    localMaxR <= 0.2 ||
+    availableSpan <= 0.2
+  ) {
     const scopeDesc = host.isCircular
       ? `circular face maxRadius=${host.maxRadius.toFixed(3)} mm`
       : `face half-extents ${host.halfU.toFixed(3)}×${host.halfV.toFixed(3)} mm`;
+    const roomMm = Number.isFinite(localMaxR) && Number.isFinite(availableSpan)
+      ? Math.min(localMaxR, availableSpan)
+      : 0;
     throw new Error(
-      `Invalid scale_ticks at "[${du}, ${dv}]" on "${targetId}" ${sideRaw} face: offset leaves insufficient room (${localMaxR.toFixed(3)} mm <= 0.2 mm within ${scopeDesc})`,
+      `Invalid scale_ticks at "[${du}, ${dv}]" on "${targetId}" ${sideRaw} face: offset leaves insufficient room (${roomMm.toFixed(3)} mm <= 0.2 mm within ${scopeDesc})`,
     );
   }
   const shiftedCenter: [number, number, number] = [
@@ -305,22 +528,46 @@ export function applyPlanarScaleTicksOffset<T extends PlanarOffsetHostLike>(
     },
     boreOffset: coaxialWithPrimaryBore ? 0 : boreDist,
     boreRadius,
+    boreCenter: [boreDu, boreDv],
+    nonCoaxialBores: collectNonCoaxial(true),
+    minAllowedR,
     hasNonZeroAt: true,
   };
 }
 
-/** Verifies an off-center planar dial does not overlap a concentric bore at the original face center. */
+/** Verifies an off-center planar dial or partial arc does not overlap any non-coaxial planar bore. */
 export function assertOffCenterPlanarBoreClearance(
   outerR: number,
   h: number,
   boreRadius: number,
   boreOffset: number,
   offset: readonly [number, number] | undefined,
+  arc: ArcSweepSpec = FULL_CIRCLE_ARC,
+  boreCenter?: readonly [number, number],
+  nonCoaxialBores?: readonly PlanarInnerBoreSpec[],
 ): void {
-  if (boreRadius <= 0 || boreOffset <= 1e-6) return;
-  if (boreOffset - outerR >= boreRadius - 1e-4 || (outerR - h) - boreOffset >= boreRadius - 1e-4) return;
+  const innerR = outerR - h;
+  const du = offset ? offset[0] : 0;
+  const dv = offset ? offset[1] : 0;
   const atStr = offset ? `[${offset[0]}, ${offset[1]}]` : '[0, 0]';
-  throw new Error(
-    `scale_ticks at=${atStr} (r=${outerR.toFixed(3)} mm, h=${h.toFixed(3)} mm) overlaps planar bore (minRadius=${boreRadius.toFixed(3)} mm at face center)`,
-  );
+  if (boreRadius > 0 && boreOffset > 1e-6) {
+    const bx = boreCenter ? boreCenter[0] - du : boreOffset;
+    const by = boreCenter ? boreCenter[1] - dv : 0;
+    const dist = distanceToAnnularSector(bx, by, innerR, outerR, arc);
+    if (dist < boreRadius - 1e-4) {
+      throw new Error(
+        `scale_ticks at=${atStr} (r=${outerR.toFixed(3)} mm, h=${h.toFixed(3)} mm) overlaps planar bore (minRadius=${boreRadius.toFixed(3)} mm at face center)`,
+      );
+    }
+  }
+  if (nonCoaxialBores && nonCoaxialBores.length > 0) {
+    for (const b of nonCoaxialBores) {
+      const dist = distanceToAnnularSector(b.du - du, b.dv - dv, innerR, outerR, arc);
+      if (dist < b.radius - 1e-4) {
+        throw new Error(
+          `scale_ticks at=${atStr} (r=${outerR.toFixed(3)} mm, h=${h.toFixed(3)} mm) overlaps planar bore (radius=${b.radius.toFixed(3)} mm at [${b.du.toFixed(3)}, ${b.dv.toFixed(3)}])`,
+        );
+      }
+    }
+  }
 }

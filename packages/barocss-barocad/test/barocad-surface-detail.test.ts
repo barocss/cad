@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import { runStrictKernelBrepCheck } from '../src/benchmark.ts';
+import {
+  angleInClosedArc,
+  computeArcTrigExtrema,
+  computePlanarArcRadiusBounds,
+  distanceToAnnularSector,
+} from '../src/compiler/planarBoreHelper.ts';
 import { tryComputeAnalyticTargetBounds } from '../src/compiler/threadAndTextModifiers.ts';
 import { layoutVectorTextStrokes } from '../src/glyphs.ts';
 import {
@@ -3222,4 +3228,289 @@ scale_ticks ring face=planar side=top at=[25, 0] r=10 count=12 major_every=3
   });
   assert.equal(fpZero.ok, true, `zeroOffset failed: ${fpZero.errors.join('; ')}`);
   assert.doesNotMatch(fpZero.decompiled1, /\bat=\[0, 0\]/, 'at=[0, 0] omits redundant zero offset');
+});
+
+test('#6283: planar scale_ticks at=[u,v] uses exact partial-arc bounds on rectangular/circular faces, outside pivots, rotations, and bore clearance', () => {
+  // 1. Exact #6283 VU meter repro (rectangular face, side=-y, shifted pivot at=[0, -18], upward partial arc 40..140 deg)
+  const vuMeterRepro = `
+part dial:
+  box dl_raw size=[95.4, 2.0, 45.4]
+  scale_ticks dl_raw face=planar side=-y r=34.0 count=21 major_every=5 h=4.5 width=0.65 depth=0.35 start=40 span=100 mode=decal axis=y at=[0, -18.0] labels=none color="#2a241f"
+`.trim();
+  const vuCompile = compileBarocad(vuMeterRepro);
+  assert.equal(vuCompile.ok, true, `VU meter repro failed: ${vuCompile.ok ? '' : vuCompile.errors.join('; ')}`);
+  if (vuCompile.ok) {
+    const ev = evaluateDoc(vuCompile.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 2);
+      const tickBody = ev.bodies[1];
+      const tb = tickBody.mesh.bounds;
+      // Exact outer arc: u in [-26.05, +26.05], v in [+3.86, +16.00]; inner arc: v >= +0.96; strictly inside [-47.7, 47.7] x [-22.7, 22.7]
+      assert.ok(tb.min[0] >= -26.5 && tb.max[0] <= 26.5, `X bounds out of expected arc span: [${tb.min[0]}, ${tb.max[0]}]`);
+      assert.ok(Math.abs(tb.min[0] + tb.max[0]) < 1e-3, `X bounds must be symmetric: [${tb.min[0]}, ${tb.max[0]}]`);
+      assert.ok(tb.min[2] >= 0.5 && tb.max[2] <= 16.5, `Z bounds out of expected arc span: [${tb.min[2]}, ${tb.max[2]}]`);
+      assert.ok(tb.min[0] > -47.7 && tb.max[0] < 47.7 && tb.min[2] > -22.7 && tb.max[2] < 22.7, 'ticks must stay strictly inside dial face');
+      assert.ok(Math.abs(tb.max[1] - (-1.02)) < 1e-3 && Math.abs(tb.min[1] - (-1.37)) < 1e-3, `Y decal placement mismatch: [${tb.min[1]}, ${tb.max[1]}]`);
+      // Exact closed-form tick decal volume: 5 major (h=4.5) + 16 minor (0.55*4.5=2.475) * width 0.65 * depth 0.35 = 14.12775 mm^3
+      const expectedVol = (5 * 4.5 + 16 * 0.55 * 4.5) * 0.65 * 0.35;
+      assert.ok(Math.abs(tickBody.volume - expectedVol) < 1e-3, `VU tick volume ${tickBody.volume} vs exact ${expectedVol}`);
+    }
+    const fpVu = verifyBarocadRoundTripFixedPoint(vuMeterRepro, {
+      strictBrep: true,
+      maxVolumeRelErr: 1e-6,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(fpVu.ok, true, `VU meter RT failed: ${fpVu.errors.join('; ')}\n${fpVu.decompiled1}`);
+    assert.ok(fpVu.volRelErr <= 1e-6, `VU meter volRelErr=${fpVu.volRelErr}`);
+    assert.match(fpVu.decompiled1, /\bat=\[0, -18\]/, fpVu.decompiled1);
+    assert.match(fpVu.decompiled1, /\bstart=40\b.*\bspan=100\b/, fpVu.decompiled1);
+  }
+
+  // 2. Exact boundary pass & refusal right at partial-arc upper limit (halfV - dv = 22.7 - (-18) = 40.700 mm)
+  const vuJustInside = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=40.6 count=11 major_every=5 h=3.0 width=0.5 depth=0.3 start=40 span=100 at=[0, -18.0]
+`.trim();
+  const rInside = compileBarocad(vuJustInside);
+  assert.equal(rInside.ok, true, rInside.ok ? '' : rInside.errors.join('; '));
+
+  const vuJustOutside = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=40.8 count=11 major_every=5 h=3.0 width=0.5 depth=0.3 start=40 span=100 at=[0, -18.0]
+`.trim();
+  const rOutside = compileBarocad(vuJustOutside);
+  assert.equal(rOutside.ok, false, 'expected r=40.8 > 40.700 to be refused');
+  if (!rOutside.ok) {
+    assert.match(rOutside.errors.join(' '), /scale_ticks r must be in \(0\.2, 40\.700\]/i);
+  }
+
+  // 3. Full-circle regression: span=360 at=[0, -18.0] on same box STILL enforces 4.700 mm limit
+  const vuFullCircleRefuse = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=34.0 count=21 major_every=5 h=4.5 width=0.65 depth=0.35 start=40 span=360 at=[0, -18.0]
+`.trim();
+  const rFullRefuse = compileBarocad(vuFullCircleRefuse);
+  assert.equal(rFullRefuse.ok, false, 'expected full circle span=360 with r=34.0 at=[0, -18] to be refused');
+  if (!rFullRefuse.ok) {
+    assert.match(rFullRefuse.errors.join(' '), /scale_ticks r must be in \(0\.2, 4\.700\]/i);
+  }
+
+  // 4. Pivot strictly OUTSIDE rectangular face (at=[0, -25.0], start=50, span=80 -> minAllowedR = 2.3/sin(50)=3.0024, maxAllowedR=47.700)
+  const outsidePivotPass = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=40.0 count=15 major_every=5 h=4.5 width=0.55 depth=0.3 start=50 span=80 at=[0, -25.0]
+`.trim();
+  const fpOutPivot = verifyBarocadRoundTripFixedPoint(outsidePivotPass, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpOutPivot.ok, true, `outside pivot pass failed: ${fpOutPivot.errors.join('; ')}\n${fpOutPivot.decompiled1}`);
+  const cOutPivot = compileBarocad(outsidePivotPass);
+  if (cOutPivot.ok) {
+    const ev = evaluateDoc(cOutPivot.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const tb = ev.bodies[1].mesh.bounds;
+      assert.ok(tb.min[0] > -47.7 && tb.max[0] < 47.7 && tb.min[2] > -22.7 && tb.max[2] < 22.7, 'outside-pivot ticks must lie strictly inside face');
+    }
+  }
+
+  // Omitted r and h with outside pivot auto-sizes strictly inside [minAllowedR, maxAllowedR]
+  const outsidePivotAuto = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y count=11 major_every=5 start=50 span=80 at=[0, -25.0]
+`.trim();
+  const rOutAuto = compileBarocad(outsidePivotAuto);
+  assert.equal(rOutAuto.ok, true, rOutAuto.ok ? '' : rOutAuto.errors.join('; '));
+
+  // Refusal when outerR <= minAllowedR + 0.05 or inner radius r - h < minAllowedR (pushes inner end below z=-22.7)
+  const outsidePivotSmallR = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=2.5 count=11 h=0.8 start=50 span=80 at=[0, -25.0]
+`.trim();
+  const rOutSmallR = compileBarocad(outsidePivotSmallR);
+  assert.equal(rOutSmallR.ok, false, 'expected outerR < minAllowedR to be refused');
+  if (!rOutSmallR.ok) {
+    assert.match(rOutSmallR.errors.join(' '), /outside planar face bounds/i);
+  }
+
+  const outsidePivotLargeH = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=40.0 count=11 h=38.0 start=50 span=80 at=[0, -25.0]
+`.trim();
+  const rOutLargeH = compileBarocad(outsidePivotLargeH);
+  assert.equal(rOutLargeH.ok, false, 'expected r - h < minAllowedR to be refused');
+  if (!rOutLargeH.ok) {
+    assert.match(rOutLargeH.errors.join(' '), /extends outside planar face bounds/i);
+  }
+
+  // Outside pivot with arc ray parallel to bottom edge (0 deg) or pointing away (220..320 deg) must refuse cleanly
+  for (const [startDeg, spanDeg] of [[0, 90], [220, 100]] as const) {
+    const rBadDir = compileBarocad(`box dl size=[95.4, 2.0, 45.4]\nscale_ticks dl face=planar side=-y r=20 count=11 h=3 start=${startDeg} span=${spanDeg} at=[0, -25.0]`);
+    assert.equal(rBadDir.ok, false, `expected infeasible arc start=${startDeg} span=${spanDeg} from outside pivot to fail`);
+    if (!rBadDir.ok) assert.match(rBadDir.errors.join(' '), /insufficient room/i);
+  }
+
+  // 5. Circular face partial arc: cylinder r=20, at=[0, -10], start=40, span=100
+  // Exact quadratic root: M = -10*sin(40) = -6.427876, maxR = -M + sqrt(M^2 + 300) = 24.90266 mm (>> full-circle 10 mm)
+  const circPartialPass = `
+cylinder dial r=20 h=4
+scale_ticks dial face=planar side=top at=[0, -10] r=24.0 count=15 major_every=5 h=3.0 width=0.45 depth=0.25 start=40 span=100
+`.trim();
+  const fpCirc = verifyBarocadRoundTripFixedPoint(circPartialPass, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpCirc.ok, true, `circular partial arc failed: ${fpCirc.errors.join('; ')}\n${fpCirc.decompiled1}`);
+  const cCirc = compileBarocad(circPartialPass);
+  if (cCirc.ok) {
+    const breps = partBreps(cCirc.doc);
+    assert.equal(breps.length, 2);
+    // Every tick vertex on the circular face must lie within disk radius R=20 (plus half tick-width tangential projection <= 0.25 mm)
+    let maxRadial = 0;
+    for (const v of breps[1].brep.vertices) {
+      const rr = Math.hypot(v.point[0], v.point[1]);
+      if (rr > maxRadial) maxRadial = rr;
+    }
+    assert.ok(maxRadial <= 20.0, `circular partial arc vertex exceeded disk radius 20 mm: maxRadial=${maxRadial}`);
+  }
+
+  const circPartialRefuse = `
+cylinder dial r=20 h=4
+scale_ticks dial face=planar side=top at=[0, -10] r=25.0 count=15 major_every=5 h=3.0 width=0.45 depth=0.25 start=40 span=100
+`.trim();
+  const rCircRefuse = compileBarocad(circPartialRefuse);
+  assert.equal(rCircRefuse.ok, false, 'expected r=25.0 > 24.903 on circular partial arc to be refused');
+  if (!rCircRefuse.ok) {
+    assert.match(rCircRefuse.errors.join(' '), /scale_ticks r must be in \(0\.2, 24\.903\]/i);
+  }
+
+  // Pivot outside circular disk: cylinder r=20, at=[0, -25], start=70, span=40 -> [5.4122, 41.5724]
+  const circOutsidePass = `
+cylinder dial r=20 h=4
+scale_ticks dial face=planar side=top at=[0, -25] r=30.0 count=11 major_every=5 h=4.0 width=0.4 depth=0.2 start=70 span=40
+`.trim();
+  const fpCircOut = verifyBarocadRoundTripFixedPoint(circOutsidePass, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpCircOut.ok, true, `circular outside pivot failed: ${fpCircOut.errors.join('; ')}`);
+
+  const circOutsideLargeH = compileBarocad(`cylinder dial r=20 h=4\nscale_ticks dial face=planar side=top at=[0, -25] r=30.0 count=11 h=26.0 start=70 span=40`);
+  assert.equal(circOutsideLargeH.ok, false, 'expected circular outside pivot inner radius < 5.412 to be refused');
+  if (!circOutsideLargeH.ok) assert.match(circOutsideLargeH.errors.join(' '), /extends outside planar face bounds/i);
+
+  const circOutsideMiss = compileBarocad(`cylinder dial r=20 h=4\nscale_ticks dial face=planar side=top at=[0, -25] r=20.0 count=11 h=3.0 start=0 span=90`);
+  assert.equal(circOutsideMiss.ok, false, 'expected ray missing circular disk (disc < 0) to be refused');
+  if (!circOutsideMiss.ok) assert.match(circOutsideMiss.errors.join(' '), /insufficient room/i);
+
+  // 6. clockwise=true, wrap-around start=315 span=90, negative start=-45 span=90, and tilted/rotated host
+  const vuClockwise = `
+box dl size=[95.4, 2.0, 45.4]
+scale_ticks dl face=planar side=-y r=34.0 count=21 major_every=5 h=4.5 width=0.65 depth=0.35 start=140 span=100 clockwise=true at=[0, -18.0]
+`.trim();
+  const fpCw = verifyBarocadRoundTripFixedPoint(vuClockwise, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpCw.ok, true, `clockwise VU arc failed: ${fpCw.errors.join('; ')}`);
+  assert.match(fpCw.decompiled1, /\bclockwise=true\b/, fpCw.decompiled1);
+
+  // Wrap-around across 0/360: box [100, 4, 40] (halfU=50, halfV=20), at=[-20, 0], start=315 span=90 -> maxR = 20/sin(45) = 28.284 mm
+  const wrapArcPass = `
+box panel size=[100, 4, 40]
+scale_ticks panel face=planar side=-y at=[-20, 0] r=26.0 count=11 major_every=5 h=3.0 width=0.45 depth=0.25 start=315 span=90
+`.trim();
+  const fpWrap = verifyBarocadRoundTripFixedPoint(wrapArcPass, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpWrap.ok, true, `wrap-around 315+90 arc failed: ${fpWrap.errors.join('; ')}`);
+
+  const wrapArcRefuse = compileBarocad(`box panel size=[100, 4, 40]\nscale_ticks panel face=planar side=-y at=[-20, 0] r=28.4 count=11 h=3.0 start=315 span=90`);
+  assert.equal(wrapArcRefuse.ok, false, 'expected wrap-around r=28.4 > 28.284 to be refused');
+  if (!wrapArcRefuse.ok) assert.match(wrapArcRefuse.errors.join(' '), /scale_ticks r must be in \(0\.2, 28\.284\]/i);
+
+  const negStartPass = compileBarocad(`box panel size=[100, 4, 40]\nscale_ticks panel face=planar side=-y at=[-20, 0] r=26.0 count=11 major_every=5 h=3.0 start=-45 span=90`);
+  assert.equal(negStartPass.ok, true, negStartPass.ok ? '' : negStartPass.errors.join('; '));
+
+  const tiltedVu = `
+box dl size=[95.4, 2.0, 45.4] rot=[10, -20, 30]
+scale_ticks dl face=planar side=-y r=34.0 count=21 major_every=5 h=4.5 width=0.65 depth=0.35 start=40 span=100 at=[0, -18.0]
+`.trim();
+  const fpTiltedVu = verifyBarocadRoundTripFixedPoint(tiltedVu, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpTiltedVu.ok, true, `tilted VU arc failed: ${fpTiltedVu.errors.join('; ')}`);
+
+  // 7. Off-center bore clearance for partial arcs: avoid vs sweep across vs grazing boundary ray
+  const ringAvoidBore = `
+tube ring od=80 id=20 h=4
+scale_ticks ring face=planar side=top at=[15, 0] r=18 h=4 count=11 major_every=5 start=-45 span=90
+`.trim();
+  const fpAvoid = verifyBarocadRoundTripFixedPoint(ringAvoidBore, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpAvoid.ok, true, `partial arc avoiding center bore failed: ${fpAvoid.errors.join('; ')}`);
+
+  const ringSweepBore = compileBarocad(`tube ring od=80 id=20 h=4\nscale_ticks ring face=planar side=top at=[15, 0] r=18 h=4 count=11 start=135 span=90`);
+  assert.equal(ringSweepBore.ok, false, 'expected partial arc sweeping across center bore to be refused');
+  if (!ringSweepBore.ok) assert.match(ringSweepBore.errors.join(' '), /overlaps planar bore/i);
+
+  // Grazing arc [90, 150]: bore ray 180 deg is outside arc, but boundary ray 150 deg passes at d=7.568 < boreR=10
+  const ringGrazeBore = compileBarocad(`tube ring od=80 id=20 h=4\nscale_ticks ring face=planar side=top at=[15, 0] r=18 h=4 count=11 start=90 span=60`);
+  assert.equal(ringGrazeBore.ok, false, 'expected grazing partial arc boundary ray intruding into bore to be refused');
+  if (!ringGrazeBore.ok) assert.match(ringGrazeBore.errors.join(' '), /overlaps planar bore/i);
+
+  // Non-coaxial off-center secondary hole on rectangular panel: partial arc avoids vs hits hole
+  const holePanelAvoid = compileBarocad([
+    'box plate size=[120, 80, 6] at=[0, 0, 3]',
+    'hole plate d=16 depth=6 at=[-25, 0, 6] axis=z',
+    'scale_ticks plate face=planar side=top at=[-10, 0] r=20 h=4 count=11 start=-45 span=90',
+  ].join('\n'));
+  assert.equal(holePanelAvoid.ok, true, holePanelAvoid.ok ? '' : holePanelAvoid.errors.join('; '));
+
+  const holePanelHit = compileBarocad([
+    'box plate size=[120, 80, 6] at=[0, 0, 3]',
+    'hole plate d=16 depth=6 at=[-25, 0, 6] axis=z',
+    'scale_ticks plate face=planar side=top at=[-10, 0] r=20 h=4 count=11 start=135 span=90',
+  ].join('\n'));
+  assert.equal(holePanelHit.ok, false, 'expected partial arc sweeping across off-center secondary hole to be refused');
+  if (!holePanelHit.ok) assert.match(holePanelHit.errors.join(' '), /overlaps planar bore/i);
+
+  // 8. Direct analytic helper checks & non-finite guards (Pillar 3)
+  assert.equal(angleInClosedArc(0, 315, 405), true);
+  assert.equal(angleInClosedArc(90, 40, 140), true);
+  assert.equal(angleInClosedArc(0, 40, 140), false);
+  assert.equal(angleInClosedArc(Number.NaN, 40, 140), false);
+
+  const extVu = computeArcTrigExtrema({ startDeg: 40, spanDeg: 100, clockwise: false });
+  assert.equal(extVu.isFullCircle, false);
+  assert.equal(extVu.maxSin, 1);
+  assert.ok(Math.abs(extVu.maxCos - Math.cos((40 * Math.PI) / 180)) < 1e-12);
+  assert.ok(Math.abs(extVu.minCos + Math.cos((40 * Math.PI) / 180)) < 1e-12);
+  assert.ok(Math.abs(extVu.minSin - Math.sin((40 * Math.PI) / 180)) < 1e-12);
+
+  assert.throws(() => computeArcTrigExtrema({ startDeg: Number.NaN, spanDeg: 90, clockwise: false }), /finite/i);
+  assert.throws(() => computeArcTrigExtrema({ startDeg: 0, spanDeg: 0, clockwise: false }), /spanDeg > 0/i);
+
+  const nanBounds = computePlanarArcRadiusBounds({ isCircular: false, maxRadius: 20, halfU: 40, halfV: 20 }, Number.NaN, 0);
+  assert.equal(Number.isFinite(nanBounds.maxAllowedR), false);
+
+  // Exact annular sector distance checks
+  assert.equal(distanceToAnnularSector(0, 0, 14, 18, { startDeg: 0, spanDeg: 360, clockwise: false }), 14);
+  assert.equal(distanceToAnnularSector(16, 0, 14, 18, { startDeg: -45, spanDeg: 90, clockwise: false }), 0);
+  const dAvoid = distanceToAnnularSector(-15, 0, 14, 18, { startDeg: -45, spanDeg: 90, clockwise: false });
+  const expectedAvoid = Math.hypot(-15 - 14 * Math.SQRT1_2, -14 * Math.SQRT1_2);
+  assert.ok(Math.abs(dAvoid - expectedAvoid) < 1e-9, `expected exact distance ${expectedAvoid}, got ${dAvoid}`);
 });
