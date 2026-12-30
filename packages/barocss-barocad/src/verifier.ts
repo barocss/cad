@@ -1,6 +1,7 @@
 import { bodyKey, emptyDoc, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
+import { checkBrep, evaluateDoc, exportStep, exportStudioStep, type Brep } from '@barocss/cad-model/engine';
 import { compileBarocad, formatKernelEvalError } from './compiler.js';
+import { partBrepsBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { decompileStudioDocToBarocad } from './decompiler.js';
 import { tryDetectRackPolygon } from './decompiler/gearRackPipeStrutDetectors.js';
 import {
@@ -319,6 +320,31 @@ function verifyZeroGearAndRackClashes(
  *   3. `D2 = decompileStudioDocToBarocad(doc2)`: 2nd-order decompile fixed-point idempotence
  *      (`D2.trim() === D1.trim()`, or `volRelErr(D2, D1) <= 1e-9` & `astLineCountDiff === 0`).
  */
+function exportBarocadStepTextCached(
+  doc: StudioDoc,
+  cachedBreps: readonly { readonly key: string; readonly brep: Brep }[] | null,
+  name: string,
+): string {
+  const needsStudioExporter =
+    Boolean(doc.instances && doc.instances.length > 0) ||
+    doc.nodes.some(
+      (n) =>
+        n.kind === 'scale' ||
+        n.kind === 'band-surface' ||
+        (n as { role?: string }).role === 'infill',
+    );
+  if (!needsStudioExporter) {
+    const entries = cachedBreps ?? partBrepsBarocadDocCached(doc);
+    if (entries.length > 0 && entries.every((e) => e.brep.bodies.length > 0)) {
+      return exportStep(
+        entries.map((e) => e.brep),
+        { name },
+      );
+    }
+  }
+  return exportStudioStep(doc, { name }).text;
+}
+
 export function verifyBarocadRoundTripFixedPoint(
   source: string,
   options?: BarocadVerifyOptions,
@@ -414,12 +440,14 @@ export function verifyBarocadRoundTripFixedPoint(
     }
   }
 
+  let cachedBreps1: { key: string; brep: Brep }[] | null = null;
   if (strictBrep) {
     if (errors.some((e) => /FILLET_BUDGET_EXCEEDED|BOOLEAN_BUDGET_EXCEEDED|exceeded its \d+\s*ms budget/i.test(e))) {
       errors.push('Stage 1 strict checkBrep skipped: prior kernel budget exceeded');
     } else {
       try {
-        for (const { key, brep } of partBreps(compiled1.doc)) {
+        cachedBreps1 = partBrepsBarocadDocCached(compiled1.doc);
+        for (const { key, brep } of cachedBreps1) {
           const rep = checkBrep(brep, { strict: true });
           if (!rep.valid) {
             for (const issue of rep.issues) {
@@ -446,8 +474,8 @@ export function verifyBarocadRoundTripFixedPoint(
   let stepManifold: BarocadStepManifoldSummary | null = null;
   if (checkStepManifold) {
     try {
-      const step1 = exportStudioStep(compiled1.doc, { name: 'barocad_verify_1' });
-      stepManifold = verifyStepClosedShellManifoldText(step1.text);
+      const step1Text = exportBarocadStepTextCached(compiled1.doc, cachedBreps1, 'barocad_verify_1');
+      stepManifold = verifyStepClosedShellManifoldText(step1Text);
       if (!stepManifold.valid || stepManifold.closedShellCount < bodies1.length) {
         errors.push(
           `Stage 1 STEP CLOSED_SHELL manifold failure: valid=${stepManifold.valid}, shells=${stepManifold.closedShellCount}/${bodies1.length}, open=${stepManifold.openBoundaryEdgeCount}, unbalanced=${stepManifold.unbalancedEdgeCount}, non2Manifold=${stepManifold.nonTwoManifoldEdgeCount}, brokenLoops=${stepManifold.brokenLoopCount}, dangling=${stepManifold.danglingRefCount}`,
@@ -538,9 +566,11 @@ export function verifyBarocadRoundTripFixedPoint(
     }
   }
 
+  let cachedBreps2: { key: string; brep: Brep }[] | null = null;
   if (strictBrep) {
     try {
-      for (const { key, brep } of partBreps(compiled2.doc)) {
+      cachedBreps2 = partBrepsBarocadDocCached(compiled2.doc);
+      for (const { key, brep } of cachedBreps2) {
         const rep = checkBrep(brep, { strict: true });
         if (!rep.valid) {
           for (const issue of rep.issues) {
@@ -556,7 +586,7 @@ export function verifyBarocadRoundTripFixedPoint(
   if (checkStepManifold) {
     try {
       const step2 = verifyStepClosedShellManifoldText(
-        exportStudioStep(compiled2.doc, { name: 'barocad_verify_2' }).text,
+        exportBarocadStepTextCached(compiled2.doc, cachedBreps2, 'barocad_verify_2'),
       );
       if (!step2.valid || step2.closedShellCount < bodies2.length) {
         errors.push(

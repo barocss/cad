@@ -1,6 +1,6 @@
-import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
 
 interface DirectShapingDecompileContext {
@@ -97,11 +97,7 @@ function foldSplitSideChain(
 }
 
 function semanticFaceToken(doc: StudioDoc, parentRef: { node: number; side: string }, faceName: string): string | null {
-  const probeDoc = prefixDoc(doc, parentRef.node + 1);
-  const probeEval = evaluateBarocadDocCached(probeDoc);
-  if (!probeEval.ok) return null;
-  const parentKey = bodyKey(parentRef as { node: number; side: 'solid' }, probeDoc.nodes);
-  const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+  const parentBody = evaluateNodeParentBodyCached(doc, parentRef as BodyRef);
   if (!parentBody) return null;
   const face = parentBody.mesh.faces.find((f) => f.name === faceName || f.name?.replace(/#\d+$/, '') === faceName);
   if (!face?.normal || !face.centroid || face.exact?.kind !== 'plane') return null;

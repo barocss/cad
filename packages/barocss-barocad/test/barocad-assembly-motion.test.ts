@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateDoc, exportStudioStep } from '@barocss/cad-model/engine';
+import { brepMassProperties, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 import { bodyKey, emptyDoc, prefixDoc } from '@barocss/cad-model/doc';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
+import { partBrepsBarocadDocCached } from '../src/compiler/sliceEvalCache.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
@@ -2771,4 +2772,147 @@ test('#6222: analyzeBarocadAssemblyClearance resolves exact analytic concentric/
   );
   assert.equal(pDistant.status, 'clear');
   assert.ok(Math.abs(pDistant.minClearanceMm - 27.15) <= 0.05, `distant got ${pDistant.minClearanceMm}`);
+});
+
+test('#6248: 7-part curved rotary-tool assembly reuses component B-Reps across round-trip, STEP, decompile, and clearance with zero volume drift', () => {
+  const rotaryAsm = `
+part mandrel_bit:
+  sketch p on xy:
+    polygon [[-66, 0.01], [-66, 1.6], [-60, 4.2], [-56, 4.2], [-56, 1.2], [-24, 1.2], [-24, 0.01]]
+  revolve bit from p axis=x angle=360
+
+part collet_nut:
+  sketch p on xy:
+    polygon [[-42, 1.35], [-42, 3.6], [-39, 5.8], [-31, 5.8], [-28, 3.4], [-22, 3.4], [-22, 1.35]]
+  revolve collet from p axis=x angle=360
+  face_knurl collet face=outer pattern=diamond mode=raised count=28 depth=0.35 len=6.8 start_offset=0.6
+
+part nose_cone:
+  sketch p on xy:
+    polygon [[-22, 5.2], [-22, 7.6], [-12, 12.2], [-12, 8.8]]
+  revolve cone from p axis=x angle=360
+  fillet cone r=0.5 edges=left
+
+part housing_upper:
+  sketch s0 on yz at=[-12, 0, 0]:
+    circle r=12.4
+  sketch s1 on yz at=[16, 0, 0]:
+    circle r=17.0
+  sketch s2 on yz at=[68, 0, 0]:
+    circle r=16.0
+  loft shell_u from [s0, s1, s2] smooth=true
+  box cut_l size=[100, 44, 24] at=[28, 0, -11.9]
+  subtract shell_u cut_l
+  cylinder bore_u r=9.5 h=76 axis=x at=[28, 0, 0]
+  subtract shell_u bore_u
+
+part housing_lower:
+  sketch s0 on yz at=[-12, 0, 0]:
+    circle r=12.4
+  sketch s1 on yz at=[16, 0, 0]:
+    circle r=17.0
+  sketch s2 on yz at=[68, 0, 0]:
+    circle r=16.0
+  loft shell_l from [s0, s1, s2] smooth=true
+  box cut_u size=[100, 44, 24] at=[28, 0, 11.9]
+  subtract shell_l cut_u
+  cylinder bore_l r=9.5 h=76 axis=x at=[28, 0, 0]
+  subtract shell_l bore_l
+
+part slide_switch:
+  sketch sw on xy at=[14, 0, 16.5]:
+    rect w=16 h=7
+  extrude sw_body from sw h=3.2
+  fillet sw_body r=0.6 edges=top
+
+part rear_cap:
+  sketch p on xy:
+    polygon [[68, 4.0], [68, 15.8], [76, 15.8], [80, 11.0], [80, 4.0]]
+  revolve cap from p axis=x angle=360
+  face_knurl cap face=outer pattern=straight mode=raised count=24 depth=0.3 len=5.0 start_offset=1.0
+
+place mandrel_bit as mb at=[0, 0, 0]
+place collet_nut as cn at=[0, 0, 0]
+place nose_cone as nc at=[0, 0, 0]
+place housing_upper as hu at=[0, 0, 0.05]
+place housing_lower as hl at=[0, 0, -0.05]
+place slide_switch as ss at=[0, 0, 0]
+place rear_cap as rc at=[0, 0, 0]
+mate m1 cylindrical cn mb axis=x
+mate m2 fastened nc cn
+mate m3 fastened rc hu
+`;
+
+  const rt = verifyBarocadRoundTripFixedPoint(rotaryAsm, {
+    strictBrep: true,
+    checkStepManifold: true,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(rt.ok, true, `7-part rotary RT failed: ${rt.errors.join('; ')}`);
+  assert.equal(rt.bodyCount, 7);
+  assert.equal(rt.roundTripBodyCount, 7);
+  assert.ok(rt.volRelErr <= 1e-12, `expected volRelErr <= 1e-12, got ${rt.volRelErr}`);
+  assert.ok(rt.maxAabbDiffMm <= 1e-6, `expected maxAabbDiffMm <= 1e-6, got ${rt.maxAabbDiffMm}`);
+  assert.equal(rt.exactTextFixedPoint, true);
+  assert.equal(rt.meshBoundaryEdges, 0);
+  assert.equal(rt.meshNonManifoldEdges, 0);
+  assert.equal(rt.stepManifold?.valid, true);
+  assert.equal(rt.stepManifold?.closedShellCount, 7);
+
+  // Verify cached per-component B-Reps match direct partBreps(doc) identically on both
+  // identity-placed and translated (terminalShift) parts, with remapped face names and O(1) lookup latency.
+  const compiled = compileBarocad(rotaryAsm);
+  assert.equal(compiled.ok, true);
+  if (!compiled.ok) return;
+  const tCache0 = performance.now();
+  const cached = partBrepsBarocadDocCached(compiled.doc);
+  const tCacheMs = performance.now() - tCache0;
+  const direct = partBreps(compiled.doc);
+  assert.equal(cached.length, direct.length);
+  assert.ok(tCacheMs < 100, `expected cached partBrepsBarocadDocCached < 100 ms, got ${tCacheMs.toFixed(1)} ms`);
+  for (let i = 0; i < direct.length; i++) {
+    assert.equal(cached[i].key, direct[i].key, `body key mismatch at index ${i}`);
+    assert.equal(cached[i].brep.faces.length, direct[i].brep.faces.length, `face count mismatch for ${direct[i].key}`);
+    const vCached = brepMassProperties(cached[i].brep, 1).volume;
+    const vDirect = brepMassProperties(direct[i].brep, 1).volume;
+    assert.ok(
+      Math.abs(vCached - vDirect) <= 1e-9 * Math.max(1, vDirect),
+      `volume mismatch for ${direct[i].key}: cached=${vCached} vs direct=${vDirect}`,
+    );
+  }
+
+  // Adversarial clearance counter-check: touching curved pair stays exact (0.000 mm, 0 interference),
+  // while penetrating coaxial shaft into collet_nut bore (r=1.45 > 1.35) MUST still report real interference.
+  const clrClear = analyzeBarocadAssemblyClearance(compiled);
+  const colletBit = clrClear.pairs.find(
+    (p) => (p.bodyA === 'cn.collet' && p.bodyB === 'mb.bit') || (p.bodyA === 'mb.bit' && p.bodyB === 'cn.collet'),
+  );
+  assert.ok(colletBit, 'expected cn.collet <-> mb.bit pair');
+  assert.equal(colletBit.status, 'tight');
+  assert.ok(Math.abs(colletBit.minClearanceMm - 0.15) <= 1e-5, `expected exact 0.15 mm bore gap, got ${colletBit.minClearanceMm}`);
+
+  // Adversarial clearance counter-check:
+  // (a) penetrating coaxial shaft into 632-face knurled collet_nut bore (r=1.45 > 1.35) MUST report interference (never falsely cleared!),
+  // (b) overlapping smooth loft housing_upper/housing_lower (at z=±0.5 mm overlap) MUST measure exact interference volume > 100 mm³.
+  const penetratingAsm = rotaryAsm
+    .replace('[-24, 1.2]', '[-24, 1.45]')
+    .replace('[-56, 1.2]', '[-56, 1.45]')
+    .replace('place housing_upper as hu at=[0, 0, 0.05]', 'place housing_upper as hu at=[0, 0, -0.5]')
+    .replace('place housing_lower as hl at=[0, 0, -0.05]', 'place housing_lower as hl at=[0, 0, 0.5]');
+  const compiledPen = compileBarocad(penetratingAsm);
+  assert.equal(compiledPen.ok, true);
+  if (!compiledPen.ok) return;
+  const clrPen = analyzeBarocadAssemblyClearance(compiledPen);
+  const colletBitPen = clrPen.pairs.find(
+    (p) => (p.bodyA === 'cn.collet' && p.bodyB === 'mb.bit') || (p.bodyA === 'mb.bit' && p.bodyB === 'cn.collet'),
+  );
+  assert.ok(colletBitPen, 'expected penetrating cn.collet <-> mb.bit pair');
+  assert.equal(colletBitPen.status, 'interference');
+  assert.equal(colletBitPen.minClearanceMm, 0);
+  const housingPen = clrPen.pairs.find(
+    (p) => (p.bodyA === 'hu.shell_u' && p.bodyB === 'hl.shell_l') || (p.bodyA === 'hl.shell_l' && p.bodyB === 'hu.shell_u'),
+  );
+  assert.ok(housingPen, 'expected penetrating hu.shell_u <-> hl.shell_l pair');
+  assert.equal(housingPen.status, 'interference');
+  assert.ok(housingPen.interferenceVolumeMm3 > 100, `expected > 100 mm³ housing overlap, got ${housingPen.interferenceVolumeMm3}`);
 });

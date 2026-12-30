@@ -341,11 +341,14 @@ function buildProjectedFaceSketch(
   }
   if (!rec) throw new Error(`project: unknown body "${bodyId}"`);
 
-  const { subDoc, targetKey } = sliceCtx.buildNodeSliceDoc([rec.nodeIdx]);
-  const breps = partBreps(subDoc);
-  const entry = breps.find((e) => e.key === targetKey) ?? breps.at(-1);
-  if (!entry) throw new Error(`project: body "${bodyId}" has no evaluated B-Rep`);
-  const brep = entry.brep;
+  let brep = sliceCtx.getTargetBrep?.(rec.nodeIdx, (rec.side ?? 'solid') as 'solid');
+  if (!brep) {
+    const { subDoc, targetKey } = sliceCtx.buildNodeSliceDoc([rec.nodeIdx]);
+    const breps = partBreps(subDoc);
+    const entry = breps.find((e) => e.key === targetKey) ?? breps.at(-1);
+    if (!entry) throw new Error(`project: body "${bodyId}" has no evaluated B-Rep`);
+    brep = entry.brep;
+  }
   const loopById = new Map(brep.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));

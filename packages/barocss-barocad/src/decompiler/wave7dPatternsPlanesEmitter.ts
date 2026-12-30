@@ -1,7 +1,6 @@
-import { bodyKey, prefixDoc, type DocPlane, type ModelNode, type PlanarFaceOrPlaneSource, type StudioDoc } from '@barocss/cad-model/doc';
-import { partBreps } from '@barocss/cad-model/engine';
+import { type BodyRef, type DocPlane, type ModelNode, type PlanarFaceOrPlaneSource, type StudioDoc } from '@barocss/cad-model/doc';
 import { collectBrepCylinderGroups, pickUnambiguousInnerCylinder, pickUnambiguousOuterCylinder } from '../compiler/semanticRefHelpers.js';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { evaluateNodeParentBodyCached, getNodeParentBrepCached } from '../compiler/sliceEvalCache.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim } from './transformFolding.js';
 
@@ -78,36 +77,32 @@ function semanticCurvedFaceToken(
   parentRef: { readonly node: number; readonly side: string },
   faceName: string,
 ): string {
-  const probeDoc = prefixDoc(doc, parentRef.node + 1);
-  const probeEval = evaluateBarocadDocCached(probeDoc);
-  if (probeEval.ok) {
-    const parentKey = bodyKey(parentRef as { node: number; side: 'solid' }, probeDoc.nodes);
-    const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
-    if (parentBody) {
-      const curved = parentBody.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
-      const reqBase = faceName.replace(/#\d+$/, '');
-      const reqSuffix = faceName.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
-      if (curved.length === 1) {
-        const cf = curved[0];
-        const cfSuffix = cf.name!.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
-        const nativeMatch = cf.nativeFaces?.some(
-          (nf) => nf.name === faceName || nf.name?.replace(/\bn\d+\./g, '').replace(/#\d+$/, '') === reqSuffix,
-        );
-        if (cf.name === faceName || cfSuffix === reqSuffix || nativeMatch) return 'curved';
-      } else if (curved.length > 1) {
-        const brepEntry = partBreps(probeDoc).find((e) => e.key === parentKey);
-        if (brepEntry) {
-          const groups = collectBrepCylinderGroups(brepEntry.brep, parentBody);
-          const matchesGroup = (g: { readonly name: string; readonly base: string }) =>
-            g.name === faceName || g.base === reqBase || g.name.replace(/#\d+$/, '') === reqBase;
-          const outerCyls = groups.filter((g) => g.outward === 1);
-          const innerCyls = groups.filter((g) => g.outward === -1);
-          if (outerCyls.length === 1 && matchesGroup(outerCyls[0])) return 'curved';
-          const outerPick = pickUnambiguousOuterCylinder(outerCyls);
-          if (outerPick.winner && matchesGroup(outerPick.winner)) return 'outer';
-          const innerPick = pickUnambiguousInnerCylinder(innerCyls);
-          if (innerPick.winner && matchesGroup(innerPick.winner)) return 'inner';
-        }
+  const ref = parentRef as BodyRef;
+  const parentBody = evaluateNodeParentBodyCached(doc, ref);
+  if (parentBody) {
+    const curved = parentBody.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
+    const reqBase = faceName.replace(/#\d+$/, '');
+    const reqSuffix = faceName.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
+    if (curved.length === 1) {
+      const cf = curved[0];
+      const cfSuffix = cf.name!.replace(/\bn\d+\./g, '').replace(/#\d+$/, '');
+      const nativeMatch = cf.nativeFaces?.some(
+        (nf) => nf.name === faceName || nf.name?.replace(/\bn\d+\./g, '').replace(/#\d+$/, '') === reqSuffix,
+      );
+      if (cf.name === faceName || cfSuffix === reqSuffix || nativeMatch) return 'curved';
+    } else if (curved.length > 1) {
+      const brep = getNodeParentBrepCached(doc, ref);
+      if (brep) {
+        const groups = collectBrepCylinderGroups(brep, parentBody);
+        const matchesGroup = (g: { readonly name: string; readonly base: string }) =>
+          g.name === faceName || g.base === reqBase || g.name.replace(/#\d+$/, '') === reqBase;
+        const outerCyls = groups.filter((g) => g.outward === 1);
+        const innerCyls = groups.filter((g) => g.outward === -1);
+        if (outerCyls.length === 1 && matchesGroup(outerCyls[0])) return 'curved';
+        const outerPick = pickUnambiguousOuterCylinder(outerCyls);
+        if (outerPick.winner && matchesGroup(outerPick.winner)) return 'outer';
+        const innerPick = pickUnambiguousInnerCylinder(innerCyls);
+        if (innerPick.winner && matchesGroup(innerPick.winner)) return 'inner';
       }
     }
   }

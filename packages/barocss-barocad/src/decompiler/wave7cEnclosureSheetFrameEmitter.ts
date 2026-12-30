@@ -1,8 +1,8 @@
-import { bodyKey, frameSegmentEnds, prefixDoc, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { frameSegmentEnds, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { dot3 } from '../compiler/parseHelpers.js';
 import { pickSemanticSheetEdge, SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
 import { comparePlanarFaceCandidates, isSheetSkinFace } from '../compiler/sheetFormingHelpers.js';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import type { SliceBody } from '../compiler/types.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
@@ -52,35 +52,30 @@ function fmt2D(pair: readonly [unknown, unknown], params: Readonly<Record<string
 
 function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string, sheetSkinOnly = false): string {
   try {
-    const subDoc = prefixDoc(doc, parent.node + 1);
-    const ev = evaluateBarocadDocCached(subDoc);
-    if (ev.ok) {
-      const targetKey = bodyKey(parent, subDoc.nodes);
-      const body = ev.bodies.find((b) => b.key === targetKey);
-      if (body) {
-        for (const [token, dirVec] of SEMANTIC_DIRS) {
-          const preferInner = token === 'floor';
-          const cands: { name: string; normal: readonly [number, number, number]; centroid: readonly [number, number, number]; proj: number; area: number; isSkin: boolean }[] = [];
-          for (let idx = 0; idx < body.mesh.faces.length; idx++) {
-            const f = body.mesh.faces[idx];
-            if (f.kind !== 'plane' || !f.name || !f.normal) continue;
-            if (dot3(f.normal, dirVec) < 0.85) continue;
-            const c = f.centroid ?? faceCentroid(body, idx);
-            cands.push({
-              name: f.name,
-              normal: f.normal,
-              centroid: c,
-              proj: dot3(c, dirVec),
-              area: f.area ?? 0,
-              isSkin: sheetSkinOnly ? isSheetSkinFace(body, idx) : false,
-            });
-          }
-          const skinCands = sheetSkinOnly ? cands.filter((c) => c.isSkin) : [];
-          const pool = skinCands.length > 0 ? skinCands : cands;
-          if (pool.length === 0) continue;
-          pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
-          if (pool[0].name === rawFace) return `face=${token}`;
+    const body = evaluateNodeParentBodyCached(doc, parent);
+    if (body) {
+      for (const [token, dirVec] of SEMANTIC_DIRS) {
+        const preferInner = token === 'floor';
+        const cands: { name: string; normal: readonly [number, number, number]; centroid: readonly [number, number, number]; proj: number; area: number; isSkin: boolean }[] = [];
+        for (let idx = 0; idx < body.mesh.faces.length; idx++) {
+          const f = body.mesh.faces[idx];
+          if (f.kind !== 'plane' || !f.name || !f.normal) continue;
+          if (dot3(f.normal, dirVec) < 0.85) continue;
+          const c = f.centroid ?? faceCentroid(body, idx);
+          cands.push({
+            name: f.name,
+            normal: f.normal,
+            centroid: c,
+            proj: dot3(c, dirVec),
+            area: f.area ?? 0,
+            isSkin: sheetSkinOnly ? isSheetSkinFace(body, idx) : false,
+          });
         }
+        const skinCands = sheetSkinOnly ? cands.filter((c) => c.isSkin) : [];
+        const pool = skinCands.length > 0 ? skinCands : cands;
+        if (pool.length === 0) continue;
+        pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
+        if (pool[0].name === rawFace) return `face=${token}`;
       }
     }
   } catch { /* Fall back to raw face name. */ }
@@ -89,16 +84,11 @@ function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string,
 
 function fmtSemanticSheetEdge(doc: StudioDoc, parent: BodyRef, rawEdge: string): string {
   try {
-    const subDoc = prefixDoc(doc, parent.node + 1);
-    const ev = evaluateBarocadDocCached(subDoc);
-    if (ev.ok) {
-      const targetKey = bodyKey(parent, subDoc.nodes);
-      const body = ev.bodies.find((b) => b.key === targetKey);
-      if (body) {
-        for (const dir of ['front', 'back', 'left', 'right'] as const) {
-          const picked = pickSemanticSheetEdge(body, body.mesh.edges, dir);
-          if (picked?.names?.includes(rawEdge)) return `edge=${dir}`;
-        }
+    const body = evaluateNodeParentBodyCached(doc, parent);
+    if (body) {
+      for (const dir of ['front', 'back', 'left', 'right'] as const) {
+        const picked = pickSemanticSheetEdge(body, body.mesh.edges, dir);
+        if (picked?.names?.includes(rawEdge)) return `edge=${dir}`;
       }
     }
   } catch { /* Fall back to raw edge name. */ }

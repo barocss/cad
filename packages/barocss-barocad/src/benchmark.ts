@@ -1,7 +1,8 @@
 import { classifyBarocadError } from './compiler/diagnostics.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
-import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { checkBrep, evaluateDoc } from '@barocss/cad-model/engine';
 import { compileBarocad, formatKernelEvalError } from './compiler.js';
+import { partBrepsBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { decompileStudioDocToBarocad } from './decompiler.js';
 import { countWeldedMeshManifoldEdges } from './stepAndMeshManifold.js';
 import type { BarocadVerificationOptions, BarocadVerificationReport } from './types.js';
@@ -145,7 +146,7 @@ export function runStrictKernelBrepCheck(
     }
   }
   try {
-    const brepEntries = partBreps(doc);
+    const brepEntries = partBrepsBarocadDocCached(doc);
     if (brepEntries.length === 0) {
       errors.push(`${label} strictBrep: partBreps returned 0 kernel B-Rep outputs`);
       return;

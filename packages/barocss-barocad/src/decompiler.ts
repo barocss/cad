@@ -1,8 +1,8 @@
-import { bodyKey, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { tryDecompileMixedCurveSweepPath } from './decompiler/sketchChainEmitter.js';
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
-import { evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
+import { evaluateNodeParentBodyCached } from './compiler/sliceEvalCache.js';
 import { tryDetectDomeLoop, tryDetectSphereLoop, tryFormatArcCollar, tryFormatBellows, tryDecompileCurvedBellowsNode, tryDetectGearLoop, tryDetectInternalGearSketch, tryDetectRackPolygon, tryDetectStrutExtrude } from './decompiler/gearRackPipeStrutDetectors.js';
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
@@ -67,11 +67,7 @@ function inferDecompiledEdgeFilterArg(
   node: Extract<ModelNode, { kind: 'fillet' | 'chamfer' }>,
 ): string {
   if (!node.edges || node.edges.length === 0) return '';
-  const probeDoc = prefixDoc(doc, node.parent.node + 1);
-  const probeEval = evaluateBarocadDocCached(probeDoc);
-  if (!probeEval.ok) return formatExplicitEdgeListArg(node.edges);
-  const parentKey = bodyKey(node.parent, probeDoc.nodes);
-  const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+  const parentBody = evaluateNodeParentBodyCached(doc, node.parent);
   if (!parentBody) return formatExplicitEdgeListArg(node.edges);
   const selected = new Set(node.edges.map(canonicalEdgeKey));
   for (const cand of EDGE_FILTER_CANDIDATES) {
@@ -819,10 +815,7 @@ export function decompileStudioDocToBarocad(
       const thickness = numDim(node.thickness, params, 1);
       const openDirs: string[] = [];
       if (node.open && node.open.length > 0) {
-        const probeDoc = prefixDoc(doc, node.parent.node + 1);
-        const probeEval = evaluateBarocadDocCached(probeDoc);
-        const parentKey = bodyKey(node.parent, probeDoc.nodes);
-        const parentBody = probeEval.ok ? probeEval.bodies.find((b) => b.key === parentKey) : undefined;
+        const parentBody = evaluateNodeParentBodyCached(doc, node.parent);
         if (parentBody) {
           for (const faceName of node.open) {
             const face = parentBody.mesh.faces.find((f) => f.name === faceName);

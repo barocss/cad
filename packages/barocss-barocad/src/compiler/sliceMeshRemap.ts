@@ -1,12 +1,14 @@
 import { bodyKey, type BodyRef, type ModelNode } from '@barocss/cad-model/doc';
-import type {
-  BoundedDisplayMesh,
-  CylinderDisplayTier,
-  DisplayBuffers,
-  DisplayEdge,
-  DisplayFace,
-  DisplayMesh,
-  LoftDisplayMesh,
+import {
+  transformBrep,
+  type BoundedDisplayMesh,
+  type Brep,
+  type CylinderDisplayTier,
+  type DisplayBuffers,
+  type DisplayEdge,
+  type DisplayFace,
+  type DisplayMesh,
+  type LoftDisplayMesh,
 } from '@barocss/cad-model/engine';
 import type { SliceBody } from './types.js';
 
@@ -711,4 +713,90 @@ export function remapSliceBody(
       ? { chamferTargets: body.chamferTargets.map((nm) => renamePersistentName(nm, idMap, knownSourceFaces)) }
       : {}),
   };
+}
+
+const IDENTITY_MAT3: readonly [number, number, number, number, number, number, number, number, number] = [
+  1, 0, 0,
+  0, 1, 0,
+  0, 0, 1,
+];
+
+function isIdentityIdMap(idMap: ReadonlyMap<string, string>): boolean {
+  for (const [k, v] of idMap) {
+    if (k !== v) return false;
+  }
+  return true;
+}
+
+const REMAPPED_BREP_MEMO = new WeakMap<Brep, Map<string, Brep>>();
+const MAX_REMAPPED_BREP_VARIANTS = 16;
+
+function buildBrepRemapKey(
+  idMap: ReadonlyMap<string, string>,
+  hasShift: boolean,
+  offset?: readonly [number, number, number],
+): string {
+  let k = hasShift ? `t:${offset![0]},${offset![1]},${offset![2]}|` : 'n|';
+  for (const [from, to] of idMap) {
+    if (from !== to) k += `${from}=${to};`;
+  }
+  return k;
+}
+
+export function remapBrepComponent(
+  brep: Brep,
+  idMap: ReadonlyMap<string, string>,
+  offset?: readonly [number, number, number],
+  knownSourceFaces?: ReadonlySet<string>,
+): Brep {
+  const hasShift = Boolean(offset && (offset[0] !== 0 || offset[1] !== 0 || offset[2] !== 0));
+  const identityNames = isIdentityIdMap(idMap);
+  if (!hasShift && identityNames) return brep;
+
+  const memoKey = buildBrepRemapKey(idMap, hasShift, offset);
+  let variants = REMAPPED_BREP_MEMO.get(brep);
+  const hit = variants?.get(memoKey);
+  if (hit) return hit;
+
+  let result: Brep;
+  if (hasShift) {
+    const renameFn = identityNames
+      ? undefined
+      : (name: string) => renamePersistentName(name, idMap, knownSourceFaces);
+    result = transformBrep(brep, { matrix: IDENTITY_MAT3, offset: [offset![0], offset![1], offset![2]] }, renameFn);
+  } else {
+    let facesChanged = false;
+    const faces = brep.faces.map((f) => {
+      if (f.name === undefined) return f;
+      const mapped = renameFaceAtom(f.name, idMap);
+      if (mapped === f.name) return f;
+      facesChanged = true;
+      return { ...f, name: mapped };
+    });
+    let edgesChanged = false;
+    const edges = brep.edges.map((e) => {
+      if (e.name === undefined) return e;
+      const mapped = renamePersistentName(e.name, idMap, knownSourceFaces);
+      if (mapped === e.name) return e;
+      edgesChanged = true;
+      return { ...e, name: mapped };
+    });
+    result = !facesChanged && !edgesChanged
+      ? brep
+      : {
+          ...brep,
+          ...(facesChanged ? { faces } : {}),
+          ...(edgesChanged ? { edges } : {}),
+        };
+  }
+  if (!variants) {
+    variants = new Map();
+    REMAPPED_BREP_MEMO.set(brep, variants);
+  }
+  if (variants.size >= MAX_REMAPPED_BREP_VARIANTS) {
+    const oldest = variants.keys().next().value;
+    if (oldest !== undefined) variants.delete(oldest);
+  }
+  variants.set(memoKey, result);
+  return result;
 }

@@ -1,5 +1,5 @@
-import { bodyKey, prefixDoc, type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
-import { evaluateBarocadDocCached } from '../compiler/sliceEvalCache.js';
+import { type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { composePlacementSuffix, dot3, fmtNum, fmtVec3, numDim } from './transformFolding.js';
 
 export interface LinkageDecompileState {
@@ -43,11 +43,7 @@ function placementSuffix(
 }
 
 function isUniqueOringFace(doc: StudioDoc, node: Extract<ModelNode, { kind: 'oring-gland' }>): boolean {
-  const probeDoc = prefixDoc(doc, node.parent.node + 1);
-  const probeEval = evaluateBarocadDocCached(probeDoc);
-  if (!probeEval.ok) return false;
-  const parentKey = bodyKey(node.parent, probeDoc.nodes);
-  const parentBody = probeEval.bodies.find((b) => b.key === parentKey);
+  const parentBody = evaluateNodeParentBodyCached(doc, node.parent);
   if (!parentBody) return false;
   const baseName = node.face.replace(/#\d+$/, '');
   if (node.gland === 'face') {

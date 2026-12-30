@@ -18,6 +18,10 @@ import { collectRingsForNodes } from './compiler/wave7bMechanicalBuilders.js';
 import type { BodyRecord } from './compiler/types.js';
 import type { BarocadCheckResult, BarocadCompileSuccess } from './types.js';
 import {
+  getNodeParentBrepCached,
+  partBrepsBarocadDocCached,
+} from './compiler/sliceEvalCache.js';
+import {
   evaluateDeferredAssemblyChecksImpl,
   resolveAssemblyQueryAggregate,
   type DeferredAssemblyCheckSpec,
@@ -324,6 +328,7 @@ function measurePreparedPair(
   }
 
   let runExactBoolean = boxGap <= touchTol;
+  let exactBooleanDisjoint = false;
   let bvhProvedOverlap = false;
   if (a.bvh && b.bvh) {
     const np = meshBvhsOverlapOrNear(
@@ -427,8 +432,10 @@ function measurePreparedPair(
         if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
         return { minClearanceMm: 0, interferenceVolumeMm3: vol, interfering: true, exactVolumeStatus: 'measured' };
       }
-      // Curved-mesh chord false positive: fall through to exact curved clearance distance below.
+      // Curved-mesh chord false positive: fall through to exact curved clearance distance below
+      // without re-running the exact Boolean intersection that already certified zero overlap (#6248).
       runExactBoolean = hasCurved;
+      exactBooleanDisjoint = true;
     } catch (err) {
       if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
       if (isBooleanBudgetError(err)) {
@@ -459,6 +466,7 @@ function measurePreparedPair(
   const res = measureMinClearance(brepA, brepB, {
     touchToleranceMm: touchTol,
     exactCurvedBoolean: runExactBoolean,
+    ...(exactBooleanDisjoint ? { exactBooleanDisjoint: true } : {}),
     computeExactVolume: true,
     ...(segmentsPerQuarter !== undefined ? { segmentsPerQuarter } : {}),
     pairBudgetMs: effectiveBooleanBudgetMs ?? 1500,
@@ -586,6 +594,8 @@ function extractSingleNodeBrep(doc: StudioDoc, nodeIdx: number, targetSide: stri
     ...(subRings ? { rings: subRings } : {}),
     ...(doc.connectors ? { connectors: doc.connectors } : {}),
   }, subNodes.length);
+  const cachedHit = getNodeParentBrepCached(doc, { node: nodeIdx, side: targetSide as 'solid' });
+  if (cachedHit) return cachedHit;
   const entries = partBreps(subDoc);
   const hit = entries.find((e) => e.key === targetKey);
   if (hit) return hit.brep;
@@ -611,7 +621,7 @@ function buildPreparedBodiesFromDoc(
   const ensureEagerBreps = (): Map<string, Brep> => {
     if (!eagerBrepByKey) {
       eagerBrepByKey = new Map<string, Brep>();
-      for (const entry of partBreps(doc)) {
+      for (const entry of partBrepsBarocadDocCached(doc)) {
         eagerBrepByKey.set(entry.key, entry.brep);
       }
     }
