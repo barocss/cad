@@ -145,10 +145,56 @@ export function matchSpecificGeometryRefusal(
     );
   }
 
-  // #5940: Sketch Wave 1 open-curve extrude, hole containment/overlap, and spline+mirror refusals.
-  if (/\bCannot extrude open path sketch\b/i.test(msg)) {
+  // #5940 & sketch loop diagnostics: open-curve extrude/revolve/loft, self-intersection, zero-area loops, hole containment, and spline+mirror.
+  if (/\bCannot (?:extrude|revolve|loft) open path sketch\b/i.test(msg)) {
+    const coordHint = msg.match(/open endpoints at\s+(\([^)]+\)\s+and\s+\([^)]+\)\s+mm(?:\s*\(gap\s+[0-9.]+\s+mm)?)/i)?.[1];
     return geomRefused(
-      'Close the sketch (e.g. close=chord|x-axis|y-axis or close) for extrude, or use thin_extrude / sweep for open paths.',
+      coordHint
+        ? `Close the sketch between ${coordHint}) by adding "close" (or close=chord|x-axis|y-axis), or use sweep / thin_extrude for open paths.`
+        : 'Close the sketch (e.g. close=chord|x-axis|y-axis or close) for extrude, or use thin_extrude / sweep for open paths.',
+    );
+  }
+  const selfCrossMatch = msg.match(/\bhas self-intersecting\b[\s\S]*?\bcrossing at\s+(\([^)]+\))\s+mm/i);
+  if (selfCrossMatch) {
+    return geomRefused(
+      `Remove the self-intersection at ${selfCrossMatch[1]} mm by reordering polygon/loop vertices or splitting into non-overlapping regions.`,
+    );
+  }
+  const zeroAreaMatch = msg.match(/\bhas a zero-area degenerate\b[\s\S]*?\bnear\s+(\([^)]+\))\s+mm/i);
+  if (zeroAreaMatch) {
+    return geomRefused(
+      `Loop encloses zero area near ${zeroAreaMatch[1]} mm; ensure vertices are non-collinear and span non-zero width and height.`,
+    );
+  }
+  if (/\bproject:\s*cyclic self-reference\b/i.test(msg)) {
+    return geomRefused(
+      'Project only from an earlier body or already-placed sibling part (a part cannot project its own unfinished placement).',
+      'project',
+    );
+  }
+  const projectMissing = msg.match(/\bproject:\s*(?:unknown body or placed part|face|edge|no cylindrical (?:bore|axis)|no outer cylinder)\s+"([^"]+)"/i);
+  if (projectMissing) {
+    return {
+      kind: 'unknown_reference',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      brokenRef: {
+        refKind: /\bedge\b/i.test(msg) ? 'edge' : 'face',
+        missingRef: projectMissing[1],
+        featureKind: 'project',
+        candidates: [],
+      },
+      remediation: {
+        action: 'replace_reference',
+        hint: 'Reference an existing body or already-placed sibling part (`<partOrBody>.<top|bottom|front|back|left|right|bore|axis|edge_0>`).',
+      },
+    };
+  }
+  if (/\bproject:\s*ambiguous part target\b/i.test(msg)) {
+    return invalidParam(
+      'Qualify the multi-body part reference as `<placedPartId>.<bodyId>.<face|bore|edge|axis>`.',
+      'project',
     );
   }
   if (/\b(?:hole lies outside outer profile|hole must lie strictly inside the outer profile|holes overlap|nested holes are not allowed)\b/i.test(msg)) {

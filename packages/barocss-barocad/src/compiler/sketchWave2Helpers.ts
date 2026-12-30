@@ -4,7 +4,6 @@ import {
   type ModelNode,
   type SketchNode,
 } from '@barocss/cad-model/doc';
-import { partBreps } from '@barocss/cad-model/engine';
 import {
   applyAnalyticCornerFillet,
   applyCornerSmoothingG2,
@@ -15,10 +14,8 @@ import {
   importSvgToSketchNode,
   locateInRegion,
   mergeCurveRegions,
-  project3DFaceToSketch,
   regionInteriorPoint,
   type CurveSegment2,
-  type SketchPlane,
   type SketchShape,
 } from '@barocss/cad-model/sketch';
 import { layoutVectorTextStrokes } from '../glyphs.js';
@@ -30,22 +27,21 @@ import {
   parseQuotedString,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import { buildCrossPartProjectedSketch } from './crossPartProjectHelper.js';
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
 import {
   buildHoleLoopFromShape,
-  buildOffsetShape,
   shapeToSketchNode,
   sketchNodeToClosedLoopSegments,
   sketchNodeToOffsettableShape,
   validateNewHolesAgainstSketch,
   type Wave1SketchHost,
 } from './sketchWave1Shapes.js';
-import type { BodyRecord, SketchRecord, SliceEvaluatorContext } from './types.js';
+import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
 
 const VALID_SMOOTH_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'g2', 'continuity']);
 const VALID_FILLET_KEYS: ReadonlySet<string> = new Set(['v', 'r', 'radius']);
 const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set(['v', 'd', 'd1', 'd2']);
-const VALID_PROJECT_KEYS: ReadonlySet<string> = new Set(['face', 'offset']);
 const VALID_TEXT_KEYS: ReadonlySet<string> = new Set(['size', 'cx', 'cy']);
 const VALID_SVG_KEYS: ReadonlySet<string> = new Set(['scale', 'cx', 'cy']);
 
@@ -305,138 +301,6 @@ function transformLoopSegment2D(seg: LoopSegment, scale: number, dx: number, dy:
   };
 }
 
-function buildProjectedFaceSketch(
-  faceRef: string,
-  offsetDist: number | undefined,
-  plane: DocPlane,
-  sliceCtx: SliceEvaluatorContext,
-  localBodies: ReadonlyMap<string, BodyRecord>,
-  emittedBodies: ReadonlyMap<string, BodyRecord>,
-): Extract<ModelNode, { kind: 'sketch' }> {
-  let bodyId = '';
-  let faceSel = '';
-  let rec: BodyRecord | undefined;
-  let searchFrom = faceRef.length - 1;
-  while (searchFrom > 0) {
-    const dotIdx = faceRef.lastIndexOf('.', searchFrom);
-    if (dotIdx <= 0) break;
-    if (dotIdx < faceRef.length - 1) {
-      const candBody = faceRef.slice(0, dotIdx);
-      const candRec = localBodies.get(candBody) ?? emittedBodies.get(candBody);
-      if (candRec) {
-        bodyId = candBody;
-        faceSel = faceRef.slice(dotIdx + 1);
-        rec = candRec;
-        break;
-      }
-      if (!bodyId) {
-        bodyId = candBody;
-        faceSel = faceRef.slice(dotIdx + 1);
-      }
-    }
-    searchFrom = dotIdx - 1;
-  }
-  if (!bodyId || !faceSel) {
-    throw new Error(`Invalid project face="${faceRef}" (expected <bodyId>.<top|bottom|front|back|left|right|faceName>)`);
-  }
-  if (!rec) throw new Error(`project: unknown body "${bodyId}"`);
-
-  let brep = sliceCtx.getTargetBrep?.(rec.nodeIdx, (rec.side ?? 'solid') as 'solid');
-  if (!brep) {
-    const { subDoc, targetKey } = sliceCtx.buildNodeSliceDoc([rec.nodeIdx]);
-    const breps = partBreps(subDoc);
-    const entry = breps.find((e) => e.key === targetKey) ?? breps.at(-1);
-    if (!entry) throw new Error(`project: body "${bodyId}" has no evaluated B-Rep`);
-    brep = entry.brep;
-  }
-  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
-  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
-  const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
-  const vertexById = new Map(brep.vertices.map((v) => [v.id, v]));
-
-  const dirMap: Readonly<Record<string, readonly [number, number, number]>> = {
-    top: [0, 0, 1], bottom: [0, 0, -1], front: [1, 0, 0], back: [-1, 0, 0], left: [0, 1, 0], right: [0, -1, 0],
-  };
-  let face = brep.faces.find((f) => f.name === faceSel);
-  if (!face && dirMap[faceSel.toLowerCase()]) {
-    const targetDir = dirMap[faceSel.toLowerCase()];
-    let bestScore = -Infinity;
-    for (const f of brep.faces) {
-      if (f.analytic?.kind !== 'plane') continue;
-      const s = f.sense === 'reversed' ? -1 : 1;
-      const fn = [f.analytic.normal[0] * s, f.analytic.normal[1] * s, f.analytic.normal[2] * s];
-      const align = fn[0] * targetDir[0] + fn[1] * targetDir[1] + fn[2] * targetDir[2];
-      if (align < 0.99) continue;
-      const org = f.analytic.origin;
-      const score = org[0] * targetDir[0] + org[1] * targetDir[1] + org[2] * targetDir[2];
-      if (score > bestScore) { bestScore = score; face = f; }
-    }
-  }
-  if (!face) throw new Error(`project: face "${faceSel}" not found on body "${bodyId}"`);
-  if (face.analytic?.kind !== 'plane') {
-    throw new Error(`project: face "${faceRef}" is not planar (kind=${face.analytic?.kind ?? 'nurbs'})`);
-  }
-
-  const faceSense = face.sense === 'reversed' ? -1 : 1;
-  const fNormal: [number, number, number] = [
-    face.analytic.normal[0] * faceSense,
-    face.analytic.normal[1] * faceSense,
-    face.analytic.normal[2] * faceSense,
-  ];
-  const loops3d: [number, number, number][][] = [];
-  for (const lid of face.loops) {
-    const loop = loopById.get(lid);
-    if (!loop) continue;
-    const pts: [number, number, number][] = [];
-    for (const cid of loop.coedges) {
-      const ce = coedgeById.get(cid);
-      const edge = ce ? edgeById.get(ce.edge) : undefined;
-      if (!edge) continue;
-      const isRev = ce!.sense === 'reversed';
-      const v0 = vertexById.get(isRev ? edge.vertices[1] : edge.vertices[0]);
-      if (edge.curve && edge.curve.degree >= 2) {
-        const steps = 16;
-        const u0 = edge.curve.knots[edge.curve.degree] ?? 0;
-        const u1 = edge.curve.knots[edge.curve.controlPoints.length] ?? 1;
-        for (let k = 0; k < steps; k++) {
-          const frac = isRev ? 1 - k / steps : k / steps;
-          const p = evaluateCurve(edge.curve, u0 + (u1 - u0) * frac);
-          pts.push([p[0], p[1], p[2]]);
-        }
-      } else if (v0) {
-        pts.push([v0.point[0], v0.point[1], v0.point[2]]);
-      }
-    }
-    if (pts.length >= 3) loops3d.push(pts);
-  }
-  if (loops3d.length === 0) throw new Error(`project: face "${faceRef}" produced no valid closed boundary loops`);
-
-  const sketchPlane: SketchPlane = {
-    origin: [Number(plane.origin[0]), Number(plane.origin[1]), Number(plane.origin[2])],
-    normal: [Number(plane.normal[0]), Number(plane.normal[1]), Number(plane.normal[2])],
-    xAxis: [Number(plane.xAxis[0]), Number(plane.xAxis[1]), Number(plane.xAxis[2])],
-  };
-  const proj = project3DFaceToSketch(
-    { outerLoop: loops3d[0], innerLoops: loops3d.slice(1), normal: fNormal },
-    sketchPlane,
-  );
-  if (proj.shapes.length === 0) {
-    throw new Error(`project: face "${faceRef}" projects degenerately onto sketch plane`);
-  }
-  let outerNode = shapeToSketchNode(proj.shapes[0], plane);
-  if (offsetDist !== undefined && Math.abs(offsetDist) > 1e-9) {
-    outerNode = shapeToSketchNode(buildOffsetShape(outerNode, offsetDist, 'round', 'project offset'), plane);
-  }
-  const holeLoops: LoopSegment[][] = [];
-  for (const hs of proj.shapes.slice(1)) {
-    holeLoops.push(sketchNodeToClosedLoopSegments(shapeToSketchNode(hs, plane)));
-  }
-  // Ensure projected plane matches caller sketch plane verbatim.
-  if (holeLoops.length === 0) return outerNode;
-  const outerSegs = sketchNodeToClosedLoopSegments(outerNode);
-  return { kind: 'sketch', profile: 'loop', segments: outerSegs, holes: holeLoops, plane };
-}
-
 export function flushPendingRegionChain(
   activeSketch: Wave1SketchHost | null,
   sketches: Map<string, SketchRecord>,
@@ -455,9 +319,14 @@ export function flushPendingRegionChain(
     return;
   }
   const sk = sketches.get(activeSketch.id);
-  const isClosed = chain.closed || Math.hypot(chain.cursor[0] - chain.start[0], chain.cursor[1] - chain.start[1]) <= 1e-5;
+  const gapMm = Math.hypot(chain.cursor[0] - chain.start[0], chain.cursor[1] - chain.start[1]);
+  const isClosed = chain.closed || gapMm <= 1e-5;
   if (!isClosed) {
-    errors.push(`Sketch "${activeSketch.id}" region: block must be closed`);
+    errors.push(
+      `Sketch "${activeSketch.id}" region: block must be closed: open endpoints at ` +
+        `(${chain.start[0].toFixed(3)}, ${chain.start[1].toFixed(3)}) and ` +
+        `(${chain.cursor[0].toFixed(3)}, ${chain.cursor[1].toFixed(3)}) mm (gap ${gapMm.toFixed(3)} mm; add "close")`,
+    );
     failedSketches.add(activeSketch.id);
     return;
   }
@@ -500,6 +369,7 @@ export function tryHandleWave2SketchStatement(
   sliceCtx: SliceEvaluatorContext,
   localBodies: ReadonlyMap<string, BodyRecord>,
   emittedBodies: ReadonlyMap<string, BodyRecord>,
+  scope?: GeometryScopeSpec,
 ): boolean {
   if (activeSketch.regionChain) {
     if (indent > activeSketch.regionChain.indent) {
@@ -655,22 +525,23 @@ export function tryHandleWave2SketchStatement(
     if (activeSketch.curveChain || sketches.has(activeSketch.id)) {
       throw new Error('project must be the first profile statement inside a sketch block');
     }
-    const kv = parseKvArgs(text.replace(/^project\b/i, ''));
-    assertAllowedKvKeys(kv, VALID_PROJECT_KEYS, 'project');
-    if (!kv.face) throw new Error('project requires face=<bodyId>.<faceSel>');
-    const faceRef = kv.face.replace(/^["']|["']$/g, '').trim();
-    const offsetDist = kv.offset !== undefined ? evalLengthExpr(kv.offset, env, 'project offset') : undefined;
-    if (offsetDist !== undefined && !Number.isFinite(offsetDist)) {
-      throw new Error(`project offset must be finite, got "${kv.offset}"`);
-    }
-    const profileNode = buildProjectedFaceSketch(faceRef, offsetDist, activeSketch.plane, sliceCtx, localBodies, emittedBodies);
+    const projected = buildCrossPartProjectedSketch(
+      text.replace(/^project\b/i, ''),
+      env,
+      activeSketch.plane,
+      sliceCtx,
+      localBodies,
+      emittedBodies,
+      scope,
+    );
     sketches.set(activeSketch.id, {
       planeName: activeSketch.planeName,
       origin: activeSketch.origin,
       rot: activeSketch.rot,
       tilt: activeSketch.tilt,
       plane: activeSketch.plane,
-      profileNode,
+      profileNode: projected.profileNode,
+      ...(projected.isPath ? { isPath: true, pathPoints3D: projected.pathPoints3D } : {}),
     });
     return true;
   }
