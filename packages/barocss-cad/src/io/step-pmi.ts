@@ -4,7 +4,7 @@
 import { brepInput } from '../brep/brep-core.js';
 import type { CadPartCosmeticThread, ThreadHand, ThreadStandardSeries } from '../features/thread-standards.js';
 import { readSurfaceColours } from './step-colours.js';
-import type { StepEntity, StepValue } from './step-import.js';
+import { enumOf, refIdOf, type StepEntity, type StepValue } from './step-parse-internal.js';
 import { real, unicodeNameText } from './step-internal.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
@@ -110,13 +110,7 @@ export function writeFlatnessPmi(
   }
 }
 
-export function refIdOf(v: StepValue | undefined): number | null {
-  return v && typeof v === 'object' && 'ref' in v ? v.ref : null;
-}
-
-export function enumOf(v: StepValue | undefined): string | null {
-  return v && typeof v === 'object' && 'enum' in v ? v.enum : null;
-}
+export { refIdOf, enumOf };
 
 function resolveLengthUnitFactor(
   data: ReadonlyMap<number, StepEntity>,

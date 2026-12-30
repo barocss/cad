@@ -2,9 +2,8 @@ import { KernelError } from '../core/barocss-error.js';
 import { unsupportedSIInertia } from '../brep/mass-si.js';
 import type { MassProperties } from '../brep/solid-mass.js';
 import type { CadPartErrorCode, Part } from '../part/part-model.js';
-import type { FormalPadBudgets, FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
-import { buildCylindricalWrapClosedReference } from './cylindrical-wrap-closed-reference.js';
-import { buildGeneralCylindricalWrap, isCanonicalPositiveYUprightTarget, isOriginFactorTwoCandidate } from './cylindrical-wrap-general.js';
+import { computeCylindricalWrapFormalMassProperties, type FormalPadBudgets, type FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
+import { buildGeneralCylindricalWrap, isCanonicalPositiveYUprightTarget, isOriginFactorTwoCandidate, snapshotWrapRectangle } from './cylindrical-wrap-general.js';
 
 /** A bounded reference feature. The stored surfaces approximate this closed reference. */
 export interface CylindricalWrapReport {
@@ -37,26 +36,22 @@ function publicReferenceMass(properties: MassProperties): MassProperties {
 }
 /** Only this fresh evaluation owns a provider. A serialized report supplies no mass authority. */
 export function cylindricalWrapFeature(source: Part, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail): Part {
-  if (rectangle.u[1] >= 0.5 || !isOriginFactorTwoCandidate(source, height) || !isCanonicalPositiveYUprightTarget(source, face)) {
-    return buildGeneralCylindricalWrap(source, face, rectangle, height, id, fail);
+  const rect = snapshotWrapRectangle(rectangle, fail);
+  if (rect.u[1] >= 0.5 || !isOriginFactorTwoCandidate(source, height) || !isCanonicalPositiveYUprightTarget(source, face)) {
+    return buildGeneralCylindricalWrap(source, face, rect, height, id, fail);
   }
-  const components = [{ outer: [[rectangle.u[0], rectangle.v[0]], [rectangle.u[1], rectangle.v[0]], [rectangle.u[1], rectangle.v[1]], [rectangle.u[0], rectangle.v[1]]] as [number, number][], holes: [] }];
-  let initial: ReturnType<typeof buildCylindricalWrapClosedReference>;
-  try { initial = buildCylindricalWrapClosedReference(source, components, { id, height, density: 1, budgets: BUDGETS }); }
+  const built = buildGeneralCylindricalWrap(source, face, rect, height, id, fail);
+  const carrier = built.formalCarrier;
+  if (!carrier) return built;
+  const ownedRect = built.cylindricalWrap.rectangle;
+  let initialProps: MassProperties;
+  try { initialProps = computeCylindricalWrapFormalMassProperties(carrier, ownedRect, 1, BUDGETS); }
   catch (error) { return refused(error, fail); }
-  const reference = initial.walls.reference, assembly = reference.native.assembly;
-  if (assembly.proof.sourceName !== face) fail('CAPABILITY', 'cylindrical wrap requires the exact original positive-Y wall name; its first native quarter has U in (0, 0.5)');
-  const ownedSource = { solid: { kind: 'upright' as const, solid: reference.formal.source.prismatic }, brep: reference.formal.source.brep };
-  const ownedComponents = assembly.proof.components;
-  const report: CylindricalWrapReport = Object.freeze({ authority: 'closed-original-radial-reference', coordinates: 'original-native-uv-first-positive-y-quarter',
-    sourceFace: face, rectangle: reference.rectangle, height, factor: 2, tolerance: initial.closure.tolerance,
-    closedReferenceCertified: true, nativeFaceAssociationCertified: true, literalStoredBrepClosureCertified: false,
-    literalStoredBrepMass: false, nativeSIAccuracy: false, massRequiresLiveProvider: true });
-  const initialMass = publicReferenceMass(initial.mass.properties);
+  const initialMass = publicReferenceMass(initialProps);
   const mass = (density: number): MassProperties => {
     if (density === 1) return initialMass;
-    try { return publicReferenceMass(buildCylindricalWrapClosedReference(ownedSource, ownedComponents, { id, height, density, budgets: BUDGETS }).mass.properties); }
+    try { return publicReferenceMass(computeCylindricalWrapFormalMassProperties(carrier, ownedRect, density, BUDGETS)); }
     catch (error) { return refused(error, fail); }
   };
-  return { solid: { kind: 'brep', brep: assembly.brep }, brep: assembly.brep, mass, cylindricalWrap: report };
+  return { solid: built.solid, brep: built.brep, mass, cylindricalWrap: built.cylindricalWrap };
 }

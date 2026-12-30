@@ -13,6 +13,7 @@ import type { CylindricalWrapReport } from './cylindrical-wrap-feature.js';
 import type { FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
 import { freezeDeep, appendToMapArray } from '../core/kernel-ssot-utils.js';
 import { same as sameData } from '../core/structural-equality.js';
+import { SectionRationalContext } from '../section-rational-internal.js';
 import { brepFromPrismatic, prismaticFromProfile, type PrismaticSolid } from './prismatic-solid.js';
 import { castRayAgainstBrep } from './termination-helpers.js';
 import { len, sub, dot, cross, div3 } from '../core/vec3.js';
@@ -28,6 +29,7 @@ export interface GeneralWrapResultPart {
   readonly brep: Brep;
   readonly mass: (density: number) => MassProperties;
   readonly cylindricalWrap: CylindricalWrapReport;
+  readonly formalCarrier?: { readonly quarter: Surface; readonly radius: number; readonly z: readonly [number, number] };
 }
 type UV = readonly [number, number];
 type MutableCoedge = { -readonly [K in keyof BrepCoedge]: BrepCoedge[K] };
@@ -467,6 +469,20 @@ function buildArbitraryAxisCylindricalWrap(
   return { solid: { kind: 'brep', brep }, brep, mass, cylindricalWrap: report };
 }
 
+/** Read rectangle u/v pairs once into a plain finite snapshot so mutating getters or non-finite values fail closed as INPUT. */
+export function snapshotWrapRectangle(rectangle: FormalPadRectangle, fail: Fail): FormalPadRectangle {
+  const u = rectangle?.u, v = rectangle?.v;
+  if (!Array.isArray(u) || u.length !== 2 || !Array.isArray(v) || v.length !== 2) {
+    fail('INPUT', 'cylindrical wrap: rectangle must provide finite u and v pairs');
+  }
+  const u0 = u[0], u1 = u[1], v0 = v[0], v1 = v[1];
+  if (typeof u0 !== 'number' || typeof u1 !== 'number' || typeof v0 !== 'number' || typeof v1 !== 'number'
+    || !Number.isFinite(u0) || !Number.isFinite(u1) || !Number.isFinite(v0) || !Number.isFinite(v1)) {
+    fail('INPUT', 'cylindrical wrap: rectangle u and v bounds must be finite numbers');
+  }
+  return { u: [u0, u1], v: [v0, v1] };
+}
+
 /** General off-axis and arbitrary-height cylindrical wrap builder with strict B-rep validation and exact closed-form mass. */
 export function buildGeneralCylindricalWrap(
   source: GeneralWrapSourcePart, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail,
@@ -477,8 +493,10 @@ export function buildGeneralCylindricalWrap(
   if (typeof height !== 'number' || !Number.isFinite(height) || !(height > 0) || height > CadNumericPolicy.coordinateAbs) {
     fail('INPUT', 'cylindrical wrap: positive height within the native CAD range is required');
   }
-  if (rectangle.u[1] >= 0.5 || !isCanonicalPositiveYUprightTarget(source, face)) {
-    return buildArbitraryAxisCylindricalWrap(source, face, rectangle, height, id, fail);
+  const snappedRect = snapshotWrapRectangle(rectangle, fail);
+  const [u0, u1] = snappedRect.u, [v0, v1] = snappedRect.v;
+  if (u1 >= 0.5 || !isCanonicalPositiveYUprightTarget(source, face)) {
+    return buildArbitraryAxisCylindricalWrap(source, face, snappedRect, height, id, fail);
   }
   const src = extractGeneralSource(source, id, fail);
   if (src.face.name !== face) {
@@ -498,9 +516,16 @@ export function buildGeneralCylindricalWrap(
   const margin = 4 * tolerance;
   if (!(height > margin)) fail('CAPABILITY', 'cylindrical wrap: height is below the native minimum thickness');
 
-  const u0 = rectangle.u[0], u1 = rectangle.u[1], v0 = rectangle.v[0], v1 = rectangle.v[1];
   const alpha = quarterAngle(src.quarter, cx, cy, u0), beta = quarterAngle(src.quarter, cx, cy, u1);
-  const zL = z0 + H * v0, zU = z0 + H * v1;
+  const qAxial = new SectionRationalContext(() => { fail('GEOMETRY', 'cylindrical wrap: exact axial coordinate failed'); });
+  const exactAxialEntry = (v: number): { readonly exact: { n: bigint; d: bigint }; readonly value: number } => {
+    const kv0 = src.quarter.knotsV[1], kv1 = src.quarter.knotsV[2];
+    const exact = qAxial.add(qAxial.from(z0), qAxial.mul(qAxial.sub(qAxial.from(z1), qAxial.from(z0)), qAxial.div(qAxial.sub(qAxial.from(v), qAxial.from(kv0)), qAxial.sub(qAxial.from(kv1), qAxial.from(kv0)))));
+    const candidate = z0 + H * (v - kv0) / (kv1 - kv0);
+    return { exact, value: Number.isFinite(candidate) && qAxial.compare(qAxial.from(candidate), exact) === 0 ? candidate : qAxial.nearest(exact) };
+  };
+  const zLEntry = exactAxialEntry(v0), zUEntry = exactAxialEntry(v1);
+  const zL = zLEntry.value, zU = zUEntry.value;
   if (!(0 < alpha && alpha < beta && beta < Math.PI / 2)) {
     fail('GEOMETRY', 'cylindrical wrap: UV endpoints do not span a positive interior angle');
   }
@@ -560,29 +585,8 @@ export function buildGeneralCylindricalWrap(
   };
   validateSurface(horizontalSource);
   const baseBudget = Math.min(tolerance / 16, tolerance / (8 * Math.max(2, factor)));
-  let horizontalTemplate: Curve;
-  try {
-    horizontalTemplate = composeCylindricalWrapCurve(
-      horizontalSource,
-      { start: [u0, horizontalSource.knotsV[1]], end: [u1, horizontalSource.knotsV[1]] },
-      { curveId: key('template'), pcurveId: key('tpcurve'), errorBudget: baseBudget },
-    ).curve;
-  } catch (error) {
-    if (isCylindricalWrapCurveError(error)) fail(error.code === 'BUDGET' ? 'CAPABILITY' : 'GEOMETRY', `cylindrical wrap: ${error.message}`);
-    throw error;
-  }
 
-  const p0xy: readonly [number, number] = [horizontalTemplate.controlPoints[0][0], horizontalTemplate.controlPoints[0][1]];
-  const p1xy: readonly [number, number] = [horizontalTemplate.controlPoints[3][0], horizontalTemplate.controlPoints[3][1]];
   const uvCorners: readonly UV[] = [[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
-  const basePoints: readonly Point[] = [
-    [p0xy[0], p0xy[1], zL],
-    [p1xy[0], p1xy[1], zL],
-    [p1xy[0], p1xy[1], zU],
-    [p0xy[0], p0xy[1], zU],
-  ];
-  const outerPoints: readonly Point[] = basePoints.map(raise);
-
   const vertices: BrepVertex[] = [...b.vertices];
   const edges: BrepEdge[] = [...b.edges];
   const loops: BrepLoop[] = [...b.loops];
@@ -607,48 +611,72 @@ export function buildGeneralCylindricalWrap(
   };
   const pcurveLine = (a: Point, c: Point): Curve => lineCurve(key('pcurve'), a, c);
 
-  const cornerRecords = uvCorners.map((uv, i) => ({
+  const cornerRecords: {
+    readonly uv: UV; readonly baseId: string; readonly outerId: string; readonly radialId: string;
+    point: Point; raised: Point;
+  }[] = uvCorners.map(uv => ({
     uv, baseId: key('vertex'), outerId: key('vertex'), radialId: key('radial'),
-    point: basePoints[i], raised: outerPoints[i],
+    point: [0, 0, 0], raised: [0, 0, 0],
   }));
 
-  const makeHorizontalCurve = (z: number, forward: boolean): Curve => {
+  let horizontalTemplate: Curve | null = null;
+  const getHorizontalTemplate = (curveId: string, pcurveId: string): Curve => {
+    if (horizontalTemplate) return horizontalTemplate;
+    try {
+      horizontalTemplate = composeCylindricalWrapCurve(
+        horizontalSource,
+        { start: [u0, horizontalSource.knotsV[1]], end: [u1, horizontalSource.knotsV[1]] },
+        { curveId, pcurveId, errorBudget: baseBudget },
+      ).curve;
+      return horizontalTemplate;
+    } catch (error) {
+      if (isCylindricalWrapCurveError(error)) fail(error.code === 'BUDGET' ? 'CAPABILITY' : 'GEOMETRY', `cylindrical wrap: ${error.message}`);
+      throw error;
+    }
+  };
+
+  const makeHorizontalCurve = (curveId: string, pcurveId: string, z: number, forward: boolean): Curve => {
+    const tpl = getHorizontalTemplate(curveId, pcurveId);
     const controlPoints: Point[] = [], weights: number[] = [];
     for (let i = 0; i < 4; i++) {
       const at = forward ? i : 3 - i;
-      const p = horizontalTemplate.controlPoints[at];
+      const p = tpl.controlPoints[at];
       controlPoints.push([p[0], p[1], z]);
-      weights.push(horizontalTemplate.weights[at]);
+      weights.push(tpl.weights[at]);
     }
-    const curve: Curve = makeCurve(key('curve'), 3, [...horizontalTemplate.knots], controlPoints, weights);
+    const curve: Curve = makeCurve(curveId, 3, [...tpl.knots], controlPoints, weights);
     validateCurve(curve);
     return curve;
   };
 
-  const makeVerticalCurve = (xy: readonly [number, number], zStart: number, zEnd: number): Curve => {
-    const controlPoints: Point[] = [0, 1, 2, 3].map(i => [
-      xy[0], xy[1], i === 0 ? zStart : i === 3 ? zEnd : zStart + (zEnd - zStart) * i / 3,
-    ]);
-    const curve: Curve = makeCurve(key('curve'), 3, [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, [1, 1, 1, 1]);
+  const makeVerticalCurve = (
+    curveId: string,
+    xy: readonly [number, number],
+    startEntry: { readonly exact: { n: bigint; d: bigint }; readonly value: number },
+    endEntry: { readonly exact: { n: bigint; d: bigint }; readonly value: number },
+  ): Curve => {
+    const zStart = startEntry.value, zEnd = endEntry.value;
+    const controlPoints: Point[] = [0, 1, 2, 3].map(i => {
+      if (i === 0) return [xy[0], xy[1], zStart];
+      if (i === 3) return [xy[0], xy[1], zEnd];
+      const exact = qAxial.div(qAxial.add(qAxial.mul(qAxial.integer(3 - i), startEntry.exact), qAxial.mul(qAxial.integer(i), endEntry.exact)), qAxial.integer(3));
+      const candidate = zStart + (zEnd - zStart) * i / 3;
+      const z = Number.isFinite(candidate) && qAxial.compare(qAxial.from(candidate), exact) === 0 ? candidate : qAxial.nearest(exact);
+      return [xy[0], xy[1], z];
+    });
+    const curve: Curve = makeCurve(curveId, 3, [0, 0, 0, 0, 1, 1, 1, 1], controlPoints, [1, 1, 1, 1]);
     validateCurve(curve);
     return curve;
   };
 
-  const makeOuterCurve = (base: Curve): Curve => {
+  const makeOuterCurve = (base: Curve, curveId: string): Curve => {
     const curve: Curve = {
-      ...base, id: key('curve'), knots: [...base.knots],
+      ...base, id: curveId, knots: [...base.knots],
       controlPoints: base.controlPoints.map(raise), weights: [...base.weights],
     };
     validateCurve(curve);
     return curve;
   };
-
-  const baseCurves: readonly Curve[] = [
-    makeHorizontalCurve(zL, true),
-    makeVerticalCurve(p1xy, zL, zU),
-    makeHorizontalCurve(zU, false),
-    makeVerticalCurve(p0xy, zU, zL),
-  ];
 
   const pieceRecords: {
     readonly baseId: string; readonly outerId: string; readonly sideId: string;
@@ -659,8 +687,29 @@ export function buildGeneralCylindricalWrap(
   for (let i = 0; i < 4; i++) {
     const start = cornerRecords[i], end = cornerRecords[(i + 1) % 4];
     const baseId = key('edge'), outerId = key('edge'), sideId = key('face');
-    const baseCurve = baseCurves[i], outerCurve = makeOuterCurve(baseCurve);
-    const basePcurve = pcurveLine([start.uv[0], start.uv[1], 0], [end.uv[0], end.uv[1], 0]);
+    const baseCurveId = key('curve'), basePcurveId = key('pcurve');
+    let baseCurve: Curve;
+    if (i === 0) {
+      baseCurve = makeHorizontalCurve(baseCurveId, basePcurveId, zL, true);
+      const p0xy: readonly [number, number] = [baseCurve.controlPoints[0][0], baseCurve.controlPoints[0][1]];
+      const p1xy: readonly [number, number] = [baseCurve.controlPoints[3][0], baseCurve.controlPoints[3][1]];
+      const basePts: readonly Point[] = [
+        [p0xy[0], p0xy[1], zL], [p1xy[0], p1xy[1], zL],
+        [p1xy[0], p1xy[1], zU], [p0xy[0], p0xy[1], zU],
+      ];
+      for (let c = 0; c < 4; c++) {
+        cornerRecords[c].point = basePts[c];
+        cornerRecords[c].raised = raise(basePts[c]);
+      }
+    } else if (i === 1) {
+      baseCurve = makeVerticalCurve(baseCurveId, [start.point[0], start.point[1]], zLEntry, zUEntry);
+    } else if (i === 2) {
+      baseCurve = makeHorizontalCurve(baseCurveId, basePcurveId, zU, false);
+    } else {
+      baseCurve = makeVerticalCurve(baseCurveId, [start.point[0], start.point[1]], zUEntry, zLEntry);
+    }
+    const basePcurve = lineCurve(basePcurveId, [start.uv[0], start.uv[1], 0], [end.uv[0], end.uv[1], 0]);
+    const outerCurve = makeOuterCurve(baseCurve, key('curve'));
     const outerPcurve = pcurveLine([start.uv[0], start.uv[1], 0], [end.uv[0], end.uv[1], 0]);
     const prefix = `c0.r0.e${i}`;
     edges.push(
@@ -754,5 +803,6 @@ export function buildGeneralCylindricalWrap(
     return analyticWrapMass(cx, cy, radius, z0, z1, alpha, beta, zL, zU, height, density);
   };
 
-  return { solid: { kind: 'brep', brep }, brep, mass, cylindricalWrap: report };
+  const formalCarrier = Object.freeze({ quarter: freezeDeep(src.quarter), radius, z: Object.freeze([z0, z1] as const) });
+  return { solid: { kind: 'brep', brep }, brep, mass, cylindricalWrap: report, formalCarrier };
 }

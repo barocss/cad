@@ -1,8 +1,8 @@
 // Internal shared STEP Part 21 writer helpers used by both single-part exportStep and assembly exportStepAssembly.
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
-import { facetedCopy } from '../mesh/facet-boolean.js';
+import { facetedCopy } from '../mesh/facet-copy-internal.js';
 import { type Brep, isLineCurve, brepInput, brepGeometry, isForward, checkBrepStrict } from '../brep/brep-core.js';
-import { faceGeometry } from '../brep/analytic-boolean.js';
+import { readFaceGeometry as faceGeometry } from '../brep/analytic-surface.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { stepValidationBounds } from '../brep/brep-bounds.js';
 import { dot, len, sub, unit, subScaled, dir3, div3 } from '../core/vec3.js';

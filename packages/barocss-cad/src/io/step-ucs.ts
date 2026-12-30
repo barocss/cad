@@ -3,12 +3,12 @@
 // Uses standard CONSTRUCTIVE_GEOMETRY_REPRESENTATION + CONSTRUCTIVE_GEOMETRY_REPRESENTATION_RELATIONSHIP
 // + AXIS2_PLACEMENT_3D entities so semantic user coordinate systems stay strictly separate from
 // geometric surface placements and assembly occurrence transforms.
-import { BrepError, brepInput } from '../brep/brep-core.js';
+import { brepInput } from '../brep/brep-core.js';
 import { cross, dot, len, scale, clone3 } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import type { StepEntity, StepValue } from './step-import.js';
 import { formatReals, unicodeNameText } from './step-internal.js';
-import { enumOf, refIdOf } from './step-pmi.js';
+import { enumOf, refIdOf } from './step-parse-internal.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
