@@ -2805,3 +2805,109 @@ test('#6079: fill_feature_pattern stagger/shape regions, repeat 3D coordinate li
     assert.equal(cHollowCut.warningDiagnostics?.[0]?.kind, 'info');
   }
 });
+
+test('#6237 coaxial/coplanar cylinder union + subtract round-trips to 1 watertight closed shell (0 non-manifold edges) across axes and variants', () => {
+  const cases: ReadonlyArray<{ readonly name: string; readonly src: string; readonly expectedVol: number; readonly expectedFaces: number }> = [
+    {
+      name: 'exact_repro_z',
+      src: [
+        'cylinder jc_outer r=5.6 h=5.0 axis=z at=[0.0, 9.0, -54.65]',
+        'cylinder jc_barrel r=4.0 h=6.15 axis=z at=[0.0, 9.0, -49.075]',
+        'union jc_outer jc_barrel',
+        'cylinder jc_socket r=1.85 h=10.0 axis=z at=[0.0, 9.0, -52.5]',
+        'subtract jc_outer jc_socket',
+      ].join('\n'),
+      expectedVol: Math.PI * (5.6 ** 2 * 5.0 + 4.0 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 4.65)),
+      expectedFaces: 10,
+    },
+    {
+      name: 'equal_radius_z',
+      src: [
+        'cylinder a r=5.0 h=5.0 axis=z at=[0.0, 9.0, -54.65]',
+        'cylinder b r=5.0 h=6.15 axis=z at=[0.0, 9.0, -49.075]',
+        'union a b',
+        'cylinder hole r=1.85 h=12.0 axis=z at=[0.0, 9.0, -51.5]',
+        'subtract a hole',
+      ].join('\n'),
+      expectedVol: Math.PI * (5.0 ** 2 - 1.85 ** 2) * (5.0 + 6.15),
+      expectedFaces: 6,
+    },
+    {
+      name: 'small_bottom_large_top_z',
+      src: [
+        'cylinder a r=4.0 h=5.0 axis=z at=[0.0, 9.0, -54.65]',
+        'cylinder b r=5.6 h=6.15 axis=z at=[0.0, 9.0, -49.075]',
+        'union a b',
+        'cylinder hole r=1.85 h=10.0 axis=z at=[0.0, 9.0, -52.5]',
+        'subtract a hole',
+      ].join('\n'),
+      expectedVol: Math.PI * (4.0 ** 2 * 5.0 + 5.6 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 4.65)),
+      expectedFaces: 10,
+    },
+    {
+      name: 'eccentric_z',
+      src: [
+        'cylinder a r=5.6 h=5.0 axis=z at=[0.0, 9.0, -54.65]',
+        'cylinder b r=4.0 h=6.15 axis=z at=[1.2, 9.0, -49.075]',
+        'union a b',
+        'cylinder hole r=1.5 h=10.0 axis=z at=[0.5, 9.0, -52.5]',
+        'subtract a hole',
+      ].join('\n'),
+      expectedVol: Math.PI * (5.6 ** 2 * 5.0 + 4.0 ** 2 * 6.15 - 1.5 ** 2 * (5.0 + 4.65)),
+      expectedFaces: 10,
+    },
+    {
+      name: 'axis_x',
+      src: [
+        'cylinder jc_outer r=5.6 h=5.0 axis=x at=[-54.65, 9.0, 0.0]',
+        'cylinder jc_barrel r=4.0 h=6.15 axis=x at=[-49.075, 9.0, 0.0]',
+        'union jc_outer jc_barrel',
+        'cylinder jc_socket r=1.85 h=10.0 axis=x at=[-52.5, 9.0, 0.0]',
+        'subtract jc_outer jc_socket',
+      ].join('\n'),
+      expectedVol: Math.PI * (5.6 ** 2 * 5.0 + 4.0 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 4.65)),
+      expectedFaces: 10,
+    },
+    {
+      name: 'axis_y',
+      src: [
+        'cylinder jc_outer r=5.6 h=5.0 axis=y at=[0.0, -54.65, 9.0]',
+        'cylinder jc_barrel r=4.0 h=6.15 axis=y at=[0.0, -49.075, 9.0]',
+        'union jc_outer jc_barrel',
+        'cylinder jc_socket r=1.85 h=10.0 axis=y at=[0.0, -52.5, 9.0]',
+        'subtract jc_outer jc_socket',
+      ].join('\n'),
+      expectedVol: Math.PI * (5.6 ** 2 * 5.0 + 4.0 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 4.65)),
+      expectedFaces: 10,
+    },
+    {
+      name: 'box_plus_cylinder_z',
+      src: [
+        'box base size=[14, 14, 5.0] at=[0.0, 9.0, -54.65]',
+        'cylinder boss r=4.0 h=6.15 axis=z at=[0.0, 9.0, -49.075]',
+        'union base boss',
+        'cylinder hole r=1.85 h=12.0 axis=z at=[0.0, 9.0, -51.5]',
+        'subtract base hole',
+      ].join('\n'),
+      expectedVol: 14 * 14 * 5.0 + Math.PI * (4.0 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 6.15)),
+      expectedFaces: 11,
+    },
+  ];
+
+  for (const c of cases) {
+    const comp = compileBarocad(c.src);
+    assert.equal(comp.ok, true, `${c.name} compile failed: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    assert.ok(comp.ok && comp.evalResult?.ok && comp.evalResult.bodies.length === 1, `${c.name} expected 1 body`);
+    const vol = comp.evalResult.bodies[0].volume ?? 0;
+    const relErr = Math.abs(vol - c.expectedVol) / c.expectedVol;
+    assert.ok(relErr <= 1e-12, `${c.name} volume rel err ${relErr} > 1e-12`);
+
+    const rt = verifyBarocadRoundTripFixedPoint(c.src, { strictBrep: true });
+    assert.equal(rt.ok, true, `${c.name} round-trip failed: ${rt.errors.join('; ')}`);
+    assert.equal(rt.exactTextFixedPoint, true, `${c.name} expected exactTextFixedPoint=true`);
+    assert.equal(rt.meshNonManifoldEdges, 0, `${c.name} expected 0 non-manifold edges`);
+    assert.equal(rt.stepManifold?.closedShellCount, 1, `${c.name} expected closedShellCount=1`);
+    assert.equal(rt.stepManifold?.faceCount, c.expectedFaces, `${c.name} expected faceCount=${c.expectedFaces}`);
+    assert.ok(rt.volRelErr <= 1e-12, `${c.name} RT volRelErr=${rt.volRelErr}`);
+  }
+});

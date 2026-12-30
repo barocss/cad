@@ -393,8 +393,49 @@ function tryFastDisjointDifferenceSlab(
   return aRegions.map((reg, idx) => idx === targetIdx ? { outer: reg.outer, holes: [...reg.holes, holeRing] } : reg);
 }
 
+/**
+ * Welds sub-picometer IEEE-754 floating-point Z gaps (e.g. `7.1e-15 mm` 1-ULP drift between
+ * `z1 = -52.150000000000006` and `z0 = -52.15` after independent translations or after filtering
+ * an intervening 1-ULP overlap dust slab) between surviving non-degenerate slabs so coplanar
+ * stacked solids merge cleanly into one watertight shell (#4313, #6237), while leaving intentional
+ * single-slab micro-differences (e.g. cap-authority tests) and real clearances untouched.
+ */
+function weldAdjacentMicroZGaps(
+  slabs: readonly PrismaticSlab[],
+  caps: readonly PrismaticCapSource[],
+  gapTol: number,
+): { readonly slabs: readonly PrismaticSlab[]; readonly caps: readonly PrismaticCapSource[] } {
+  if (slabs.length < 2) return { slabs, caps };
+  const zMap = new Map<number, number>();
+  const outSlabs = slabs.map(s => ({ ...s }));
+  for (let i = 0; i + 1 < outSlabs.length; i++) {
+    const prev = outSlabs[i], curr = outSlabs[i + 1];
+    const gap = curr.z0 - prev.z1;
+    if (gap > 0 && gap <= gapTol) {
+      const canon = 0.5 * (prev.z1 + curr.z0);
+      if (canon > prev.z0 && canon < curr.z1) {
+        zMap.set(prev.z1, canon);
+        zMap.set(curr.z0, canon);
+        prev.z1 = canon;
+        curr.z0 = canon;
+      }
+    }
+  }
+  if (!zMap.size) return { slabs, caps };
+  const outCaps = caps.map(c => {
+    const snapped = zMap.get(c.z);
+    return snapped === undefined ? c : { ...c, z: snapped };
+  });
+  return { slabs: outSlabs, caps: outCaps };
+}
+
 /** Slab-wise Boolean: split at every level of either solid, 2D Boolean of each pair of sections. */
 export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation: PrismaticBooleanOperation): PrismaticSolid {
+  for (const s of [...a.slabs, ...b.slabs]) {
+    if (!(Number.isFinite(s.z0) && Number.isFinite(s.z1) && s.z1 > s.z0)) {
+      throw prismaticSolidError('every slab needs finite z0 < z1');
+    }
+  }
   const tol = curveTolerance([...allRings(a.slabs), ...allRings(b.slabs)]);
   const levels = [...new Set([...a.slabs, ...b.slabs].flatMap(s => [s.z0, s.z1]))].sort((x, y) => x - y), out: PrismaticSlab[] = [];
   const regionsAt = (s: PrismaticSolid, lo: number, hi: number) => s.slabs.find(x => x.z0 <= lo && x.z1 >= hi)?.regions ?? [];
@@ -423,12 +464,19 @@ export function booleanPrismatic(a: PrismaticSolid, b: PrismaticSolid, operation
   }
   // Drop detached IEEE-754 ULP dust slabs (e.g. 1.78e-15 mm floating sliver from 9.998 + 0.001 vs 9.999)
   // when at least one non-degenerate slab exists, without disturbing intentional single-slab micro-differences (#4313).
-  const zSpan = levels.length >= 2 ? Math.max(1, levels[levels.length - 1] - levels[0]) : 1;
-  const dustTol = Math.max(1e-11, 1e-12 * zSpan);
-  const filtered = out.some(s => s.z1 - s.z0 > dustTol)
+  const zScale = levels.length >= 2
+    ? Math.max(1, levels[levels.length - 1] - levels[0], Math.abs(levels[0]), Math.abs(levels[levels.length - 1]))
+    : 1;
+  const dustTol = Math.max(1e-11, 1e-12 * zScale);
+  const hasRealSlab = out.some(s => s.z1 - s.z0 > dustTol);
+  const filtered = hasRealSlab
     ? out.filter(s => s.z1 - s.z0 > dustTol)
     : out;
-  const result = normalize(filtered, tol, [...(a.caps ?? []), ...(b.caps ?? [])]);
+  const allCaps = [...(a.caps ?? []), ...(b.caps ?? [])];
+  const welded = hasRealSlab
+    ? weldAdjacentMicroZGaps(filtered, allCaps, dustTol)
+    : { slabs: filtered, caps: allCaps };
+  const result = normalize(welded.slabs, tol, welded.caps);
   if (usedFastDisjoint && fastHits > 0) fastDisjointDifferenceSolids.add(result);
   return result;
 }

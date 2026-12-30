@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  booleanCurveRegions, curveDomain, curveRegionArea, prismaticFromProfile, booleanPrismatic, prismaticVolume, prismaticContains, brepFromPrismatic,
-  checkBrep, assertValidBrep, tessellateBrep, triangulatePolygonWithHoles,
+  booleanAnalytic, booleanCurveRegions, brepMassProperties, curveDomain, curveRegionArea, isPrismaticSolidError, prismaticFromProfile, booleanPrismatic, prismaticVolume, prismaticContains, brepFromPrismatic,
+  checkBrep, assertValidBrep, tessellateBrep, transformBrep, transformPrismatic, triangulatePolygonWithHoles,
 } from '../dist/index.js';
 
 const mulberry = seed => () => { seed = (seed + 0x6D2B79F5) >>> 0; let t = seed; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -250,4 +250,122 @@ test('brepFromPrismatic curveCache never aliases mutable arrays between edge cur
       assert.deepEqual(pc.controlPoints, snapshot[i].controlPoints, `${label}: pcurve controlPoints mutated`);
     }
   }
+});
+
+test('#6237 coaxial/coplanar prismatic union + subtract welds 1-ULP Z drift into 1 watertight closed shell without false-welding real clearances', () => {
+  const I2 = [1, 0, 0, 1];
+  const makeTranslatedCyl = (r, h, y, zCenter, tag) =>
+    transformPrismatic(
+      prismaticFromProfile({ outer: circle(0, 0, r), height: h, from: -h / 2, tag }),
+      { matrix: I2, offset: [0, y], zOffset: zCenter },
+    );
+
+  // 1. Exact #6237 geometry: top of jc_outer vs bottom of jc_barrel differs by 1 ULP (~7.1e-15 mm),
+  // tested with BOTH negative 1-ULP overlap (from transformPrismatic) AND explicit positive +7.1e-15 mm gap.
+  const jcOuter = makeTranslatedCyl(5.6, 5.0, 9.0, -54.65, 'jc_outer');
+  const jcBarrel = makeTranslatedCyl(4.0, 6.15, 9.0, -49.075, 'jc_barrel');
+  const jcSocket = makeTranslatedCyl(1.85, 10.0, 9.0, -52.5, 'jc_socket');
+  const zDiff = Math.abs(jcBarrel.slabs[0].z0 - jcOuter.slabs[0].z1);
+  assert.ok(zDiff > 0 && zDiff < 1e-13, `expected 1-ULP drift, got ${zDiff}`);
+  const jcBarrelPosGap = prismaticFromProfile({ outer: circle(0, 9, 4.0), height: 6.15, from: jcOuter.slabs[0].z1 + 7.105427357601002e-15, tag: 'jc_barrel' });
+
+  const uForward = U(jcOuter, jcBarrel);
+  const uReverse = U(jcBarrel, jcOuter);
+  const uPosGap = U(jcOuter, jcBarrelPosGap);
+  const sForward = D(uForward, jcSocket);
+  const sReverse = D(uReverse, jcSocket);
+  const sPosGap = D(uPosGap, jcSocket);
+  const expectedVol = Math.PI * (5.6 ** 2 * 5.0 + 4.0 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 4.65));
+
+  for (const [label, solid] of [['U(a,b)-c', sForward], ['U(b,a)-c', sReverse], ['U(a,b+1ULP)-c', sPosGap]]) {
+    const brep = brepFromPrismatic(solid, { id: 'jc_6237' });
+    assert.equal(brep.bodies.length, 1, `${label}: expected 1 body`);
+    assert.equal(brep.shells.length, 1, `${label}: expected 1 closed shell`);
+    assert.equal(brep.faces.length, 10, `${label}: expected 10 faces`);
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `${label}: strict checkBrep must pass`);
+    const vol = brepMassProperties(brep, 1).volume;
+    assert.ok(Math.abs(vol - expectedVol) / expectedVol <= 1e-12, `${label}: vol rel err ${Math.abs(vol - expectedVol) / expectedVol}`);
+    const m = meshOf(brep, 8);
+    assert.equal(m.watertight, true, `${label}: tessellated mesh must be watertight with 0 non-manifold edges`);
+    // Verify signed outward normal on the stepped annular shelf at z = -52.15 (+Z) and bottom at z = -57.15 (-Z).
+    const stepPlane = brep.faces.find(f => f.analytic?.kind === 'plane' && Math.abs(f.analytic.origin[2] - (-52.15)) < 1e-6);
+    assert.ok(stepPlane && stepPlane.loops.length === 2, `${label}: expected 2-loop annular shelf at z=-52.15`);
+    const stepOutwardZ = stepPlane.analytic.normal[2] * (stepPlane.sense === 'reversed' ? -1 : 1);
+    assert.ok(stepOutwardZ > 1 - 1e-9, `${label}: shelf outward normal must point +Z, got ${stepOutwardZ}`);
+    // Authored cap tags survive Z-level snapping.
+    assert.ok(brep.faces.some(f => f.name === 'jc_outer.top'), `${label}: expected jc_outer.top cap tag preserved`);
+    assert.ok(brep.faces.some(f => f.name === 'jc_barrel.top'), `${label}: expected jc_barrel.top cap tag preserved`);
+  }
+
+  // 2. Equal-radius coaxial coplanar union merges into a single slab (1 shell, 6 faces after through-hole).
+  const eqA = makeTranslatedCyl(5.0, 5.0, 9.0, -54.65, 'eq_a');
+  const eqB = makeTranslatedCyl(5.0, 6.15, 9.0, -49.075, 'eq_b');
+  const eqHole = makeTranslatedCyl(1.85, 12.0, 9.0, -51.5, 'eq_h');
+  const eqSolid = D(U(eqA, eqB), eqHole);
+  assert.equal(eqSolid.slabs.length, 1, 'equal-radius stacked cylinders must merge into 1 slab');
+  const eqBrep = brepFromPrismatic(eqSolid, { id: 'eq_6237' });
+  assert.equal(eqBrep.bodies.length, 1);
+  assert.equal(eqBrep.shells.length, 1);
+  assert.equal(eqBrep.faces.length, 6);
+  assert.equal(checkBrep(eqBrep, { strict: true }).valid, true);
+  assert.equal(meshOf(eqBrep, 8).watertight, true);
+  const eqExpectedVol = Math.PI * (5.0 ** 2 - 1.85 ** 2) * (5.0 + 6.15);
+  assert.ok(Math.abs(brepMassProperties(eqBrep, 1).volume - eqExpectedVol) / eqExpectedVol <= 1e-12);
+
+  // 3. Smaller-on-bottom, larger-on-top + coaxial subtract, eccentric coplanar union + subtract, and box + cylinder + through-hole.
+  const smBot = D(U(makeTranslatedCyl(4.0, 5.0, 9.0, -54.65, 'sb'), makeTranslatedCyl(5.6, 6.15, 9.0, -49.075, 'lt')), jcSocket);
+  const smBotBrep = brepFromPrismatic(smBot, { id: 'sm_bot' });
+  assert.equal(smBotBrep.shells.length, 1);
+  assert.equal(checkBrep(smBotBrep, { strict: true }).valid, true);
+  assert.equal(meshOf(smBotBrep, 8).watertight, true);
+  const smBotExpected = Math.PI * (4.0 ** 2 * 5.0 + 5.6 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 4.65));
+  assert.ok(Math.abs(brepMassProperties(smBotBrep, 1).volume - smBotExpected) / smBotExpected <= 1e-12);
+
+  const eccB = transformPrismatic(
+    prismaticFromProfile({ outer: circle(0, 0, 4.0), height: 6.15, from: -3.075, tag: 'ecc_b' }),
+    { matrix: I2, offset: [1.2, 9.0], zOffset: -49.075 },
+  );
+  const eccHole = transformPrismatic(
+    prismaticFromProfile({ outer: circle(0, 0, 1.5), height: 10.0, from: -5.0, tag: 'ecc_h' }),
+    { matrix: I2, offset: [0.5, 9.0], zOffset: -52.5 },
+  );
+  const eccBrep = brepFromPrismatic(D(U(jcOuter, eccB), eccHole), { id: 'ecc' });
+  assert.equal(eccBrep.shells.length, 1);
+  assert.equal(checkBrep(eccBrep, { strict: true }).valid, true);
+  assert.equal(meshOf(eccBrep, 8).watertight, true);
+
+  const baseBox = transformPrismatic(
+    prismaticFromProfile({ outer: rect(-7, -7, 7, 7), height: 5.0, from: -2.5, tag: 'base' }),
+    { matrix: I2, offset: [0, 9.0], zOffset: -54.65 },
+  );
+  const boxCylBrep = brepFromPrismatic(D(U(baseBox, jcBarrel), eqHole), { id: 'box_cyl' });
+  assert.equal(boxCylBrep.shells.length, 1);
+  assert.equal(checkBrep(boxCylBrep, { strict: true }).valid, true);
+  assert.equal(meshOf(boxCylBrep, 8).watertight, true);
+  const boxCylExpected = 14 * 14 * 5.0 + Math.PI * (4.0 ** 2 * 6.15 - 1.85 ** 2 * (5.0 + 6.15));
+  assert.ok(Math.abs(brepMassProperties(boxCylBrep, 1).volume - boxCylExpected) / boxCylExpected <= 1e-12);
+
+  // 4. Tilted SE(3) coaxial coplanar union + subtract via booleanAnalytic with +7.1e-15 gap.
+  const R = [0.6, 0, 0.8, 0, 1, 0, -0.8, 0, 0.6];
+  const tc1 = transformBrep(brepFromPrismatic(cyl(0, 9, 5.6, -57.15, -52.15), { id: 'tc1' }), { matrix: R, offset: [10, -20, 30] });
+  const tc2 = transformBrep(brepFromPrismatic(cyl(0, 9, 4.0, -52.15 + 7.1e-15, -46.0), { id: 'tc2' }), { matrix: R, offset: [10, -20, 30] });
+  const tc3 = transformBrep(brepFromPrismatic(cyl(0, 9, 1.85, -57.5, -47.5), { id: 'tc3' }), { matrix: R, offset: [10, -20, 30] });
+  const tilted = booleanAnalytic(booleanAnalytic(tc1, tc2, 'union'), tc3, 'difference');
+  assert.equal(tilted.bodies.length, 1);
+  assert.equal(tilted.shells.length, 1);
+  assert.equal(tilted.faces.length, 10);
+  assert.equal(checkBrep(tilted, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(tilted, 1).volume - expectedVol) / expectedVol <= 1e-12);
+
+  // 5. Adversarial guards: 1-ULP overlap union merges cleanly; real 1e-5 mm gap is NOT falsely welded; non-finite Z is refused.
+  const overlapA = cyl(0, 0, 5, 0, 10);
+  const overlapB = cyl(0, 0, 4, 10 - 7.1e-15, 20);
+  const overlapUnionBrep = brepFromPrismatic(U(overlapA, overlapB), { id: 'overlap_u' });
+  assert.equal(overlapUnionBrep.shells.length, 1, '1-ULP coplanar overlap union must merge into 1 shell');
+
+  const realGapBrep = brepFromPrismatic(U(cyl(0, 0, 5, 0, 10), cyl(0, 0, 4, 10 + 1e-5, 20)), { id: 'real_gap' });
+  assert.equal(realGapBrep.shells.length, 2, 'intentional 1e-5 mm clearance must remain 2 separate shells');
+
+  const corruptSolid = { kind: 'prismatic-solid', slabs: [{ z0: Number.NaN, z1: 5, regions: overlapA.slabs[0].regions }] };
+  assert.throws(() => booleanPrismatic(corruptSolid, overlapB, 'union'), isPrismaticSolidError);
 });
