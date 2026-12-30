@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { validateCurve, validateSurface, curveDomain } from '../../core/math.js';
 import { extractCurveBezierSpans, CurveBezierSpanExtractionError } from '../curves/curve-bezier-spans.js';
 import type { CurveBezierSpanExtractionResult } from '../curves/curve-bezier-spans.js';
@@ -112,11 +113,7 @@ function record(value: unknown, fields: string[], code: WideCurveAffinePlaneInte
     code, 'exact fields required: ' + fields.join(','));
   return data;
 }
-function id(value: unknown): string {
-  check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..48 required');
-  return value;
-}
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 
 /** Intersect actual analytic Bezier spans while retaining the whole original wide Curve as authority. */
 export function intersectCurveWideWithAffinePlaneSurface(curveInput: Curve, planeInput: Surface,

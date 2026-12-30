@@ -1,4 +1,5 @@
-import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
+import { makeCodedAsciiIdValidator } from '../core/own-data.js';
+import { type EvaluatedD1State as D1State, makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
@@ -100,7 +101,7 @@ function record(input: unknown, fields: string[], code: AffineGeometryTransformD
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function finite(value: number, code: AffineGeometryTransformDiagnosticCode = CODE.REPRESENTABILITY): number {
   check(Number.isFinite(value), code, 'finite arithmetic required'); return value;
 }
@@ -117,8 +118,7 @@ function relative(a: Point, b: Point): number {
   const difference = distance(a, b), value = finite(difference / Math.max(1, finite(Math.hypot(...a)), finite(Math.hypot(...b))));
   check(difference === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero local residual underflow'); return value;
 }
-function cross(a: Point, b: Point): Point { return [finite(product(a[1], b[2]) - product(a[2], b[1])),
-  finite(product(a[2], b[0]) - product(a[0], b[2])), finite(product(a[0], b[1]) - product(a[1], b[0]))]; }
+const cross = makeCheckedCross(finite, product);
 function attempt<T>(action: () => T, refused: (cause: Error) => void): D1State<T> {
   try { return { status: 'evaluated', value: action() }; } catch (cause) {
     check(cause instanceof Error, CODE.NATIVE, 'actual native D1 refusal must carry an Error'); refused(cause);

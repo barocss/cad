@@ -1,3 +1,4 @@
+import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
 import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
@@ -46,11 +47,8 @@ function snapshot(input: unknown): unknown {
   };
   return copy(input, 0);
 }
-function record(input: unknown, fields: string[]): Record<string, unknown> {
-  check(input !== null && typeof input === 'object' && !Array.isArray(input), 'record required');
-  const value = input as Record<string, unknown>; check(Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key)), 'exact fields required: ' + fields.join(',')); return value;
-}
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), 'ASCII ID1..48 required'); return input; }
+const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
+const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 function admit(input: unknown): Surface {
   const data = record(input, ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
   check(data.kind === 'surface', 'original Surface required'); id(data.id);

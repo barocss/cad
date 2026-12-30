@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { type EvaluatedD1State as D1State } from '../../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../../core/math.js';
@@ -106,7 +107,7 @@ function record(input: unknown, fields: string[], code: TranslationalSweepDiagno
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required');
   const data = input as Record<string, unknown>; check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function admitCurve(input: unknown, label: string): Curve {
   const curve = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']) as unknown as Curve; id(curve.id);
   check(curve.kind === 'curve' && Number.isInteger(curve.degree) && curve.degree >= 1 && curve.degree <= 3, CODE.INPUT, label + ' degree1..3 native Curve required');

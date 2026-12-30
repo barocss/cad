@@ -1,4 +1,4 @@
-import { curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
+import { curveKnotDomain as domain, type EvaluatedD1State as D1, isDeepSame as same } from '../core/internal-hygiene.js';
 import { validateExactSurfaceLowerTrim } from '../exact-proof/exact-surface-lower-trim.js';
 import type { ExactSurfaceLowerTrimResult } from '../exact-proof/exact-surface-lower-trim.js';
 import { buildCompatibleRuledSurface } from '../nurbs/surfaces/compatible-ruled-surface.js';
@@ -74,7 +74,7 @@ function snapshot(input:unknown,owned=false):unknown {
   };
   try{return copy(input,0)}catch(cause){if(cause instanceof TranslatedSurfaceBaseFaceError)throw cause;throw new TranslatedSurfaceBaseFaceError(code,'Own snapshot failed',cause)}
 }
-function same(a:unknown,b:unknown):boolean {if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,i)=>same(value,b[i]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const x=a as Record<string,unknown>,y=b as Record<string,unknown>;return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(key=>Object.hasOwn(y,key)&&same(x[key],y[key]))}return Object.is(a,b)}
+
 function contexts(input:unknown):Set<string>{const result=new Set<string>();const visit=(value:unknown,key=''):void=>{if(typeof value==='string'){if(key==='id'||key==='name'||/Ids?$/.test(key)||key==='resultIdPrefix')result.add(value);return}if(Array.isArray(value)){value.forEach(item=>visit(item,key));return}if(value&&typeof value==='object')for(const[field,item]of Object.entries(value))visit(item,field)};visit(input);return result}
 
 function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Finite native comparison arithmetic required');return value}

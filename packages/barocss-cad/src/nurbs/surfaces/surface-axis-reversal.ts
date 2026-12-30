@@ -5,7 +5,7 @@ import type { SurfaceD1Result } from '../../core/derivatives.js';
 import { reverseCurve, CurveReversalError } from '../curves/curve-reversal.js';
 import type { ReversedCurveResult } from '../curves/curve-reversal.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal } from '../curves/curve-source.js';
+import { curveDecimal, surfaceGridCount as grid } from '../curves/curve-source.js';
 import { copyCadData, copyNumberArray, copyPoint3 } from '../../data-copy.js';
 import type { Curve, Surface, Model, Point, SurfaceDomain } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
@@ -155,10 +155,7 @@ function distance(a: Point, b: Point): number {
   return finite(Math.hypot(...a.map((value, index) => finite(value - b[index], CODE.BINDING,
     'native binding subtraction overflow'))), CODE.BINDING, 'native binding norm overflow');
 }
-function grid(surface: Surface): { u: number; v: number; total: number } {
-  const u = surface.controlPoints.length, v = surface.controlPoints[0].length;
-  return { u, v, total: u * v };
-}
+
 function sourceSurface(surface: Surface, name: string): { surface: Surface; source: string; model: Model } {
   const decimal = (value: number) => native(() => curveDecimal(value, 'Surface axis reversal'), 'native source decimal');
   const list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';

@@ -11,7 +11,7 @@ import type { SectionFraction, SectionRational } from '../section-rational-inter
 import type { Curve, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
-import { DENSE_BOUNDED_ARRAYS_REQUIRED, FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, type OwnSnapshotSpec, ownSnapshot } from '../core/own-data.js';
+import { DENSE_BOUNDED_ARRAYS_REQUIRED, FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, type OwnSnapshotSpec, ownSnapshot, makeCodedAsciiIdValidator } from '../core/own-data.js';
 
 export const ExactSurfaceBandTrimDiagnosticCode=Object.freeze({INPUT:'INPUT',IDENTITY:'IDENTITY',BUDGET:'BUDGET',PARENT:'PARENT',PAIR:'PAIR',SUPPORT:'SUPPORT',BAND:'BAND',EMBEDDING:'EMBEDDING',REPRESENTABILITY:'REPRESENTABILITY',BINDING:'BINDING',NATIVE:'NATIVE',OWNED:'OWNED'} as const);
 export type ExactSurfaceBandTrimDiagnosticCode=typeof ExactSurfaceBandTrimDiagnosticCode[keyof typeof ExactSurfaceBandTrimDiagnosticCode];
@@ -73,13 +73,10 @@ function record(input: unknown, fields: string[], code: ExactSurfaceBandTrimDiag
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'An own record is required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'Exact own fields are required'); return data;
 }
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), CODE.IDENTITY, 'ASCII ID1..48 is required'); return input; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 is required');
 const OWN: OwnSnapshotSpec<ExactSurfaceBandTrimDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new ExactSurfaceBandTrimError(code, detail); }, wrap: (code, detail, cause) => { throw new ExactSurfaceBandTrimError(code, detail, cause); }, isRefusal: e => e instanceof ExactSurfaceBandTrimError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, dense: DENSE_BOUNDED_ARRAYS_REQUIRED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
-
-
-
 
 function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
 function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}

@@ -1,4 +1,4 @@
-import { isDeepSame as same } from '../core/internal-hygiene.js';
+import { isDeepSame as same, makeCheckedDot } from '../core/internal-hygiene.js';
 import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
@@ -13,7 +13,7 @@ import { compileCadModel } from '../model-compiler.js';
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Surface, Model, Point } from '../types.js';
-import { EXACT_FIELDS_REQUIRED, OWN_RECORD, hasExactOwnFields, isOwnRecord } from '../core/own-data.js';
+import { EXACT_FIELDS_REQUIRED, OWN_RECORD, makeLabelAsciiIdValidator, makeLabelOwnRecordValidator, makeLabelFiniteGuard, makeLabelCheck, type LabelAssert } from '../core/own-data.js';
 
 export type PlaneClipBoundary='u-min'|'u-max'|'v-min'|'v-max';
 export interface CurvePlaneCoincidentClipOptions { evaluationId:string;pieceIds:string[];contactIds:string[];spanBindingIds:string[];pieceBindingIds:string[] }
@@ -65,16 +65,16 @@ export interface CurvePlaneCoincidentClipResult {
   spans:PlaneClipSpan[];contacts:PlaneClipContact[];pieces:PlaneClipPiece[];referencedEvents:CurvePlanePointEvent[];report:CurvePlaneCoincidentClipReport;
 }
 const LABEL='Own coincident Curve-plane interval clip',UV_TOL=CadNumericPolicy.uvBindingTolerance,WIDTH=1e-12;
-function check(c:boolean,detail:string):asserts c {if(!c)throw new Error((LABEL+': '+detail).slice(0,1024));}
-function finite(n:number):number {check(Number.isFinite(n),'finite native homogeneous/Gram arithmetic required');return n;}
+const check: LabelAssert = makeLabelCheck(LABEL);
+const finite = makeLabelFiniteGuard(check, 'finite native homogeneous/Gram arithmetic required');
 function snapshot(input:unknown,results=false):unknown {
   let budget=results?131072:4096;const copy=(v:unknown,depth:number):unknown=>{check(--budget>=0&&depth<=(results?24:8),'own-data values/depth bound');if(v===null&&results)return null;if(typeof v==='number'){check(Number.isFinite(v),'finite own numbers');return v;}if(typeof v==='string'){check(v.length<=(results?262144:128),'bounded own string');return v;}if(typeof v==='boolean'&&results)return v;check(v!==null&&typeof v==='object','plain own data');const array=Array.isArray(v),proto=Object.getPrototypeOf(v),keys=Reflect.ownKeys(v),descriptors=Object.getOwnPropertyDescriptors(v);check(array?proto===Array.prototype:proto===Object.prototype||proto===null,'foreign own-data prototype');check(keys.length<=(array?(results?1025:65):(results?32:16))&&keys.every(k=>typeof k==='string'&&k.length<=128&&'value'in descriptors[k]&&(array&&k==='length'||descriptors[k].enumerable===true)),'getter/symbol/hidden/excess own data');if(array){const n=descriptors.length.value as number;check(Number.isInteger(n)&&n>=0&&n<=(results?1024:64)&&keys.length===n+1,'dense bounded own array');return Array.from({length:n},(_,i)=>{check(Object.hasOwn(descriptors,String(i)),'sparse own array');return copy(descriptors[String(i)].value,depth+1);});}return Object.fromEntries((keys as string[]).map(k=>[k,copy(descriptors[k].value,depth+1)]));};return copy(input,0);
 }
-function record(v: unknown, keys: string[]): Record<string, unknown> { check(isOwnRecord(v), OWN_RECORD); check(hasExactOwnFields(v, keys), EXACT_FIELDS_REQUIRED + keys.join(',')); return v; }
-function id(v:unknown):string {check(typeof v==='string'&&v.length<=48&&/^[A-Za-z_][A-Za-z0-9_-]*$/.test(v),'ASCII ID1..48 required');return v;}
+const record = makeLabelOwnRecordValidator(check, OWN_RECORD, EXACT_FIELDS_REQUIRED);
+const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
-function dot(a:Point,b:Point):number{return finite(a.reduce((s,x,i)=>{const product=finite(x*b[i]);check(x===0||b[i]===0||product!==0,'nonzero native dot-product term underflowed to zero');return finite(s+product);},0));}
+const dot = makeCheckedDot(finite, check);
 function mapParameter(d:[number,number],t:number):number {if(t===0)return d[0];if(t===1)return d[1];return finite(d[0]+(d[1]-d[0])*t);}
 function inRectangle(uv:Point,axes:CurveAffinePlaneAxes):boolean{return uv[2]===0&&uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];}
 function uvOf(point:Point,axes:CurveAffinePlaneAxes):Point {
@@ -88,7 +88,6 @@ function adopt(curve:Curve,plane:Surface,evaluationId:string):{source:string;mod
   const source='@model '+evaluationId+' { version:0; length-unit:mm; @curve #'+curve.id+' { type:nurbs; degree:'+dec(curve.degree)+'; knots:'+list(curve.knots)+'; control-points:'+poles(curve.controlPoints)+'; weights:'+list(curve.weights)+'; } @surface #'+plane.id+' { type:nurbs; degree-u:1; degree-v:1; knots-u:'+list(plane.knotsU)+'; knots-v:'+list(plane.knotsV)+'; control-points:['+plane.controlPoints.map(poles).join(',')+']; weights:['+plane.weights.map(list).join(',')+']; } }\n';
   check(source.length<=262144,'actual geometry source bound');const compiled=compileCadModel(source,{sourceVersion:0});check(compiled.ok,'actual original Curve/Plane source0 compilation required');const expected:Model={name:evaluationId,version:0,lengthUnit:'mm',objects:[curve,plane]};check(same(compiled.model,expected),'actual full source0 Model original geometry/order/ID/domain/coefficient/sign adoption');return{source,model:compiled.model};
 }
-
 
 const BOUNDARIES:PlaneClipBoundary[]=['u-min','u-max','v-min','v-max'];
 function coordinate(boundary:PlaneClipBoundary):0|1{return boundary.startsWith('u')?0:1;}

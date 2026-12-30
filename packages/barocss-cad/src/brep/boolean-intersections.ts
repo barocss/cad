@@ -851,6 +851,595 @@ function cylRegionClearOfBox(cylFace: GFace, other: GFace, gap: number, snapTol:
 let _lastCutPairUsedMarch = false;
 export function lastCutPairUsedMarch(): boolean { return _lastCutPairUsedMarch; }
 
+function tryRevolutionPairCuts(
+  fa: GFace,
+  fb: GFace,
+  A: Surf,
+  B: Surf,
+  tol: number,
+  span: number,
+  curveSnapTol: number,
+  touched: P3[] | null,
+  surfaceTouches: { x: P3; n: P3 }[] | null,
+  addCut: (k: Curve3) => void,
+  state: { sphereCylinderPair: boolean },
+): boolean {
+  const atProfileEdge = (R: Revolution, rho: number, h: number): boolean =>
+    isAtRevolutionProfileEdge(R, rho, h, curveSnapTol);
+  const revOf = (S: Surf): Revolution | null => S.kind === 'cylinder' ? { c: S.c, a: S.a, e1: S.e1, e2: S.e2, profile: { kind: 'line', p: [S.r, -span], q: [S.r, span] } } : S.kind === 'nurbs' ? (S.rev === undefined ? (S.rev = revolutionOf(S.S, S.size + 1)) : S.rev) : null;
+  // A curve's parameter ranges on patches of revolution (off a patch its map into the domain
+  // jumps); the faces' own intervals are found within them.
+  const patchIntervalsMargin = (marginOf: (t: number) => number, lo: number, hi: number): [number, number][] => {
+    const N = 256, out: [number, number][] = [];
+    const step = (hi - lo) / N;
+    const biTol = 1e-14 * Math.max(1, hi - lo);
+    const m0 = marginOf(lo);
+    _patchMargins[0] = m0;
+    let start: number | null = m0 >= -1e-12 ? lo : null, prev = start !== null;
+    for (let i = 1; i <= N; i++) {
+      const t = lo + step * i, mv = marginOf(t);
+      _patchMargins[i] = mv;
+      const now = mv >= -1e-12;
+      if (now !== prev) {
+        let a = lo + step * (i - 1), b = t;
+        for (let k = 0; k < 60 && b - a > biTol; k++) {
+          const mid = (a + b) * 0.5;
+          if ((marginOf(mid) >= -1e-12) === prev) a = mid; else b = mid;
+        }
+        const x = (a + b) * 0.5;
+        if (now) start = x; else { out.push([start!, x]); start = null; }
+      }
+      prev = now;
+    }
+    if (start !== null) out.push([start, hi]);
+    // (A curve that dips onto a patch between two samples — a plane's conic across a patch's corner, 0.035 mm of it, under
+    // a 256th of the turn: L4 fuzz 2, D203 — is found where the patch's margin peaks between samples outside it.)
+    appendAll(out, betweenSamples(marginOf, lo, hi, N, out, _patchMargins));
+    out.sort((x, y) => x[0] - y[0]);
+    return out.filter(([a, b]) => b - a > 1e-9 * Math.max(1, hi - lo));
+  };
+  const patchIntervals = (revs: readonly Revolution[], at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
+    if (!revs.length) return [[lo, hi]];
+    if (revs.length === 1) {
+      const R0 = revs[0];
+      return patchIntervalsMargin(t => patchMargin(R0, at(t)), lo, hi);
+    }
+    return patchIntervalsMargin(t => {
+      const p = at(t);
+      let m = Infinity;
+      for (let ri = 0; ri < revs.length; ri++) { const v = patchMargin(revs[ri], p); if (v < m) m = v; }
+      return m;
+    }, lo, hi);
+  };
+  const activePatchRevs = (): Revolution[] => {
+    const revs: Revolution[] = [];
+    if (A.kind === 'nurbs' && A.rev?.patch) revs.push(A.rev);
+    if (B.kind === 'nurbs' && B.rev?.patch) revs.push(B.rev);
+    return revs;
+  };
+  const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] =>
+    patchIntervals(activePatchRevs(), at, lo, hi);
+  const piece = (at: (t: number) => P3, lo: number, hi: number, make: (a: number, b: number) => Curve3) => {
+    // Probe the cheaper face (plane before cylinder before nurbs) first; overlaps(ia, ib) is commutative.
+    const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
+    const first = swap ? fb : fa, second = swap ? fa : fb;
+    for (const [l, h] of onPatches(at, lo, hi)) {
+      const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
+      for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true))) if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut(make(a, b));
+    }
+  };
+  const arcAround = (centre: P3, n: P3, e1: P3, r: number) => {
+    if (r <= tol) return;
+    // Tight 3D circle AABB early rejection against both faces before any interval/patch sampling.
+    const c0 = centre[0], c1 = centre[1], c2 = centre[2];
+    const n0 = n[0], n1 = n[1], n2 = n[2];
+    const ex = r * Math.sqrt(Math.max(0, 1 - n0 * n0));
+    const ey = r * Math.sqrt(Math.max(0, 1 - n1 * n1));
+    const ez = r * Math.sqrt(Math.max(0, 1 - n2 * n2));
+    if (c0 + ex < fa.min[0] - tol || c0 - ex > fa.max[0] + tol || c1 + ey < fa.min[1] - tol || c1 - ey > fa.max[1] + tol || c2 + ez < fa.min[2] - tol || c2 - ez > fa.max[2] + tol) return;
+    if (c0 + ex < fb.min[0] - tol || c0 - ex > fb.max[0] + tol || c1 + ey < fb.min[1] - tol || c1 - ey > fb.max[1] + tol || c2 + ez < fb.min[2] - tol || c2 - ez > fb.max[2] + tol) return;
+    const e2 = cross(n, e1);
+    const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
+    const at = ((t: number): P3 => {
+      const ct = r * Math.cos(t), st = r * Math.sin(t);
+      return [c0 + e1x * ct + e2x * st, c1 + e1y * ct + e2y * st, c2 + e1z * ct + e2z * st];
+    }) as ((t: number) => P3) & { into?: (t: number, out: Float64Array) => void };
+    at.into = (t, out) => {
+      const ct = r * Math.cos(t), st = r * Math.sin(t);
+      out[0] = c0 + e1x * ct + e2x * st; out[1] = c1 + e1y * ct + e2y * st; out[2] = c2 + e1z * ct + e2z * st;
+    };
+    const revs = activePatchRevs();
+    const onCirclePatches = (lo: number, hi: number): [number, number][] => {
+      if (!revs.length) return [[lo, hi]];
+      if (revs.length === 1) {
+        const R0 = revs[0];
+        return patchIntervalsMargin(t => {
+          const ct = r * Math.cos(t), st = r * Math.sin(t);
+          return patchMarginXYZ(R0, c0 + e1x * ct + e2x * st, c1 + e1y * ct + e2y * st, c2 + e1z * ct + e2z * st);
+        }, lo, hi);
+      }
+      return patchIntervalsMargin(t => {
+        const ct = r * Math.cos(t), st = r * Math.sin(t);
+        const px = c0 + e1x * ct + e2x * st, py = c1 + e1y * ct + e2y * st, pz = c2 + e1z * ct + e2z * st;
+        let m = Infinity;
+        for (let ri = 0; ri < revs.length; ri++) { const v = patchMarginXYZ(revs[ri], px, py, pz); if (v < m) m = v; }
+        return m;
+      }, lo, hi);
+    };
+    // When one face is a plane containing the circle (or a coaxial cylinder), probe it once with exact
+    // circle/line segments and restrict the other face's probe to only the overlapping parameter ranges.
+    const isAnalyticCircleHost = (S: Surf) =>
+      (S.kind === 'plane' && Math.abs(Math.abs(dot(S.n, n)) - 1) <= 1e-9)
+      || (S.kind === 'cylinder' && Math.abs(Math.abs(dot(S.a, n)) - 1) <= 1e-9 && len(cross(sub(centre, S.c), S.a)) <= tol);
+    const fastFace = isAnalyticCircleHost(A) ? fa : isAnalyticCircleHost(B) ? fb : null;
+    if (fastFace) {
+      const other = fastFace === fa ? fb : fa;
+      const ip = intervals(fastFace, { kind: 'circle', c: centre, n, e1, r, lo: 0 }, tol, true);
+      if (!ip.length) return;
+      for (const [p0, p1] of ip) {
+        if (subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, p0, p1, other.min, other.max, tol)) continue;
+        for (const [l, h] of onCirclePatches(p0, p1)) {
+          if ((l > p0 || h < p1) && subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, l, h, other.min, other.max, tol)) continue;
+          for (const [a, b] of intervals(other, { kind: 'param', at, lo: l, hi: h }, tol, true))
+            if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: dir3(at(a), centre), sweep: b - a });
+        }
+      }
+      return;
+    }
+    const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
+    const first = swap ? fb : fa, second = swap ? fa : fb;
+    for (const [l, h] of onCirclePatches(0, TWO_PI)) {
+      const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
+      for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true)))
+        if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: dir3(at(a), centre), sweep: b - a });
+    }
+  };
+  const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
+  // A face's own edges lying on the other surface are cuts of the other (as the general path has it).
+  // Clip to a bounded NURBS revolution patch or cylinder seam window so multi-segment seams (e.g. 4-quadrant loft cones) receive partial cuts.
+  const pushEdgeOn = (into: GFace, k: Curve3, useWindow: boolean) => {
+    if (!AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) return;
+    if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) return;
+    const c2 = curve2(into, k, tol);
+    into.cuts.push(useWindow ? intoWindow(into, c2, tol) : c2);
+  };
+  const pushClipped = (into: GFace, k: Curve3, spans: readonly [number, number][], useWindow: boolean, keepWhole: boolean, carrierRev: Revolution | null = null) => {
+    const carrierLim = Math.max(4 * tol, 1e-5);
+    for (const [a, b] of spans) {
+      const p0 = pointOf(k, a), p1 = pointOf(k, b), pm = pointOf(k, (a + b) / 2);
+      if (Math.max(dist(p1, p0), dist(pm, p0)) <= tol) continue;
+      if (carrierRev && (revCarrierDist(carrierRev, pm) > carrierLim || revCarrierDist(carrierRev, p0) > carrierLim || revCarrierDist(carrierRev, p1) > carrierLim)) continue;
+      pushEdgeOn(into, keepWhole && a <= 1e-12 && b >= 1 - 1e-12 ? k : part(k, a, b, p0, p1), useWindow);
+    }
+  };
+  const edgesOn = (g: GFace, into: GFace) => {
+    const rev = into.surf.kind === 'nurbs' ? into.surf.rev : null;
+    const revList = rev?.patch ? [rev] : null;
+    const pad2 = 2 * tol;
+    for (const ring of regionRings(g.region)) for (const seg of ring) {
+      const rawK = curve3Of(g, seg, tol);
+      if (rawK.kind === 'line') {
+        const p = rawK.p, q = rawK.q;
+        if (Math.max(p[0], q[0]) < into.min[0] - pad2 || Math.min(p[0], q[0]) > into.max[0] + pad2
+          || Math.max(p[1], q[1]) < into.min[1] - pad2 || Math.min(p[1], q[1]) > into.max[1] + pad2
+          || Math.max(p[2], q[2]) < into.min[2] - pad2 || Math.min(p[2], q[2]) > into.max[2] + pad2) continue;
+      }
+      if (!revList && (fastEndpointSurelyOff(into, pointOf(rawK, 0), 3 * tol) || fastEndpointSurelyOff(into, pointOf(rawK, 1), 3 * tol))) continue;
+      const k = exactly(rawK, tol);
+      if (AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) {
+        if (into.surf.kind === 'cylinder') {
+          const spans = seamRanges(into, u => pointOf(k, u), 0, 1);
+          if (spans.length > 1) pushClipped(into, k, spans, true, false);
+          else pushEdgeOn(into, k, true);
+          continue;
+        }
+        pushEdgeOn(into, k, false);
+        continue;
+      }
+      if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true, revList[0]);
+    }
+  };
+  const withPlane = (P: Plane, R: Revolution, frIn?: GFace): boolean => {
+    const fr = frIn ?? (P === A ? fb : fa), fp = fr === fa ? fb : fa;
+    const po0 = dot(P.n, P.o);
+    const dMin0 = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po0;
+    const dMax0 = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po0;
+    if (dMin0 > tol || dMax0 < -tol) return true;
+    const along = dot(P.n, R.a);
+    const reach = R.profile.kind === 'line' ? Math.max(R.profile.p[0], R.profile.q[0], tol) : Math.max(R.profile.c[0] + R.profile.r, tol);
+    if (Math.sqrt(Math.max(0, 1 - along * along)) * reach <= tol) {
+      // Square to the axis: circles where the profile reaches the plane's height.
+      const h0 = dotSub(P.o, R.c, R.a), pr = R.profile;
+      // (A circle where the profile only touches the plane — a fillet's tangent edge — is no cut.)
+      const rs = pr.kind === 'line' ? (Math.abs(pr.q[1] - pr.p[1]) < 1e-12 ? [] : [pr.p[0] + (pr.q[0] - pr.p[0]) * (h0 - pr.p[1]) / (pr.q[1] - pr.p[1])])
+        : (() => { const dh = h0 - pr.c[1], w = pr.r * pr.r - dh * dh; return w <= 4 * tol * pr.r ? [] : [pr.c[0] - Math.sqrt(w), pr.c[0] + Math.sqrt(w)]; })();
+      // A circle along the patch's own edge (its rim in the plane): that edge is the cut.
+      if (rs.some(r => atProfileEdge(R, r, h0))) edgesOn(fr, fp);
+      for (const r of rs) if (r > tol && !atProfileEdge(R, r, h0)) circle(addScaled(R.c, R.a, h0), R.a, r);
+      return true;
+    }
+    const dAxis = dotSub(R.c, P.o, P.n);
+    if (Math.abs(along) <= 1e-9 && Math.abs(dAxis) <= tol) {
+      // Through the axis: the profile on the two meridians in the plane.
+      const m0 = unitCross(R.a, P.n), pr = R.profile;
+      // A meridian along a patch's own edge (a seam in the cutting plane) is left to the general path.
+      const edgeAngle = (S: Surf) => { if (S.kind !== 'nurbs' || !S.rev?.patch) return false; const pa = S.rev.patch, th = (m: P3) => Math.atan2(dot(m, S.rev!.e2), dot(m, S.rev!.e1)), near = (x: number, y: number) => Math.abs(((x - y) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) < 1e-9; return [m0, neg(m0)].some(m => near(th(m), pa.th0) || near(th(m), pa.th0 + pa.span)); };
+      if (edgeAngle(A) || edgeAngle(B)) return false;
+      for (const m of [m0, neg(m0)]) {
+        const pt = (rho: number, h: number): P3 => add(R.c, addScaled(scale(R.a, h), m, rho));
+        if (pr.kind === 'line') { const at = (t: number) => pt(pr.p[0] + (pr.q[0] - pr.p[0]) * t, pr.p[1] + (pr.q[1] - pr.p[1]) * t); piece(at, -0.01, 1.01, (a, b) => ({ kind: 'line', p: at(a), q: at(b) })); }
+        else {
+          // The arc in the plane: about its centre, CCW about the normal m × a.
+          arcAround(pt(pr.c[0], pr.c[1]), unitCross(m, R.a), m, pr.r);
+        }
+      }
+      return true;
+    }
+    // A cone (a line profile) and any other plane: a conic, at angle θ the height where the ruling
+    // meets the plane — n·(c + a h + e(θ)(ρ₀ + k h)) = d, linear in h.
+    const pr = R.profile;
+    if (pr.kind === 'line' && R.patch) {
+      const dh = pr.q[1] - pr.p[1];
+      if (Math.abs(dh) > 1e-12) {
+        const k = (pr.q[0] - pr.p[0]) / dh, rho0 = pr.p[0] - k * pr.p[1], d = dot(P.n, P.o) - dot(P.n, R.c), na = dot(P.n, R.a);
+        // Through the apex the plane meets the cone in rulings, not a curve in θ: the general path.
+        if (Math.abs(k) > 1e-12 && Math.abs(dotSub(addScaled(R.c, R.a, -rho0 / k), P.o, P.n)) <= curveSnapTol) return false;
+        // Parallel to the axis a cylinder's plane meets it in rulings too.
+        if (Math.abs(k) <= 1e-12 && Math.abs(na) <= 1e-9) return false;
+        const at = (th: number): P3 => {
+          const e = addScaled(scale(R.e1, Math.cos(th)), R.e2, Math.sin(th)), ne = dot(P.n, e), den = na + k * ne;
+          if (Math.abs(den) < 1e-12) return [Infinity, Infinity, Infinity];
+          const h = (d - rho0 * ne) / den; return add(R.c, addScaled(scale(R.a, h), e, rho0 + k * h));
+        };
+        const th0 = R.patch.th0, th1 = th0 + R.patch.span;
+        const loBound = th0 - 1e-9, hiBound = th1 + 1e-9;
+        // Exact analytic θ-intervals where h(θ) lies on the cone frustum [hMin, hMax], so narrow
+        // hyperbola branches near asymptotes (den = na + k·n·e(θ) ≈ 0) are never missed by grid sampling.
+        const n1 = dot(P.n, R.e1), n2 = dot(P.n, R.e2), nPerp = Math.hypot(n1, n2);
+        const hMin = Math.min(pr.p[1], pr.q[1]), hMax = Math.max(pr.p[1], pr.q[1]);
+        // Keep hPad tight above floating-point rounding so out-of-frustum grazing tails past exact
+        // rim roots are not clamped onto the rim and turned into hairline back-and-forth lenses.
+        const hPad = Math.min(tol * 0.25, 1e-9 * Math.max(1, hMax - hMin));
+        let spans: [number, number][];
+        if (nPerp > 1e-12) {
+          const alpha = Math.atan2(n2, n1);
+          const breaks: number[] = [loBound, hiBound];
+          const addCosRoots = (val: number) => {
+            if (!Number.isFinite(val) || Math.abs(val) > 1 + 1e-12) return;
+            const a = Math.acos(clamp(val, -1, 1));
+            for (const raw of [alpha + a, alpha - a]) {
+              let t = raw;
+              while (t < loBound) t += TWO_PI;
+              while (t > hiBound) t -= TWO_PI;
+              if (t > loBound && t < hiBound) breaks.push(t);
+              if (t + TWO_PI > loBound && t + TWO_PI < hiBound) breaks.push(t + TWO_PI);
+            }
+          };
+          if (Math.abs(k) > 1e-12) addCosRoots(-na / (k * nPerp));
+          for (const [rEnd, hEnd] of [pr.p, pr.q] as const) {
+            if (rEnd > 1e-12) addCosRoots((d - na * hEnd) / (rEnd * nPerp));
+          }
+          breaks.sort((x, y) => x - y);
+          const uniq: number[] = [breaks[0]];
+          for (let i = 1; i < breaks.length; i++) if (breaks[i] - uniq[uniq.length - 1] > 1e-12) uniq.push(breaks[i]);
+          spans = [];
+          for (let i = 0; i + 1 < uniq.length; i++) {
+            const l = uniq[i], r = uniq[i + 1], mid = 0.5 * (l + r);
+            const ne = n1 * Math.cos(mid) + n2 * Math.sin(mid), den = na + k * ne;
+            if (Math.abs(den) < 1e-12) continue;
+            const hMid = (d - rho0 * ne) / den;
+            const rhoMid = rho0 + k * hMid;
+            if (hMid >= hMin - hPad && hMid <= hMax + hPad && rhoMid >= -hPad) {
+              if (spans.length && l - spans[spans.length - 1][1] <= 1e-12) spans[spans.length - 1][1] = r;
+              else spans.push([l, r]);
+            }
+          }
+        } else {
+          spans = onPatches(at, loBound, hiBound);
+        }
+        for (const [l, h] of spans)
+          for (const [a, b] of overlaps(intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true), intervals(fb, { kind: 'param', at, lo: l, hi: h }, tol, true)))
+            if (dist(at(b), at(a)) > tol) addCut({ kind: 'param', at, t0: a, t1: b, exact: true });
+        return true;
+      }
+    }
+    // A sphere and any plane: a circle.
+    if (R.profile.kind === 'arc' && Math.abs(R.profile.c[0]) <= tol) {
+      const po = dot(P.n, P.o);
+      const dMin = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po;
+      const dMax = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po;
+      if (dMin > tol || dMax < -tol) return true;
+      const C = addScaled(R.c, R.a, R.profile.c[1]), d = dotSub(C, P.o, P.n), w = R.profile.r ** 2 - d * d;
+      if (w > tol * tol) {
+        if (dMin >= -tol || dMax <= tol) edgesOn(fr, fp);
+        else circle(subScaled(C, P.n, d), P.n, Math.sqrt(w));
+      }
+      return true;
+    }
+    return false;
+  };
+  const RA = revOf(A), RB = revOf(B);
+  const sphere = (R: Revolution | null) => R?.profile.kind === 'arc' && Math.abs(R.profile.c[0]) <= tol;
+  state.sphereCylinderPair = (A.kind === 'cylinder' && sphere(RB)) || (B.kind === 'cylinder' && sphere(RA));
+  if (A.kind === 'plane' && RB) return withPlane(A, RB);
+  if (B.kind === 'plane' && RA) return withPlane(B, RA);
+  // Exact analytic Sphere × Sphere (SO(3)-invariant): handles coincident hemispheres (#4310),
+  // disjoint/nested/tangent spheres, and near-tangent/near-coincident transverse circles (#4302)
+  // without falling back to general NURBS SSI marching.
+  if (sphere(RA) && sphere(RB)) {
+    const prA = RA!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
+    const prB = RB!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
+    const cA = addScaled(RA!.c, RA!.a, prA.c[1]);
+    const cB = addScaled(RB!.c, RB!.a, prB.c[1]);
+    const rA = prA.r, rB = prB.r;
+    const diff = sub(cB, cA);
+    const d = len(diff);
+    if (d <= tol && Math.abs(rA - rB) <= tol) {
+      // Coincident spheres (including opposite hemispheres meeting only along their meridian seam):
+      // split only where one patch's boundary runs strictly inside the other patch.
+      for (const [g, into] of [[fb, fa], [fa, fb]] as const) {
+        for (const ring of regionRings(g.region)) {
+          for (const seg of ring) {
+            const k = curve3Of(g, seg, tol);
+            if (!AT_TENTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) continue;
+            if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) continue;
+            into.cuts.push(curve2(into, k, tol));
+          }
+        }
+      }
+      return true;
+    }
+    if (d >= rA + rB - tol || d <= Math.abs(rA - rB) + tol) {
+      if (surfaceTouches && d > tol && (Math.abs(d - (rA + rB)) <= tol || Math.abs(d - Math.abs(rA - rB)) <= tol)) {
+        const dir = div3(diff, d);
+        const sgn = d >= rA + rB - tol || rA >= rB ? 1 : -1;
+        const touchPt = addScaled(cA, dir, sgn * rA);
+        if (
+          offSurface(fa, touchPt, curveSnapTol) <= curveSnapTol
+          && offSurface(fb, touchPt, curveSnapTol) <= curveSnapTol
+          && locateInRegion(to2(fa, touchPt), fa.region, curveSnapTol) !== 'out'
+          && locateInRegion(to2(fb, touchPt), fb.region, curveSnapTol) !== 'out'
+        ) {
+          surfaceTouches.push({ x: touchPt, n: scale(dir, sgn) });
+        }
+      }
+      return true;
+    }
+    const dir = div3(diff, d);
+    const x = (d * d + rA * rA - rB * rB) / (2 * d);
+    const r2 = rA * rA - x * x;
+    if (r2 > tol * tol) {
+      circle(addScaled(cA, dir, x), dir, Math.sqrt(r2));
+    }
+    return true;
+  }
+  if (RA && RB && len(cross(RA.a, RB.a)) <= 1e-12 && len(cross(sub(RB.c, RA.c), RA.a)) <= tol) {
+    // Coaxial: circles where the profiles cross (B's profile in A's meridian coordinates).
+    const flip = dot(RA.a, RB.a) < 0 ? -1 : 1, dh = dotSub(RB.c, RA.c, RA.a), mapB = (p: [number, number]): [number, number] => [p[0], dh + flip * p[1]];
+    const pb = RB.profile.kind === 'line' ? { kind: 'line' as const, p: mapB(RB.profile.p), q: mapB(RB.profile.q) } : { kind: 'arc' as const, c: mapB(RB.profile.c), r: RB.profile.r };
+    if (pb.kind === RA.profile.kind && (pb.kind === 'arc' ? Math.hypot(pb.c[0] - (RA.profile as typeof pb).c[0], pb.c[1] - (RA.profile as typeof pb).c[1]) <= tol && Math.abs(pb.r - (RA.profile as typeof pb).r) <= tol : false)) return false;
+    const crossings = profileCrossings(RA.profile, pb, tol), edge = ([rho, h]: [number, number]) => atProfileEdge(RA, rho, h) || atProfileEdge(RB, rho, (h - dh) * flip);
+    if (crossings.some(edge)) { edgesOn(fa, fb); edgesOn(fb, fa); }
+    for (const c of crossings) if (!edge(c)) circle(addScaled(RA.c, RA.a, c[1]), RA.a, c[0]);
+    return true;
+  }
+  // Exact analytic parallel-axis Cone × Cone / Cone × Cylinder intersection (#4387):
+  // for any height h where both circular cross-sections intersect transversally (y²(h) > 0),
+  // the two intersection branches are exact closed-form curves x(h) = (D² + rA² - rB²)/(2D),
+  // y(h) = ±sqrt(rA² - x²) — avoiding SSI marching stall at micro-offsets dx ∈ [1e-4, 1e-2] mm.
+  if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) <= 1e-12) {
+    const aAxis = RA.a, diffC = sub(RB.c, RA.c), dh = dot(diffC, aAxis), dPerp = subScaled(diffC, aAxis, dh), D = len(dPerp);
+    if (D > tol) {
+      const flip = dot(aAxis, RB.a) < 0 ? -1 : 1;
+      const pA = RA.profile, pB = RB.profile;
+      const hA0 = pA.p[1], hA1 = pA.q[1], hB0 = dh + flip * pB.p[1], hB1 = dh + flip * pB.q[1];
+      if (Math.abs(hA1 - hA0) > 1e-12 && Math.abs(hB1 - hB0) > 1e-12) {
+        const kA = (pA.q[0] - pA.p[0]) / (hA1 - hA0), rA0 = pA.p[0] - kA * hA0;
+        const kB = (pB.q[0] - pB.p[0]) / (hB1 - hB0), rB0 = pB.p[0] - kB * hB0;
+        const hLo = clamp(hB1, Math.min(hA0, hA1), hB0);
+        const hHi = Math.min(Math.max(hA0, hA1), Math.max(hB0, hB1));
+        if (hHi <= hLo + tol) return true;
+        const y2At = (h: number) => {
+          const ra = rA0 + kA * h, rb = rB0 + kB * h;
+          if (ra <= tol || rb <= tol) return -1;
+          const x = (D * D + ra * ra - rb * rb) / (2 * D);
+          return ra * ra - x * x;
+        };
+        const y2Lo = y2At(hLo), y2Hi = y2At(hHi);
+        const minY2 = (10 * tol) * (10 * tol);
+        if (y2Lo > minY2 && y2Hi > minY2) {
+          const ux = div3(dPerp, D), uy = cross(aAxis, ux);
+          const padH = 1e-7 * Math.max(1, hHi - hLo);
+          for (const sgn of [-1, 1] as const) {
+            const at = (h: number): P3 => {
+              const ra = rA0 + kA * h, rb = rB0 + kB * h;
+              const x = (D * D + ra * ra - rb * rb) / (2 * D);
+              const y = sgn * Math.sqrt(Math.max(0, ra * ra - x * x));
+              return add(RA.c, add(scale(aAxis, h), addScaled(scale(ux, x), uy, y)));
+            };
+            piece(at, hLo - padH, hHi + padH, (t0, t1) => ({ kind: 'param', at, t0, t1, exact: true }));
+          }
+          return true;
+        }
+      }
+    }
+  }
+  // Exact analytic crossing equal-cone × equal-cone (SE(3)-invariant): when two cones share the
+  // same half-angle and their axes meet at O at equal distance from their apices, their intersection
+  // factors exactly into the meridian plane v·(p−O)=0 (two rulings) and the transverse plane
+  // u·(p−O) = −hO·sin²α / cos φ (one conic), eliminating SSI marching stalls at tiny tilts (< 0.05°).
+  if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) > 1e-12) {
+    const pA = RA.profile, pB = RB.profile;
+    const dhA = pA.q[1] - pA.p[1], dhB = pB.q[1] - pB.p[1];
+    if (Math.abs(dhA) > 1e-12 && Math.abs(dhB) > 1e-12) {
+      const rawKA = (pA.q[0] - pA.p[0]) / dhA, rawKB = (pB.q[0] - pB.p[0]) / dhB;
+      if (Math.abs(rawKA) > 1e-12 && Math.abs(rawKB) > 1e-12) {
+        const sA = rawKA > 0 ? 1 : -1, sB = rawKB > 0 ? 1 : -1;
+        const aA = sA > 0 ? RA.a : neg(RA.a), aB = sB > 0 ? RB.a : neg(RB.a);
+        const kA = sA * rawKA, kB = sB * rawKB;
+        const scaleR = Math.max(1, pA.p[0], pA.q[0], pB.p[0], pB.q[0]);
+        const slopeTol = Math.min(1e-6, tol / Math.max(1, Math.abs(dhA), Math.abs(dhB)));
+        const mitreTol = Math.min(tol * 1e-2, Math.max(1e-11 * scaleR, (tol * tol) / Math.max(1e-6, 2 * scaleR)));
+        const sumA = add(aA, aB), diffA = sub(aB, aA), wRaw = cross(aA, aB);
+        const sumSq = lenSq(sumA), diffSq = lenSq(diffA), wLen = len(wRaw);
+        if (Math.abs(kA - kB) <= slopeTol && wLen > 1e-12 && sumSq > 1e-24 && diffSq > 1e-24) {
+          const hA0 = sA * pA.p[1];
+          const vA = addScaled(RA.c, aA, hA0 - pA.p[0] / kA);
+          const vB = addScaled(RB.c, aB, sB * pB.p[1] - pB.p[0] / kB);
+          const dv = sub(vB, vA), w = div3(wRaw, wLen);
+          // Cancellation-free axis-intersection solve in the (sumA, diffA, w) basis (avoids 1 − kDot² loss at tiny tilts).
+          const skewGap = Math.abs(dot(dv, w));
+          const saDiff = (2 * dot(dv, sumA)) / sumSq;
+          const saSum = (-2 * dot(dv, diffA)) / diffSq;
+          const sa = 0.5 * (saSum + saDiff), sb = 0.5 * (saSum - saDiff);
+          if (skewGap <= mitreTol && Math.abs(saDiff) <= mitreTol) {
+            const O = addScaled(vA, aA, sa), u = unit(sumA), v = unit(diffA);
+            const hO = 0.5 * (sa + sb);
+            if (Math.abs(hO) > tol) {
+              const kAvg = 0.5 * (kA + kB), cosPhi = Math.sqrt(Math.max(0, 0.25 * sumSq));
+              const dPlane = -hO * (kAvg * kAvg / (1 + kAvg * kAvg)) / cosPhi;
+              // Both factor planes (meridian v·(p−O)=0 and transverse u·(p−O)=dPlane) cut exact conics on RA.
+              withPlane({ kind: 'plane', o: O, n: v, e1: u, e2: div3(wRaw, wLen) }, RA, fa);
+              withPlane({ kind: 'plane', o: addScaled(O, u, dPlane), n: u, e1: v, e2: unitCross(u, v) }, RA, fa);
+              return true;
+            }
+          }
+        }
+      }
+    }
+  }
+  // A sphere is rotationally symmetric about every axis through its centre: when a cylinder's axis
+  // passes through the sphere's centre, their intersection is empty (rc > rs), a tangent great circle
+  // (rc ≈ rs, e.g. corner sphere tangent to fillet cylinders), or two parallel circles (rc < rs).
+  if (state.sphereCylinderPair) {
+    const sphFace = A.kind === 'cylinder' ? fb : fa;
+    const cylFace = A.kind === 'cylinder' ? fa : fb;
+    const sphRev = A.kind === 'cylinder' ? RB! : RA!;
+    const cylSurf = cylFace.surf as Cylinder;
+    const sphPr = sphRev.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
+    const sphC = addScaled(sphRev.c, sphRev.a, sphPr.c[1]);
+    const sphR = sphPr.r;
+    if (len(cross(sub(sphC, cylSurf.c), cylSurf.a)) <= tol) {
+      if (cylSurf.r > sphR + tol) return true;
+      if (Math.abs(cylSurf.r - sphR) <= tol) {
+        const beforeA = fa.cuts.length, beforeB = fb.cuts.length;
+        edgesOn(sphFace, cylFace);
+        edgesOn(cylFace, sphFace);
+        // The tangent great circle lies in the plane through sphC normal to cylSurf.a. If the
+        // cylinder's tight AABB stays on one side of that plane, the circle cannot enter its
+        // strict interior — boundary edges (already handled by edgesOn) are the only contacts.
+        const ca = cylSurf.a, eq = dot(ca, sphC);
+        const cMin = ca[0] * (ca[0] >= 0 ? cylFace.min[0] : cylFace.max[0]) + ca[1] * (ca[1] >= 0 ? cylFace.min[1] : cylFace.max[1]) + ca[2] * (ca[2] >= 0 ? cylFace.min[2] : cylFace.max[2]) - eq;
+        const cMax = ca[0] * (ca[0] >= 0 ? cylFace.max[0] : cylFace.min[0]) + ca[1] * (ca[1] >= 0 ? cylFace.max[1] : cylFace.min[1]) + ca[2] * (ca[2] >= 0 ? cylFace.max[2] : cylFace.min[2]) - eq;
+        if (cMin < -tol && cMax > tol && fa.cuts.length === beforeA && fb.cuts.length === beforeB) circle(sphC, cylSurf.a, sphR);
+        return true;
+      }
+      const dh = Math.sqrt(Math.max(0, sphR * sphR - cylSurf.r * cylSurf.r));
+      if (dh > tol) {
+        circle(addScaled(sphC, cylSurf.a, dh), cylSurf.a, cylSurf.r);
+        circle(addScaled(sphC, cylSurf.a, -dh), cylSurf.a, cylSurf.r);
+        return true;
+      }
+    } else {
+      // Non-coaxial sphere × cylinder: exact closed-form parameterization (including near-tangent Viviani band).
+      const ca = cylSurf.a, cr = cylSurf.r;
+      const proj = addScaled(cylSurf.c, ca, dotSub(sphC, cylSurf.c, ca));
+      const off = sub(sphC, proj), d = len(off);
+      const e1 = div3(off, d), e2 = cross(ca, e1);
+      const dMin = Math.abs(d - cr), dMax = d + cr;
+      const epsTang = 1e-10 * sphR;
+      if (dMin > sphR + tol) return true;
+      if (Math.abs(dMin - sphR) <= epsTang) return true; // external single-point tangency
+      const emitCurve = (at: (t: number) => P3, lo: number, hi: number) =>
+        piece(at, lo, hi, (a, b) => ({ kind: 'param', at, t0: a, t1: b }));
+      // Octave splits near a tight bend (at 0) and/or near a sphere pole approach (at T) keep speed ratio <= 8 per piece.
+      const octaveStops = (T: number, alphaStart: number, alphaEnd: number): number[] => {
+        const pts = new Set<number>([0, T]);
+        if (alphaStart > 0 && alphaStart < 0.05 * T) {
+          for (let w = 8 * alphaStart; w < 0.25 * T; w *= 8) pts.add(w);
+        }
+        if (alphaEnd > 0 && alphaEnd < 0.05 * T) {
+          for (let w = 8 * alphaEnd; w < 0.25 * T; w *= 8) pts.add(T - w);
+        }
+        return [...pts].sort((a, b) => a - b);
+      };
+      const twoSqrtDR = 2 * Math.sqrt(d * cr);
+      // Check whether the curve approaches a sphere pole at θ = 0 (dist from pole <= 0.05 * sphR).
+      let poleNear0 = Infinity;
+      let poleNear0Neg = Infinity;
+      if (sphFace.surf.kind === 'nurbs') {
+        const zRad = Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin));
+        const pPos = add(proj, addScaled(scale(e1, cr), ca, zRad));
+        const pNeg = add(proj, addScaled(scale(e1, cr), ca, -zRad));
+        for (let pi = 0; pi < sphFace.surf.poles.length; pi++) {
+          const pt = sphFace.surf.poles[pi].point;
+          const d0 = dist(pt, pPos);
+          if (d0 < poleNear0) poleNear0 = d0;
+          const d1 = dist(pt, pNeg);
+          if (d1 < poleNear0Neg) poleNear0Neg = d1;
+        }
+      }
+      const poleAlpha = Math.min(poleNear0, poleNear0Neg) < 0.05 * sphR
+        ? Math.max(1e-7, Math.min(poleNear0, poleNear0Neg) / Math.max(cr, 1e-6))
+        : 0;
+      if (dMax < sphR - epsTang) {
+        // Cylinder strictly inside sphere: two smooth closed loops z = ±h(θ).
+        const eps = (sphR - dMax) * (sphR + dMax);
+        const alpha = Math.sqrt(eps / (d * cr));
+        const stops = octaveStops(Math.PI, alpha, poleAlpha);
+        for (const sgnZ of [-1, 1] as const) {
+          for (const sgnY of [-1, 1] as const) {
+            const at = (delta: number): P3 => {
+              const th = sgnY * (Math.PI - delta);
+              const sHalf = Math.sin(delta / 2);
+              const z = sgnZ * Math.sqrt(Math.max(0, eps + 4 * d * cr * sHalf * sHalf));
+              return add(proj, addScaled(addScaled(scale(e1, cr * Math.cos(th)), e2, cr * Math.sin(th)), ca, z));
+            };
+            for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
+          }
+        }
+        return true;
+      }
+      if (Math.abs(dMax - sphR) <= epsTang) {
+        // Exact Viviani figure-8 tangency at T = proj − r·e1 (θ = π, z = 0).
+        const touchPt = subScaled(proj, e1, cr);
+        if (touched) touched.push(touchPt);
+        const vivAt = (phi: number): P3 => {
+          const th = 2 * phi;
+          const z = twoSqrtDR * Math.cos(phi);
+          return add(proj, addScaled(addScaled(scale(e1, cr * Math.cos(th)), e2, cr * Math.sin(th)), ca, z));
+        };
+        emitCurve(vivAt, -Math.PI / 2, 0);
+        emitCurve(vivAt, 0, Math.PI / 2);
+        emitCurve(vivAt, Math.PI / 2, Math.PI);
+        emitCurve(vivAt, Math.PI, 1.5 * Math.PI);
+        return true;
+      }
+      // Cylinder penetrates sphere equator: one smooth closed loop via singularity-free elliptic-angle φ ∈ [−π, π].
+      const kp2 = Math.max(0, (dMax - sphR) * (dMax + sphR) / (4 * d * cr));
+      const k2 = Math.max(0, (sphR - dMin) * (sphR + dMin) / (4 * d * cr));
+      const k = Math.sqrt(k2), kp = Math.sqrt(kp2);
+      const halfPi = Math.PI / 2;
+      const stops = octaveStops(halfPi, kp, poleAlpha);
+      const ptPhi = (phi: number): P3 => {
+        const sp = Math.sin(phi), cp = Math.cos(phi);
+        const sHalf = k * sp;
+        const cHalf = Math.sqrt(Math.max(0, kp2 + k2 * cp * cp));
+        const cosTh = 1 - 2 * sHalf * sHalf;
+        const sinTh = 2 * sHalf * cHalf;
+        const z = twoSqrtDR * k * cp;
+        return add(proj, addScaled(addScaled(scale(e1, cr * cosTh), e2, cr * sinTh), ca, z));
+      };
+      for (const [phiCenter, dir] of [[-halfPi, -1], [-halfPi, 1], [halfPi, -1], [halfPi, 1]] as const) {
+        const at = (delta: number): P3 => ptPhi(phiCenter + dir * delta);
+        for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touching = false, touched: P3[] | null = null, surfaceTouches: { x: P3; n: P3 }[] | null = null): void {
   throwIfCancelled();
   _lastCutPairUsedMarch = false;
@@ -900,14 +1489,14 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     }
     return;
   }
-  let sphereCylinderPair = false;
+  const pairState = { sphereCylinderPair: false };
   const addCut = (k: Curve3): void => {
     // (A traced curve through a pole of either face — Viviani's curve through a ball's poles — is cut there: on the pole's
     // surface its two halves arrive at the pole's side of the domain at two places, and one curve across it left the face
     // with no region at all. L4 fuzz 110, D235.)
     if (k.kind === 'param') { const tp = throughPole(k, fa, fb, tols); if (tp !== null) { addCut({ ...k, t1: tp }); addCut({ ...k, t0: tp }); return; } }
     fa.cuts.push(curve2(fa, k, tol)); fb.cuts.push(curve2(fb, k, tol));
-    if (sphereCylinderPair) {
+    if (pairState.sphereCylinderPair) {
       fa.sphereCylinderCut = true;
       fb.sphereCylinderCut = true;
     }
@@ -1320,584 +1909,8 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
   };
   // Surfaces of revolution (cones, spheres, tori) meeting a plane square to their axis or through it,
   // a sphere meeting any plane, and coaxial ones meeting each other: exact circles, lines and arcs.
-  const atProfileEdge = (R: Revolution, rho: number, h: number): boolean =>
-    isAtRevolutionProfileEdge(R, rho, h, curveSnapTol);
-  function revolutionCuts(): boolean {
-    const revOf = (S: Surf): Revolution | null => S.kind === 'cylinder' ? { c: S.c, a: S.a, e1: S.e1, e2: S.e2, profile: { kind: 'line', p: [S.r, -span], q: [S.r, span] } } : S.kind === 'nurbs' ? (S.rev === undefined ? (S.rev = revolutionOf(S.S, S.size + 1)) : S.rev) : null;
-    // A curve's parameter ranges on patches of revolution (off a patch its map into the domain
-    // jumps); the faces' own intervals are found within them.
-    const patchIntervalsMargin = (marginOf: (t: number) => number, lo: number, hi: number): [number, number][] => {
-      const N = 256, out: [number, number][] = [];
-      const step = (hi - lo) / N;
-      const biTol = 1e-14 * Math.max(1, hi - lo);
-      const m0 = marginOf(lo);
-      _patchMargins[0] = m0;
-      let start: number | null = m0 >= -1e-12 ? lo : null, prev = start !== null;
-      for (let i = 1; i <= N; i++) {
-        const t = lo + step * i, mv = marginOf(t);
-        _patchMargins[i] = mv;
-        const now = mv >= -1e-12;
-        if (now !== prev) {
-          let a = lo + step * (i - 1), b = t;
-          for (let k = 0; k < 60 && b - a > biTol; k++) {
-            const mid = (a + b) * 0.5;
-            if ((marginOf(mid) >= -1e-12) === prev) a = mid; else b = mid;
-          }
-          const x = (a + b) * 0.5;
-          if (now) start = x; else { out.push([start!, x]); start = null; }
-        }
-        prev = now;
-      }
-      if (start !== null) out.push([start, hi]);
-      // (A curve that dips onto a patch between two samples — a plane's conic across a patch's corner, 0.035 mm of it, under
-      // a 256th of the turn: L4 fuzz 2, D203 — is found where the patch's margin peaks between samples outside it.)
-      appendAll(out, betweenSamples(marginOf, lo, hi, N, out, _patchMargins));
-      out.sort((x, y) => x[0] - y[0]);
-      return out.filter(([a, b]) => b - a > 1e-9 * Math.max(1, hi - lo));
-    };
-    const patchIntervals = (revs: readonly Revolution[], at: (t: number) => P3, lo: number, hi: number): [number, number][] => {
-      if (!revs.length) return [[lo, hi]];
-      if (revs.length === 1) {
-        const R0 = revs[0];
-        return patchIntervalsMargin(t => patchMargin(R0, at(t)), lo, hi);
-      }
-      return patchIntervalsMargin(t => {
-        const p = at(t);
-        let m = Infinity;
-        for (let ri = 0; ri < revs.length; ri++) { const v = patchMargin(revs[ri], p); if (v < m) m = v; }
-        return m;
-      }, lo, hi);
-    };
-    const activePatchRevs = (): Revolution[] => {
-      const revs: Revolution[] = [];
-      if (A.kind === 'nurbs' && A.rev?.patch) revs.push(A.rev);
-      if (B.kind === 'nurbs' && B.rev?.patch) revs.push(B.rev);
-      return revs;
-    };
-    const onPatches = (at: (t: number) => P3, lo: number, hi: number): [number, number][] =>
-      patchIntervals(activePatchRevs(), at, lo, hi);
-    const piece = (at: (t: number) => P3, lo: number, hi: number, make: (a: number, b: number) => Curve3) => {
-      // Probe the cheaper face (plane before cylinder before nurbs) first; overlaps(ia, ib) is commutative.
-      const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
-      const first = swap ? fb : fa, second = swap ? fa : fb;
-      for (const [l, h] of onPatches(at, lo, hi)) {
-        const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
-        for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true))) if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut(make(a, b));
-      }
-    };
-    const arcAround = (centre: P3, n: P3, e1: P3, r: number) => {
-      if (r <= tol) return;
-      // Tight 3D circle AABB early rejection against both faces before any interval/patch sampling.
-      const c0 = centre[0], c1 = centre[1], c2 = centre[2];
-      const n0 = n[0], n1 = n[1], n2 = n[2];
-      const ex = r * Math.sqrt(Math.max(0, 1 - n0 * n0));
-      const ey = r * Math.sqrt(Math.max(0, 1 - n1 * n1));
-      const ez = r * Math.sqrt(Math.max(0, 1 - n2 * n2));
-      if (c0 + ex < fa.min[0] - tol || c0 - ex > fa.max[0] + tol || c1 + ey < fa.min[1] - tol || c1 - ey > fa.max[1] + tol || c2 + ez < fa.min[2] - tol || c2 - ez > fa.max[2] + tol) return;
-      if (c0 + ex < fb.min[0] - tol || c0 - ex > fb.max[0] + tol || c1 + ey < fb.min[1] - tol || c1 - ey > fb.max[1] + tol || c2 + ez < fb.min[2] - tol || c2 - ez > fb.max[2] + tol) return;
-      const e2 = cross(n, e1);
-      const e1x = e1[0], e1y = e1[1], e1z = e1[2], e2x = e2[0], e2y = e2[1], e2z = e2[2];
-      const at = ((t: number): P3 => {
-        const ct = r * Math.cos(t), st = r * Math.sin(t);
-        return [c0 + e1x * ct + e2x * st, c1 + e1y * ct + e2y * st, c2 + e1z * ct + e2z * st];
-      }) as ((t: number) => P3) & { into?: (t: number, out: Float64Array) => void };
-      at.into = (t, out) => {
-        const ct = r * Math.cos(t), st = r * Math.sin(t);
-        out[0] = c0 + e1x * ct + e2x * st; out[1] = c1 + e1y * ct + e2y * st; out[2] = c2 + e1z * ct + e2z * st;
-      };
-      const revs = activePatchRevs();
-      const onCirclePatches = (lo: number, hi: number): [number, number][] => {
-        if (!revs.length) return [[lo, hi]];
-        if (revs.length === 1) {
-          const R0 = revs[0];
-          return patchIntervalsMargin(t => {
-            const ct = r * Math.cos(t), st = r * Math.sin(t);
-            return patchMarginXYZ(R0, c0 + e1x * ct + e2x * st, c1 + e1y * ct + e2y * st, c2 + e1z * ct + e2z * st);
-          }, lo, hi);
-        }
-        return patchIntervalsMargin(t => {
-          const ct = r * Math.cos(t), st = r * Math.sin(t);
-          const px = c0 + e1x * ct + e2x * st, py = c1 + e1y * ct + e2y * st, pz = c2 + e1z * ct + e2z * st;
-          let m = Infinity;
-          for (let ri = 0; ri < revs.length; ri++) { const v = patchMarginXYZ(revs[ri], px, py, pz); if (v < m) m = v; }
-          return m;
-        }, lo, hi);
-      };
-      // When one face is a plane containing the circle (or a coaxial cylinder), probe it once with exact
-      // circle/line segments and restrict the other face's probe to only the overlapping parameter ranges.
-      const isAnalyticCircleHost = (S: Surf) =>
-        (S.kind === 'plane' && Math.abs(Math.abs(dot(S.n, n)) - 1) <= 1e-9)
-        || (S.kind === 'cylinder' && Math.abs(Math.abs(dot(S.a, n)) - 1) <= 1e-9 && len(cross(sub(centre, S.c), S.a)) <= tol);
-      const fastFace = isAnalyticCircleHost(A) ? fa : isAnalyticCircleHost(B) ? fb : null;
-      if (fastFace) {
-        const other = fastFace === fa ? fb : fa;
-        const ip = intervals(fastFace, { kind: 'circle', c: centre, n, e1, r, lo: 0 }, tol, true);
-        if (!ip.length) return;
-        for (const [p0, p1] of ip) {
-          if (subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, p0, p1, other.min, other.max, tol)) continue;
-          for (const [l, h] of onCirclePatches(p0, p1)) {
-            if ((l > p0 || h < p1) && subArcDisjointFromBox(c0, c1, c2, e1x, e1y, e1z, e2x, e2y, e2z, r, l, h, other.min, other.max, tol)) continue;
-            for (const [a, b] of intervals(other, { kind: 'param', at, lo: l, hi: h }, tol, true))
-              if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: dir3(at(a), centre), sweep: b - a });
-          }
-        }
-        return;
-      }
-      const swap = A.kind === 'nurbs' && B.kind !== 'nurbs';
-      const first = swap ? fb : fa, second = swap ? fa : fb;
-      for (const [l, h] of onCirclePatches(0, TWO_PI)) {
-        const ia = intervals(first, { kind: 'param', at, lo: l, hi: h }, tol, true); if (!ia.length) continue;
-        for (const [a, b] of overlaps(ia, intervals(second, { kind: 'param', at, lo: l, hi: h }, tol, true)))
-          if (dist(at(b), at(a)) > tol || b - a > 1e-6) addCut({ kind: 'arc', c: centre, n, r, u: dir3(at(a), centre), sweep: b - a });
-      }
-    };
-    const circle = (centre: P3, n: P3, r: number) => arcAround(centre, n, unit(Math.abs(n[0]) < 0.9 ? cross([1, 0, 0], n) : cross([0, 1, 0], n)), r);
-    // A face's own edges lying on the other surface are cuts of the other (as the general path has it).
-    // Clip to a bounded NURBS revolution patch or cylinder seam window so multi-segment seams (e.g. 4-quadrant loft cones) receive partial cuts.
-    const pushEdgeOn = (into: GFace, k: Curve3, useWindow: boolean) => {
-      if (!AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) return;
-      if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) return;
-      const c2 = curve2(into, k, tol);
-      into.cuts.push(useWindow ? intoWindow(into, c2, tol) : c2);
-    };
-    const pushClipped = (into: GFace, k: Curve3, spans: readonly [number, number][], useWindow: boolean, keepWhole: boolean, carrierRev: Revolution | null = null) => {
-      const carrierLim = Math.max(4 * tol, 1e-5);
-      for (const [a, b] of spans) {
-        const p0 = pointOf(k, a), p1 = pointOf(k, b), pm = pointOf(k, (a + b) / 2);
-        if (Math.max(dist(p1, p0), dist(pm, p0)) <= tol) continue;
-        if (carrierRev && (revCarrierDist(carrierRev, pm) > carrierLim || revCarrierDist(carrierRev, p0) > carrierLim || revCarrierDist(carrierRev, p1) > carrierLim)) continue;
-        pushEdgeOn(into, keepWhole && a <= 1e-12 && b >= 1 - 1e-12 ? k : part(k, a, b, p0, p1), useWindow);
-      }
-    };
-    const edgesOn = (g: GFace, into: GFace) => {
-      const rev = into.surf.kind === 'nurbs' ? into.surf.rev : null;
-      const revList = rev?.patch ? [rev] : null;
-      const pad2 = 2 * tol;
-      for (const ring of regionRings(g.region)) for (const seg of ring) {
-        const rawK = curve3Of(g, seg, tol);
-        if (rawK.kind === 'line') {
-          const p = rawK.p, q = rawK.q;
-          if (Math.max(p[0], q[0]) < into.min[0] - pad2 || Math.min(p[0], q[0]) > into.max[0] + pad2
-            || Math.max(p[1], q[1]) < into.min[1] - pad2 || Math.min(p[1], q[1]) > into.max[1] + pad2
-            || Math.max(p[2], q[2]) < into.min[2] - pad2 || Math.min(p[2], q[2]) > into.max[2] + pad2) continue;
-        }
-        if (!revList && (fastEndpointSurelyOff(into, pointOf(rawK, 0), 3 * tol) || fastEndpointSurelyOff(into, pointOf(rawK, 1), 3 * tol))) continue;
-        const k = exactly(rawK, tol);
-        if (AT_FIFTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) {
-          if (into.surf.kind === 'cylinder') {
-            const spans = seamRanges(into, u => pointOf(k, u), 0, 1);
-            if (spans.length > 1) pushClipped(into, k, spans, true, false);
-            else pushEdgeOn(into, k, true);
-            continue;
-          }
-          pushEdgeOn(into, k, false);
-          continue;
-        }
-        if (revList) pushClipped(into, k, patchIntervals(revList, u => pointOf(k, u), 0, 1), false, true, revList[0]);
-      }
-    };
-    const withPlane = (P: Plane, R: Revolution, frIn?: GFace): boolean => {
-      const fr = frIn ?? (P === A ? fb : fa), fp = fr === fa ? fb : fa;
-      const po0 = dot(P.n, P.o);
-      const dMin0 = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po0;
-      const dMax0 = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po0;
-      if (dMin0 > tol || dMax0 < -tol) return true;
-      const along = dot(P.n, R.a);
-      const reach = R.profile.kind === 'line' ? Math.max(R.profile.p[0], R.profile.q[0], tol) : Math.max(R.profile.c[0] + R.profile.r, tol);
-      if (Math.sqrt(Math.max(0, 1 - along * along)) * reach <= tol) {
-        // Square to the axis: circles where the profile reaches the plane's height.
-        const h0 = dotSub(P.o, R.c, R.a), pr = R.profile;
-        // (A circle where the profile only touches the plane — a fillet's tangent edge — is no cut.)
-        const rs = pr.kind === 'line' ? (Math.abs(pr.q[1] - pr.p[1]) < 1e-12 ? [] : [pr.p[0] + (pr.q[0] - pr.p[0]) * (h0 - pr.p[1]) / (pr.q[1] - pr.p[1])])
-          : (() => { const dh = h0 - pr.c[1], w = pr.r * pr.r - dh * dh; return w <= 4 * tol * pr.r ? [] : [pr.c[0] - Math.sqrt(w), pr.c[0] + Math.sqrt(w)]; })();
-        // A circle along the patch's own edge (its rim in the plane): that edge is the cut.
-        if (rs.some(r => atProfileEdge(R, r, h0))) edgesOn(fr, fp);
-        for (const r of rs) if (r > tol && !atProfileEdge(R, r, h0)) circle(addScaled(R.c, R.a, h0), R.a, r);
-        return true;
-      }
-      const dAxis = dotSub(R.c, P.o, P.n);
-      if (Math.abs(along) <= 1e-9 && Math.abs(dAxis) <= tol) {
-        // Through the axis: the profile on the two meridians in the plane.
-        const m0 = unitCross(R.a, P.n), pr = R.profile;
-        // A meridian along a patch's own edge (a seam in the cutting plane) is left to the general path.
-        const edgeAngle = (S: Surf) => { if (S.kind !== 'nurbs' || !S.rev?.patch) return false; const pa = S.rev.patch, th = (m: P3) => Math.atan2(dot(m, S.rev!.e2), dot(m, S.rev!.e1)), near = (x: number, y: number) => Math.abs(((x - y) % TWO_PI + 3 * Math.PI) % TWO_PI - Math.PI) < 1e-9; return [m0, neg(m0)].some(m => near(th(m), pa.th0) || near(th(m), pa.th0 + pa.span)); };
-        if (edgeAngle(A) || edgeAngle(B)) return false;
-        for (const m of [m0, neg(m0)]) {
-          const pt = (rho: number, h: number): P3 => add(R.c, addScaled(scale(R.a, h), m, rho));
-          if (pr.kind === 'line') { const at = (t: number) => pt(pr.p[0] + (pr.q[0] - pr.p[0]) * t, pr.p[1] + (pr.q[1] - pr.p[1]) * t); piece(at, -0.01, 1.01, (a, b) => ({ kind: 'line', p: at(a), q: at(b) })); }
-          else {
-            // The arc in the plane: about its centre, CCW about the normal m × a.
-            arcAround(pt(pr.c[0], pr.c[1]), unitCross(m, R.a), m, pr.r);
-          }
-        }
-        return true;
-      }
-      // A cone (a line profile) and any other plane: a conic, at angle θ the height where the ruling
-      // meets the plane — n·(c + a h + e(θ)(ρ₀ + k h)) = d, linear in h.
-      const pr = R.profile;
-      if (pr.kind === 'line' && R.patch) {
-        const dh = pr.q[1] - pr.p[1];
-        if (Math.abs(dh) > 1e-12) {
-          const k = (pr.q[0] - pr.p[0]) / dh, rho0 = pr.p[0] - k * pr.p[1], d = dot(P.n, P.o) - dot(P.n, R.c), na = dot(P.n, R.a);
-          // Through the apex the plane meets the cone in rulings, not a curve in θ: the general path.
-          if (Math.abs(k) > 1e-12 && Math.abs(dotSub(addScaled(R.c, R.a, -rho0 / k), P.o, P.n)) <= curveSnapTol) return false;
-          // Parallel to the axis a cylinder's plane meets it in rulings too.
-          if (Math.abs(k) <= 1e-12 && Math.abs(na) <= 1e-9) return false;
-          const at = (th: number): P3 => {
-            const e = addScaled(scale(R.e1, Math.cos(th)), R.e2, Math.sin(th)), ne = dot(P.n, e), den = na + k * ne;
-            if (Math.abs(den) < 1e-12) return [Infinity, Infinity, Infinity];
-            const h = (d - rho0 * ne) / den; return add(R.c, addScaled(scale(R.a, h), e, rho0 + k * h));
-          };
-          const th0 = R.patch.th0, th1 = th0 + R.patch.span;
-          const loBound = th0 - 1e-9, hiBound = th1 + 1e-9;
-          // Exact analytic θ-intervals where h(θ) lies on the cone frustum [hMin, hMax], so narrow
-          // hyperbola branches near asymptotes (den = na + k·n·e(θ) ≈ 0) are never missed by grid sampling.
-          const n1 = dot(P.n, R.e1), n2 = dot(P.n, R.e2), nPerp = Math.hypot(n1, n2);
-          const hMin = Math.min(pr.p[1], pr.q[1]), hMax = Math.max(pr.p[1], pr.q[1]);
-          // Keep hPad tight above floating-point rounding so out-of-frustum grazing tails past exact
-          // rim roots are not clamped onto the rim and turned into hairline back-and-forth lenses.
-          const hPad = Math.min(tol * 0.25, 1e-9 * Math.max(1, hMax - hMin));
-          let spans: [number, number][];
-          if (nPerp > 1e-12) {
-            const alpha = Math.atan2(n2, n1);
-            const breaks: number[] = [loBound, hiBound];
-            const addCosRoots = (val: number) => {
-              if (!Number.isFinite(val) || Math.abs(val) > 1 + 1e-12) return;
-              const a = Math.acos(clamp(val, -1, 1));
-              for (const raw of [alpha + a, alpha - a]) {
-                let t = raw;
-                while (t < loBound) t += TWO_PI;
-                while (t > hiBound) t -= TWO_PI;
-                if (t > loBound && t < hiBound) breaks.push(t);
-                if (t + TWO_PI > loBound && t + TWO_PI < hiBound) breaks.push(t + TWO_PI);
-              }
-            };
-            if (Math.abs(k) > 1e-12) addCosRoots(-na / (k * nPerp));
-            for (const [rEnd, hEnd] of [pr.p, pr.q] as const) {
-              if (rEnd > 1e-12) addCosRoots((d - na * hEnd) / (rEnd * nPerp));
-            }
-            breaks.sort((x, y) => x - y);
-            const uniq: number[] = [breaks[0]];
-            for (let i = 1; i < breaks.length; i++) if (breaks[i] - uniq[uniq.length - 1] > 1e-12) uniq.push(breaks[i]);
-            spans = [];
-            for (let i = 0; i + 1 < uniq.length; i++) {
-              const l = uniq[i], r = uniq[i + 1], mid = 0.5 * (l + r);
-              const ne = n1 * Math.cos(mid) + n2 * Math.sin(mid), den = na + k * ne;
-              if (Math.abs(den) < 1e-12) continue;
-              const hMid = (d - rho0 * ne) / den;
-              const rhoMid = rho0 + k * hMid;
-              if (hMid >= hMin - hPad && hMid <= hMax + hPad && rhoMid >= -hPad) {
-                if (spans.length && l - spans[spans.length - 1][1] <= 1e-12) spans[spans.length - 1][1] = r;
-                else spans.push([l, r]);
-              }
-            }
-          } else {
-            spans = onPatches(at, loBound, hiBound);
-          }
-          for (const [l, h] of spans)
-            for (const [a, b] of overlaps(intervals(fa, { kind: 'param', at, lo: l, hi: h }, tol, true), intervals(fb, { kind: 'param', at, lo: l, hi: h }, tol, true)))
-              if (dist(at(b), at(a)) > tol) addCut({ kind: 'param', at, t0: a, t1: b, exact: true });
-          return true;
-        }
-      }
-      // A sphere and any plane: a circle.
-      if (R.profile.kind === 'arc' && Math.abs(R.profile.c[0]) <= tol) {
-        const po = dot(P.n, P.o);
-        const dMin = P.n[0] * (P.n[0] >= 0 ? fr.min[0] : fr.max[0]) + P.n[1] * (P.n[1] >= 0 ? fr.min[1] : fr.max[1]) + P.n[2] * (P.n[2] >= 0 ? fr.min[2] : fr.max[2]) - po;
-        const dMax = P.n[0] * (P.n[0] >= 0 ? fr.max[0] : fr.min[0]) + P.n[1] * (P.n[1] >= 0 ? fr.max[1] : fr.min[1]) + P.n[2] * (P.n[2] >= 0 ? fr.max[2] : fr.min[2]) - po;
-        if (dMin > tol || dMax < -tol) return true;
-        const C = addScaled(R.c, R.a, R.profile.c[1]), d = dotSub(C, P.o, P.n), w = R.profile.r ** 2 - d * d;
-        if (w > tol * tol) {
-          if (dMin >= -tol || dMax <= tol) edgesOn(fr, fp);
-          else circle(subScaled(C, P.n, d), P.n, Math.sqrt(w));
-        }
-        return true;
-      }
-      return false;
-    };
-    const RA = revOf(A), RB = revOf(B);
-    const sphere = (R: Revolution | null) => R?.profile.kind === 'arc' && Math.abs(R.profile.c[0]) <= tol;
-    sphereCylinderPair = (A.kind === 'cylinder' && sphere(RB)) || (B.kind === 'cylinder' && sphere(RA));
-    if (A.kind === 'plane' && RB) return withPlane(A, RB);
-    if (B.kind === 'plane' && RA) return withPlane(B, RA);
-    // Exact analytic Sphere × Sphere (SO(3)-invariant): handles coincident hemispheres (#4310),
-    // disjoint/nested/tangent spheres, and near-tangent/near-coincident transverse circles (#4302)
-    // without falling back to general NURBS SSI marching.
-    if (sphere(RA) && sphere(RB)) {
-      const prA = RA!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
-      const prB = RB!.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
-      const cA = addScaled(RA!.c, RA!.a, prA.c[1]);
-      const cB = addScaled(RB!.c, RB!.a, prB.c[1]);
-      const rA = prA.r, rB = prB.r;
-      const diff = sub(cB, cA);
-      const d = len(diff);
-      if (d <= tol && Math.abs(rA - rB) <= tol) {
-        // Coincident spheres (including opposite hemispheres meeting only along their meridian seam):
-        // split only where one patch's boundary runs strictly inside the other patch.
-        for (const [g, into] of [[fb, fa], [fa, fb]] as const) {
-          for (const ring of regionRings(g.region)) {
-            for (const seg of ring) {
-              const k = curve3Of(g, seg, tol);
-              if (!AT_TENTHS.every(u => offSurface(into, pointOf(k, u), tol) <= tol)) continue;
-              if (INNER_QUARTERS.every(u => locateInRegion(to2(into, pointOf(k, u)), into.region, curveSnapTol) === 'boundary')) continue;
-              into.cuts.push(curve2(into, k, tol));
-            }
-          }
-        }
-        return true;
-      }
-      if (d >= rA + rB - tol || d <= Math.abs(rA - rB) + tol) {
-        if (surfaceTouches && d > tol && (Math.abs(d - (rA + rB)) <= tol || Math.abs(d - Math.abs(rA - rB)) <= tol)) {
-          const dir = div3(diff, d);
-          const sgn = d >= rA + rB - tol || rA >= rB ? 1 : -1;
-          const touchPt = addScaled(cA, dir, sgn * rA);
-          if (
-            offSurface(fa, touchPt, curveSnapTol) <= curveSnapTol
-            && offSurface(fb, touchPt, curveSnapTol) <= curveSnapTol
-            && locateInRegion(to2(fa, touchPt), fa.region, curveSnapTol) !== 'out'
-            && locateInRegion(to2(fb, touchPt), fb.region, curveSnapTol) !== 'out'
-          ) {
-            surfaceTouches.push({ x: touchPt, n: scale(dir, sgn) });
-          }
-        }
-        return true;
-      }
-      const dir = div3(diff, d);
-      const x = (d * d + rA * rA - rB * rB) / (2 * d);
-      const r2 = rA * rA - x * x;
-      if (r2 > tol * tol) {
-        circle(addScaled(cA, dir, x), dir, Math.sqrt(r2));
-      }
-      return true;
-    }
-    if (RA && RB && len(cross(RA.a, RB.a)) <= 1e-12 && len(cross(sub(RB.c, RA.c), RA.a)) <= tol) {
-      // Coaxial: circles where the profiles cross (B's profile in A's meridian coordinates).
-      const flip = dot(RA.a, RB.a) < 0 ? -1 : 1, dh = dotSub(RB.c, RA.c, RA.a), mapB = (p: [number, number]): [number, number] => [p[0], dh + flip * p[1]];
-      const pb = RB.profile.kind === 'line' ? { kind: 'line' as const, p: mapB(RB.profile.p), q: mapB(RB.profile.q) } : { kind: 'arc' as const, c: mapB(RB.profile.c), r: RB.profile.r };
-      if (pb.kind === RA.profile.kind && (pb.kind === 'arc' ? Math.hypot(pb.c[0] - (RA.profile as typeof pb).c[0], pb.c[1] - (RA.profile as typeof pb).c[1]) <= tol && Math.abs(pb.r - (RA.profile as typeof pb).r) <= tol : false)) return false;
-      const crossings = profileCrossings(RA.profile, pb, tol), edge = ([rho, h]: [number, number]) => atProfileEdge(RA, rho, h) || atProfileEdge(RB, rho, (h - dh) * flip);
-      if (crossings.some(edge)) { edgesOn(fa, fb); edgesOn(fb, fa); }
-      for (const c of crossings) if (!edge(c)) circle(addScaled(RA.c, RA.a, c[1]), RA.a, c[0]);
-      return true;
-    }
-    // Exact analytic parallel-axis Cone × Cone / Cone × Cylinder intersection (#4387):
-    // for any height h where both circular cross-sections intersect transversally (y²(h) > 0),
-    // the two intersection branches are exact closed-form curves x(h) = (D² + rA² - rB²)/(2D),
-    // y(h) = ±sqrt(rA² - x²) — avoiding SSI marching stall at micro-offsets dx ∈ [1e-4, 1e-2] mm.
-    if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) <= 1e-12) {
-      const aAxis = RA.a, diffC = sub(RB.c, RA.c), dh = dot(diffC, aAxis), dPerp = subScaled(diffC, aAxis, dh), D = len(dPerp);
-      if (D > tol) {
-        const flip = dot(aAxis, RB.a) < 0 ? -1 : 1;
-        const pA = RA.profile, pB = RB.profile;
-        const hA0 = pA.p[1], hA1 = pA.q[1], hB0 = dh + flip * pB.p[1], hB1 = dh + flip * pB.q[1];
-        if (Math.abs(hA1 - hA0) > 1e-12 && Math.abs(hB1 - hB0) > 1e-12) {
-          const kA = (pA.q[0] - pA.p[0]) / (hA1 - hA0), rA0 = pA.p[0] - kA * hA0;
-          const kB = (pB.q[0] - pB.p[0]) / (hB1 - hB0), rB0 = pB.p[0] - kB * hB0;
-          const hLo = clamp(hB1, Math.min(hA0, hA1), hB0);
-          const hHi = Math.min(Math.max(hA0, hA1), Math.max(hB0, hB1));
-          if (hHi <= hLo + tol) return true;
-          const y2At = (h: number) => {
-            const ra = rA0 + kA * h, rb = rB0 + kB * h;
-            if (ra <= tol || rb <= tol) return -1;
-            const x = (D * D + ra * ra - rb * rb) / (2 * D);
-            return ra * ra - x * x;
-          };
-          const y2Lo = y2At(hLo), y2Hi = y2At(hHi);
-          const minY2 = (10 * tol) * (10 * tol);
-          if (y2Lo > minY2 && y2Hi > minY2) {
-            const ux = div3(dPerp, D), uy = cross(aAxis, ux);
-            const padH = 1e-7 * Math.max(1, hHi - hLo);
-            for (const sgn of [-1, 1] as const) {
-              const at = (h: number): P3 => {
-                const ra = rA0 + kA * h, rb = rB0 + kB * h;
-                const x = (D * D + ra * ra - rb * rb) / (2 * D);
-                const y = sgn * Math.sqrt(Math.max(0, ra * ra - x * x));
-                return add(RA.c, add(scale(aAxis, h), addScaled(scale(ux, x), uy, y)));
-              };
-              piece(at, hLo - padH, hHi + padH, (t0, t1) => ({ kind: 'param', at, t0, t1, exact: true }));
-            }
-            return true;
-          }
-        }
-      }
-    }
-    // Exact analytic crossing equal-cone × equal-cone (SE(3)-invariant): when two cones share the
-    // same half-angle and their axes meet at O at equal distance from their apices, their intersection
-    // factors exactly into the meridian plane v·(p−O)=0 (two rulings) and the transverse plane
-    // u·(p−O) = −hO·sin²α / cos φ (one conic), eliminating SSI marching stalls at tiny tilts (< 0.05°).
-    if (RA && RB && RA.profile.kind === 'line' && RB.profile.kind === 'line' && len(cross(RA.a, RB.a)) > 1e-12) {
-      const pA = RA.profile, pB = RB.profile;
-      const dhA = pA.q[1] - pA.p[1], dhB = pB.q[1] - pB.p[1];
-      if (Math.abs(dhA) > 1e-12 && Math.abs(dhB) > 1e-12) {
-        const rawKA = (pA.q[0] - pA.p[0]) / dhA, rawKB = (pB.q[0] - pB.p[0]) / dhB;
-        if (Math.abs(rawKA) > 1e-12 && Math.abs(rawKB) > 1e-12) {
-          const sA = rawKA > 0 ? 1 : -1, sB = rawKB > 0 ? 1 : -1;
-          const aA = sA > 0 ? RA.a : neg(RA.a), aB = sB > 0 ? RB.a : neg(RB.a);
-          const kA = sA * rawKA, kB = sB * rawKB;
-          const scaleR = Math.max(1, pA.p[0], pA.q[0], pB.p[0], pB.q[0]);
-          const slopeTol = Math.min(1e-6, tol / Math.max(1, Math.abs(dhA), Math.abs(dhB)));
-          const mitreTol = Math.min(tol * 1e-2, Math.max(1e-11 * scaleR, (tol * tol) / Math.max(1e-6, 2 * scaleR)));
-          const sumA = add(aA, aB), diffA = sub(aB, aA), wRaw = cross(aA, aB);
-          const sumSq = lenSq(sumA), diffSq = lenSq(diffA), wLen = len(wRaw);
-          if (Math.abs(kA - kB) <= slopeTol && wLen > 1e-12 && sumSq > 1e-24 && diffSq > 1e-24) {
-            const hA0 = sA * pA.p[1];
-            const vA = addScaled(RA.c, aA, hA0 - pA.p[0] / kA);
-            const vB = addScaled(RB.c, aB, sB * pB.p[1] - pB.p[0] / kB);
-            const dv = sub(vB, vA), w = div3(wRaw, wLen);
-            // Cancellation-free axis-intersection solve in the (sumA, diffA, w) basis (avoids 1 − kDot² loss at tiny tilts).
-            const skewGap = Math.abs(dot(dv, w));
-            const saDiff = (2 * dot(dv, sumA)) / sumSq;
-            const saSum = (-2 * dot(dv, diffA)) / diffSq;
-            const sa = 0.5 * (saSum + saDiff), sb = 0.5 * (saSum - saDiff);
-            if (skewGap <= mitreTol && Math.abs(saDiff) <= mitreTol) {
-              const O = addScaled(vA, aA, sa), u = unit(sumA), v = unit(diffA);
-              const hO = 0.5 * (sa + sb);
-              if (Math.abs(hO) > tol) {
-                const kAvg = 0.5 * (kA + kB), cosPhi = Math.sqrt(Math.max(0, 0.25 * sumSq));
-                const dPlane = -hO * (kAvg * kAvg / (1 + kAvg * kAvg)) / cosPhi;
-                // Both factor planes (meridian v·(p−O)=0 and transverse u·(p−O)=dPlane) cut exact conics on RA.
-                withPlane({ kind: 'plane', o: O, n: v, e1: u, e2: div3(wRaw, wLen) }, RA, fa);
-                withPlane({ kind: 'plane', o: addScaled(O, u, dPlane), n: u, e1: v, e2: unitCross(u, v) }, RA, fa);
-                return true;
-              }
-            }
-          }
-        }
-      }
-    }
-    // A sphere is rotationally symmetric about every axis through its centre: when a cylinder's axis
-    // passes through the sphere's centre, their intersection is empty (rc > rs), a tangent great circle
-    // (rc ≈ rs, e.g. corner sphere tangent to fillet cylinders), or two parallel circles (rc < rs).
-    if (sphereCylinderPair) {
-      const sphFace = A.kind === 'cylinder' ? fb : fa;
-      const cylFace = A.kind === 'cylinder' ? fa : fb;
-      const sphRev = A.kind === 'cylinder' ? RB! : RA!;
-      const cylSurf = cylFace.surf as Cylinder;
-      const sphPr = sphRev.profile as Extract<Revolution['profile'], { kind: 'arc' }>;
-      const sphC = addScaled(sphRev.c, sphRev.a, sphPr.c[1]);
-      const sphR = sphPr.r;
-      if (len(cross(sub(sphC, cylSurf.c), cylSurf.a)) <= tol) {
-        if (cylSurf.r > sphR + tol) return true;
-        if (Math.abs(cylSurf.r - sphR) <= tol) {
-          const beforeA = fa.cuts.length, beforeB = fb.cuts.length;
-          edgesOn(sphFace, cylFace);
-          edgesOn(cylFace, sphFace);
-          // The tangent great circle lies in the plane through sphC normal to cylSurf.a. If the
-          // cylinder's tight AABB stays on one side of that plane, the circle cannot enter its
-          // strict interior — boundary edges (already handled by edgesOn) are the only contacts.
-          const ca = cylSurf.a, eq = dot(ca, sphC);
-          const cMin = ca[0] * (ca[0] >= 0 ? cylFace.min[0] : cylFace.max[0]) + ca[1] * (ca[1] >= 0 ? cylFace.min[1] : cylFace.max[1]) + ca[2] * (ca[2] >= 0 ? cylFace.min[2] : cylFace.max[2]) - eq;
-          const cMax = ca[0] * (ca[0] >= 0 ? cylFace.max[0] : cylFace.min[0]) + ca[1] * (ca[1] >= 0 ? cylFace.max[1] : cylFace.min[1]) + ca[2] * (ca[2] >= 0 ? cylFace.max[2] : cylFace.min[2]) - eq;
-          if (cMin < -tol && cMax > tol && fa.cuts.length === beforeA && fb.cuts.length === beforeB) circle(sphC, cylSurf.a, sphR);
-          return true;
-        }
-        const dh = Math.sqrt(Math.max(0, sphR * sphR - cylSurf.r * cylSurf.r));
-        if (dh > tol) {
-          circle(addScaled(sphC, cylSurf.a, dh), cylSurf.a, cylSurf.r);
-          circle(addScaled(sphC, cylSurf.a, -dh), cylSurf.a, cylSurf.r);
-          return true;
-        }
-      } else {
-        // Non-coaxial sphere × cylinder: exact closed-form parameterization (including near-tangent Viviani band).
-        const ca = cylSurf.a, cr = cylSurf.r;
-        const proj = addScaled(cylSurf.c, ca, dotSub(sphC, cylSurf.c, ca));
-        const off = sub(sphC, proj), d = len(off);
-        const e1 = div3(off, d), e2 = cross(ca, e1);
-        const dMin = Math.abs(d - cr), dMax = d + cr;
-        const epsTang = 1e-10 * sphR;
-        if (dMin > sphR + tol) return true;
-        if (Math.abs(dMin - sphR) <= epsTang) return true; // external single-point tangency
-        const emitCurve = (at: (t: number) => P3, lo: number, hi: number) =>
-          piece(at, lo, hi, (a, b) => ({ kind: 'param', at, t0: a, t1: b }));
-        // Octave splits near a tight bend (at 0) and/or near a sphere pole approach (at T) keep speed ratio <= 8 per piece.
-        const octaveStops = (T: number, alphaStart: number, alphaEnd: number): number[] => {
-          const pts = new Set<number>([0, T]);
-          if (alphaStart > 0 && alphaStart < 0.05 * T) {
-            for (let w = 8 * alphaStart; w < 0.25 * T; w *= 8) pts.add(w);
-          }
-          if (alphaEnd > 0 && alphaEnd < 0.05 * T) {
-            for (let w = 8 * alphaEnd; w < 0.25 * T; w *= 8) pts.add(T - w);
-          }
-          return [...pts].sort((a, b) => a - b);
-        };
-        const twoSqrtDR = 2 * Math.sqrt(d * cr);
-        // Check whether the curve approaches a sphere pole at θ = 0 (dist from pole <= 0.05 * sphR).
-        let poleNear0 = Infinity;
-        let poleNear0Neg = Infinity;
-        if (sphFace.surf.kind === 'nurbs') {
-          const zRad = Math.sqrt(Math.max(0, sphR * sphR - dMin * dMin));
-          const pPos = add(proj, addScaled(scale(e1, cr), ca, zRad));
-          const pNeg = add(proj, addScaled(scale(e1, cr), ca, -zRad));
-          for (let pi = 0; pi < sphFace.surf.poles.length; pi++) {
-            const pt = sphFace.surf.poles[pi].point;
-            const d0 = dist(pt, pPos);
-            if (d0 < poleNear0) poleNear0 = d0;
-            const d1 = dist(pt, pNeg);
-            if (d1 < poleNear0Neg) poleNear0Neg = d1;
-          }
-        }
-        const poleAlpha = Math.min(poleNear0, poleNear0Neg) < 0.05 * sphR
-          ? Math.max(1e-7, Math.min(poleNear0, poleNear0Neg) / Math.max(cr, 1e-6))
-          : 0;
-        if (dMax < sphR - epsTang) {
-          // Cylinder strictly inside sphere: two smooth closed loops z = ±h(θ).
-          const eps = (sphR - dMax) * (sphR + dMax);
-          const alpha = Math.sqrt(eps / (d * cr));
-          const stops = octaveStops(Math.PI, alpha, poleAlpha);
-          for (const sgnZ of [-1, 1] as const) {
-            for (const sgnY of [-1, 1] as const) {
-              const at = (delta: number): P3 => {
-                const th = sgnY * (Math.PI - delta);
-                const sHalf = Math.sin(delta / 2);
-                const z = sgnZ * Math.sqrt(Math.max(0, eps + 4 * d * cr * sHalf * sHalf));
-                return add(proj, addScaled(addScaled(scale(e1, cr * Math.cos(th)), e2, cr * Math.sin(th)), ca, z));
-              };
-              for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
-            }
-          }
-          return true;
-        }
-        if (Math.abs(dMax - sphR) <= epsTang) {
-          // Exact Viviani figure-8 tangency at T = proj − r·e1 (θ = π, z = 0).
-          const touchPt = subScaled(proj, e1, cr);
-          if (touched) touched.push(touchPt);
-          const vivAt = (phi: number): P3 => {
-            const th = 2 * phi;
-            const z = twoSqrtDR * Math.cos(phi);
-            return add(proj, addScaled(addScaled(scale(e1, cr * Math.cos(th)), e2, cr * Math.sin(th)), ca, z));
-          };
-          emitCurve(vivAt, -Math.PI / 2, 0);
-          emitCurve(vivAt, 0, Math.PI / 2);
-          emitCurve(vivAt, Math.PI / 2, Math.PI);
-          emitCurve(vivAt, Math.PI, 1.5 * Math.PI);
-          return true;
-        }
-        // Cylinder penetrates sphere equator: one smooth closed loop via singularity-free elliptic-angle φ ∈ [−π, π].
-        const kp2 = Math.max(0, (dMax - sphR) * (dMax + sphR) / (4 * d * cr));
-        const k2 = Math.max(0, (sphR - dMin) * (sphR + dMin) / (4 * d * cr));
-        const k = Math.sqrt(k2), kp = Math.sqrt(kp2);
-        const halfPi = Math.PI / 2;
-        const stops = octaveStops(halfPi, kp, poleAlpha);
-        const ptPhi = (phi: number): P3 => {
-          const sp = Math.sin(phi), cp = Math.cos(phi);
-          const sHalf = k * sp;
-          const cHalf = Math.sqrt(Math.max(0, kp2 + k2 * cp * cp));
-          const cosTh = 1 - 2 * sHalf * sHalf;
-          const sinTh = 2 * sHalf * cHalf;
-          const z = twoSqrtDR * k * cp;
-          return add(proj, addScaled(addScaled(scale(e1, cr * cosTh), e2, cr * sinTh), ca, z));
-        };
-        for (const [phiCenter, dir] of [[-halfPi, -1], [-halfPi, 1], [halfPi, -1], [halfPi, 1]] as const) {
-          const at = (delta: number): P3 => ptPhi(phiCenter + dir * delta);
-          for (let i = 0; i + 1 < stops.length; i++) emitCurve(at, stops[i], stops[i + 1]);
-        }
-        return true;
-      }
-    }
-    return false;
-  }
   if ((A.kind === 'nurbs' && B.kind !== 'nurbs' && patchClearOf(A, B, broadPhasePadTol)) || (B.kind === 'nurbs' && A.kind !== 'nurbs' && patchClearOf(B, A, broadPhasePadTol)) || (A.kind === 'nurbs' && B.kind === 'nurbs' && nurbsHullsSeparated(A, B, broadPhasePadTol))) return;
-  if ((A.kind === 'nurbs' || B.kind === 'nurbs') && revolutionCuts()) return;
+  if ((A.kind === 'nurbs' || B.kind === 'nurbs') && tryRevolutionPairCuts(fa, fb, A, B, tol, span, curveSnapTol, touched, surfaceTouches, addCut, pairState)) return;
   if (A.kind === 'nurbs' || B.kind === 'nurbs') { march(); return; }
   if (A.kind === 'plane' && B.kind === 'plane') {
     const D = cross(A.n, B.n);

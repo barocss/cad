@@ -1,3 +1,4 @@
+import { safeBrepVolume } from '../../brep/safe-volume-internal.js';
 /**
  * General Draft Engine (#3491) — Shared validation, face/normal queries, and topology helpers.
  */
@@ -15,7 +16,6 @@ import {
 } from '../../brep/brep-core.js';
 import { faceGeometry } from '../../brep/analytic-boolean.js';
 import { measureBrepEdgeContinuity } from '../../brep/edge-continuity.js';
-import { brepMassProperties } from '../../brep/solid-mass.js';
 import { evaluateSurfaceD1 } from '../../core/derivatives.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../../core/math.js';
 import { add, addScaled, clamp, cross, dist, dot, len, neg, scale, sub, subScaled } from '../../core/vec3.js';
@@ -70,13 +70,7 @@ export function ensureNamedFacesAndEdges(brep: Brep): Brep {
   };
 }
 
-export function safeVolume(brep: Brep): number {
-  try {
-    return brepMassProperties(brep, 1).volume;
-  } catch {
-    return 0;
-  }
-}
+export const safeVolume = safeBrepVolume;
 
 export function normalizePullDir(pullDirection: Point): Point {
   if (!Array.isArray(pullDirection) || pullDirection.length !== 3 || pullDirection.some(v => !Number.isFinite(v))) {

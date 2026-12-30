@@ -1,4 +1,4 @@
-import { BrepError, checkBrep, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isForward, checkBrepStrict } from './brep-core.js';
+import { BrepError, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isForward, checkBrepStrict } from './brep-core.js';
 import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, dotSub, clamp, neg, len2, div3 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
@@ -482,6 +482,18 @@ function pivotPrismWallAtCap(brep: Brep, faceName: string, edgeName: string, ang
   return { brep: result, capName: cap.original.name! };
 }
 
+function fitReplacedPrismCorner(
+  corners: readonly { readonly point: Point }[],
+  index: number,
+  support: Wall,
+  neighbor: Wall,
+  sourceExtent: number,
+  refuseParallel: (code: BrepError['code']) => never,
+): Point {
+  const old = corners[index].point, point = meetPrismSupports(support, neighbor, old, 0, refuseParallel);
+  return dist(point, old) <= allowance(sourceExtent) ? old : point;
+}
+
 /** Replacement and hinge drafting share the support proof, chart extension and native trim binding. */
 function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane, fixedCap?: 0 | 1,
   refuse: typeof replacementFailure = replacementFailure): Brep {
@@ -505,11 +517,8 @@ function replacePrismWall(brep: Brep, prism: WallPrism, plane: ReplacementPlane,
     const supports = walls.map((original, i) => i === selected ? support : original);
     // The fixed cap and hinge records never enter an intersection or roundoff-snap calculation.
     if (capIndex === fixedCap) return { corners, points: corners.map(vertex => vertex.point), supports };
-    function fitCorner(index: number, neighbor: Wall): Point {
-      const old = corners[index].point, point = meetPrismSupports(support, neighbor, old, 0, refuseParallel);
-      return dist(point, old) <= allowance(sourceExtent) ? old : point;
-    }
-    const a = fitCorner(selected, walls[previous]), b = fitCorner(end, walls[end]);
+    const a = fitReplacedPrismCorner(corners, selected, support, walls[previous], sourceExtent, refuseParallel);
+    const b = fitReplacedPrismCorner(corners, end, support, walls[end], sourceExtent, refuseParallel);
     return { corners, points: corners.map((vertex, i) => i === selected ? a : i === end ? b : vertex.point), supports };
   });
   const extent = Math.max(sourceExtent, geometryScaleMM(...sections.map(section => section.points)));

@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { buildInterpolatingCurve, CurveInterpolationError } from '../curves/curve-interpolation.js';
 import type { CurveInterpolationResult } from '../curves/curve-interpolation.js';
@@ -93,7 +94,7 @@ function record(input: unknown, fields: string[], code: SurfaceInterpolationDiag
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function admitAxis(input: unknown, axis: 'u' | 'v'): number[] {
   check(Array.isArray(input) && input.length >= 2 && input.length <= 16 && input.every(value => isFiniteNum(value) && Math.abs(value) <= 10000),
     CODE.INPUT, '2..16 explicit finite original parameters within10000 required', { axis });

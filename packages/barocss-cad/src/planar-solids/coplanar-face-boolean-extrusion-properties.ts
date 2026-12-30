@@ -1,3 +1,4 @@
+import { makeCheckedCross } from '../core/internal-hygiene.js';
 import { validateCoplanarFaceBooleanExtrusion } from './coplanar-face-boolean-extrusion.js';
 import type { CoplanarFaceBooleanExtrusionResult } from './coplanar-face-boolean-extrusion.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
@@ -101,8 +102,7 @@ function product(a: number, b: number): number { const value = finite(a * b); ch
 function quotient(a: number, b: number): number { const value = finite(a / b); check(a === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero moment/centroid quotient underflow'); return value; }
 function shifted(origin: number, offset: number): number { const value = finite(origin + offset);
   check(offset === 0 || value !== origin, CODE.REPRESENTABILITY, 'nonzero centroid shift disappeared into unchanged coordinate'); return value; }
-function cross(a: Point, b: Point): Point { return [finite(product(a[1], b[2]) - product(a[2], b[1])),
-  finite(product(a[2], b[0]) - product(a[0], b[2])), finite(product(a[0], b[1]) - product(a[1], b[0]))]; }
+const cross = makeCheckedCross(finite, product);
 function sumMetric(values: number[]): number {
   return values.reduce((sum, value) => { const next = finite(sum + value);
     check(value > 0 && next > sum && (sum === 0 || next > value), CODE.REPRESENTABILITY, 'positive component metric contribution is not represented in aggregate'); return next; }, 0);

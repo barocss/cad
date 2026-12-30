@@ -739,6 +739,26 @@ function buildDraftedCapReplacement(brep: Brep, cap: DraftedCap, plane: Replacem
   return rebuildReplacementTrim(brep, cap, cap.named, 2, wanted, lifted);
 }
 
+function fitReplacementTrimChart(
+  surface: Surface,
+  sense: BrepFace['sense'],
+  isTargetFace: boolean,
+  axis: 0 | 1 | 2,
+  wanted: Plane,
+  support: Plane,
+  corners: readonly Point[],
+) {
+  const original = affineChart(surface, sense);
+  if (!original) return undefined;
+  // Holding the other two coordinates fixed makes the lift of a parallelogram affine.
+  const chart = isTargetFace ? affineChart({ ...surface, controlPoints: surface.controlPoints.map(row => row.map(p => liftToPlane(p, axis, wanted))) }, sense) : original;
+  const fitted = chart && coverAffineTrim(chart, sense, corners, roundoffAt([...corners, support.o]));
+  if (!fitted || dist(fitted.normal, support.n) > 128 * Number.EPSILON) return undefined;
+  const points = [...fitted.surface.controlPoints.flat(), ...corners], roundoff = roundoffAt([...points, support.o]);
+  if (points.some(p => Math.abs(dotSub(p, support.o, support.n)) > roundoff)) return undefined;
+  return { chart: fitted, sense };
+}
+
 function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis: FaceRole['axis'], wanted: Plane,
   lifted: readonly { readonly vertex: BrepVertex; readonly point: Point }[], refuse = replacementFailure): Brep {
   const moved = new Map<string, Point>();
@@ -770,21 +790,10 @@ function rebuildReplacementTrim(brep: Brep, profile: Taper, face: BrepFace, axis
     const continued = current === face ? wanted : profile.walls.get(current.id)?.plane ?? planeOf(current);
     if (!continued) return refuse('GEOMETRY', 'the original planar support is unavailable.');
     const support = continued;
-    function fit(surface: Surface, sense: BrepFace['sense']) {
-      const original = affineChart(surface, sense);
-      if (!original) return undefined;
-      // Holding the other two coordinates fixed makes the lift of a parallelogram affine.
-      const chart = current === face ? affineChart({ ...surface, controlPoints: surface.controlPoints.map(row => row.map(p => liftToPlane(p, axis, wanted))) }, sense) : original;
-      const fitted = chart && coverAffineTrim(chart, sense, corners, roundoffAt([...corners, support.o]));
-      if (!fitted || dist(fitted.normal, support.n) > 128 * Number.EPSILON) return undefined;
-      const points = [...fitted.surface.controlPoints.flat(), ...corners], roundoff = roundoffAt([...points, support.o]);
-      if (points.some(p => Math.abs(dotSub(p, support.o, support.n)) > roundoff)) return undefined;
-      return { chart: fitted, sense };
-    }
-    let fitted = isNurbsFace(current) ? fit(current.surface, current.sense) : undefined;
+    let fitted = isNurbsFace(current) ? fitReplacementTrimChart(current.surface, current.sense, current === face, axis, wanted, support, corners) : undefined;
     if (!fitted) {
       const { surface, sense } = replacementFaceSurface(current, profile);
-      fitted = fit(surface, sense);
+      fitted = fitReplacementTrimChart(surface, sense, current === face, axis, wanted, support, corners);
     }
     if (!fitted) return refuse('GEOMETRY', 'the replacement cannot preserve the planar supports and their trims.');
     const { chart, sense } = fitted;

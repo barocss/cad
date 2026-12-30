@@ -1,10 +1,11 @@
+import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
 import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { SurfaceD1Result } from '../../core/derivatives.js';
 import { elevateBezierCurveDegree } from '../curves/bezier-curve-degree-elevation.js';
 import type { BezierCurveDegreeElevationProvenance, BezierCurveDegreeElevationReport, BezierCurveElevationKnot } from '../curves/bezier-curve-degree-elevation.js';
 import { compileCadModel } from '../../model-compiler.js';
-import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
+import { curveDecimal, requireCurveValue, surfaceGridCount as grid } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Surface, Curve, Model, Point } from '../../types.js';
 import { same as sameData } from '../../core/structural-equality.js';
@@ -62,11 +63,8 @@ function snapshot(input: unknown): unknown {
   };
   return copy(input, 0);
 }
-function record(input: unknown, fields: string[]): Record<string, unknown> {
-  check(input !== null && typeof input === 'object' && !Array.isArray(input), 'record required');
-  const value = input as Record<string, unknown>; check(Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key)), 'exact fields required: ' + fields.join(',')); return value;
-}
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), 'ASCII ID1..48 required'); return input; }
+const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
+const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 function admit(input: unknown): Surface {
   const data = record(input, ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
   check(data.kind === 'surface', 'original Surface required'); id(data.id);
@@ -76,7 +74,6 @@ function admit(input: unknown): Surface {
   return surface;
 }
 
-function grid(surface: Surface): { u: number; v: number; total: number } { const u = surface.controlPoints.length, v = surface.controlPoints[0].length; return { u, v, total: u * v }; }
 function midpoint(d: [number, number]): number | undefined { const mid = d[0] + (d[1] - d[0]) / 2; return mid > d[0] && mid < d[1] ? mid : undefined; }
 function parameters(d: [number, number]): number[] { const mid = midpoint(d); return [d[0], ...(mid === undefined ? [] : [mid]), d[1]]; }
 function guards(surface: Surface): { u: number[]; v: number[] } {

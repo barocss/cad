@@ -1,3 +1,4 @@
+import { makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCoplanarFaceBoolean } from './coplanar-face-boolean.js';
 import type { CoplanarFaceBooleanResult, CoplanarFaceBooleanContributor } from './coplanar-face-boolean.js';
@@ -173,8 +174,7 @@ function finite(value: number): number { check(Number.isFinite(value), CODE.REPR
 function product(a: number, b: number): number { const value = finite(a * b);
   check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero extrusion product underflow'); return value; }
 function delta(a: Point, b: Point): Point { return a.map((value, i) => finite(value - b[i])) as Point; }
-function cross(a: Point, b: Point): Point { return [finite(product(a[1], b[2]) - product(a[2], b[1])),
-  finite(product(a[2], b[0]) - product(a[0], b[2])), finite(product(a[0], b[1]) - product(a[1], b[0]))]; }
+const cross = makeCheckedCross(finite, product);
 function dot(a: Point, b: Point): number { return a.reduce((sum, value, i) => finite(sum + product(value, b[i])), 0); }
 function distance(a: Point, b: Point): number { return finite(Math.hypot(...delta(a, b))); }
 function unit(value: Point): Point { const length = finite(Math.hypot(...value)); check(length > 0, CODE.REPRESENTABILITY, 'represented nonzero native normal required');

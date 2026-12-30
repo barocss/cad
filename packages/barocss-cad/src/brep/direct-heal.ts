@@ -1,10 +1,10 @@
+import { safeBrepVolume } from './safe-volume-internal.js';
 // Layer 0 B-Rep Feature Recognition & Face Deletion / Unblend Healing (#1558, #3599).
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
 import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
 import { buildBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isLineCurve, forEachFaceCoedge, brepMaps, brepInput, isNurbsFace, isForward, checkBrepStrict, brepSolidBody } from './brep-core.js';
 import { attachOperationLineage } from './brep-lineage.js';
 import { buildHealRefusalError, tryHealByAnalyticExtension } from './direct-heal-analytic.js';
-import { brepMassProperties } from './solid-mass.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceD1Into, surfaceDomain, makeSurface, makeCurve } from '../core/math.js';
 import { add, cross, dot, len, scale, signedArea2D, solve3, sub, unit, dist, addScaled, subScaled, dotSub, clamp, dir3, neg, unitCross, midpoint3, div3, lenSq, reject3 } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
@@ -77,13 +77,7 @@ function bodyScaleMM(brep: Brep): number {
   return maxC;
 }
 
-export function safeVolume(brep: Brep): number {
-  try {
-    return brepMassProperties(brep, 1).volume;
-  } catch {
-    return 0;
-  }
-}
+export const safeVolume = safeBrepVolume;
 
 export { signedArea2D, solve3 };
 

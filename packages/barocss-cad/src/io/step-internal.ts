@@ -226,6 +226,136 @@ export interface StepEntityBuilder {
   tessellatedOf(b: Brep): string[];
 }
 
+interface StepBuilderCore {
+  add_(entity: string): string;
+  point(p: readonly number[]): string;
+  direction(d: readonly number[]): string;
+  placement(o: Point, z: Point, x: Point, label?: string): string;
+}
+
+function stepBsplineCurve(core: StepBuilderCore, c: Curve): string {
+  const { values, mults } = knotPairs(c.knots);
+  const pts = c.controlPoints, nPts = pts.length;
+  const ptIds = new Array<string>(nPts);
+  for (let i = 0; i < nPts; i++) ptIds[i] = core.point(pts[i]);
+  const cps = ptIds.join(',');
+  const weights = c.weights;
+  let rational = false;
+  for (let i = 0; i < weights.length; i++) if (weights[i] !== 1) { rational = true; break; }
+  const knotStr = `(${mults.join(',')}),(${formatReals(values)}),.UNSPECIFIED.`;
+  if (!rational) return core.add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.,${knotStr})`);
+  return core.add_(`(BOUNDED_CURVE()B_SPLINE_CURVE(${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS(${knotStr})CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((${formatReals(weights)}))REPRESENTATION_ITEM(''))`);
+}
+
+function stepBsplineSurface(core: StepBuilderCore, S: Surface): string {
+  const u = knotPairs(S.knotsU), v = knotPairs(S.knotsV);
+  const rows = S.controlPoints, nRows = rows.length;
+  const rowStrs = new Array<string>(nRows);
+  for (let i = 0; i < nRows; i++) {
+    const row = rows[i], nCols = row.length;
+    const colIds = new Array<string>(nCols);
+    for (let j = 0; j < nCols; j++) colIds[j] = core.point(row[j]);
+    rowStrs[i] = `(${colIds.join(',')})`;
+  }
+  const cps = rowStrs.join(',');
+  const wRows = S.weights;
+  let rational = false;
+  for (let i = 0; i < wRows.length && !rational; i++) {
+    const wr = wRows[i];
+    for (let j = 0; j < wr.length; j++) if (wr[j] !== 1) { rational = true; break; }
+  }
+  const knots = `(${u.mults.join(',')}),(${v.mults.join(',')}),(${formatReals(u.values)}),(${formatReals(v.values)}),.UNSPECIFIED.`;
+  if (!rational) return core.add_(`B_SPLINE_SURFACE_WITH_KNOTS('',${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.,${knots})`);
+  const wStrs = new Array<string>(wRows.length);
+  for (let i = 0; i < wRows.length; i++) wStrs[i] = `(${formatReals(wRows[i])})`;
+  return core.add_(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${wStrs.join(',')}))REPRESENTATION_ITEM('')SURFACE())`);
+}
+
+function stepTessellatedOf(core: StepBuilderCore, b: Brep): string[] {
+  const faceOf = new Map<string, Brep['faces'][number][]>(); for (const f of b.faces) { appendToMapArray(faceOf, f.shell, f); }
+  return b.bodies.map(body => {
+    const fs = body.shells.flatMap(sh => faceOf.get(sh) ?? []), all: number[] = [];
+    for (const f of fs) { const P = (f.surface as FacetPatch).positions; for (let i = 0; i < P.length; i++) all.push(P[i]); }
+    let size = 1; for (const x of all) size = Math.max(size, Math.abs(x));
+    const w = weldVertices(all, all.length / 3, 1e-12 * size), coords: string[] = [];
+    for (let v = 0; v < w.P.length / 3; v++) coords.push(`(${real(w.P[3 * v])},${real(w.P[3 * v + 1])},${real(w.P[3 * v + 2])})`);
+    const list = core.add_(`COORDINATES_LIST('',${coords.length},(${coords.join(',')}))`);
+    let base = 0;
+    const faces = fs.map(f => {
+      const F = f.surface as FacetPatch, nv = F.positions.length / 3, fw = isForward(f), pn: number[] = [], tris: string[] = [];
+      for (let v = 0; v < nv; v++) pn.push(w.remap[base + v] + 1);
+      for (let t = 0; t < F.indices.length; t += 3) tris.push(`(${F.indices[t] + 1},${(fw ? F.indices[t + 1] : F.indices[t + 2]) + 1},${(fw ? F.indices[t + 2] : F.indices[t + 1]) + 1})`);
+      base += nv;
+      return core.add_(`TRIANGULATED_FACE(${text(f.name ?? '')},${list},${nv},(),$,(${pn.join(',')}),(${tris.join(',')}))`);
+    });
+    return core.add_(`${body.kind === 'sheet' ? 'TESSELLATED_SHELL' : 'TESSELLATED_SOLID'}(${text(body.id)},(${faces.join(',')}),$)`);
+  });
+}
+
+function stepShapesOf(core: StepBuilderCore, brep: Brep): StepShapes {
+  const vertexId = new Map<string, string>();
+  for (const v of brep.vertices) vertexId.set(v.id, core.add_(`VERTEX_POINT('',${core.point(v.point)})`));
+  const edgeId = new Map<string, string>();
+  for (const e of brep.edges) {
+    const c = e.curve;
+    let geometry: string;
+    if (isLineCurve(c)) {
+      const [a, b] = c.controlPoints, d = sub(b as Point, a as Point), l = len(d);
+      geometry = core.add_(`LINE('',${core.point(a)},${core.add_(`VECTOR('',${core.direction(unit(d))},${real(l)})`)})`);
+    } else geometry = stepBsplineCurve(core, c);
+    edgeId.set(e.id, core.add_(`EDGE_CURVE(${unicodeNameText(e.name ?? '')},${vertexId.get(e.vertices[0])},${vertexId.get(e.vertices[1])},${geometry},.T.)`));
+  }
+  const voidShells = new Set(brep.bodies.filter(body => body.kind === 'solid').flatMap(body => body.shells.slice(1)));
+  const loops = indexById(brep.loops), coedges = indexById(brep.coedges);
+  const faceId = new Map<string, string>();
+  for (const f of brep.faces) {
+    const voidShell = voidShells.has(f.shell);
+    const S = f.surface as Surface, g = S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2 ? faceGeometry(f) : { kind: 'other' as const };
+    let surface: string, sameSense: boolean;
+    if (g.kind === 'plane') {
+      const e1 = dir3(S.controlPoints[1][0] as Point, S.controlPoints[0][0] as Point);
+      surface = core.add_(`PLANE('',${core.placement(g.o, g.n, unit(subScaled(e1, g.n, dot(e1, g.n))))})`); sameSense = true;
+    } else { surface = stepBsplineSurface(core, S); sameSense = isForward(f); }
+    const bounds = f.loops.map(lid => {
+      const l = loops.get(lid)!, edges = l.coedges.map(cid => { const c = coedges.get(cid)!; return core.add_(`ORIENTED_EDGE('',*,*,${edgeId.get(c.edge)},${isForward(c) ? '.T.' : '.F.'})`); });
+      const loop = core.add_(`EDGE_LOOP('',(${edges.join(',')}))`);
+      return core.add_(`${l.kind === 'outer' ? 'FACE_OUTER_BOUND' : 'FACE_BOUND'}('',${loop},${voidShell ? '.F.' : '.T.'})`);
+    });
+    faceId.set(f.id, core.add_(`ADVANCED_FACE(${unicodeNameText(f.name ?? '')},(${bounds.join(',')}),${surface},${sameSense !== voidShell ? '.T.' : '.F.'})`));
+  }
+  const shellOf = indexById(brep.shells);
+  const solids: string[] = [];
+  const surfaces: string[] = [];
+  const lossNotes: string[] = [];
+  for (const b of brep.bodies) {
+    if (b.kind === 'solid') {
+      const shells = b.shells.map(sid => core.add_(`CLOSED_SHELL('',(${shellOf.get(sid)!.faces.map(fid => faceId.get(fid)).join(',')}))`));
+      if (shells.length === 1) solids.push(core.add_(`MANIFOLD_SOLID_BREP(${text(b.id)},${shells[0]})`));
+      else {
+        const voids = shells.slice(1).map(s => core.add_(`ORIENTED_CLOSED_SHELL('',*,${s},.F.)`));
+        solids.push(core.add_(`BREP_WITH_VOIDS(${text(b.id)},${shells[0]},(${voids.join(',')}))`));
+      }
+    } else if (b.kind === 'general') {
+      // #9: Export each closed lump shell of a non-manifold general body as its own MANIFOLD_SOLID_BREP with a loss note.
+      const lumpShells = b.shells.map(sid => shellOf.get(sid)!).filter(sh => sh && sh.closed);
+      lumpShells.forEach((sh, si) => {
+        const closedRef = core.add_(`CLOSED_SHELL('',(${sh.faces.map(fid => faceId.get(fid)).join(',')}))`);
+        solids.push(core.add_(`MANIFOLD_SOLID_BREP(${text(`${b.id}_lump${si}`)},${closedRef})`));
+      });
+      if (lumpShells.length > 0) {
+        lossNotes.push(`non-manifold general body ${b.id} exported as ${lumpShells.length} separate MANIFOLD_SOLID_BREP lump(s)`);
+      }
+    } else if (b.kind === 'sheet') {
+      const shells = b.shells.map(sid => {
+        const sh = shellOf.get(sid)!;
+        return core.add_(`${sh.closed ? 'CLOSED_SHELL' : 'OPEN_SHELL'}('',(${sh.faces.map(fid => faceId.get(fid)).join(',')}))`);
+      });
+      surfaces.push(core.add_(`SHELL_BASED_SURFACE_MODEL(${text(b.id)},(${shells.join(',')}))`));
+    }
+  }
+  return { solids, surfaces, faceIds: faceId, ...(lossNotes.length ? { lossNotes } : {}) };
+}
+
 export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
   const lines: string[] = [];
   let next = 1;
@@ -233,130 +363,9 @@ export function createStepEntityBuilder(pointCap = 256): StepEntityBuilder {
   const point = createVec3EntityCache("CARTESIAN_POINT('',", add_, pointCap);
   const direction = createVec3EntityCache("DIRECTION('',", add_, 64);
   const placement = (o: Point, z: Point, x: Point, label = '') => add_(`AXIS2_PLACEMENT_3D(${label ? unicodeNameText(label) : "''"},${point(o)},${direction(z)},${direction(x)})`);
-
-  function bsplineCurve(c: Curve): string {
-    const { values, mults } = knotPairs(c.knots);
-    const pts = c.controlPoints, nPts = pts.length;
-    const ptIds = new Array<string>(nPts);
-    for (let i = 0; i < nPts; i++) ptIds[i] = point(pts[i]);
-    const cps = ptIds.join(',');
-    const weights = c.weights;
-    let rational = false;
-    for (let i = 0; i < weights.length; i++) if (weights[i] !== 1) { rational = true; break; }
-    const knotStr = `(${mults.join(',')}),(${formatReals(values)}),.UNSPECIFIED.`;
-    if (!rational) return add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.,${knotStr})`);
-    return add_(`(BOUNDED_CURVE()B_SPLINE_CURVE(${c.degree},(${cps}),.UNSPECIFIED.,.F.,.F.)B_SPLINE_CURVE_WITH_KNOTS(${knotStr})CURVE()GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_CURVE((${formatReals(weights)}))REPRESENTATION_ITEM(''))`);
-  }
-
-  function bsplineSurface(S: Surface): string {
-    const u = knotPairs(S.knotsU), v = knotPairs(S.knotsV);
-    const rows = S.controlPoints, nRows = rows.length;
-    const rowStrs = new Array<string>(nRows);
-    for (let i = 0; i < nRows; i++) {
-      const row = rows[i], nCols = row.length;
-      const colIds = new Array<string>(nCols);
-      for (let j = 0; j < nCols; j++) colIds[j] = point(row[j]);
-      rowStrs[i] = `(${colIds.join(',')})`;
-    }
-    const cps = rowStrs.join(',');
-    const wRows = S.weights;
-    let rational = false;
-    for (let i = 0; i < wRows.length && !rational; i++) {
-      const wr = wRows[i];
-      for (let j = 0; j < wr.length; j++) if (wr[j] !== 1) { rational = true; break; }
-    }
-    const knots = `(${u.mults.join(',')}),(${v.mults.join(',')}),(${formatReals(u.values)}),(${formatReals(v.values)}),.UNSPECIFIED.`;
-    if (!rational) return add_(`B_SPLINE_SURFACE_WITH_KNOTS('',${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.,${knots})`);
-    const wStrs = new Array<string>(wRows.length);
-    for (let i = 0; i < wRows.length; i++) wStrs[i] = `(${formatReals(wRows[i])})`;
-    return add_(`(BOUNDED_SURFACE()B_SPLINE_SURFACE(${S.degreeU},${S.degreeV},(${cps}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS(${knots})GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE((${wStrs.join(',')}))REPRESENTATION_ITEM('')SURFACE())`);
-  }
-
-  function tessellatedOf(b: Brep): string[] {
-    const faceOf = new Map<string, Brep['faces'][number][]>(); for (const f of b.faces) { appendToMapArray(faceOf, f.shell, f); }
-    return b.bodies.map(body => {
-      const fs = body.shells.flatMap(sh => faceOf.get(sh) ?? []), all: number[] = [];
-      for (const f of fs) { const P = (f.surface as FacetPatch).positions; for (let i = 0; i < P.length; i++) all.push(P[i]); }
-      let size = 1; for (const x of all) size = Math.max(size, Math.abs(x));
-      const w = weldVertices(all, all.length / 3, 1e-12 * size), coords: string[] = [];
-      for (let v = 0; v < w.P.length / 3; v++) coords.push(`(${real(w.P[3 * v])},${real(w.P[3 * v + 1])},${real(w.P[3 * v + 2])})`);
-      const list = add_(`COORDINATES_LIST('',${coords.length},(${coords.join(',')}))`);
-      let base = 0;
-      const faces = fs.map(f => {
-        const F = f.surface as FacetPatch, nv = F.positions.length / 3, fw = isForward(f), pn: number[] = [], tris: string[] = [];
-        for (let v = 0; v < nv; v++) pn.push(w.remap[base + v] + 1);
-        for (let t = 0; t < F.indices.length; t += 3) tris.push(`(${F.indices[t] + 1},${(fw ? F.indices[t + 1] : F.indices[t + 2]) + 1},${(fw ? F.indices[t + 2] : F.indices[t + 1]) + 1})`);
-        base += nv;
-        return add_(`TRIANGULATED_FACE(${text(f.name ?? '')},${list},${nv},(),$,(${pn.join(',')}),(${tris.join(',')}))`);
-      });
-      return add_(`${body.kind === 'sheet' ? 'TESSELLATED_SHELL' : 'TESSELLATED_SOLID'}(${text(body.id)},(${faces.join(',')}),$)`);
-    });
-  }
-
-  function shapesOf(brep: Brep): StepShapes {
-    const vertexId = new Map<string, string>();
-    for (const v of brep.vertices) vertexId.set(v.id, add_(`VERTEX_POINT('',${point(v.point)})`));
-    const edgeId = new Map<string, string>();
-    for (const e of brep.edges) {
-      const c = e.curve;
-      let geometry: string;
-      if (isLineCurve(c)) {
-        const [a, b] = c.controlPoints, d = sub(b as Point, a as Point), l = len(d);
-        geometry = add_(`LINE('',${point(a)},${add_(`VECTOR('',${direction(unit(d))},${real(l)})`)})`);
-      } else geometry = bsplineCurve(c);
-      edgeId.set(e.id, add_(`EDGE_CURVE(${unicodeNameText(e.name ?? '')},${vertexId.get(e.vertices[0])},${vertexId.get(e.vertices[1])},${geometry},.T.)`));
-    }
-    const voidShells = new Set(brep.bodies.filter(body => body.kind === 'solid').flatMap(body => body.shells.slice(1)));
-    const loops = indexById(brep.loops), coedges = indexById(brep.coedges);
-    const faceId = new Map<string, string>();
-    for (const f of brep.faces) {
-      const voidShell = voidShells.has(f.shell);
-      const S = f.surface as Surface, g = S.degreeU === 1 && S.degreeV === 1 && S.controlPoints.length === 2 && S.controlPoints[0].length === 2 ? faceGeometry(f) : { kind: 'other' as const };
-      let surface: string, sameSense: boolean;
-      if (g.kind === 'plane') {
-        const e1 = dir3(S.controlPoints[1][0] as Point, S.controlPoints[0][0] as Point);
-        surface = add_(`PLANE('',${placement(g.o, g.n, unit(subScaled(e1, g.n, dot(e1, g.n))))})`); sameSense = true;
-      } else { surface = bsplineSurface(S); sameSense = isForward(f); }
-      const bounds = f.loops.map(lid => {
-        const l = loops.get(lid)!, edges = l.coedges.map(cid => { const c = coedges.get(cid)!; return add_(`ORIENTED_EDGE('',*,*,${edgeId.get(c.edge)},${isForward(c) ? '.T.' : '.F.'})`); });
-        const loop = add_(`EDGE_LOOP('',(${edges.join(',')}))`);
-        return add_(`${l.kind === 'outer' ? 'FACE_OUTER_BOUND' : 'FACE_BOUND'}('',${loop},${voidShell ? '.F.' : '.T.'})`);
-      });
-      faceId.set(f.id, add_(`ADVANCED_FACE(${unicodeNameText(f.name ?? '')},(${bounds.join(',')}),${surface},${sameSense !== voidShell ? '.T.' : '.F.'})`));
-    }
-    const shellOf = indexById(brep.shells);
-    const solids: string[] = [];
-    const surfaces: string[] = [];
-    const lossNotes: string[] = [];
-    for (const b of brep.bodies) {
-      if (b.kind === 'solid') {
-        const shells = b.shells.map(sid => add_(`CLOSED_SHELL('',(${shellOf.get(sid)!.faces.map(fid => faceId.get(fid)).join(',')}))`));
-        if (shells.length === 1) solids.push(add_(`MANIFOLD_SOLID_BREP(${text(b.id)},${shells[0]})`));
-        else {
-          const voids = shells.slice(1).map(s => add_(`ORIENTED_CLOSED_SHELL('',*,${s},.F.)`));
-          solids.push(add_(`BREP_WITH_VOIDS(${text(b.id)},${shells[0]},(${voids.join(',')}))`));
-        }
-      } else if (b.kind === 'general') {
-        // #9: Export each closed lump shell of a non-manifold general body as its own MANIFOLD_SOLID_BREP with a loss note.
-        const lumpShells = b.shells.map(sid => shellOf.get(sid)!).filter(sh => sh && sh.closed);
-        lumpShells.forEach((sh, si) => {
-          const closedRef = add_(`CLOSED_SHELL('',(${sh.faces.map(fid => faceId.get(fid)).join(',')}))`);
-          solids.push(add_(`MANIFOLD_SOLID_BREP(${text(`${b.id}_lump${si}`)},${closedRef})`));
-        });
-        if (lumpShells.length > 0) {
-          lossNotes.push(`non-manifold general body ${b.id} exported as ${lumpShells.length} separate MANIFOLD_SOLID_BREP lump(s)`);
-        }
-      } else if (b.kind === 'sheet') {
-        const shells = b.shells.map(sid => {
-          const sh = shellOf.get(sid)!;
-          return add_(`${sh.closed ? 'CLOSED_SHELL' : 'OPEN_SHELL'}('',(${sh.faces.map(fid => faceId.get(fid)).join(',')}))`);
-        });
-        surfaces.push(add_(`SHELL_BASED_SURFACE_MODEL(${text(b.id)},(${shells.join(',')}))`));
-      }
-    }
-    return { solids, surfaces, faceIds: faceId, ...(lossNotes.length ? { lossNotes } : {}) };
-  }
-
+  const core: StepBuilderCore = { add_, point, direction, placement };
+  const shapesOf = (brep: Brep): StepShapes => stepShapesOf(core, brep);
+  const tessellatedOf = (b: Brep): string[] => stepTessellatedOf(core, b);
   return { lines, add_, point, direction, placement, shapesOf, solidsOf: brep => shapesOf(brep).solids, tessellatedOf };
 }
 

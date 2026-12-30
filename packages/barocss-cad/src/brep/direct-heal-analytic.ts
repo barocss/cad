@@ -1,3 +1,4 @@
+import { safeBrepVolume } from './safe-volume-internal.js';
 // Generalized Analytic-Extension Delete-Face & Heal Engine (#3597).
 // Pure Layer 0 (`brep/`) module: zero upward imports into `features/`, `blend/`, `part/`, or `io/`.
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from './analytic-boolean.js';
@@ -7,12 +8,11 @@ import {
   sameAnalyticCarrier,
 } from './analytic-descriptor.js';
 import { countFullyDeletedShells } from './solid-shell-classify.js';
-import { BrepError, buildBrep, checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isNurbsFace, checkBrepStrict, brepOuterLoop, brepSolidBody } from './brep-core.js';
+import { BrepError, buildBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, type BrepVertex, isNurbsFace, checkBrepStrict, brepOuterLoop, brepSolidBody } from './brep-core.js';
 import { attachOperationLineage } from './brep-lineage.js';
-import { brepMassProperties } from './solid-mass.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
-import { add, dot, len, orthonormalBasis3, scale, sub, unit, dist, addScaled, subScaled, dotSub, clamp, neg, triCross, clone3 } from '../core/vec3.js';
+import { add, dot, len, orthonormalBasis3, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, triCross, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
@@ -78,13 +78,7 @@ export interface AnalyticExtensionAttempt {
   };
 }
 
-function safeVol(brep: Brep): number {
-  try {
-    return brepMassProperties(brep, 1).volume;
-  } catch {
-    return 0;
-  }
-}
+const safeVol = safeBrepVolume;
 
 function sameOrientedPlane(a: AnalyticPlane, b: AnalyticPlane, distTol: number): boolean {
   if (dot(a.n, b.n) < 1 - 1e-6) return false;

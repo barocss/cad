@@ -1,3 +1,4 @@
+import { makeCheckedCross } from '../../core/internal-hygiene.js';
 import { evaluateCurveD2, evaluateSurfaceD2 } from '../../core/second-derivatives.js';
 import type { CurveD2Result, SurfaceD2Result } from '../../core/second-derivatives.js';
 import type { Curve, Surface, Point } from '../../types.js';
@@ -50,11 +51,7 @@ const { finite, product, quotient } = makeCheckedArithmetic(detail => { throw ne
 function dot(a: Point, b: Point): number {
   return finite(finite(product(a[0], b[0]) + product(a[1], b[1])) + product(a[2], b[2]));
 }
-function cross(a: Point, b: Point): Point {
-  return [finite(product(a[1], b[2]) - product(a[2], b[1])),
-    finite(product(a[2], b[0]) - product(a[0], b[2])),
-    finite(product(a[0], b[1]) - product(a[1], b[0]))];
-}
+const cross = makeCheckedCross(finite, product);
 function tangentNorm(tangent: Point): number {
   const norm = Math.hypot(...tangent);
   check(Number.isFinite(norm) && norm > 0, CODE.REGULARITY, 'A positive finite tangent norm is required');

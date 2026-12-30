@@ -580,11 +580,8 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
   const rimAt = new Map<string, number>();
   for (const e of rim) for (const v of e.vertices) incMapCount(rimAt, v);
   for (const [v, n] of rimAt) if (n > 2) refuse(`[OPENING_AT_A_VERTEX] the ${slab ? 'region\'s faces meet the others' : 'opened faces meet the kept ones'} ${n / 2} times round the vertex at (${body.vertices.find(x => x.id === v)!.point.map(x => +x.toFixed(6)).join(', ')}): the wall's ends would touch there; ${slab ? 'not supported yet' : 'open the faces between, or neither'}`);
-  if (slab) return slabOf();
-  return openedShell();
-
-  /** A region's slab: its outer sheet, its inner one turned inside out, and bands from one to the other along its edges. */
-  function slabOf(): { brep: Brep; report: OffsetCavityReport } {
+  if (slab) {
+    /** A region's slab: its outer sheet, its inner one turned inside out, and bands from one to the other along its edges. */
     const outer = sheet(-reach, outs, trimmedOuts, `${id}_out`, `${label}.out`);
     const bands: FaceInput[] = [], radials = new Map<string, { id: string; curve: Curve; a: string; b: string }>();
     const extraVerts: { id: string; point: Point }[] = [];
@@ -765,62 +762,60 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
   }
 
   /** The opened shell (D111): the kept faces as they are, the cells turned inside out, a band at each edge of the opening. */
-  function openedShell(): { brep: Brep; report: OffsetCavityReport } {
-    const keptVertices = new Set(keptEdges.flatMap(e => [...e.vertices])), vertexPoint = indexFieldById(body.vertices, 'point');
-    const bands: FaceInput[] = [], radials = new Map<string, { id: string; curve: Curve; a: string; b: string }>();
-    const radialAt = (v: string) => {
-      let r = radials.get(v);
-      if (!r) { const p = vertexPoint.get(v)!, key = vertices.at(p), q = inner.offsetAt.get(key) ?? refuse(`a rim vertex has no offset (${v})`); r = { id: `${id}_r_${ident(v)}`, curve: lineCurve(ident(`${id}_r_${v}`), p, q), a: `o_${v}`, b: `${id}_${key}` }; radials.set(v, r); }
-      return r;
-    };
-    // Each rim edge in the pieces its offset was cut into (exact pieces of its curve), a band on each.
-    const rimPieces = new Map<string, { id: string; curve: Curve; a: string; b: string; name?: string }[]>();
-    const rimVertex = (e: string, k: number, ts: readonly number[], v: readonly [string, string]) => k === 0 ? v[0] : k === ts.length - 1 ? v[1] : `${e}@${k}`;
-    for (const e of rim) {
-      const keptUse = facesOfEdge.get(e.id)!.find(x => !opened(x.face))!, F = allPatches.find(x => x.face === keptUse.face), use = F ? (sides.get(F)?.find(x => x.edge === e.id) ?? trySideUse(F, e.curve, e.id, size)) : null;
-      const ts = cutsOf.get(e.id)!, list = inner.piecesOf.get(e.id)!, own: { id: string; curve: Curve; a: string; b: string; name?: string }[] = [];
-      for (let k = 0; k + 1 < ts.length; k++) {
-        const va = rimVertex(e.id, k, ts, e.vertices), vb = rimVertex(e.id, k + 1, ts, e.vertices);
-        for (const [v, x] of [[va, ts[k]], [vb, ts[k + 1]]] as const) if (!vertexPoint.has(v)) vertexPoint.set(v, evaluateCurve(e.curve, x));
-        const piece = { id: ts.length > 2 ? `${e.id}@${k}_${k + 1}` : e.id, curve: ts.length > 2 ? curvePiece(e.curve, ts[k], ts[k + 1], ident(`${id}_o_${e.id}_${k}`)) : e.curve, a: va, b: vb, ...(e.name ? { name: ts.length > 2 ? `${e.name}#${k + 1}` : e.name } : {}) };
-        own.push(piece);
-        let band: { surface: Surface; deviation: number };
-        if (F && use) { const sa = sideParam(F, use.side, vertexPoint.get(va)!).s, sb = sideParam(F, use.side, vertexPoint.get(vb)!).s; band = fitBand(F, use.side, sa, sb, t, target, ident(`${id}_b_${e.id}_${k}`)); }
-        // (Along an exact or trimmed face, the ruled band between the piece and its offset curve.)
-        else band = { surface: ruledBetweenCompatible(piece.curve, list[k].curve, ident(`${id}_b_${e.id}_${k}`)), deviation: 0 };
-        deviation = Math.max(deviation, band.deviation);
-        // Along the piece (u), from it to its offset (v): the piece, the radial at its end, its offset back, the radial at its start.
-        const r0 = radialAt(va), r1 = radialAt(vb);
-        const loop: Use[] = [brepUse(`o_${piece.id}`, 'forward'), brepUse(r1.id, 'forward'), brepUse(`${id}_${list[k].id}`, 'reversed'), brepUse(r0.id, 'reversed')];
-        // Outward is towards the opening: across the edge from the kept face (its loop's left), so the band's du × dv,
-        // the edge's direction × the inward normal, faces out where the kept face's loop runs against the edge.
-        const sense = flipSense(keptUse.sense);
-        bands.push({ id: `${id}_band_${ident(e.id)}_${k}`, name: `${label}.rim.${e.name ?? e.id}${ts.length > 2 ? `#${k + 1}` : ''}`, surface: band.surface, sense, loops: [brepOuterLoop(sense === 'forward' ? loop : flip(loop))] });
-      }
-      rimPieces.set(e.id, own);
+  const keptVertices = new Set(keptEdges.flatMap(e => [...e.vertices])), vertexPoint = indexFieldById(body.vertices, 'point');
+  const bands: FaceInput[] = [], radials = new Map<string, { id: string; curve: Curve; a: string; b: string }>();
+  const radialAt = (v: string) => {
+    let r = radials.get(v);
+    if (!r) { const p = vertexPoint.get(v)!, key = vertices.at(p), q = inner.offsetAt.get(key) ?? refuse(`a rim vertex has no offset (${v})`); r = { id: `${id}_r_${ident(v)}`, curve: lineCurve(ident(`${id}_r_${v}`), p, q), a: `o_${v}`, b: `${id}_${key}` }; radials.set(v, r); }
+    return r;
+  };
+  // Each rim edge in the pieces its offset was cut into (exact pieces of its curve), a band on each.
+  const rimPieces = new Map<string, { id: string; curve: Curve; a: string; b: string; name?: string }[]>();
+  const rimVertex = (e: string, k: number, ts: readonly number[], v: readonly [string, string]) => k === 0 ? v[0] : k === ts.length - 1 ? v[1] : `${e}@${k}`;
+  for (const e of rim) {
+    const keptUse = facesOfEdge.get(e.id)!.find(x => !opened(x.face))!, F = allPatches.find(x => x.face === keptUse.face), use = F ? (sides.get(F)?.find(x => x.edge === e.id) ?? trySideUse(F, e.curve, e.id, size)) : null;
+    const ts = cutsOf.get(e.id)!, list = inner.piecesOf.get(e.id)!, own: { id: string; curve: Curve; a: string; b: string; name?: string }[] = [];
+    for (let k = 0; k + 1 < ts.length; k++) {
+      const va = rimVertex(e.id, k, ts, e.vertices), vb = rimVertex(e.id, k + 1, ts, e.vertices);
+      for (const [v, x] of [[va, ts[k]], [vb, ts[k + 1]]] as const) if (!vertexPoint.has(v)) vertexPoint.set(v, evaluateCurve(e.curve, x));
+      const piece = { id: ts.length > 2 ? `${e.id}@${k}_${k + 1}` : e.id, curve: ts.length > 2 ? curvePiece(e.curve, ts[k], ts[k + 1], ident(`${id}_o_${e.id}_${k}`)) : e.curve, a: va, b: vb, ...(e.name ? { name: ts.length > 2 ? `${e.name}#${k + 1}` : e.name } : {}) };
+      own.push(piece);
+      let band: { surface: Surface; deviation: number };
+      if (F && use) { const sa = sideParam(F, use.side, vertexPoint.get(va)!).s, sb = sideParam(F, use.side, vertexPoint.get(vb)!).s; band = fitBand(F, use.side, sa, sb, t, target, ident(`${id}_b_${e.id}_${k}`)); }
+      // (Along an exact or trimmed face, the ruled band between the piece and its offset curve.)
+      else band = { surface: ruledBetweenCompatible(piece.curve, list[k].curve, ident(`${id}_b_${e.id}_${k}`)), deviation: 0 };
+      deviation = Math.max(deviation, band.deviation);
+      // Along the piece (u), from it to its offset (v): the piece, the radial at its end, its offset back, the radial at its start.
+      const r0 = radialAt(va), r1 = radialAt(vb);
+      const loop: Use[] = [brepUse(`o_${piece.id}`, 'forward'), brepUse(r1.id, 'forward'), brepUse(`${id}_${list[k].id}`, 'reversed'), brepUse(r0.id, 'reversed')];
+      // Outward is towards the opening: across the edge from the kept face (its loop's left), so the band's du × dv,
+      // the edge's direction × the inward normal, faces out where the kept face's loop runs against the edge.
+      const sense = flipSense(keptUse.sense);
+      bands.push({ id: `${id}_band_${ident(e.id)}_${k}`, name: `${label}.rim.${e.name ?? e.id}${ts.length > 2 ? `#${k + 1}` : ''}`, surface: band.surface, sense, loops: [brepOuterLoop(sense === 'forward' ? loop : flip(loop))] });
     }
-    const shellTolerance = Math.max(2 * deviation, near), report = { deviationMM: deviation, targetMM: target, faces: inner.faceInputs.length, minRadiusMM: minRadius };
-    const rimVertexIds = new Set<string>();
-    for (const list of rimPieces.values()) for (const p of list) { keptVertices.add(p.a); keptVertices.add(p.b); rimVertexIds.add(p.a); rimVertexIds.add(p.b); }
-    const keptLoop = (lid: string) => loops.get(lid)!.coedges.flatMap(cid => {
-      const c = coedges.get(cid)!, list = rimPieces.get(c.edge);
-      if (!list) return [{ edge: `o_${c.edge}`, sense: c.sense }];
-      return (isForward(c) ? list : [...list].reverse()).map(p => ({ edge: `o_${p.id}`, sense: c.sense }));
-    });
-    const shell = buildBrep({
-      source: { family: 'shell', id },
-      vertices: [...[...keptVertices].map(v => ({ id: `o_${v}`, point: vertexPoint.get(v)!, tolerance: Math.max(body.vertices.find(x => x.id === v)?.tolerance ?? 0, rimVertexIds.has(v) ? shellTolerance : 0) })), ...inner.verts.map(v => ({ ...v, tolerance: shellTolerance }))],
-      edges: [...keptEdges.filter(e => !rimPieces.has(e.id)).map(e => ({ id: `o_${e.id}`, curve: e.curve, vertices: [`o_${e.vertices[0]}`, `o_${e.vertices[1]}`] as [string, string], tolerance: e.tolerance, ...(e.name ? { name: e.name } : {}) })),
-        ...[...rimPieces.values()].flat().map(p => ({ id: `o_${p.id}`, curve: p.curve, vertices: [`o_${p.a}`, `o_${p.b}`] as [string, string], tolerance: shellTolerance, ...(p.name ? { name: p.name } : {}) })),
-        ...inner.edgeInputs.map(e => ({ ...e, tolerance: shellTolerance })), ...[...radials.values()].map(r => ({ id: r.id, curve: r.curve, vertices: [r.a, r.b] as [string, string], tolerance: shellTolerance }))],
-      bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: [
-        ...body.faces.filter(f => !opened(f)).map(f => ({ id: `o_${ident(f.id)}`, surface: f.surface, sense: f.sense, ...(f.name ? { name: f.name } : {}), loops: f.loops.map(lid => ({ kind: loops.get(lid)!.kind, uses: keptLoop(lid) })) })),
-        ...inner.faceInputs.map(f => ({ id: f.id, name: f.name, surface: f.surface, sense: (flipSense(f.sense)) as 'forward' | 'reversed', loops: f.loops.map(l => ({ kind: l.kind, uses: flip(inner.prefixed(l.uses)) })) })),
-        ...bands.map(b => ({ id: b.id, name: b.name, surface: b.surface, sense: b.sense, loops: b.loops })),
-      ] }] }],
-    });
-    return { brep: shell, report: { ...report, deviationMM: deviation } };
+    rimPieces.set(e.id, own);
   }
+  const shellTolerance = Math.max(2 * deviation, near), report = { deviationMM: deviation, targetMM: target, faces: inner.faceInputs.length, minRadiusMM: minRadius };
+  const rimVertexIds = new Set<string>();
+  for (const list of rimPieces.values()) for (const p of list) { keptVertices.add(p.a); keptVertices.add(p.b); rimVertexIds.add(p.a); rimVertexIds.add(p.b); }
+  const keptLoop = (lid: string) => loops.get(lid)!.coedges.flatMap(cid => {
+    const c = coedges.get(cid)!, list = rimPieces.get(c.edge);
+    if (!list) return [{ edge: `o_${c.edge}`, sense: c.sense }];
+    return (isForward(c) ? list : [...list].reverse()).map(p => ({ edge: `o_${p.id}`, sense: c.sense }));
+  });
+  const shell = buildBrep({
+    source: { family: 'shell', id },
+    vertices: [...[...keptVertices].map(v => ({ id: `o_${v}`, point: vertexPoint.get(v)!, tolerance: Math.max(body.vertices.find(x => x.id === v)?.tolerance ?? 0, rimVertexIds.has(v) ? shellTolerance : 0) })), ...inner.verts.map(v => ({ ...v, tolerance: shellTolerance }))],
+    edges: [...keptEdges.filter(e => !rimPieces.has(e.id)).map(e => ({ id: `o_${e.id}`, curve: e.curve, vertices: [`o_${e.vertices[0]}`, `o_${e.vertices[1]}`] as [string, string], tolerance: e.tolerance, ...(e.name ? { name: e.name } : {}) })),
+      ...[...rimPieces.values()].flat().map(p => ({ id: `o_${p.id}`, curve: p.curve, vertices: [`o_${p.a}`, `o_${p.b}`] as [string, string], tolerance: shellTolerance, ...(p.name ? { name: p.name } : {}) })),
+      ...inner.edgeInputs.map(e => ({ ...e, tolerance: shellTolerance })), ...[...radials.values()].map(r => ({ id: r.id, curve: r.curve, vertices: [r.a, r.b] as [string, string], tolerance: shellTolerance }))],
+    bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces: [
+      ...body.faces.filter(f => !opened(f)).map(f => ({ id: `o_${ident(f.id)}`, surface: f.surface, sense: f.sense, ...(f.name ? { name: f.name } : {}), loops: f.loops.map(lid => ({ kind: loops.get(lid)!.kind, uses: keptLoop(lid) })) })),
+      ...inner.faceInputs.map(f => ({ id: f.id, name: f.name, surface: f.surface, sense: (flipSense(f.sense)) as 'forward' | 'reversed', loops: f.loops.map(l => ({ kind: l.kind, uses: flip(inner.prefixed(l.uses)) })) })),
+      ...bands.map(b => ({ id: b.id, name: b.name, surface: b.surface, sense: b.sense, loops: b.loops })),
+    ] }] }],
+  });
+  return { brep: shell, report: { ...report, deviationMM: deviation } };
 }
 
 /**

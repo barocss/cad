@@ -1,3 +1,4 @@
+import { makeBoundedSourceSizeChecker, makeSourceWideOwnSnapshot } from '../../core/own-data.js';
 import { compileCadModel } from '../../model-compiler.js';
 import type { CadCompileResult } from '../../model-compiler.js';
 import type { CadAstDeclaration, CadAstValue } from '../../language/source-ast.js';
@@ -160,59 +161,8 @@ function record(input: unknown, fields: string[],
     code, 'Exact own fields are required');
   return data;
 }
-function snapshot(input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT;
-  const budget = owned ? CODE.OWNED : CODE.BUDGET;
-  let remaining = 1048576;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 64, budget, 'Own value or depth limit exceeded');
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') {
-      check(Number.isFinite(value), code, 'Finite own numbers are required');
-      return value;
-    }
-    if (typeof value === 'string') {
-      check(value.length <= 262144, budget, 'Own string limit exceeded');
-      return value;
-    }
-    check(typeof value === 'object' && !ancestors.has(value), code, 'Acyclic own data is required');
-    const array = Array.isArray(value);
-    const prototype = Object.getPrototypeOf(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      code, 'Plain own-data prototypes are required');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    const keys = Reflect.ownKeys(value);
-    check(keys.length <= (array ? 8193 : 64), budget, 'Own field limit exceeded');
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 &&
-      'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)),
-    code, 'Getters, symbols and hidden fields are refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 8192,
-        budget, 'Own array limit exceeded');
-      check(keys.length === length + 1, code, 'Dense arrays without extra fields are required');
-      result = Array.from({ length }, (_, index) => {
-        check(Object.hasOwn(descriptors, String(index)), code, 'Sparse arrays are refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else {
-      result = Object.fromEntries((keys as string[]).map(key =>
-        [key, copy(descriptors[key].value, depth + 1)]));
-    }
-    ancestors.delete(value);
-    return result;
-  };
-  return copy(input, 0);
-}
-function sourceSize(source: string): Size {
-  const size = { utf16: source.length, utf8: new TextEncoder().encode(source).length };
-  check(size.utf16 <= 262144 && size.utf8 <= 262144, CODE.BUDGET,
-    'Complete Source0 exceeds262144 UTF16 units or UTF8 bytes');
-  return size;
-}
+const snapshot = makeSourceWideOwnSnapshot(check, CODE);
+const sourceSize = makeBoundedSourceSizeChecker(check, CODE.BUDGET);
 /** Count compact native JSON with original signed zeros and exactly one newline. */
 function fileSize(input: unknown): Size {
   let utf16 = 0, utf8 = 0;

@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../core/own-data.js';
 import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
 import { compileCadModel } from '../model-compiler.js';
 import { compileCurveSource } from '../nurbs/curves/curve-source.js';
@@ -74,7 +75,7 @@ function record(input: unknown, fields: string[], code: MultiSpanVLinearSurfaceP
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'An own record is required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'Exact own fields are required'); return data;
 }
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), CODE.IDENTITY, 'ASCII ID1..48 is required'); return input; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 is required');
 function snapshot(input: unknown, owned = false): unknown {
   const code = owned ? CODE.OWNED : CODE.INPUT; let remaining = 1048576; const ancestors = new Set<object>();
   const copy = (value: unknown, depth: number): unknown => {

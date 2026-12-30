@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { extractPositiveBezierCoefficients } from '../curves/positive-rational-bezier.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
@@ -167,11 +168,7 @@ function record(value: unknown, fields: string[]): Record<string, unknown> {
     CODE.INPUT, 'exact fields required: ' + fields.join(','));
   return data;
 }
-function id(value: unknown): string {
-  check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..48 required');
-  return value;
-}
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function product(a: number, b: number): number {
   const value = finite(a * b, 'coefficient product overflow');
   check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero coefficient product underflow');
