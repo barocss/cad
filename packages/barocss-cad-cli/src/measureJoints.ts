@@ -608,8 +608,15 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
   }
 
   const parts = collectWorldParts(input.doc);
+  const partIndexById = new Map<string, number>();
+  for (let i = 0; i < parts.length; i++) {
+    partIndexById.set(parts[i].id, i);
+  }
   let pairSelectionMode: 'explicit' | 'auto-adjacent' = 'explicit';
-  const resolvedPairs: JointPairSpec[] = [];
+  interface ResolvedJointPairSpec extends JointPairSpec {
+    readonly fromMate?: boolean;
+  }
+  const resolvedPairs: ResolvedJointPairSpec[] = [];
 
   if (Array.isArray(input.pairs) && input.pairs.length > 0) {
     for (let i = 0; i < input.pairs.length; i++) {
@@ -637,39 +644,49 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
   } else {
     pairSelectionMode = 'auto-adjacent';
     const seen = new Set<string>();
-    const pushUnique = (a: string, b: string, label?: string) => {
+    const pushUnique = (a: string, b: string, label?: string, fromMate = false) => {
       if (a === b) return;
       const key = a < b ? `${a}|${b}` : `${b}|${a}`;
       if (seen.has(key)) return;
       seen.add(key);
-      resolvedPairs.push({ a, b, ...(label ? { label } : {}) });
+      resolvedPairs.push({ a, b, ...(label ? { label } : {}), fromMate });
     };
     for (const mate of input.doc.mates ?? []) {
       const a = mate.a.part;
       const b = mate.b.part;
       if (parts.some((p) => p.id === a) && parts.some((p) => p.id === b)) {
-        pushUnique(a, b, `mate:${mate.id}`);
+        pushUnique(a, b, `mate:${mate.id}`, true);
       }
     }
     for (let i = 0; i < parts.length; i++) {
       for (let j = i + 1; j < parts.length; j++) {
         const gap = aabbGap(parts[i].min, parts[i].max, parts[j].min, parts[j].max);
         if (gap <= autoAdjacencyMm) {
-          pushUnique(parts[i].id, parts[j].id);
+          pushUnique(parts[i].id, parts[j].id, undefined, false);
         }
       }
     }
   }
 
-  const joints: MeasuredJointEntry[] = [];
+  interface StagedMeasuredPair {
+    readonly idxA: number;
+    readonly idxB: number;
+    readonly fromMate: boolean;
+    readonly airGapMm: number;
+    readonly overlapMm3: number;
+    readonly maxAirGapMm: number;
+    readonly maxOverlapMm3: number;
+    readonly entry: MeasuredJointEntry;
+  }
+  const stagedPairs: StagedMeasuredPair[] = [];
   const measuredPairClearance = new Map<string, { readonly dist: number; readonly contact: Vec3; readonly deltaAtoB: Vec3 }>();
   const pairCacheKey = (idA: string, idB: string): string => (idA < idB ? `${idA}\0${idB}` : `${idB}\0${idA}`);
-  let maxAirGapObservedMm = 0;
-  let maxOverlapObservedMm3 = 0;
 
   for (const spec of resolvedPairs) {
     const partA = resolvePart(parts, spec.a);
     const partB = resolvePart(parts, spec.b);
+    const idxA = partIndexById.get(partA.id) ?? -1;
+    const idxB = partIndexById.get(partB.id) ?? -1;
     const maxAirGapMm = spec.maxAirGapMm ?? defaultMaxAirGapMm;
     const maxOverlapMm3 = spec.maxOverlapMm3 ?? defaultMaxOverlapMm3;
     const label = spec.label?.trim() || `${partA.id}<->${partB.id}`;
@@ -762,8 +779,6 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
     const rOverlap = roundNum(overlapMm3, 4);
     const rContact = roundVec3(contactWorldPos);
     const rDelta = roundVec3(correctionDeltaMm);
-    if (rGap > maxAirGapObservedMm) maxAirGapObservedMm = rGap;
-    if (rOverlap > maxOverlapObservedMm3) maxOverlapObservedMm3 = rOverlap;
 
     const failureReasons: ('air_gap_exceeded' | 'overlap_exceeded')[] = [];
     if (airGapMm > maxAirGapMm) failureReasons.push('air_gap_exceeded');
@@ -790,91 +805,135 @@ export function measureJoints(input: MeasureJointsInput): MeasureJointsReport {
       deltaAtoB: partA.id < partB.id ? correctionDeltaMm : [-correctionDeltaMm[0], -correctionDeltaMm[1], -correctionDeltaMm[2]],
     });
 
-    joints.push({
-      label,
-      a: partA.id,
-      b: partB.id,
-      airGapMm: rGap,
-      overlapMm3: rOverlap,
+    stagedPairs.push({
+      idxA,
+      idxB,
+      fromMate: spec.fromMate === true,
+      airGapMm,
+      overlapMm3,
       maxAirGapMm,
       maxOverlapMm3,
-      status,
-      strictG1Passed,
-      failureReasons,
-      contactWorldPos: rContact,
-      correctionDeltaMm: rDelta,
-      guidance,
+      entry: {
+        label,
+        a: partA.id,
+        b: partB.id,
+        airGapMm: rGap,
+        overlapMm3: rOverlap,
+        maxAirGapMm,
+        maxOverlapMm3,
+        status,
+        strictG1Passed,
+        failureReasons,
+        contactWorldPos: rContact,
+        correctionDeltaMm: rDelta,
+        guidance,
+      },
     });
   }
 
-  // Detect disconnected / floating parts whose minimum clearance to the rest of the assembly exceeds defaultMaxAirGapMm
-  const airGapFailures: FloatingPartAirGapFailure[] = [];
-  if (checkFloatingParts && parts.length >= 2) {
-    const nParts = parts.length;
-    const distMat: number[][] = Array.from({ length: nParts }, () => new Array<number>(nParts).fill(Infinity));
-    const witnessMat: Array<Array<{ readonly contact: Vec3; readonly deltaMoveJToI: Vec3 } | null>> =
-      Array.from({ length: nParts }, () => new Array<{ readonly contact: Vec3; readonly deltaMoveJToI: Vec3 } | null>(nParts).fill(null));
+  // Build assembly contact-graph connected components under edge condition:
+  // exact surface clearance(i, j) <= defaultMaxAirGapMm.
+  // Because the edge threshold matches `defaultMaxAirGapMm` exactly (no extra slack),
+  // any pair with `airGapMm > defaultMaxAirGapMm` cannot itself be an edge; thus
+  // `findComponent(i) === findComponent(j)` holds iff a multi-hop contacting chain
+  // connects part i and part j through intermediate bodies (#6278).
+  const nParts = parts.length;
+  const distMat: number[][] = Array.from({ length: nParts }, () => new Array<number>(nParts).fill(Infinity));
+  const witnessMat: Array<Array<{ readonly contact: Vec3; readonly deltaMoveJToI: Vec3 } | null>> =
+    Array.from({ length: nParts }, () => new Array<{ readonly contact: Vec3; readonly deltaMoveJToI: Vec3 } | null>(nParts).fill(null));
 
-    const getPairDist = (i: number, j: number): { readonly dist: number; readonly contact: Vec3; readonly deltaMoveJToI: Vec3 } => {
-      if (Number.isFinite(distMat[i][j]) && witnessMat[i][j]) {
-        return { dist: distMat[i][j], contact: witnessMat[i][j]!.contact, deltaMoveJToI: witnessMat[i][j]!.deltaMoveJToI };
-      }
-      const pI = parts[i];
-      const pJ = parts[j];
-      const cached = measuredPairClearance.get(pairCacheKey(pI.id, pJ.id));
-      let dist: number;
-      let contact: Vec3;
-      let deltaMoveJToI: Vec3;
-      if (cached) {
-        dist = cached.dist;
-        contact = cached.contact;
-        deltaMoveJToI = pI.id < pJ.id ? cached.deltaAtoB : [-cached.deltaAtoB[0], -cached.deltaAtoB[1], -cached.deltaAtoB[2]];
-      } else {
-        const res = measureBrepPairClearance(pI.breps, pJ.breps, pI.meshes, pJ.meshes);
-        dist = res.interferingVolumeMm3 > 1e-6 ? 0 : res.distance;
-        contact = [
-          0.5 * (res.pointA[0] + res.pointB[0]),
-          0.5 * (res.pointA[1] + res.pointB[1]),
-          0.5 * (res.pointA[2] + res.pointB[2]),
-        ];
-        deltaMoveJToI = subVec3(res.pointA, res.pointB);
-      }
-      distMat[i][j] = dist;
-      distMat[j][i] = dist;
-      witnessMat[i][j] = { contact, deltaMoveJToI };
-      witnessMat[j][i] = { contact, deltaMoveJToI: [-deltaMoveJToI[0], -deltaMoveJToI[1], -deltaMoveJToI[2]] };
-      return { dist, contact, deltaMoveJToI };
-    };
+  const getPairDist = (i: number, j: number): { readonly dist: number; readonly contact: Vec3; readonly deltaMoveJToI: Vec3 } => {
+    if (Number.isFinite(distMat[i][j]) && witnessMat[i][j]) {
+      return { dist: distMat[i][j], contact: witnessMat[i][j]!.contact, deltaMoveJToI: witnessMat[i][j]!.deltaMoveJToI };
+    }
+    const pI = parts[i];
+    const pJ = parts[j];
+    const cached = measuredPairClearance.get(pairCacheKey(pI.id, pJ.id));
+    let dist: number;
+    let contact: Vec3;
+    let deltaMoveJToI: Vec3;
+    if (cached) {
+      dist = cached.dist;
+      contact = cached.contact;
+      deltaMoveJToI = pI.id < pJ.id ? cached.deltaAtoB : [-cached.deltaAtoB[0], -cached.deltaAtoB[1], -cached.deltaAtoB[2]];
+    } else {
+      const res = measureBrepPairClearance(pI.breps, pJ.breps, pI.meshes, pJ.meshes);
+      dist = res.interferingVolumeMm3 > 1e-6 ? 0 : res.distance;
+      contact = [
+        0.5 * (res.pointA[0] + res.pointB[0]),
+        0.5 * (res.pointA[1] + res.pointB[1]),
+        0.5 * (res.pointA[2] + res.pointB[2]),
+      ];
+      deltaMoveJToI = subVec3(res.pointA, res.pointB);
+    }
+    distMat[i][j] = dist;
+    distMat[j][i] = dist;
+    witnessMat[i][j] = { contact, deltaMoveJToI };
+    witnessMat[j][i] = { contact, deltaMoveJToI: [-deltaMoveJToI[0], -deltaMoveJToI[1], -deltaMoveJToI[2]] };
+    return { dist, contact, deltaMoveJToI };
+  };
 
-    // Build connected components under edge condition: clearance(i, j) <= defaultMaxAirGapMm
-    const parent = Array.from({ length: nParts }, (_, i) => i);
-    const find = (x: number): number => {
-      while (parent[x] !== x) {
-        parent[x] = parent[parent[x]];
-        x = parent[x];
-      }
-      return x;
-    };
-    const unite = (a: number, b: number) => {
-      const ra = find(a);
-      const rb = find(b);
-      if (ra !== rb) parent[rb] = ra;
-    };
+  const parent = Array.from({ length: nParts }, (_, i) => i);
+  const findComponent = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const uniteComponents = (a: number, b: number) => {
+    const ra = findComponent(a);
+    const rb = findComponent(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
 
+  if (nParts >= 2) {
     for (let i = 0; i < nParts; i++) {
       for (let j = i + 1; j < nParts; j++) {
         const rough = aabbGap(parts[i].min, parts[i].max, parts[j].min, parts[j].max);
         if (rough > defaultMaxAirGapMm + 1e-6) continue;
         const { dist } = getPairDist(i, j);
-        if (dist <= defaultMaxAirGapMm + 1e-6) {
-          unite(i, j);
+        if (dist <= defaultMaxAirGapMm) {
+          uniteComponents(i, j);
         }
       }
     }
+  }
 
+  // Finalize reported joints: in auto-adjacent mode, exclude non-mated, non-overlapping
+  // broadphase pairs separated by > maxAirGapMm that are already connected via intermediate
+  // contacting bodies in the same connected component (e.g., base_pad <-> brass_knob in a
+  // 3-tier vertical stack through puck_body — #6278).
+  const joints: MeasuredJointEntry[] = [];
+  let maxAirGapObservedMm = 0;
+  let maxOverlapObservedMm3 = 0;
+
+  for (const staged of stagedPairs) {
+    const isNonAdjacentConnectedBroadphasePair =
+      pairSelectionMode === 'auto-adjacent' &&
+      !staged.fromMate &&
+      staged.overlapMm3 <= staged.maxOverlapMm3 &&
+      staged.overlapMm3 <= 1e-6 &&
+      staged.airGapMm > staged.maxAirGapMm &&
+      staged.idxA >= 0 &&
+      staged.idxB >= 0 &&
+      findComponent(staged.idxA) === findComponent(staged.idxB);
+
+    if (isNonAdjacentConnectedBroadphasePair) {
+      continue;
+    }
+
+    joints.push(staged.entry);
+    if (staged.entry.airGapMm > maxAirGapObservedMm) maxAirGapObservedMm = staged.entry.airGapMm;
+    if (staged.entry.overlapMm3 > maxOverlapObservedMm3) maxOverlapObservedMm3 = staged.entry.overlapMm3;
+  }
+
+  // Detect disconnected / floating parts whose minimum clearance to the rest of the assembly exceeds defaultMaxAirGapMm
+  const airGapFailures: FloatingPartAirGapFailure[] = [];
+  if (checkFloatingParts && nParts >= 2) {
     const compMap = new Map<number, number[]>();
     for (let i = 0; i < nParts; i++) {
-      const r = find(i);
+      const r = findComponent(i);
       const list = compMap.get(r);
       if (list) list.push(i);
       else compMap.set(r, [i]);
