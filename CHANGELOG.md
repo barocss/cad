@@ -4,6 +4,19 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.151] - 2026-12-31
+
+### Added (`@barocss/barocad`, `@barocss/cad-cli`)
+- **Cross-Part In-Context `project` & Coordinate-Rich Sketch Loop Diagnostics (#6281)**: Extended `project <part>.<face|bore|edge|axis>` across translated, 3D-rotated, mirrored, and patterned sibling placements with lossless fixed-point round-trip, surfaced self-intersection crossing `(u,v)`/zero-area/unclosed-endpoint diagnostics, and synced `BAROCAD_SYSTEM_PROMPT` (`30,071 / 30,400` chars).
+- **`kernelLimits` Registry Sync (#6279)**: Updated `query_limits` to 26 verified entries covering `v0.5.149`–`v0.5.150` GPU, kernel, robotics, CAM, and metrology capabilities.
+
+### Fixed (`@barocss/cad`, `@barocss/cad-cli`)
+- **Stacked Multi-Part `measureJoints` `auto-adjacent` Gate (#6279, closes #6278)**: Separated contact-graph connectivity from pairwise non-adjacent stacked pairs so 3-tier stacked assemblies (`floatingPartCount = 0`) pass `gateG1` without false `air_gap_exceeded`.
+- **Kernel Robustness & Known Failure Zeroing (#6280, part of #4942)**: Fixed `nsided-fill-patch` rational circular-arc rim gap (`#3683-2`, multiplicative Coons `1.123e-14 mm` up to `178 deg`), added bounded multi-axis SE(3) near-coplanar boolean snap eliminating dual-ended micro-skins with `0.000 mm` distant shaft drift, and preserved `RADIUS_EXCEEDS_FACE` / added unscaled micro/macro `allowPartialSkip` diagnostics in `rollover-fillet`.
+
+### Performance (`@barocss/cad-react`, `@barocss/cad`, `@barocss/cad-projection`)
+- **SDK Bundle Headroom Reclamation (#6282)**: Reclaimed `-23.0 KB` gzip on `@barocss/cad-react/sdk#export` (`259.9 -> 236.9 KB`), `-58.8 KB` on `sdk#worker-app` (`479.3 -> 420.5 KB`), and `-14.3 KB` on `@barocss/cad/api#primitives` (`143.5 -> 129.2 KB`) with zero public API drift.
+
 ## [0.5.150] - 2026-12-30
 
 ### Fixed (`@barocss/cad`, `@barocss/barocad`, `@barocss/cad-projection`)
