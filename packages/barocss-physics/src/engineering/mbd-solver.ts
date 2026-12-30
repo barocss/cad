@@ -7,6 +7,8 @@
 import { assertFiniteNumber as assertFinite } from '../internal/validation.js';
 
 export type MbdCamLaw = 'harmonic' | 'cycloidal' | 'polynomial-345' | 'modified-trapezoid';
+export type MbdIntegratorKind = 'rk4' | 'implicit-trbdf2' | 'auto';
+export type MbdResolvedIntegrator = 'rk4' | 'implicit-trbdf2';
 
 export interface MbdCamSegment {
   /** Cam rotation span in degrees (positive; all segments sum to 360°). */
@@ -46,10 +48,12 @@ export interface MbdCamFollowerInput {
   readonly segments: readonly MbdCamSegment[];
   /** Number of output samples per revolution. Default: 180. */
   readonly outputSamples?: number;
-  /** Integration substeps per output sample (RK4). Default: 32. */
+  /** Integration substeps per output sample. Default: 32. */
   readonly substepsPerSample?: number;
   /** Number of cam revolutions to simulate (last revolution reported for steady state). Default: 2. */
   readonly revolutions?: number;
+  /** Time integrator: explicit `'rk4'` (default), L-stable `'implicit-trbdf2'`, or `'auto'` (switches to TR-BDF2 in stiff regimes). */
+  readonly integrator?: MbdIntegratorKind;
 }
 
 export interface MbdCamSample {
@@ -115,6 +119,10 @@ export interface MbdCamFollowerResult {
   /** Energy balance drift across the final steady-state cycle relative to peak mechanical energy (%). */
   readonly energyBalanceErrorPct: number;
   readonly peakFeaLoadCase: MbdPeakFeaLoadCase;
+  /** Actual time integrator used for the simulation (`'rk4'` or `'implicit-trbdf2'`). */
+  readonly integratorUsed: MbdResolvedIntegrator;
+  /** Number of adaptive substep halvings performed by the implicit TR-BDF2 solver (`0` for explicit RK4). */
+  readonly adaptiveStepHalvings: number;
 }
 
 export interface HarmonicOscillatorInput {
@@ -125,6 +133,8 @@ export interface HarmonicOscillatorInput {
   readonly dampingNsPerM?: number;
   readonly durationS: number;
   readonly dtS?: number;
+  /** Time integrator: explicit `'rk4'` (default), L-stable `'implicit-trbdf2'`, or `'auto'` (switches to TR-BDF2 when RK4 stability would be exceeded). */
+  readonly integrator?: MbdIntegratorKind;
 }
 
 export interface HarmonicOscillatorResult {
@@ -135,6 +145,8 @@ export interface HarmonicOscillatorResult {
   readonly finalEnergyJ: number;
   readonly maxEnergyDriftPct: number;
   readonly steps: number;
+  /** Actual time integrator used (`'rk4'` or `'implicit-trbdf2'`). */
+  readonly integratorUsed: MbdResolvedIntegrator;
 }
 
 const TWO_PI = 2 * Math.PI;
@@ -142,6 +154,18 @@ const MOD_TRAP_A = (8 * Math.PI) / (Math.PI + 2);
 const MAX_RK4_STEPS = 10_000_000;
 const MAX_CAM_TOTAL_SUBSTEPS = 10_000_000;
 const MAX_CAM_AUTO_SUBSTEPS = 500_000;
+// L-stable 2nd-order TR-BDF2 coefficients (Bank et al. 1985): gamma = 2 - sqrt(2), d = gamma / 2
+const TRBDF2_GAMMA = 2 - Math.SQRT2;
+const TRBDF2_D = 0.5 * TRBDF2_GAMMA;
+const TRBDF2_W1 = 1 / (TRBDF2_GAMMA * (2 - TRBDF2_GAMMA));
+const TRBDF2_W0 = 1 - TRBDF2_W1;
+const TRBDF2_MAX_NEWTON_ITERS = 24;
+const TRBDF2_MAX_HALVING_DEPTH = 8;
+const VALID_INTEGRATORS: ReadonlySet<MbdIntegratorKind> = new Set<MbdIntegratorKind>([
+  'rk4',
+  'implicit-trbdf2',
+  'auto',
+]);
 const VALID_CAM_LAWS: ReadonlySet<MbdCamLaw> = new Set<MbdCamLaw>([
   'harmonic',
   'cycloidal',
@@ -168,6 +192,14 @@ function assertPositiveInteger(value: number, name: string): number {
     throw new RangeError(`${name} must be a finite integer >= 1`);
   }
   return value;
+}
+
+function assertIntegratorKind(value: MbdIntegratorKind | undefined): MbdIntegratorKind {
+  const kind = value ?? 'rk4';
+  if (typeof kind !== 'string' || !VALID_INTEGRATORS.has(kind)) {
+    throw new RangeError(`Unsupported MBD integrator: ${String(value)}`);
+  }
+  return kind;
 }
 
 /** Exact complex amplification magnitude |1 + z + z^2/2 + z^3/6 + z^4/24| for classical RK4. */
@@ -377,8 +409,9 @@ export function sampleCamProfileMeters(
 }
 
 /**
- * Integrates an undamped or damped 1-DOF spring-mass oscillator using 4th-order Runge-Kutta
- * (RK4) to verify symplectic-grade energy conservation (`maxEnergyDriftPct < 0.01%`).
+ * Integrates an undamped or damped 1-DOF spring-mass oscillator using classical 4th-order
+ * Runge-Kutta (`'rk4'`), L-stable 2nd-order implicit TR-BDF2 (`'implicit-trbdf2'`), or `'auto'`
+ * (uses `'rk4'` inside its complex stability region and switches to `'implicit-trbdf2'` for stiff systems).
  */
 export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): HarmonicOscillatorResult {
   if (!input || typeof input !== 'object') {
@@ -389,6 +422,7 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   const c = assertNonNegativeFinite(input.dampingNsPerM ?? 0, 'dampingNsPerM');
   const durationS = assertPositiveFinite(input.durationS, 'durationS');
   const dt = assertPositiveFinite(input.dtS ?? 1e-4, 'dtS');
+  const requestedIntegrator = assertIntegratorKind(input.integrator);
   let y = assertFinite(input.initialDisplacementM, 'initialDisplacementM');
   let v = assertFinite(input.initialVelocityMPerS ?? 0, 'initialVelocityMPerS');
 
@@ -399,7 +433,7 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   const steps = Math.max(1, Math.ceil(rawSteps));
   const h = durationS / steps;
 
-  // Enforce exact classical RK4 complex stability region |R(h*lambda)| <= 1 across all damping ratios,
+  // Check exact classical RK4 complex stability region |R(h*lambda)| <= 1 across all damping ratios,
   // including the underdamped indentation around zeta~0.5 (r_max~2.622) and critically damped Jordan transient (#4510).
   const omegaN = Math.sqrt(k / m);
   const zeta = c / (2 * Math.sqrt(k * m));
@@ -410,15 +444,24 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   const zRe = zeta <= 1 ? -zeta * omegaN * h : -spectralRadius * h;
   const zIm = zeta <= 1 ? Math.sqrt(Math.max(0, 1 - zeta * zeta)) * omegaN * h : 0;
   const amp = rk4AmplificationFactor(zRe, zIm);
-  if (
+  const rk4Unstable =
     !Number.isFinite(spectralRadius) ||
     !Number.isFinite(amp) ||
     spectralRadius * h > maxStableLambdaH * 0.99 ||
-    (c > 0 && amp >= 1 - 1e-4)
-  ) {
-    throw new RangeError(
-      `simulateHarmonicOscillatorRk4: step size dtS=${dt} exceeds RK4 stability limit (|lambda|*dt=${(spectralRadius * h).toPrecision(4)} > ${maxStableLambdaH.toFixed(3)}, |R(z)|=${amp.toPrecision(4)}) for massKg=${m}, stiffnessNPerM=${k}, dampingNsPerM=${c}`,
-    );
+    (c > 0 && amp >= 1 - 1e-4);
+
+  let integratorUsed: MbdResolvedIntegrator;
+  if (requestedIntegrator === 'implicit-trbdf2') {
+    integratorUsed = 'implicit-trbdf2';
+  } else if (requestedIntegrator === 'auto') {
+    integratorUsed = rk4Unstable ? 'implicit-trbdf2' : 'rk4';
+  } else {
+    if (rk4Unstable) {
+      throw new RangeError(
+        `simulateHarmonicOscillatorRk4: step size dtS=${dt} exceeds RK4 stability limit (|lambda|*dt=${(spectralRadius * h).toPrecision(4)} > ${maxStableLambdaH.toFixed(3)}, |R(z)|=${amp.toPrecision(4)}) for massKg=${m}, stiffnessNPerM=${k}, dampingNsPerM=${c}`,
+      );
+    }
+    integratorUsed = 'rk4';
   }
 
   const energy = (pos: number, vel: number) => 0.5 * m * vel * vel + 0.5 * k * pos * pos;
@@ -428,32 +471,73 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   }
   let maxDrift = 0;
 
-  const accel = (pos: number, vel: number) => (-k * pos - c * vel) / m;
-
-  for (let i = 0; i < steps; i++) {
-    const k1y = v;
-    const k1v = accel(y, v);
-    const k2y = v + 0.5 * h * k1v;
-    const k2v = accel(y + 0.5 * h * k1y, v + 0.5 * h * k1v);
-    const k3y = v + 0.5 * h * k2v;
-    const k3v = accel(y + 0.5 * h * k2y, v + 0.5 * h * k2v);
-    const k4y = v + h * k3v;
-    const k4v = accel(y + h * k3y, v + h * k3v);
-
-    y += (h / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
-    v += (h / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
-
-    if (!Number.isFinite(y) || !Number.isFinite(v)) {
-      throw new RangeError(`simulateHarmonicOscillatorRk4: numerical divergence (non-finite state) at step ${i + 1}`);
+  if (integratorUsed === 'implicit-trbdf2') {
+    const alpha = TRBDF2_D * h;
+    const kOverM = k / m;
+    const cOverM = c / m;
+    const j11 = 1 + alpha * cOverM;
+    const det = j11 + alpha * alpha * kOverM;
+    if (!Number.isFinite(kOverM) || !Number.isFinite(cOverM) || !Number.isFinite(det) || Math.abs(det) <= 1e-18) {
+      throw new RangeError(
+        `simulateHarmonicOscillatorRk4: singular or overflowing TR-BDF2 Jacobian (det=${det}) for massKg=${m}, stiffnessNPerM=${k}, dampingNsPerM=${c}`,
+      );
     }
+    const invDet = 1 / det;
+    for (let i = 0; i < steps; i++) {
+      // Stage 1: Trapezoidal rule from t_n to t_n + gamma*h
+      const a0 = -(kOverM * y + cOverM * v);
+      const ry1 = y + alpha * v;
+      const rv1 = v + alpha * a0;
+      const yg = (j11 * ry1 + alpha * rv1) * invDet;
+      const vg = (-alpha * kOverM * ry1 + rv1) * invDet;
 
-    if (c === 0 && initialEnergyJ > 1e-12) {
-      const eNow = energy(y, v);
-      if (!Number.isFinite(eNow)) {
-        throw new RangeError(`simulateHarmonicOscillatorRk4: mechanical energy overflow at step ${i + 1}`);
+      // Stage 2: BDF2 from (t_n, t_n + gamma*h) to t_n + h
+      const ry2 = TRBDF2_W1 * yg + TRBDF2_W0 * y;
+      const rv2 = TRBDF2_W1 * vg + TRBDF2_W0 * v;
+      y = (j11 * ry2 + alpha * rv2) * invDet;
+      v = (-alpha * kOverM * ry2 + rv2) * invDet;
+
+      if (!Number.isFinite(y) || !Number.isFinite(v)) {
+        throw new RangeError(`simulateHarmonicOscillatorRk4: TR-BDF2 numerical divergence (non-finite state) at step ${i + 1}`);
       }
-      const drift = (Math.abs(eNow - initialEnergyJ) / initialEnergyJ) * 100;
-      if (drift > maxDrift) maxDrift = drift;
+
+      if (c === 0 && initialEnergyJ > 1e-12) {
+        const eNow = energy(y, v);
+        if (!Number.isFinite(eNow)) {
+          throw new RangeError(`simulateHarmonicOscillatorRk4: mechanical energy overflow at step ${i + 1}`);
+        }
+        const drift = (Math.abs(eNow - initialEnergyJ) / initialEnergyJ) * 100;
+        if (drift > maxDrift) maxDrift = drift;
+      }
+    }
+  } else {
+    const accel = (pos: number, vel: number) => (-k * pos - c * vel) / m;
+
+    for (let i = 0; i < steps; i++) {
+      const k1y = v;
+      const k1v = accel(y, v);
+      const k2y = v + 0.5 * h * k1v;
+      const k2v = accel(y + 0.5 * h * k1y, v + 0.5 * h * k1v);
+      const k3y = v + 0.5 * h * k2v;
+      const k3v = accel(y + 0.5 * h * k2y, v + 0.5 * h * k2v);
+      const k4y = v + h * k3v;
+      const k4v = accel(y + h * k3y, v + h * k3v);
+
+      y += (h / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
+      v += (h / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
+
+      if (!Number.isFinite(y) || !Number.isFinite(v)) {
+        throw new RangeError(`simulateHarmonicOscillatorRk4: numerical divergence (non-finite state) at step ${i + 1}`);
+      }
+
+      if (c === 0 && initialEnergyJ > 1e-12) {
+        const eNow = energy(y, v);
+        if (!Number.isFinite(eNow)) {
+          throw new RangeError(`simulateHarmonicOscillatorRk4: mechanical energy overflow at step ${i + 1}`);
+        }
+        const drift = (Math.abs(eNow - initialEnergyJ) / initialEnergyJ) * 100;
+        if (drift > maxDrift) maxDrift = drift;
+      }
     }
   }
 
@@ -470,6 +554,7 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
     finalEnergyJ,
     maxEnergyDriftPct: maxDrift,
     steps,
+    integratorUsed,
   };
 }
 
@@ -554,6 +639,332 @@ function mbdHertzPotentialEnergyJ(
   return delta > 0 ? 0.4 * kHertz * Math.pow(delta, 2.5) : 0;
 }
 
+interface CamAccelJacobian {
+  readonly c: MbdCamContactEval;
+  readonly a: number;
+  readonly daDy: number;
+  readonly daDv: number;
+}
+
+function evalCamAccelAndJacobian(
+  params: MbdCamContactParams,
+  m: number,
+  cGuide: number,
+  g: number,
+  theta: number,
+  posY: number,
+  velY: number,
+): CamAccelJacobian {
+  const c = evalMbdCamContact(params, theta, posY, velY);
+  const a = (c.contactVerticalN - c.springForceN - cGuide * velY - m * g) / m;
+  const delta = c.camLiftM - posY;
+  const contactActive =
+    delta > 0 && params.kHertz * Math.pow(delta, 1.5) + params.cContact * (c.camVelMPerS - velY) > 0;
+  const dFcDy = contactActive ? -1.5 * params.kHertz * Math.sqrt(delta) : 0;
+  const dFcDv = contactActive ? -params.cContact : 0;
+  const springActive = params.fPreload + params.kSpring * posY > 0;
+  const dFsDy = springActive ? params.kSpring : 0;
+  return {
+    c,
+    a,
+    daDy: (dFcDy - dFsDy) / m,
+    daDv: (dFcDv - cGuide) / m,
+  };
+}
+
+interface CamImplicitStageOutcome {
+  readonly converged: boolean;
+  readonly singular: boolean;
+  readonly y: number;
+  readonly v: number;
+  readonly c: MbdCamContactEval;
+}
+
+/**
+ * Solves one implicit SDIRK/TR-BDF2 nonlinear stage:
+ *   y - alpha * v = ry
+ *   v - alpha * a(theta, y, v) = rv
+ * using damped Newton-Raphson with analytic 2x2 Jacobian and Armijo backtracking line search.
+ */
+function solveCamImplicitStage(
+  params: MbdCamContactParams,
+  m: number,
+  cGuide: number,
+  g: number,
+  theta: number,
+  alpha: number,
+  ry: number,
+  rv: number,
+  yInit: number,
+  vInit: number,
+): CamImplicitStageOutcome {
+  let y = yInit;
+  let v = vInit;
+  let state = evalCamAccelAndJacobian(params, m, cGuide, g, theta, y, v);
+  if (!Number.isFinite(state.a) || !Number.isFinite(state.daDy) || !Number.isFinite(state.daDv)) {
+    return { converged: false, singular: true, y, v, c: state.c };
+  }
+
+  const evalScales = (posY: number, velY: number, st: CamAccelJacobian): readonly [number, number] => {
+    const forceVelScale =
+      (alpha / m)
+      * (Math.abs(st.c.contactVerticalN) + Math.abs(st.c.springForceN) + Math.abs(cGuide * velY) + m * Math.abs(g));
+    const scaleY = Math.max(1e-6, Math.abs(posY) + Math.abs(alpha * velY) + Math.abs(st.c.camLiftM));
+    const scaleV = Math.max(
+      1e-4,
+      Math.abs(velY) + Math.abs(alpha * st.a) + Math.abs(st.c.camVelMPerS) + 1e-3 * forceVelScale,
+    );
+    return [scaleY, scaleV];
+  };
+
+  for (let iter = 0; iter < TRBDF2_MAX_NEWTON_ITERS; iter++) {
+    const Fy = y - alpha * v - ry;
+    const Fv = v - alpha * state.a - rv;
+    if (!Number.isFinite(Fy) || !Number.isFinite(Fv)) {
+      return { converged: false, singular: true, y, v, c: state.c };
+    }
+    const [scaleY, scaleV] = evalScales(y, v, state);
+    const errNorm = Math.hypot(Fy / scaleY, Fv / scaleV);
+    if (!Number.isFinite(errNorm)) {
+      return { converged: false, singular: true, y, v, c: state.c };
+    }
+    if (errNorm <= 1e-10) {
+      return { converged: true, singular: false, y, v, c: state.c };
+    }
+
+    // 2x2 Jacobian: [[1, -alpha], [-alpha * daDy, 1 - alpha * daDv]]
+    const j01 = -alpha;
+    const j10 = -alpha * state.daDy;
+    const j11 = 1 - alpha * state.daDv;
+    const det = j11 - j01 * j10;
+    if (!Number.isFinite(det) || Math.abs(det) <= 1e-18) {
+      return { converged: false, singular: true, y, v, c: state.c };
+    }
+    const dy = -(j11 * Fy - j01 * Fv) / det;
+    const dv = -(-j10 * Fy + Fv) / det;
+    if (!Number.isFinite(dy) || !Number.isFinite(dv)) {
+      return { converged: false, singular: true, y, v, c: state.c };
+    }
+    if (Math.abs(dy) <= 1e-13 * scaleY && Math.abs(dv) <= 1e-12 * scaleV && errNorm <= 1e-7) {
+      return { converged: true, singular: false, y, v, c: state.c };
+    }
+
+    // Armijo backtracking line search across possible unilateral contact boundary (delta = 0)
+    const merit0 = 0.5 * errNorm * errNorm;
+    let accepted = false;
+    let bestErr = Infinity;
+    let bestY = y;
+    let bestV = v;
+    let bestState = state;
+    let lambda = 1.0;
+    for (let ls = 0; ls < 8; ls++) {
+      const yTry = y + lambda * dy;
+      const vTry = v + lambda * dv;
+      if (Number.isFinite(yTry) && Number.isFinite(vTry)) {
+        const stTry = evalCamAccelAndJacobian(params, m, cGuide, g, theta, yTry, vTry);
+        if (Number.isFinite(stTry.a)) {
+          const FyTry = yTry - alpha * vTry - ry;
+          const FvTry = vTry - alpha * stTry.a - rv;
+          const errTry = Math.hypot(FyTry / scaleY, FvTry / scaleV);
+          if (Number.isFinite(errTry)) {
+            if (errTry < bestErr) {
+              bestErr = errTry;
+              bestY = yTry;
+              bestV = vTry;
+              bestState = stTry;
+            }
+            if (0.5 * errTry * errTry <= (1 - 1e-4 * lambda) * merit0 || errTry <= 1e-10) {
+              y = yTry;
+              v = vTry;
+              state = stTry;
+              accepted = true;
+              break;
+            }
+          }
+        }
+      }
+      lambda *= 0.5;
+    }
+
+    if (!accepted) {
+      // Fallback: if line search straddled the contact boundary delta = 0, try snapping onto the active surface
+      if (bestErr < errNorm) {
+        y = bestY;
+        v = bestV;
+        state = bestState;
+      } else {
+        const yContact = state.c.camLiftM;
+        const vContact = (yContact - ry) / alpha;
+        if (Number.isFinite(vContact)) {
+          const stSnap = evalCamAccelAndJacobian(params, m, cGuide, g, theta, yContact, vContact);
+          const errSnap = Math.hypot(
+            (yContact - alpha * vContact - ry) / scaleY,
+            (vContact - alpha * stSnap.a - rv) / scaleV,
+          );
+          if (Number.isFinite(errSnap) && errSnap < errNorm) {
+            y = yContact;
+            v = vContact;
+            state = stSnap;
+            continue;
+          }
+        }
+        return { converged: false, singular: false, y, v, c: state.c };
+      }
+    }
+  }
+
+  // Final tolerance check after max iterations
+  const FyFinal = y - alpha * v - ry;
+  const FvFinal = v - alpha * state.a - rv;
+  const [scaleY, scaleV] = evalScales(y, v, state);
+  const errFinal = Math.hypot(FyFinal / scaleY, FvFinal / scaleV);
+  return { converged: Number.isFinite(errFinal) && errFinal <= 1e-9, singular: false, y, v, c: state.c };
+}
+
+interface CamTrBdf2StepResult {
+  readonly y: number;
+  readonly v: number;
+  readonly workJ: number;
+  readonly guideDissJ: number;
+  readonly contactDissJ: number;
+  readonly halvings: number;
+}
+
+function advanceCamTrBdf2Substep(
+  params: MbdCamContactParams,
+  m: number,
+  cGuide: number,
+  g: number,
+  t0: number,
+  h: number,
+  y0: number,
+  v0: number,
+  recording: boolean,
+  depth: number,
+): CamTrBdf2StepResult {
+  const alpha = TRBDF2_D * h;
+  const th0 = params.omega * t0;
+  const thG = params.omega * (t0 + TRBDF2_GAMMA * h);
+  const th1 = params.omega * (t0 + h);
+
+  const st0 = evalCamAccelAndJacobian(params, m, cGuide, g, th0, y0, v0);
+  const [sG, spG] = sampleCamProfileMeters(params.compiled, thG);
+  const [s1, sp1] = sampleCamProfileMeters(params.compiled, th1);
+
+  // Stage 1: Trapezoidal step from t0 to t0 + gamma * h
+  const ry1 = y0 + alpha * v0;
+  const rv1 = v0 + alpha * st0.a;
+  // Predictor tracks cam shift when already in contact, else ballistic extrapolation
+  const yGuess1 = st0.c.jumpM === 0 ? sG - Math.max(0, st0.c.camLiftM - y0) : y0 + TRBDF2_GAMMA * h * v0;
+  const vGuess1 = st0.c.jumpM === 0 ? spG * params.omega : v0 + TRBDF2_GAMMA * h * st0.a;
+  const stage1 = solveCamImplicitStage(params, m, cGuide, g, thG, alpha, ry1, rv1, yGuess1, vGuess1);
+
+  if (stage1.singular) {
+    throw new RangeError(
+      `simulateCamFollowerMbd: singular or non-finite TR-BDF2 Jacobian in stage 1 at t=${t0.toPrecision(6)}`,
+    );
+  }
+
+  let stage2: CamImplicitStageOutcome | null = null;
+  if (stage1.converged) {
+    // Stage 2: BDF2 step from (t0, t0 + gamma * h) to t0 + h
+    const ry2 = TRBDF2_W1 * stage1.y + TRBDF2_W0 * y0;
+    const rv2 = TRBDF2_W1 * stage1.v + TRBDF2_W0 * v0;
+    const extrap = (1 - TRBDF2_GAMMA) / TRBDF2_GAMMA;
+    const yGuess2 = stage1.c.jumpM === 0 ? s1 - Math.max(0, sG - stage1.y) : stage1.y + extrap * (stage1.y - y0);
+    const vGuess2 = stage1.c.jumpM === 0 ? sp1 * params.omega : stage1.v + extrap * (stage1.v - v0);
+    stage2 = solveCamImplicitStage(params, m, cGuide, g, th1, alpha, ry2, rv2, yGuess2, vGuess2);
+    if (stage2.singular) {
+      throw new RangeError(
+        `simulateCamFollowerMbd: singular or non-finite TR-BDF2 Jacobian in stage 2 at t=${(t0 + h).toPrecision(6)}`,
+      );
+    }
+  }
+
+  if (!stage1.converged || !stage2 || !stage2.converged || !Number.isFinite(stage2.y) || !Number.isFinite(stage2.v)) {
+    if (depth >= TRBDF2_MAX_HALVING_DEPTH) {
+      throw new RangeError(
+        `simulateCamFollowerMbd: TR-BDF2 Newton solver failed to converge after ${TRBDF2_MAX_HALVING_DEPTH} adaptive step halvings at t=${t0.toPrecision(6)}`,
+      );
+    }
+    const halfH = 0.5 * h;
+    const first = advanceCamTrBdf2Substep(params, m, cGuide, g, t0, halfH, y0, v0, recording, depth + 1);
+    const second = advanceCamTrBdf2Substep(
+      params,
+      m,
+      cGuide,
+      g,
+      t0 + halfH,
+      halfH,
+      first.y,
+      first.v,
+      recording,
+      depth + 1,
+    );
+    return {
+      y: second.y,
+      v: second.v,
+      workJ: first.workJ + second.workJ,
+      guideDissJ: first.guideDissJ + second.guideDissJ,
+      contactDissJ: first.contactDissJ + second.contactDissJ,
+      halvings: 1 + first.halvings + second.halvings,
+    };
+  }
+
+  if (!recording) {
+    return { y: stage2.y, v: stage2.v, workJ: 0, guideDissJ: 0, contactDissJ: 0, halvings: 0 };
+  }
+
+  // Composite 2nd-order trapezoidal work-energy quadrature over [t0, t0 + gamma*h] and [t0 + gamma*h, t0 + h]:
+  // Q = 0.5 * h * (gamma * q0 + qG + (1 - gamma) * q1)
+  const w0 = st0.c.contactVerticalN * st0.c.camVelMPerS;
+  const wG = stage1.c.contactVerticalN * stage1.c.camVelMPerS;
+  const w1 = stage2.c.contactVerticalN * stage2.c.camVelMPerS;
+  const workJ = 0.5 * h * (TRBDF2_GAMMA * w0 + wG + (1 - TRBDF2_GAMMA) * w1);
+
+  const guideDissJ =
+    0.5 * h * cGuide * (TRBDF2_GAMMA * v0 * v0 + stage1.v * stage1.v + (1 - TRBDF2_GAMMA) * stage2.v * stage2.v);
+
+  const stageDiss = (cSt: MbdCamContactEval, vel: number): number => {
+    if (cSt.contactVerticalN <= 0 || cSt.jumpM > 0) return 0;
+    const rv = cSt.camVelMPerS - vel;
+    return Math.max(0, params.cContact * rv * rv);
+  };
+  const d0 = stageDiss(st0.c, v0);
+  const dG = stageDiss(stage1.c, stage1.v);
+  const d1 = stageDiss(stage2.c, stage2.v);
+  const contactDissJ = 0.5 * h * (TRBDF2_GAMMA * d0 + dG + (1 - TRBDF2_GAMMA) * d1);
+
+  return { y: stage2.y, v: stage2.v, workJ, guideDissJ, contactDissJ, halvings: 0 };
+}
+
+/** Solves exact static contact equilibrium K_h * delta^(3/2) = max(0, F_pre - k_s * delta) + m*g at s = 0. */
+function solveExactStaticCamIndent(
+  kHertz: number,
+  kSpring: number,
+  fPreload: number,
+  m: number,
+  g: number,
+): number {
+  const initForce = fPreload + m * g;
+  if (initForce <= 0) return 0;
+  let delta = Math.pow(initForce / kHertz, 2 / 3);
+  if (!Number.isFinite(delta) || kSpring * delta <= 1e-4 * initForce) {
+    return delta;
+  }
+  for (let i = 0; i < 16; i++) {
+    const springF = Math.max(0, fPreload - kSpring * delta);
+    const residual = kHertz * Math.pow(delta, 1.5) - springF - m * g;
+    if (Math.abs(residual) <= 1e-12 * Math.max(1, initForce)) break;
+    const dSpring = fPreload - kSpring * delta > 0 ? -kSpring : 0;
+    const deriv = 1.5 * kHertz * Math.sqrt(Math.max(0, delta)) - dSpring;
+    if (!Number.isFinite(deriv) || deriv <= 1e-18) break;
+    const next = delta - residual / deriv;
+    delta = next > 0 ? next : 0.5 * delta;
+  }
+  return delta;
+}
+
 /**
  * Simulates a cam-follower valvetrain MBD system with Hertzian contact stiffness,
  * Coulomb friction, return spring preload & viscous damping, and automatic
@@ -582,6 +993,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   const rawOutputSamples = assertPositiveInteger(input.outputSamples ?? 180, 'outputSamples');
   const rawSubsteps = assertPositiveInteger(input.substepsPerSample ?? 32, 'substepsPerSample');
   const revolutions = assertPositiveInteger(input.revolutions ?? 2, 'revolutions');
+  const requestedIntegrator = assertIntegratorKind(input.integrator);
 
   const outputSamples = Math.max(36, rawOutputSamples);
   const substeps = Math.max(8, rawSubsteps);
@@ -639,16 +1051,30 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       `simulateCamFollowerMbd: non-finite linearized spectral radius for followerMassKg=${m}, springStiffnessNPerM=${kSpring}, hertzStiffnessNPerM15=${kHertz}`,
     );
   }
-  if (spectralRadius * (dtOut / effectiveSubsteps) > maxStableLambdaDt * 0.75) {
-    const neededSubsteps = Math.ceil((spectralRadius * dtOut) / (maxStableLambdaDt * 0.55));
-    const neededTotal = totalSteps * neededSubsteps;
-    const autoCap = Math.max(totalSubsteps, MAX_CAM_AUTO_SUBSTEPS);
-    if (!Number.isFinite(neededTotal) || neededTotal > autoCap || neededTotal > MAX_CAM_TOTAL_SUBSTEPS) {
-      throw new RangeError(
-        `simulateCamFollowerMbd: system stiffness/damping-to-mass ratio (|lambda|*dt=${(spectralRadius * (dtOut / substeps)).toPrecision(4)} > ${maxStableLambdaDt.toFixed(3)}) exceeds explicit RK4 stability limit (requires ${neededSubsteps} substeps/sample, ${neededTotal} total > ${autoCap})`,
-      );
+  let integratorUsed: MbdResolvedIntegrator;
+  const rk4NeedsRefine = spectralRadius * (dtOut / effectiveSubsteps) > maxStableLambdaDt * 0.75;
+  if (requestedIntegrator === 'implicit-trbdf2') {
+    integratorUsed = 'implicit-trbdf2';
+  } else if (requestedIntegrator === 'auto') {
+    if (!rk4NeedsRefine) {
+      integratorUsed = 'rk4';
+    } else {
+      // Stiff regime: switch directly to L-stable implicit TR-BDF2 instead of blowing up RK4 substeps.
+      integratorUsed = 'implicit-trbdf2';
     }
-    effectiveSubsteps = neededSubsteps;
+  } else {
+    integratorUsed = 'rk4';
+    if (rk4NeedsRefine) {
+      const neededSubsteps = Math.ceil((spectralRadius * dtOut) / (maxStableLambdaDt * 0.55));
+      const neededTotal = totalSteps * neededSubsteps;
+      const autoCap = Math.max(totalSubsteps, MAX_CAM_AUTO_SUBSTEPS);
+      if (!Number.isFinite(neededTotal) || neededTotal > autoCap || neededTotal > MAX_CAM_TOTAL_SUBSTEPS) {
+        throw new RangeError(
+          `simulateCamFollowerMbd: system stiffness/damping-to-mass ratio (|lambda|*dt=${(spectralRadius * (dtOut / substeps)).toPrecision(4)} > ${maxStableLambdaDt.toFixed(3)}) exceeds explicit RK4 stability limit (requires ${neededSubsteps} substeps/sample, ${neededTotal} total > ${autoCap})`,
+        );
+      }
+      effectiveSubsteps = neededSubsteps;
+    }
   }
   const dt = dtOut / effectiveSubsteps;
   if (!Number.isFinite(dt) || dt <= 0) {
@@ -657,12 +1083,18 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
 
   // Initial static equilibrium at theta = 0 (s = 0) under preload + gravity
   const initStaticForce = fPreload + m * g;
-  const initIndent = initStaticForce > 0 ? Math.pow(initStaticForce / kHertz, 2 / 3) : 0;
+  const initIndent =
+    integratorUsed === 'implicit-trbdf2'
+      ? solveExactStaticCamIndent(kHertz, kSpring, fPreload, m, g)
+      : initStaticForce > 0
+        ? Math.pow(initStaticForce / kHertz, 2 / 3)
+        : 0;
   if (!Number.isFinite(initIndent)) {
     throw new RangeError('Initial static contact indentation overflowed finite range');
   }
   let y = -initIndent;
   let v = 0;
+  let adaptiveStepHalvings = 0;
 
   const contactParams: MbdCamContactParams = {
     compiled, omega, offsetM, dPrimeM, kHertz, cContact, mu, fPreload, kSpring,
@@ -762,62 +1194,82 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       sqRefSum += analyticalNormalN * analyticalNormalN;
     }
 
-    // Advance substeps using RK4 with consistent 4-stage work/dissipation quadrature
-    for (let s = 0; s < effectiveSubsteps; s++) {
-      const th0 = omega * t;
-      const thMid = omega * (t + 0.5 * dt);
-      const th1 = omega * (t + dt);
-
-      const c1 = evalMbdCamContact(contactParams, th0, y, v);
-      const k1y = v;
-      const k1v = (c1.contactVerticalN - c1.springForceN - cGuide * v - m * g) / m;
-
-      const y2 = y + 0.5 * dt * k1y;
-      const v2 = v + 0.5 * dt * k1v;
-      const c2 = evalMbdCamContact(contactParams, thMid, y2, v2);
-      const k2y = v2;
-      const k2v = (c2.contactVerticalN - c2.springForceN - cGuide * v2 - m * g) / m;
-
-      const y3 = y + 0.5 * dt * k2y;
-      const v3 = v + 0.5 * dt * k2v;
-      const c3 = evalMbdCamContact(contactParams, thMid, y3, v3);
-      const k3y = v3;
-      const k3v = (c3.contactVerticalN - c3.springForceN - cGuide * v3 - m * g) / m;
-
-      const y4 = y + dt * k3y;
-      const v4 = v + dt * k3v;
-      const c4 = evalMbdCamContact(contactParams, th1, y4, v4);
-      const k4y = v4;
-      const k4v = (c4.contactVerticalN - c4.springForceN - cGuide * v4 - m * g) / m;
-
-      if (recording) {
-        const w1 = c1.contactVerticalN * c1.camVelMPerS;
-        const w2 = c2.contactVerticalN * c2.camVelMPerS;
-        const w3 = c3.contactVerticalN * c3.camVelMPerS;
-        const w4 = c4.contactVerticalN * c4.camVelMPerS;
-        camInputWorkJ += ((w1 + 2 * w2 + 2 * w3 + w4) / 6) * dt;
-
-        guideDissipatedJ += ((cGuide * (v * v + 2 * v2 * v2 + 2 * v3 * v3 + v4 * v4)) / 6) * dt;
-
-        const stageDiss = (cSt: typeof c1, vel: number): number => {
-          if (cSt.contactVerticalN <= 0 || cSt.jumpM > 0) return 0;
-          const rv = cSt.camVelMPerS - vel;
-          return Math.max(0, cContact * rv * rv);
-        };
-        const d1 = stageDiss(c1, v);
-        const d2 = stageDiss(c2, v2);
-        const d3 = stageDiss(c3, v3);
-        const d4 = stageDiss(c4, v4);
-        contactDissipatedJ += ((d1 + 2 * d2 + 2 * d3 + d4) / 6) * dt;
+    // Advance substeps using either L-stable implicit TR-BDF2 or explicit RK4
+    if (integratorUsed === 'implicit-trbdf2') {
+      for (let s = 0; s < effectiveSubsteps; s++) {
+        const resStep = advanceCamTrBdf2Substep(contactParams, m, cGuide, g, t, dt, y, v, recording, 0);
+        y = resStep.y;
+        v = resStep.v;
+        t += dt;
+        adaptiveStepHalvings += resStep.halvings;
+        if (recording) {
+          camInputWorkJ += resStep.workJ;
+          guideDissipatedJ += resStep.guideDissJ;
+          contactDissipatedJ += resStep.contactDissJ;
+        }
+        if (!Number.isFinite(y) || !Number.isFinite(v)) {
+          throw new RangeError(
+            `simulateCamFollowerMbd: TR-BDF2 numerical divergence (non-finite state) at output step ${outIdx}, substep ${s + 1}`,
+          );
+        }
       }
+    } else {
+      for (let s = 0; s < effectiveSubsteps; s++) {
+        const th0 = omega * t;
+        const thMid = omega * (t + 0.5 * dt);
+        const th1 = omega * (t + dt);
 
-      y += (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
-      v += (dt / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
-      t += dt;
-      if (!Number.isFinite(y) || !Number.isFinite(v)) {
-        throw new RangeError(
-          `simulateCamFollowerMbd: numerical divergence (non-finite state) at output step ${outIdx}, substep ${s + 1}`,
-        );
+        const c1 = evalMbdCamContact(contactParams, th0, y, v);
+        const k1y = v;
+        const k1v = (c1.contactVerticalN - c1.springForceN - cGuide * v - m * g) / m;
+
+        const y2 = y + 0.5 * dt * k1y;
+        const v2 = v + 0.5 * dt * k1v;
+        const c2 = evalMbdCamContact(contactParams, thMid, y2, v2);
+        const k2y = v2;
+        const k2v = (c2.contactVerticalN - c2.springForceN - cGuide * v2 - m * g) / m;
+
+        const y3 = y + 0.5 * dt * k2y;
+        const v3 = v + 0.5 * dt * k2v;
+        const c3 = evalMbdCamContact(contactParams, thMid, y3, v3);
+        const k3y = v3;
+        const k3v = (c3.contactVerticalN - c3.springForceN - cGuide * v3 - m * g) / m;
+
+        const y4 = y + dt * k3y;
+        const v4 = v + dt * k3v;
+        const c4 = evalMbdCamContact(contactParams, th1, y4, v4);
+        const k4y = v4;
+        const k4v = (c4.contactVerticalN - c4.springForceN - cGuide * v4 - m * g) / m;
+
+        if (recording) {
+          const w1 = c1.contactVerticalN * c1.camVelMPerS;
+          const w2 = c2.contactVerticalN * c2.camVelMPerS;
+          const w3 = c3.contactVerticalN * c3.camVelMPerS;
+          const w4 = c4.contactVerticalN * c4.camVelMPerS;
+          camInputWorkJ += ((w1 + 2 * w2 + 2 * w3 + w4) / 6) * dt;
+
+          guideDissipatedJ += ((cGuide * (v * v + 2 * v2 * v2 + 2 * v3 * v3 + v4 * v4)) / 6) * dt;
+
+          const stageDiss = (cSt: typeof c1, vel: number): number => {
+            if (cSt.contactVerticalN <= 0 || cSt.jumpM > 0) return 0;
+            const rv = cSt.camVelMPerS - vel;
+            return Math.max(0, cContact * rv * rv);
+          };
+          const d1 = stageDiss(c1, v);
+          const d2 = stageDiss(c2, v2);
+          const d3 = stageDiss(c3, v3);
+          const d4 = stageDiss(c4, v4);
+          contactDissipatedJ += ((d1 + 2 * d2 + 2 * d3 + d4) / 6) * dt;
+        }
+
+        y += (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
+        v += (dt / 6) * (k1v + 2 * k2v + 2 * k3v + k4v);
+        t += dt;
+        if (!Number.isFinite(y) || !Number.isFinite(v)) {
+          throw new RangeError(
+            `simulateCamFollowerMbd: numerical divergence (non-finite state) at output step ${outIdx}, substep ${s + 1}`,
+          );
+        }
       }
     }
   }
@@ -910,5 +1362,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
     analyticalForceRmsErrorPct,
     energyBalanceErrorPct,
     peakFeaLoadCase,
+    integratorUsed,
+    adaptiveStepHalvings,
   };
 }

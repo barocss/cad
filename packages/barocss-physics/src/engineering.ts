@@ -9,6 +9,8 @@ export {
 } from './engineering/mbd-solver.js';
 export type {
   MbdCamLaw,
+  MbdIntegratorKind,
+  MbdResolvedIntegrator,
   MbdCamSegment,
   MbdCamFollowerInput,
   MbdCamSample,
