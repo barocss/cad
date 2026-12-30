@@ -1,5 +1,5 @@
 // Exact independent cap routes for one admitted original upright cylinder.
-import { checkBrep, type Brep, isSingleClosedSolid, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, isSingleClosedSolid, isNurbsFace, checkBrepStrict } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { booleanPrismatic, prismaticExtrude, type PrismaticSolid } from '../features/prismatic-solid.js';
@@ -41,79 +41,53 @@ export function originalCylinderCaps(reference: string, part: Part, t: Tools): {
 /** A blind coaxial analytic cutter keeps the two axial depths independent from the radial wall. */
 export function closedCylinderCaps(part: Part, cylinder: NonNullable<ReturnType<typeof originalCylinderCaps>>, thickness: number,
   floor: number, ceiling: number, id: string, fail: Tools['fail']): Part {
-  const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness;
-  if (!(thickness >= ExtrudedProfileLimits.minimumLengthMM && r >= ExtrudedProfileLimits.minimumRadiusMM))
-    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', makeDiagnostic('SHELL_CYLINDER_NO_CAVITY', undefined, 'Reduce Wall to leave a supported cavity radius.', thickness, Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM), 'mm'));
-  const z0 = slab.z0 + floor, z1 = slab.z1 - ceiling;
-  if (!(slab.z1 - slab.z0 - floor - ceiling >= ExtrudedProfileLimits.minimumLengthMM
-    && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && z0 > slab.z0 && z1 < slab.z1))
-    fail('PARAMETER', 'The Shell floor and ceiling thicknesses leave no supported cavity height.', makeDiagnostic('SHELL_CAPS_NO_CAVITY', undefined, 'Reduce Floor thickness or Ceiling thickness.', floor + ceiling, Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM), 'mm'));
-  const original = brepOf(part, id), input = checkBrepStrict(original);
-  if (!input.valid || !isSingleClosedSolid(original) || original.faces.length !== 4
-    || new Set(original.faces.map(face => face.name)).size !== 4)
-    fail('REFERENCE', 'Independent cylindrical Shell caps need one strict original cylinder.');
-  const ring = slab.regions[0].outer.map(segment => segment.kind === 'arc'
-    ? { ...segment, r, tag: `${id}.in.${segment.tag}` } : segment);
-  const hollow = prismaticExtrude([ring], z0, z1), regions = hollow.slabs[0]?.regions;
-  if (hollow.slabs.length !== 1 || regions?.length !== 1 || regions[0].holes.length
-    || !regions[0].outer.length || !regions[0].outer.every(segment => segment.kind === 'arc' && segment.r === r))
-    return fail('GEOMETRY', '[SHELL_NOT_CLOSED] independent cylindrical caps lost the circular cavity section.');
-  const cutter = { ...hollow, caps: [{ z: z0, regions, tag: `${id}.floor` }, { z: z1, regions, tag: `${id}.ceiling` }] };
-  const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, cutter, 'difference') } };
-  const brep = brepOf(result, id), report = checkBrepStrict(brep);
-  if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== 2
-    || brep.shells.length !== 2 || !brep.shells.every(shell => shell.closed) || report.topology[0]?.genus !== 0
-    || report.counts.faces !== 8 || report.counts.loops !== 8 || report.counts.coedges !== 24
-    || report.counts.edges !== 12 || report.counts.vertices !== 8 || !brep.coedges.every(use => !!use.pcurve)
-    || !cylinderCapSupports(brep, original, center, radius, r, slab.z0, slab.z1, z0, z1, id))
-    fail('GEOMETRY', '[SHELL_NOT_CLOSED] independent cylindrical caps could not retain one strict cavity and the original outer supports.');
-  return { ...result, brep };
+  return cylinderCapShell(part, cylinder, thickness, floor, ceiling, id, fail);
 }
 
 /** The cutter ends at the original top station: the surviving top is an annular rim, with no inner ceiling. */
 export function topOpenCylinderFloor(part: Part, cylinder: NonNullable<ReturnType<typeof originalCylinderCaps>>, thickness: number,
   floor: number, opening: string, id: string, fail: Tools['fail']): Part {
-  return singleOpenCylinderCap(part, cylinder, thickness, floor, opening, id, fail, 1);
+  return cylinderCapShell(part, cylinder, thickness, floor, 0, id, fail, opening, 1);
 }
 
 /** The cutter starts at the original bottom station: the retained inner cap is the downward ceiling. */
 export function bottomOpenCylinderCeiling(part: Part, cylinder: NonNullable<ReturnType<typeof originalCylinderCaps>>, thickness: number,
   ceiling: number, opening: string, id: string, fail: Tools['fail']): Part {
-  return singleOpenCylinderCap(part, cylinder, thickness, ceiling, opening, id, fail, -1);
+  return cylinderCapShell(part, cylinder, thickness, 0, ceiling, id, fail, opening, -1);
 }
 
-/** Both signs use the original upright charts and datum, without reflecting or extending the stock. */
-function singleOpenCylinderCap(part: Part, cylinder: NonNullable<ReturnType<typeof originalCylinderCaps>>, thickness: number,
-  depth: number, opening: string, id: string, fail: Tools['fail'], sign: 1 | -1): Part {
-  const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness;
+function cylinderCapShell(
+  part: Part, cylinder: NonNullable<ReturnType<typeof originalCylinderCaps>>, thickness: number,
+  floor: number, ceiling: number, id: string, fail: Tools['fail'], opening?: string, sign: 1 | -1 = 1,
+): Part {
+  const { stock, center, radius } = cylinder, slab = stock.slabs[0], r = radius - thickness, isOpen = opening !== undefined;
+  const label = !isOpen ? 'caps' : sign === 1 ? 'floor' : 'ceiling', cap = sign === 1 ? 'top' : 'bottom';
   if (!(thickness >= ExtrudedProfileLimits.minimumLengthMM && r >= ExtrudedProfileLimits.minimumRadiusMM))
-    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', makeDiagnostic('SHELL_CYLINDER_NO_CAVITY', [opening], 'Reduce Wall to leave a supported cavity radius.', thickness, Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM), 'mm'));
-  const label = sign === 1 ? 'floor' : 'ceiling', cap = sign === 1 ? 'top' : 'bottom';
-  const z0 = sign === 1 ? slab.z0 + depth : slab.z0, z1 = sign === 1 ? slab.z1 : slab.z1 - depth;
-  if (!(slab.z1 - slab.z0 - depth >= ExtrudedProfileLimits.minimumLengthMM
-    && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && (sign === 1 ? z0 > slab.z0 : z1 < slab.z1) && z0 < z1))
-    fail('PARAMETER', `The Shell ${label} thickness leaves no cavity height.`, makeDiagnostic(sign === 1 ? 'SHELL_FLOOR_NO_CAVITY' : 'SHELL_CEILING_NO_CAVITY', [opening], sign === 1 ? 'Reduce Floor thickness to leave room below the opening.' : 'Reduce Ceiling thickness to leave room above the opening.', depth, Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM), 'mm'));
+    fail('PARAMETER', 'The Shell wall thickness leaves no supported cylindrical cavity.', makeDiagnostic('SHELL_CYLINDER_NO_CAVITY', isOpen ? [opening] : undefined, 'Reduce Wall to leave a supported cavity radius.', thickness, Math.max(0, radius - ExtrudedProfileLimits.minimumRadiusMM), 'mm'));
+  const z0 = slab.z0 + floor, z1 = slab.z1 - ceiling, depth = floor + ceiling;
+  if (!(slab.z1 - slab.z0 - depth >= ExtrudedProfileLimits.minimumLengthMM && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && (!isOpen ? z0 > slab.z0 && z1 < slab.z1 : (sign === 1 ? z0 > slab.z0 : z1 < slab.z1) && z0 < z1)))
+    fail('PARAMETER', !isOpen ? 'The Shell floor and ceiling thicknesses leave no supported cavity height.' : `The Shell ${label} thickness leaves no cavity height.`,
+      makeDiagnostic(!isOpen ? 'SHELL_CAPS_NO_CAVITY' : sign === 1 ? 'SHELL_FLOOR_NO_CAVITY' : 'SHELL_CEILING_NO_CAVITY', isOpen ? [opening] : undefined,
+        !isOpen ? 'Reduce Floor thickness or Ceiling thickness.' : sign === 1 ? 'Reduce Floor thickness to leave room below the opening.' : 'Reduce Ceiling thickness to leave room above the opening.',
+        depth, Math.max(0, slab.z1 - slab.z0 - ExtrudedProfileLimits.minimumLengthMM), 'mm'));
   const original = brepOf(part, id), input = checkBrepStrict(original);
-  const selected = original.faces.filter(face => face.name === opening), face = selected[0], g = face && faceGeometry(face);
-  if (!input.valid || !isSingleClosedSolid(original) || original.faces.length !== 4
-    || new Set(original.faces.map(face => face.name)).size !== 4 || selected.length !== 1 || face.loops.length !== 1
-    || g?.kind !== 'plane' || g.n[2] !== sign || g.o[2] !== (sign === 1 ? slab.z1 : slab.z0))
-    fail('REFERENCE', `Independent cylindrical Shell ${label} needs one strict original cylinder and its exact ${cap} cap.`);
-  const ring = slab.regions[0].outer.map(segment => segment.kind === 'arc'
-    ? { ...segment, r, tag: `${id}.in.${segment.tag}` } : segment);
+  const selected = isOpen ? original.faces.filter(face => face.name === opening) : [], g = selected[0] && faceGeometry(selected[0]);
+  if (!input.valid || !isSingleClosedSolid(original) || original.faces.length !== 4 || new Set(original.faces.map(face => face.name)).size !== 4
+    || (isOpen && (selected.length !== 1 || selected[0].loops.length !== 1 || g?.kind !== 'plane' || g.n[2] !== sign || g.o[2] !== (sign === 1 ? slab.z1 : slab.z0))))
+    fail('REFERENCE', !isOpen ? 'Independent cylindrical Shell caps need one strict original cylinder.' : `Independent cylindrical Shell ${label} needs one strict original cylinder and its exact ${cap} cap.`);
+  const ring = slab.regions[0].outer.map(segment => segment.kind === 'arc' ? { ...segment, r, tag: `${id}.in.${segment.tag}` } : segment);
   const hollow = prismaticExtrude([ring], z0, z1), regions = hollow.slabs[0]?.regions;
-  if (hollow.slabs.length !== 1 || regions?.length !== 1 || regions[0].holes.length
-    || !regions[0].outer.length || !regions[0].outer.every(segment => segment.kind === 'arc' && segment.r === r))
+  if (hollow.slabs.length !== 1 || regions?.length !== 1 || regions[0].holes.length || !regions[0].outer.length || !regions[0].outer.every(segment => segment.kind === 'arc' && segment.r === r))
     return fail('GEOMETRY', `[SHELL_NOT_CLOSED] independent cylindrical ${label} lost the circular cavity section.`);
-  const cutter = { ...hollow, caps: [{ z: sign === 1 ? z0 : z1, regions, tag: `${id}.${label}` }] };
-  const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, cutter, 'difference') } };
-  const brep = brepOf(result, id), report = checkBrepStrict(brep);
-  if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== 1
-    || brep.shells.length !== 1 || !brep.shells[0].closed || report.topology[0]?.genus !== 0
-    || report.counts.faces !== 7 || report.counts.loops !== 8 || report.counts.coedges !== 24
+  const caps = isOpen ? [{ z: sign === 1 ? z0 : z1, regions, tag: `${id}.${label}` }] : [{ z: z0, regions, tag: `${id}.floor` }, { z: z1, regions, tag: `${id}.ceiling` }];
+  const result: Part = { solid: { kind: 'upright', solid: booleanPrismatic(stock, { ...hollow, caps }, 'difference') } };
+  const brep = brepOf(result, id), report = checkBrepStrict(brep), wantShells = isOpen ? 1 : 2;
+  if (!report.valid || brep.bodies.length !== 1 || brep.bodies[0].kind !== 'solid' || brep.bodies[0].shells.length !== wantShells
+    || brep.shells.length !== wantShells || !brep.shells.every(shell => shell.closed) || report.topology[0]?.genus !== 0
+    || report.counts.faces !== (isOpen ? 7 : 8) || report.counts.loops !== 8 || report.counts.coedges !== 24
     || report.counts.edges !== 12 || report.counts.vertices !== 8 || !brep.coedges.every(use => !!use.pcurve)
     || !cylinderCapSupports(brep, original, center, radius, r, slab.z0, slab.z1, z0, z1, id, opening, sign))
-    fail('GEOMETRY', `[SHELL_NOT_CLOSED] independent cylindrical ${label} could not retain one strict ${cap} opening and the original outer supports.`);
+    fail('GEOMETRY', `[SHELL_NOT_CLOSED] independent cylindrical ${label} could not retain one strict ${isOpen ? `${cap} opening` : 'cavity'} and the original outer supports.`);
   return { ...result, brep };
 }
 

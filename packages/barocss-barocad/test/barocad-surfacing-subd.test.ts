@@ -2332,3 +2332,53 @@ test('#6177: tapered multi-station closed-spline loft + face_dome continuous=tru
     assert.equal(planarCaps.length, 0, `#6177 [${label}] must have 0 remaining planar cap rims`);
   }
 });
+
+test('#6210: shell on mixed-count closed-spline loft smooth=true and continuous face_dome stays curved NURBS B-Rep with lossless round-trip', () => {
+  const repro1 = [
+    'part mixed_vase:',
+    '  sketch s0 on xy at=[0, 0, 0]:',
+    '    spline [[20,0],[10,17],[-10,17],[-20,0],[-10,-17],[10,-17]] closed=true',
+    '  sketch s1 on xy at=[0, 0, 40]:',
+    '    spline [[28,0],[24,14],[14,24],[0,28],[-14,24],[-24,14],[-28,0],[-24,-14],[-14,-24],[0,-28],[14,-24],[24,-14]] closed=true',
+    '  sketch s2 on xy at=[0, 0, 80]:',
+    '    spline [[18,0],[13,13],[0,18],[-13,13],[-18,0],[-13,-13],[0,-18],[13,-13]] closed=true',
+    '  loft v from [s0, s1, s2] smooth=true',
+    '  shell v t=3 open=[top]',
+  ].join('\n');
+
+  const repro2 = [
+    'part domed_shell:',
+    '  sketch s0 on xy at=[0, 0, 0]:',
+    '    spline [[25,0],[18,18],[0,25],[-18,18],[-25,0],[-18,-18],[0,-25],[18,-18]] closed=true',
+    '  sketch s1 on xy at=[0, 0, 35]:',
+    '    spline [[28,0],[20,20],[0,28],[-20,20],[-28,0],[-20,-20],[0,-28],[20,-20]] closed=true',
+    '  sketch s2 on xy at=[0, 0, 65]:',
+    '    spline [[20,0],[14,14],[0,20],[-14,14],[-20,0],[-14,-14],[0,-20],[14,-14]] closed=true',
+    '  loft d from [s0, s1, s2] smooth=true',
+    '  face_dome d face=top h=14 shape=elliptical dir=convex continuous=true',
+    '  shell d t=3 open=[bottom]',
+  ].join('\n');
+
+  for (const [label, src, maxFaces] of [
+    ['repro1-open-top', repro1, 80],
+    ['repro1-open-bottom', repro1.replace('open=[top]', 'open=[bottom]'), 80],
+    ['repro1-closed', repro1.replace('open=[top]', ''), 80],
+    ['repro2-dome-open-bottom', repro2, 450],
+    ['repro2-dome-closed', repro2.replace('open=[bottom]', ''), 450],
+  ] as const) {
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `#6210 [${label}] compile failed: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    if (!compiled.ok) continue;
+    const body = compiled.evalResult!.bodies[0];
+    assert.equal(body?.family, 'curved', `#6210 [${label}] expected curved family, got ${body?.family}`);
+    const brep = partBreps(compiled.doc)[0]?.brep;
+    assert.ok(brep, `#6210 [${label}] missing B-Rep`);
+    assert.equal(brep.source?.family, 'shell', `#6210 [${label}] expected source.family=shell, got ${brep.source?.family}`);
+    assert.ok(brep.faces.length <= maxFaces, `#6210 [${label}] expected <= ${maxFaces} smooth NURBS faces, got ${brep.faces.length}`);
+    assert.equal(checkBrep(brep, { strict: true }).valid, true, `#6210 [${label}] strict B-Rep failed`);
+
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `#6210 [${label}] verify failed: ${v.errors.join('; ')}`);
+    assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6210 [${label}] rtErr=${v.roundTripVolRelErr}`);
+  }
+});

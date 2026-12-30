@@ -18,6 +18,7 @@ import { evaluateSurfaceCurvature } from '../nurbs/surfaces/local-curvature.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, unitCross, dir3, div3, solveDenseLinearMulti, neg, reject3, clone3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { indexById, indexFieldById, appendToMapArray, addToMapSet, incMapCount } from '../core/kernel-ssot-utils.js';
+import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
 import { pointTriangleDistance2 } from '../mesh/triangle-bvh.js';
 
 const refuse = (detail: string): never => { brepGeometry(`CAPABILITY: shell: ${detail}`); };
@@ -168,16 +169,20 @@ export function faceNormalNear(f: BrepFace, p: Point, size: number): Point | nul
     return null;
   } catch { return null; }
 }
-/** Interpolate target points on a curve's exact degree, knot vector, and rational weights via Greville abscissae. */
-export function interpolateRationalCurve(C: Curve, targetAt: (tau: number, i: number) => Point, q0: Point, q1: Point): Point[] {
-  const m = C.controlPoints.length, deg = C.degree, lo = C.knots[deg], hi = C.knots[m];
-  const taus = Array.from({ length: m }, (_, i) => {
+/** Greville abscissae of a clamped B-spline knot vector `knots` of degree `deg`. */
+export function grevilleAbscissae(knots: readonly number[], deg: number): number[] {
+  const n = knots.length - deg - 1, lo = knots[deg], hi = knots[n];
+  return Array.from({ length: n }, (_, i) => {
     if (i === 0) return lo;
-    if (i === m - 1) return hi;
+    if (i === n - 1) return hi;
     let s = 0;
-    for (let j = 1; j <= deg; j++) s += C.knots[i + j];
+    for (let j = 1; j <= deg; j++) s += knots[i + j];
     return Math.min(hi, Math.max(lo, s / deg));
   });
+}
+/** Interpolate target points on a curve's exact degree, knot vector, and rational weights via Greville abscissae. */
+export function interpolateRationalCurve(C: Curve, targetAt: (tau: number, i: number) => Point, q0: Point, q1: Point): Point[] {
+  const m = C.controlPoints.length, deg = C.degree, taus = grevilleAbscissae(C.knots, deg);
   const targets = taus.map((tau, i) => i === 0 ? q0 : i === m - 1 ? q1 : targetAt(tau, i));
   const A = taus.map(tau => {
     const { start, values } = basis(C.knots, deg, m, tau), row = new Array<number>(m).fill(0);
@@ -193,6 +198,20 @@ export function interpolateRationalCurve(C: Curve, targetAt: (tau: number, i: nu
   poles[0] = q0; poles[m - 1] = q1;
   return poles;
 }
+/**
+ * Adjust adjacent control poles `(qA, qB)` around a shared `G1` junction `(pM, qM)` so `Q'_+ = lambda * Q'_-`
+ * matches `P'_+ = lambda * P'_-` to machine precision (no-op when already aligned within `minRelErr`).
+ */
+export function alignG1DerivativePair(
+  pA: Point, pM: Point, pB: Point, qA: Point, qM: Point, qB: Point, kA: number, kB: number, minRelErr = 0,
+): [Point, Point] | null {
+  const pDA = scale(sub(pM, pA), kA), pDB = scale(sub(pB, pM), kB), lA = len(pDA), lB = len(pDB);
+  if (!(lA > 1e-9 && lB > 1e-9 && dot(pDA, pDB) / (lA * lB) >= 1 - 1e-5)) return null;
+  const qDA = scale(sub(qM, qA), kA), qDB = scale(sub(qB, qM), kB), lam = lB / lA, qL = len(qDA);
+  if (minRelErr > 0 && qL > 1e-9 && len(sub(qDA, scale(qDB, 1 / lam))) <= minRelErr * qL) return null;
+  const qSh = scale(add(qDA, scale(qDB, 1 / lam)), 0.5);
+  return [subScaled(qM, qSh, 1 / kA), addScaled(qM, qSh, lam / kB)];
+}
 /** Whether a face is one this route offsets (an untrimmed patch, a plane or a cylinder). */
 export function offsetFace(body: Brep, f: BrepFace): boolean { return keptFace(body, f, sizeOf(body)) !== null; }
 /** Whether a face is a trimmed bicubic NURBS patch whose underlying untrimmed surface can be offset in a smooth region. */
@@ -206,6 +225,23 @@ export function isTrimmedPatchFace(body: Brep, f: BrepFace): boolean {
  * extrusion wall shortened by a bottom/top fillet). Uses exact Boehm knot-insertion splitting so the resulting
  * face is an exact untrimmed NURBS patch with zero geometric approximation.
  */
+const normKnots01 = (ks: readonly number[]): number[] => {
+  const a = ks[0], b = ks[ks.length - 1], span = b - a;
+  if (!(span > 0) || (Math.abs(a) < 1e-12 && Math.abs(b - 1) < 1e-12)) return [...ks];
+  return ks.map(k => (k <= a ? 0 : k >= b ? 1 : (k - a) / span));
+};
+const gridNearestUV = (F: Patch, p: Point, n: number): [number, number] => {
+  let bu = (F.U[0] + F.U[1]) / 2, bv = (F.V[0] + F.V[1]) / 2, bd = Infinity;
+  for (let i = 0; i <= n; i++) {
+    const uu = F.U[0] + (F.U[1] - F.U[0]) * i / n;
+    for (let j = 0; j <= n; j++) {
+      const vv = F.V[0] + (F.V[1] - F.V[0]) * j / n, d = dist(F.at(uu, vv), p);
+      if (d < bd) { bd = d; bu = uu; bv = vv; }
+    }
+  }
+  return nearestOn(F, p, bu, bv);
+};
+
 export function retrimIsoBoxNurbsFaces(body: Brep): Brep {
   const size = sizeOf(body), near = 1e-5 * size, { loops, coedges, edges } = brepEdgeMaps(body);
   let changed = false;
@@ -217,15 +253,7 @@ export function retrimIsoBoxNurbsFaces(body: Brep): Brep {
     const F = patchOf(f, size), dU = F.U[1] - F.U[0], dV = F.V[1] - F.V[0];
     if (!(dU > 1e-12 && dV > 1e-12)) return f;
     const invUV = (p: Point): [number, number] | null => {
-      let bu = (F.U[0] + F.U[1]) / 2, bv = (F.V[0] + F.V[1]) / 2, bd = Infinity;
-      for (let i = 0; i <= 6; i++) {
-        const uu = F.U[0] + dU * i / 6;
-        for (let j = 0; j <= 6; j++) {
-          const vv = F.V[0] + dV * j / 6, d = dist(F.at(uu, vv), p);
-          if (d < bd) { bd = d; bu = uu; bv = vv; }
-        }
-      }
-      const [u, v] = nearestOn(F, p, bu, bv);
+      const [u, v] = gridNearestUV(F, p, 6);
       return dist(F.at(u, v), p) <= near ? [u, v] : null;
     };
     const uTol = 1e-4 * dU, vTol = 1e-4 * dV;
@@ -264,13 +292,7 @@ export function retrimIsoBoxNurbsFaces(body: Brep): Brep {
       if (cutVLo) cur = splitSurfaceAtParameterGeometry(cur, { axis: 'v', parameter: vLo, lowerSurfaceId: `${tag}_${++step}l`, upperSurfaceId: `${tag}_${step}u` }).upper;
       if (cutVHi) cur = splitSurfaceAtParameterGeometry(cur, { axis: 'v', parameter: vHi, lowerSurfaceId: `${tag}_${++step}l`, upperSurfaceId: `${tag}_${step}u` }).lower;
     } catch { return f; }
-    // Normalize knot vectors to [0, 1] (exact affine reparameterization) so downstream regionSlab / boolean assumes [0, 1].
-    const normKnots = (ks: readonly number[]) => {
-      const a = ks[0], b = ks[ks.length - 1], span = b - a;
-      if (!(span > 0) || (Math.abs(a) < 1e-12 && Math.abs(b - 1) < 1e-12)) return [...ks];
-      return ks.map(k => (k <= a ? 0 : k >= b ? 1 : (k - a) / span));
-    };
-    cur = makeSurface(cur.id, cur.degreeU, cur.degreeV, normKnots(cur.knotsU), normKnots(cur.knotsV), cur.controlPoints, cur.weights);
+    cur = makeSurface(cur.id, cur.degreeU, cur.degreeV, normKnots01(cur.knotsU), normKnots01(cur.knotsV), cur.controlPoints, cur.weights);
     const clipped: BrepFace = { ...f, surface: cur };
     if (keptFace(body, clipped, size) === null) return f;
     changed = true;
@@ -967,12 +989,7 @@ function solveLinearPoints(A: number[][], B: Point[]): Point[] {
 
 /** Build an exact or Greville-matched ruled surface between two curves on possibly different knot vectors. */
 function ruledBetweenCompatible(a: Curve, b: Curve, id: string): Surface {
-  const norm = (c: Curve): Curve => {
-    const [t0, t1] = curveDomain(c), span = t1 - t0;
-    if (Math.abs(t0) <= 1e-12 && Math.abs(t1 - 1) <= 1e-12) return c;
-    return { ...c, knots: c.knots.map(k => span > 0 ? (k - t0) / span : 0) };
-  };
-  let ca = norm(a), cb = norm(b);
+  let ca: Curve = { ...a, knots: normKnots01(a.knots) }, cb: Curve = { ...b, knots: normKnots01(b.knots) };
   if (ca.degree === cb.degree && ca.weights.every(w => Math.abs(w - 1) <= 1e-12) && cb.weights.every(w => Math.abs(w - 1) <= 1e-12)) {
     const deg = ca.degree, findKey = (m: Map<number, number>, k: number) => [...m.keys()].find(x => Math.abs(x - k) <= 1e-10) ?? k;
     const countMult = (knots: readonly number[]) => {
@@ -1155,19 +1172,22 @@ function sidePoint(F: Patch, side: number, s: number): Point {
   return side === 0 ? F.at(s, F.V[0]) : side === 1 ? F.at(F.U[1], s) : side === 2 ? F.at(s, F.V[1]) : F.at(F.U[0], s);
 }
 const sideUV = (F: Patch, side: number, s: number): [number, number] => side === 0 ? [s, F.V[0]] : side === 1 ? [F.U[1], s] : side === 2 ? [s, F.V[1]] : [F.U[0], s];
-/** The parameter on a side of the face nearest a point (sampled, then golden section). */
-function sideParam(F: Patch, side: number, p: Point): { s: number; d: number } {
-  const [a0, a1] = side === 0 || side === 2 ? F.U : F.V, N = 32;
+function minDistParam1D(a0: number, a1: number, N: number, maxIt: number, evalAt: (s: number) => Point, p: Point): { s: number; d: number } {
   let best = a0, bd = Infinity;
-  for (let i = 0; i <= N; i++) { const s = a0 + (a1 - a0) * i / N, d = dist(sidePoint(F, side, s), p); if (d < bd) { bd = d; best = s; } }
+  for (let i = 0; i <= N; i++) { const s = a0 + (a1 - a0) * i / N, d = dist(evalAt(s), p); if (d < bd) { bd = d; best = s; } }
   let lo = Math.max(a0, best - (a1 - a0) / N), hi = Math.min(a1, best + (a1 - a0) / N);
   const g = (Math.sqrt(5) - 1) / 2;
-  for (let it = 0; it < 80 && hi - lo > 1e-15 * (a1 - a0); it++) {
+  for (let it = 0; it < maxIt && hi - lo > 1e-15 * (a1 - a0); it++) {
     const x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
-    if (dist(sidePoint(F, side, x1), p) < dist(sidePoint(F, side, x2), p)) hi = x2; else lo = x1;
+    if (dist(evalAt(x1), p) < dist(evalAt(x2), p)) hi = x2; else lo = x1;
   }
   const s = (lo + hi) / 2;
-  return { s, d: dist(sidePoint(F, side, s), p) };
+  return { s, d: dist(evalAt(s), p) };
+}
+/** The parameter on a side of the face nearest a point (sampled, then golden section). */
+function sideParam(F: Patch, side: number, p: Point): { s: number; d: number } {
+  const [a0, a1] = side === 0 || side === 2 ? F.U : F.V;
+  return minDistParam1D(a0, a1, 32, 80, s => sidePoint(F, side, s), p);
 }
 /** Where a point on the face's boundary lies, as (u, v). */
 function project(F: Patch, p: Point): [number, number] {
@@ -1187,16 +1207,8 @@ function sideUse(F: Patch, curve: Curve, edge: string, size: number): SideUse {
 }
 /** An edge curve's parameter at a point on it (sampled, then golden section). */
 function curveParam(curve: Curve, p: Point): number {
-  const [c0, c1] = curveDomain(curve), N = 64, at = curveEvaluator(curve);
-  let best = c0, bd = Infinity;
-  for (let i = 0; i <= N; i++) { const x = c0 + (c1 - c0) * i / N, d = dist(at(x), p); if (d < bd) { bd = d; best = x; } }
-  let lo = Math.max(c0, best - (c1 - c0) / N), hi = Math.min(c1, best + (c1 - c0) / N);
-  const g = (Math.sqrt(5) - 1) / 2;
-  for (let it = 0; it < 90 && hi - lo > 1e-15 * (c1 - c0); it++) {
-    const x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
-    if (dist(at(x1), p) < dist(at(x2), p)) hi = x2; else lo = x1;
-  }
-  return (lo + hi) / 2;
+  const [c0, c1] = curveDomain(curve);
+  return minDistParam1D(c0, c1, 64, 90, curveEvaluator(curve), p).s;
 }
 /**
  * The run of edge pieces along a side of the face from s0 to s1 (side parameters), as coedges going that way: the
@@ -1217,21 +1229,12 @@ function boundaryRun(F: Patch, uses: readonly SideUse[], piecesOf: ReadonlyMap<s
   return out.map(x => ({ edge: x.edge, sense: x.sense }));
 }
 
-/** Points the same within `near` are one vertex. */
+/** Points the same within `near` are one vertex (delegates to shared 27-neighbor welder). */
 class Registry {
-  private readonly cells = new Map<string, { key: string; p: Point }[]>();
-  private readonly order: string[] = [];
-  constructor(private readonly near: number) {}
-  at(p: Point): string {
-    const q = this.near * 4, c = [Math.floor(p[0] / q), Math.floor(p[1] / q), Math.floor(p[2] / q)];
-    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) {
-      for (const x of this.cells.get(`${c[0] + a},${c[1] + b},${c[2] + d}`) ?? []) if (dist(x.p, p) <= this.near) return x.key;
-    }
-    const key = `v${this.order.length}`, cell = `${c[0]},${c[1]},${c[2]}`;
-    this.cells.set(cell, [...(this.cells.get(cell) ?? []), { key, p }]); this.order.push(key);
-    return key;
-  }
-  keys(): string[] { return [...this.order]; }
+  private readonly idx: SpatialVertexIndex27;
+  constructor(near: number) { this.idx = new SpatialVertexIndex27(near); }
+  at(p: Point): string { return `v${this.idx.getOrInsertPoint(p)}`; }
+  keys(): string[] { return Array.from({ length: this.idx.size }, (_, i) => `v${i}`); }
 }
 
 // ---- Edges between faces ----
@@ -1264,16 +1267,7 @@ function normalNear(k: Patch | Exact, p: Point): Point {
   if (isExact(k)) return exactNormal(k, p);
   const [bu, bv] = project(k, p);
   if (dist(k.at(bu, bv), p) <= 1e-5 * Math.max(1, len(p))) return normalOf(k, bu, bv);
-  let bestU = (k.U[0] + k.U[1]) / 2, bestV = (k.V[0] + k.V[1]) / 2, bestD = Infinity;
-  for (let i = 0; i <= 4; i++) {
-    const uu = k.U[0] + (k.U[1] - k.U[0]) * i / 4;
-    for (let j = 0; j <= 4; j++) {
-      const vv = k.V[0] + (k.V[1] - k.V[0]) * j / 4;
-      const d = dist(k.at(uu, vv), p);
-      if (d < bestD) { bestD = d; bestU = uu; bestV = vv; }
-    }
-  }
-  const [u, v] = nearestOn(k, p, bestU, bestV);
+  const [u, v] = gridNearestUV(k, p, 4);
   return normalOf(k, u, v);
 }
 
@@ -1536,10 +1530,7 @@ function cellKnots(k: Knots, a: number, b: number, r: number): number[] {
   return out;
 }
 const poles = (K: readonly number[]) => K.length - 4;
-const greville = (K: readonly number[]) => {
-  const n = K.length - 4, lo = K[3], hi = K[n];
-  return Array.from({ length: n }, (_, i) => i === 0 ? lo : i === n - 1 ? hi : Math.min(hi, Math.max(lo, (K[i + 1] + K[i + 2] + K[i + 3]) / 3)));
-};
+const greville = (K: readonly number[]) => grevilleAbscissae(K, 3);
 /** Interpolation at the Greville points of K: rows of points (each row its own columns) → control rows. */
 function interpolate(K: number[], rows: readonly (readonly Point[])[]): Point[][] {
   const g = greville(K), count = g.length, A = g.map(u => {
