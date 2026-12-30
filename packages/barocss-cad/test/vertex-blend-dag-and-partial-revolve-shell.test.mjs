@@ -321,7 +321,16 @@ function buildMugCylinderPipeUnion() {
 
 test('saddle fillet & chamfer on shelled cylinder unioned with curved sweep-curve pipe (#5486)', () => {
   const { mug, topSaddle, botSaddle } = buildMugCylinderPipeUnion();
-  assert.ok(topSaddle.length >= 8 && botSaddle.length >= 8);
+  // Clean 4-quadrant sweep-curve pipe produces >= 4 G1-continuous closed saddle edges per junction.
+  assert.ok(topSaddle.length >= 4 && botSaddle.length >= 4, `expected >= 4 saddle edges per loop, got top=${topSaddle.length} bot=${botSaddle.length}`);
+  const mugTopo = finishTopology(mug);
+  const saddleAdj = (e, o) => mugTopo.ends(e).some(end => mugTopo.continues(e, end).some(x => x.id === o.id));
+  const topComps = components(topSaddle, saddleAdj);
+  const botComps = components(botSaddle, saddleAdj);
+  assert.equal(topComps.length, 1, 'top saddle edges must form 1 connected loop');
+  assert.ok(closedLoop(topComps[0]), 'top saddle component must be a closed loop');
+  assert.equal(botComps.length, 1, 'bottom saddle edges must form 1 connected loop');
+  assert.ok(closedLoop(botComps[0]), 'bottom saddle component must be a closed loop');
   const baseVol = brepMassProperties(mug, 1).volume;
   const before = structuredClone(mug);
 
@@ -455,9 +464,24 @@ test('revolve + open shell supports cubic bezier profiles and refuses folding th
   const v1 = brepMassProperties(o1.brep, 1).volume;
   const v25 = brepMassProperties(o25.brep, 1).volume;
   assert.ok(v1 > 10000 && v25 > 2.2 * v1, `expected shell volume to grow with thickness (${v1} vs ${v25})`);
-  // Excessive thickness must refuse with OFFSET_FOLDS instead of corrupting the shell
+  // Wall exceeding neck radius (r=14 mm at y=58, t=15 mm) collapses across the revolve axis -> SHELL_NO_HOLLOW
   assert.throws(
     () => evaluateCadPart(makeDecanter(15)),
+    err => err instanceof CadPartError && /SHELL_NO_HOLLOW|OFFSET_FOLDS/.test(err.message),
+  );
+  // Tight convex cubic bezier wall (r>=22 mm, inward curvature radius < 8 mm) genuinely folds -> OFFSET_FOLDS
+  const tightBezierProfile = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'nurbs', start: [22, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[22, 0], [34, 4], [34, 12], [22, 16]], weights: [1, 1, 1, 1] },
+    { kind: 'line', start: [22, 16] },
+    { kind: 'line', start: [0, 16] },
+  ];
+  assert.throws(
+    () => evaluateCadPart(doc([
+      { id: 'sk', kind: 'sketch', profile: 'loop', segments: tightBezierProfile },
+      { id: 'rv', kind: 'revolve', sketch: 'sk', axis: { origin: [0, 0], direction: 'y' }, angle: 360 },
+      { id: 'sh', kind: 'shell', target: 'rv', thickness: 8, open: ['rv.side2'] },
+    ])),
     err => err instanceof CadPartError && /OFFSET_FOLDS/.test(err.message),
   );
 });
