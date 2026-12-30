@@ -271,15 +271,28 @@ fn woodGrainEval(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f {
   let u = crossAxis(a);
   let v = cross(a, u);
   let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
-  let warp = fbm(vec3f(q.x * 0.28, q.y * 0.28, q.z * 0.045), 3, fp * 0.35);
-  let radial = length(q.xy + vec2f(3.2, -1.7)) * 0.95 + warp * 2.4;
-  let ringWave = sin(radial * 6.2831853);
-  let ring = smoothstep(-0.45, 0.55, ringWave) * band(1.4, fp) + 0.5 * (1.0 - band(1.4, fp));
-  let fineWarp = vnoise(vec3f(q.x * 1.6, q.y * 1.6, q.z * 0.14)) * 0.6;
-  let fiber = vnoise(vec3f(q.x * 5.2 + fineWarp, q.y * 5.2, q.z * 0.42)) * band(2.4, fp) + 0.5 * (1.0 - band(2.4, fp));
-  let pore = smoothstep(0.68, 0.92, fiber) * band(2.8, fp);
+  let c = q * 0.135;
+  let uBow = 1.15 * sin(c.z * 0.22 + 0.65) + 0.18 * c.z;
+  let vBow = 0.45 * cos(c.z * 0.17 - 0.40);
+  let ringBand = band(0.18, fp);
+  let warp = fbm(vec3f(c.x * 0.26, c.y * 0.26, c.z * 0.055), 3, fp * 0.14);
+  let radial = length(vec2f(c.x + uBow + 2.35, c.y + vBow - 1.15)) + warp * 1.95;
+  let ph = fract(radial);
+  let lateBand = pow(smoothstep(0.0, 0.28, ph) * (1.0 - smoothstep(0.68, 0.97, ph)), 1.35);
+  let subRing = 0.5 + 0.5 * sin(radial * 12.56637 + warp * 1.8);
+  let macroDrift = vnoise(vec3f(c.x * 0.14 + 4.1, c.y * 0.20 - 2.3, c.z * 0.035));
+  let rawRing = clamp(lateBand * (0.86 + 0.14 * subRing) + (macroDrift - 0.5) * 0.44 * lateBand, 0.0, 1.0);
+  let ringShaped = smoothstep(0.04, 0.92, rawRing);
+  let ring = mix(0.5, ringShaped, ringBand);
+  let streakBand = band(0.55, fp);
+  let poreBand = band(0.95, fp);
+  let fineWarp = vnoise(vec3f(q.x * 0.22, q.y * 0.22, q.z * 0.025)) * 1.2;
+  let streak = vnoise(vec3f(q.x * 0.55 + fineWarp, q.y * 0.55 - fineWarp * 0.6, q.z * 0.045));
+  let fiber = vnoise(vec3f(q.x * 1.05 + fineWarp, q.y * 1.05, q.z * 0.085));
+  let pore = smoothstep(0.58, 0.86, fiber) * poreBand;
+  let tone = clamp(ring + (streak - 0.5) * 0.26 * streakBand, 0.0, 1.0);
   let endBlend = smoothstep(0.75, 0.96, abs(dot(nl, a)));
-  return vec2f(clamp(mix(ring, ring * 0.85 + fiber * 0.15, endBlend), 0.0, 1.0), pore);
+  return vec2f(clamp(mix(tone, tone * 0.86 + fiber * 0.14, endBlend), 0.0, 1.0), pore);
 }
 fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -> f32 {
   let q = p / s;
@@ -349,7 +362,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   let fpScale = select(select(1.0, 0.42, kind >= 8u || kind == 6u), 0.65, kind == 11u);
   let fp = (footprint * fpScale) / s;
   
-  let fade = select(select(band(1.0, fp), band(0.45, fp), kind == 11u), 1.0 - smoothstep(0.18, 0.44, fp), kind == 4u);
+  let fade = select(select(select(band(1.0, fp), band(0.45, fp), kind == 11u), band(0.18, fp), kind == 15u), 1.0 - smoothstep(0.18, 0.44, fp), kind == 4u);
   let r = meshAxes();
   let nl = normalize(transpose(r) * n);
   if (kind == 11u) {
@@ -468,8 +481,11 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
   } else if (kind == 15u) {
     let wd = woodGrainEval(local - o, nl, a, s, fp);
-    let woodAlb = mix(0.54, 1.18, wd.x) * (1.0 - wd.y * 0.30);
+    let ringAlb = mix(0.54, 1.18, wd.x);
+    let veinDepth = mix(0.72, 1.14, wd.x);
+    let woodAlb = ringAlb * veinDepth * (1.0 - wd.y * 0.34);
     layer.albedoScale = mix(1.0, woodAlb, fade * k);
+    layer.specOcc = mix(1.0, 1.0 - wd.y * 0.48, fade * k);
     layer.rough = clamp(rough0 + (mix(0.14, -0.05, wd.x) + wd.y * 0.16) * k + (1.0 - fade) * 0.06 * k, 0.04, 1.0);
   } else if (kind == 6u) {
     layer.albedoScale = mix(1.0, mix(0.78, 1.10, h0), fade * k);

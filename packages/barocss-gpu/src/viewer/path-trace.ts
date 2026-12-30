@@ -309,7 +309,7 @@ export class PathTraceSession {
       const dofLensRadius = camera.projection === 'perspective' && dofConfig
         ? Math.min(dofConfig.focusDistance * 0.35, (dofConfig.aperture * 2 * dofConfig.focusDistance * half) / Math.max(1, height))
         : 0;
-      const f = new Float32Array(92), u = new Uint32Array(f.buffer);
+      const f = new Float32Array(96), u = new Uint32Array(f.buffer);
       const origin = camera.projection === 'perspective' ? camera.position : camera.position.map((v, i) => v + basis.forward[i] * camera.near);
       f.set([...origin, camera.projection === 'perspective' ? 1 : 0], 0);
       f.set([...basis.right, half * aspect], 4); f.set([...basis.up, half], 8); f.set([...basis.forward, dofFocusDist], 12);
@@ -359,6 +359,22 @@ export class PathTraceSession {
       // World-space shadow-catcher floor normal (default +Z, independent of tilted camera.up) + tight contact-AO core distance (#6015).
       const contactCoreDist = Math.max(4.0, sceneDiag * 0.03);
       f.set([catcherFloorNormal[0], catcherFloorNormal[1], catcherFloorNormal[2], contactCoreDist], 88);
+      // Dual studio environment: pack calibrated studio backdrop radiance for forward dielectric transmission escape
+      // so clear glass stays luminous against bright cyclorama sweeps while opaque metals keep full negative-fill contrast.
+      if (hdrEnv) {
+        const bgTop = snapshot.background ? linear(snapshot.background.top) : (env.renderStyle === 'studio-warm' ? [0.905, 0.896, 0.863] : [0, 0, 0]);
+        const bgBot = snapshot.background ? linear(snapshot.background.bottom) : bgTop;
+        const bgLin: [number, number, number] = [0.5 * (bgTop[0] + bgBot[0]), 0.5 * (bgTop[1] + bgBot[1]), 0.5 * (bgTop[2] + bgBot[2])];
+        const bgLum = 0.2126 * bgLin[0] + 0.7152 * bgLin[1] + 0.0722 * bgLin[2];
+        const tGate = Math.min(1, Math.max(0, (bgLum - 0.18) / (0.55 - 0.18)));
+        const brightGate = tGate * tGate * (3 - 2 * tGate);
+        if (brightGate > 1e-4) {
+          const exp = Math.max(0.25, typeof env.exposure === 'number' && Number.isFinite(env.exposure) && env.exposure > 0 ? env.exposure : 1);
+          const tmGain = env.toneMapping === 'agx' ? 2.6 : env.toneMapping === 'aces' ? 2.0 : 1.0;
+          const gain = tmGain / exp;
+          f.set([bgLin[0] * gain, bgLin[1] * gain, bgLin[2] * gain, brightGate], 92);
+        }
+      }
       session.block = f; session.params = storage(f, 'trace camera', true);
       const lights = storage(lightData, 'trace lights');
       session.atlas = device.createTexture({ label: 'trace image atlas', size: [atlasWidth, atlasHeight, maps.length + 1], format: 'rgba8unorm-srgb', usage: TextureUsage.TEXTURE_BINDING | TextureUsage.COPY_DST });
