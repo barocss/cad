@@ -145,9 +145,12 @@ export {
 } from './drawing-import-mcp.js';
 export {
   computeStepSha256Hex,
+  evaluateCurvedNurbsStepCorpusCase,
   evaluateStepCorpusEntry,
   evaluateStepGoldenCorpus,
   type StepCorpusEntryEvaluationResult,
+  type StepCurvedNurbsCorpusCaseInput,
+  type StepCurvedNurbsCorpusResult,
   type StepDownstreamModificationReport,
   type StepDownstreamModificationSpec,
   type StepGoldenCorpusEntryExpectation,

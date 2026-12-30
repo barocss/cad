@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   brepMassProperties,
+  brepSurfaceArea,
   checkBrep,
   evaluateCadPart,
+  evaluateSurfaceD1,
   exportStep,
   importStep,
   isFacetFace,
@@ -662,5 +664,113 @@ test('#6210: mixed-count closed-spline loft smooth=true + shell preserves smooth
     assert.equal(alignG1DerivativePair(pA, pM, pB, [bad, 1, 0], qM, qB, 1, 1), null, `qA=${bad} must return null`);
     assert.equal(alignG1DerivativePair(pA, pM, pB, qA, [1, bad, 0], qB, 1, 1), null, `qM=${bad} must return null`);
     assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, [2, bad, 0], 1, 1), null, `qB=${bad} must return null`);
+  }
+});
+
+test('#4942 Phase 4: smooth spline loft -> rolling-ball fillet -> shell preserves watertight NURBS B-Rep across open/closed/SE(3) and refuses t >= r with OFFSET_FOLDS', () => {
+  const closedSpline = (pts) => {
+    const n = pts.length;
+    return Array.from({ length: n }, (_, i) => {
+      const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n];
+      const p0 = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+      const p2 = [0.5 * (b[0] + c[0]), 0.5 * (b[1] + c[1])];
+      return { kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, b, p2], weights: [1, 1, 1] };
+    });
+  };
+  const s0 = closedSpline([[-14, 0], [0, 0], [14, 0], [12, 18], [-12, 18]]);
+  const s1 = closedSpline([[-20, 0], [-8, 0], [8, 0], [20, 0], [18, 24], [0, 28], [-18, 24]]);
+  const s2 = closedSpline([[-12, 0], [0, 0], [12, 0], [10, 16], [-10, 16]]);
+  const baseFeats = (plane) => [
+    { id: 'k0', kind: 'sketch', profile: 'loop', ...(plane ? { plane } : {}), segments: s0 },
+    { id: 'k1', kind: 'sketch', profile: 'loop', ...(plane ? { plane } : {}), segments: s1 },
+    { id: 'k2', kind: 'sketch', profile: 'loop', ...(plane ? { plane } : {}), segments: s2 },
+    { id: 'lf', kind: 'loft', smooth: true, sections: [{ sketch: 'k0', z: -30 }, { sketch: 'k1', z: 0 }, { sketch: 'k2', z: 30 }] },
+  ];
+
+  const lfBrep = evaluatePart(baseFeats()).outputs[0].brep;
+  const faceOfLoop = new Map(lfBrep.loops.map(lp => [lp.id, lp.face]));
+  const edgeById = new Map(lfBrep.edges.map(e => [e.id, e]));
+  const capEdges = (capName) => {
+    const fid = lfBrep.faces.find(f => f.name === capName).id;
+    return [...new Set(lfBrep.coedges.filter(c => faceOfLoop.get(c.loop) === fid).map(c => c.edge))].map(id => edgeById.get(id).name);
+  };
+  const topEdges = capEdges('lf.top');
+  const botEdges = capEdges('lf.bottom');
+
+  const flTop = evaluatePart([...baseFeats(), { id: 'fl', kind: 'fillet', target: 'lf', edges: topEdges, radius: 1.5 }]).outputs[0].brep;
+  const flTopArea = brepSurfaceArea(flTop);
+
+  // 1. 1-cap filleted loft -> open=bottom, open=top, and closed shell (t = 1.0 < r = 1.5)
+  let volOpenBottom = 0;
+  for (const [label, open, expectedShells] of [
+    ['1-cap open=bottom', ['lf.bottom'], 1],
+    ['1-cap open=top', ['lf.top'], 1],
+    ['1-cap closed', [], 2],
+  ]) {
+    const sh = evaluatePart([
+      ...baseFeats(),
+      { id: 'fl', kind: 'fillet', target: 'lf', edges: topEdges, radius: 1.5 },
+      { id: 'sh', kind: 'shell', target: 'fl', thickness: 1.0, open },
+    ]).outputs[0].brep;
+    assert.equal(checkBrep(sh, { strict: true }).valid, true, `${label}: strict B-Rep failed`);
+    assert.equal(sh.faces.filter(isFacetFace).length, 0, `${label}: must stay smooth NURBS (0 facets)`);
+    assert.equal(sh.shells.length, expectedShells, `${label}: shell count mismatch`);
+    const vol = brepMassProperties(sh, 1).volume;
+    if (label === '1-cap open=bottom') volOpenBottom = vol;
+    assert.ok(vol > 0.75 * flTopArea * 1.0 && vol < 1.05 * flTopArea * 1.0, `${label}: volume ${vol} outside thin-wall parity band`);
+    const rtBrep = importStep(exportStep(sh, { name: label.replace(/\W+/g, '_') }));
+    assert.equal(checkBrep(rtBrep, { strict: true }).valid, true, `${label}: STEP RT strict failed`);
+    const rtVol = brepMassProperties(rtBrep, 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6, `${label}: STEP RT volRelErr=${Math.abs(rtVol - vol) / vol}`);
+  }
+
+  // 2. 2-cap filleted loft -> open=top shell (t = 1.0 < r = 1.5) with zero Booleans & exact STEP RT
+  const flBothOpenTop = evaluatePart([
+    ...baseFeats(),
+    { id: 'fl', kind: 'fillet', target: 'lf', edges: [...botEdges, ...topEdges], radius: 1.5 },
+    { id: 'sh', kind: 'shell', target: 'fl', thickness: 1.0, open: ['lf.top'] },
+  ]).outputs[0].brep;
+  assert.equal(flBothOpenTop.source.family, 'shell');
+  assert.equal(flBothOpenTop.shells.length, 1);
+  assert.equal(flBothOpenTop.faces.filter(isFacetFace).length, 0);
+  assert.equal(checkBrep(flBothOpenTop, { strict: true }).valid, true);
+  const volBoth = brepMassProperties(flBothOpenTop, 1).volume;
+  const rtBoth = brepMassProperties(importStep(exportStep(flBothOpenTop, { name: 'fl_both_open_top' })), 1).volume;
+  assert.ok(Math.abs(rtBoth - volBoth) / volBoth <= 1e-6);
+
+  // Verify signed outward normal on outer bottom cap and signed inward-pointing cavity normal on inner bottom cap
+  const outerBot = flBothOpenTop.faces.find(f => f.name === 'lf.bottom');
+  const innerBot = flBothOpenTop.faces.find(f => f.name?.endsWith('.in.lf.bottom'));
+  assert.ok(outerBot && innerBot);
+  const signedNz = (face) => {
+    const dom = surfaceDomain(face.surface);
+    const { du, dv } = evaluateSurfaceD1(face.surface, 0.5 * (dom.u[0] + dom.u[1]), 0.5 * (dom.v[0] + dom.v[1]));
+    const nx = du[1] * dv[2] - du[2] * dv[1], ny = du[2] * dv[0] - du[0] * dv[2], nz = du[0] * dv[1] - du[1] * dv[0];
+    return (face.sense === 'reversed' ? -1 : 1) * nz / Math.hypot(nx, ny, nz);
+  };
+  assert.ok(signedNz(outerBot) <= -(1 - 1e-6), `expected outer bottom normal [0,0,-1], got nz=${signedNz(outerBot)}`);
+  assert.ok(signedNz(innerBot) >= 1 - 1e-6, `expected inner bottom cavity normal [0,0,+1], got nz=${signedNz(innerBot)}`);
+
+  // 3. SE(3) off-origin tilted frame invariance on 1-cap loft -> fillet -> shell
+  const se3Plane = { origin: [32, -18, 21], normal: [-0.6, 0.48, 0.64], xAxis: [0.8, 0.36, 0.48] };
+  const shTilted = evaluatePart([
+    ...baseFeats(se3Plane),
+    { id: 'fl', kind: 'fillet', target: 'lf', edges: topEdges, radius: 1.5 },
+    { id: 'sh', kind: 'shell', target: 'fl', thickness: 1.0, open: ['lf.bottom'] },
+  ]).outputs[0].brep;
+  assert.equal(checkBrep(shTilted, { strict: true }).valid, true);
+  const volTilted = brepMassProperties(shTilted, 1).volume;
+  assert.ok(Math.abs(volTilted - volOpenBottom) / volOpenBottom <= 1e-5, `SE(3) volume invariance drift ${Math.abs(volTilted - volOpenBottom) / volOpenBottom}`);
+
+  // 4. t >= r (e.g. t = 2.0 >= r = 1.5) refuses cleanly with [OFFSET_FOLDS], never [SHELL_FACE_KIND] or mesh corruption
+  for (const [edges, open] of [[topEdges, ['lf.bottom']], [[...botEdges, ...topEdges], ['lf.top']]]) {
+    assert.throws(
+      () => evaluatePart([
+        ...baseFeats(),
+        { id: 'fl', kind: 'fillet', target: 'lf', edges, radius: 1.5 },
+        { id: 'sh', kind: 'shell', target: 'fl', thickness: 2.0, open },
+      ]),
+      err => /OFFSET_FOLDS/.test(String(err?.code) + ' ' + String(err?.message)),
+    );
   }
 });

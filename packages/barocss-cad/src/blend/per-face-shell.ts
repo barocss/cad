@@ -433,7 +433,7 @@ const mStart = (s: MeridianSeg): XY => s.a;
 const mEnd = (s: MeridianSeg): XY => s.b;
 const sameXY = (p: XY, q: XY, tol: number): boolean => dist2(p, q) <= tol;
 
-function tangentAtXY(s: MeridianSeg, end: 0 | 1): XY {
+function tangentAtXY(s: { readonly kind: 'line'; readonly a: XY; readonly b: XY } | { readonly kind: 'arc'; readonly t0: number; readonly sweep: number }, end: 0 | 1): XY {
   if (s.kind === 'line') {
     const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], l = Math.hypot(dx, dy) || 1;
     return [dx / l, dy / l];
@@ -1641,33 +1641,20 @@ function offsetCurveSegment2(seg: CurveSegment2, distInward: number): CurveSegme
 }
 
 function segTangent2(s: CurveSegment2, end: 0 | 1): XY {
-  if (s.kind === 'line') {
-    const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], l = Math.hypot(dx, dy) || 1;
-    return [dx / l, dy / l];
-  }
-  if (s.kind !== 'arc') failShell('CAPABILITY', 'Extruded per-face Shell supports line and circular arc section edges.');
-  const a = end === 0 ? s.t0 : s.t0 + s.sweep;
-  const dir = s.sweep >= 0 ? 1 : -1;
-  return [-dir * Math.sin(a), dir * Math.cos(a)];
+  if (s.kind !== 'line' && s.kind !== 'arc') failShell('CAPABILITY', 'Extruded per-face Shell supports line and circular arc section edges.');
+  return tangentAtXY(s, end);
 }
 
-function intersectCurve2D(a: CurveSegment2, b: CurveSegment2, near: XY): XY | null {
-  return intersectSeg2Supports(a, b, near);
-}
+const intersectCurve2D = intersectSeg2Supports;
 
 function retrimCurvePair2D(a: CurveSegment2, b: CurveSegment2, pt: XY): [CurveSegment2, CurveSegment2] {
-  const endTrim = (s: CurveSegment2): CurveSegment2 => {
-    if (s.kind === 'line') return { ...s, b: pt };
+  const trim = (s: CurveSegment2, isEnd: boolean): CurveSegment2 => {
+    if (s.kind === 'line') return isEnd ? { ...s, b: pt } : { ...s, a: pt };
     if (s.kind !== 'arc') return s;
-    return { ...s, sweep: wrapArcSweep(Math.atan2(pt[1] - s.c[1], pt[0] - s.c[0]) - s.t0, s.sweep >= 0 ? 1 : -1) };
+    const ang = Math.atan2(pt[1] - s.c[1], pt[0] - s.c[0]), sg = s.sweep >= 0 ? 1 : -1;
+    return isEnd ? { ...s, sweep: wrapArcSweep(ang - s.t0, sg) } : { ...s, t0: ang, sweep: wrapArcSweep(s.t0 + s.sweep - ang, sg) };
   };
-  const startTrim = (s: CurveSegment2): CurveSegment2 => {
-    if (s.kind === 'line') return { ...s, a: pt };
-    if (s.kind !== 'arc') return s;
-    const stA = Math.atan2(pt[1] - s.c[1], pt[0] - s.c[0]);
-    return { ...s, t0: stA, sweep: wrapArcSweep(s.t0 + s.sweep - stA, s.sweep >= 0 ? 1 : -1) };
-  };
-  return [endTrim(a), startTrim(b)];
+  return [trim(a, true), trim(b, false)];
 }
 
 function buildErodedRingClean(
