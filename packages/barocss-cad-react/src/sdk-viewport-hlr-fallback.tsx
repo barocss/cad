@@ -65,6 +65,9 @@ function renderProjectedCurvePath(curve: ProjectedCurve): string {
 }
 
 function buildFallbackHlrSvg(snapshot: CadPartSnapshot, view: ViewId, width: number, height: number): string {
+  if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
+    throw new RangeError(`Invalid 2D HLR fallback dimensions: width=${String(width)}, height=${String(height)}.`);
+  }
   const breps: Brep[] = [];
   for (const output of snapshot.outputs) {
     assertValidBrep(output.brep);
@@ -75,12 +78,23 @@ function buildFallbackHlrSvg(snapshot: CadPartSnapshot, view: ViewId, width: num
   }
   const viewDef = FALLBACK_VIEWS[view] ?? FALLBACK_VIEWS.iso;
   const projection = projectBrepHiddenLines(breps, viewDef);
+  if (
+    !Number.isFinite(projection.min[0])
+    || !Number.isFinite(projection.min[1])
+    || !Number.isFinite(projection.max[0])
+    || !Number.isFinite(projection.max[1])
+  ) {
+    throw new RangeError('2D HLR fallback projection bounds must be finite.');
+  }
   const padding = 24;
   const innerW = Math.max(1, width - padding * 2);
   const innerH = Math.max(1, height - padding * 2);
   const dx = Math.max(1e-6, projection.max[0] - projection.min[0]);
   const dy = Math.max(1e-6, projection.max[1] - projection.min[1]);
   const scale = Math.min(innerW / dx, innerH / dy);
+  if (!Number.isFinite(scale) || scale <= 0) {
+    throw new RangeError(`Invalid 2D HLR fallback scale: ${String(scale)}.`);
+  }
   const ox = padding + (innerW - dx * scale) / 2 - projection.min[0] * scale;
   const oy = padding + (innerH + dy * scale) / 2 + projection.min[1] * scale;
 

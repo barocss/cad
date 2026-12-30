@@ -552,8 +552,8 @@ export const CadViewport: React.NamedExoticComponent<CadViewportProps> = /*#__PU
     }
   }, []);
 
-  const fallbackW = typeof width === 'number' && width > 0 ? width : 480;
-  const fallbackH = typeof height === 'number' && height > 0 ? height : 360;
+  const fallbackW = typeof width === 'number' && Number.isFinite(width) && width > 0 ? width : 480;
+  const fallbackH = typeof height === 'number' && Number.isFinite(height) && height > 0 ? height : 360;
 
   const [hlrFallbackFailed, setHlrFallbackFailed] = React.useState(false);
   React.useEffect(() => {
