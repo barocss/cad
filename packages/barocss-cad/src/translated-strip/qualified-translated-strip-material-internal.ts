@@ -1,3 +1,4 @@
+import { isDeepSame as same } from '../core/internal-hygiene.js';
 import type { TranslatedSurfaceBaseFaceResult } from './translated-surface-base-face.js';
 import type { TranslatedSurfaceEndFacesResult } from './translated-surface-end-faces.js';
 import type { TranslatedSurfaceStripVolumeResult } from './translated-surface-strip-volume.js';
@@ -32,7 +33,7 @@ class MaterialError extends KernelError {
   constructor(code:'MATERIAL'|'ORIENTATION',detail:string){super(('Qualified translated-strip material: '+detail).slice(0,1024));this.name='QualifiedTranslatedStripMaterialInternalError';this.code=code}
 }
 function check(condition:boolean,detail:string,orientation=false):asserts condition {if(!condition)throw new MaterialError(orientation?'ORIENTATION':'MATERIAL',detail)}
-function same(a:unknown,b:unknown):boolean {if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,i)=>same(value,b[i]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const x=a as Record<string,unknown>,y=b as Record<string,unknown>;return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(key=>Object.hasOwn(y,key)&&same(x[key],y[key]))}return Object.is(a,b)}
+
 function curveGeometry(curve:Curve):Omit<Curve,'id'>{return {kind:curve.kind,degree:curve.degree,knots:curve.knots,controlPoints:curve.controlPoints,weights:curve.weights}}
 
 /** Private trusted proof. The main leaf first validates ownership, all parents, global graph and actual source bindings. */

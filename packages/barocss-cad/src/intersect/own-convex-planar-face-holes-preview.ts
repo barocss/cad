@@ -1,4 +1,5 @@
-import { isDeepSame as same } from '../core/internal-hygiene.js';
+import { makeLabelAsciiIdValidator, makeLabelFiniteGuard, makeLabelCheck, type LabelAssert } from '../core/own-data.js';
+import { isDeepSame as same, makeCheckedDot } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
@@ -44,15 +45,15 @@ export interface ConvexPlanarFaceWithHolesMeshResult {
   boundaryPaths:ConvexHoleMeshBoundaryPath[];triangulation:ConvexHoleMeshTriangulation;report:ConvexPlanarFaceWithHolesMeshReport;
 }
 const LABEL='Own convex planar hole-face material mesh',TOL=CadNumericPolicy.linearTolerance,EPS=64*Number.EPSILON;
-function check(c:boolean,detail:string):asserts c {if(!c)throw new Error((LABEL+': '+detail).slice(0,1024));}
-function finite(n:number):number {check(Number.isFinite(n),'finite native homogeneous/Gram arithmetic required');return n;}
+const check: LabelAssert = makeLabelCheck(LABEL);
+const finite = makeLabelFiniteGuard(check, 'finite native homogeneous/Gram arithmetic required');
 function snapshot(input:unknown,results=false):unknown {
   let budget=results?131072:65536;const copy=(v:unknown,depth:number):unknown=>{check(--budget>=0&&depth<=(results?24:20),'own-data values/depth bound');if(v===null&&results)return null;if(typeof v==='number'){check(Number.isFinite(v),'finite own numbers');return v;}if(typeof v==='string'){check(v.length<=(results?262144:128),'bounded own string');return v;}if(typeof v==='boolean'&&results)return v;check(v!==null&&typeof v==='object','plain own data');const array=Array.isArray(v),proto=Object.getPrototypeOf(v),keys=Reflect.ownKeys(v),descriptors=Object.getOwnPropertyDescriptors(v);check(array?proto===Array.prototype:proto===Object.prototype||proto===null,'foreign own-data prototype');check(keys.length<=(array?(results?513:65):(results?48:16))&&keys.every(k=>typeof k==='string'&&k.length<=128&&'value'in descriptors[k]&&(array&&k==='length'||descriptors[k].enumerable===true)),'getter/symbol/hidden/excess own data');if(array){const n=descriptors.length.value as number;check(Number.isInteger(n)&&n>=0&&n<=(results?512:64)&&keys.length===n+1,'dense bounded own array');return Array.from({length:n},(_,i)=>{check(Object.hasOwn(descriptors,String(i)),'sparse own array');return copy(descriptors[String(i)].value,depth+1);});}return Object.fromEntries((keys as string[]).map(k=>[k,copy(descriptors[k].value,depth+1)]));};return copy(input,0);
 }
-function id(v:unknown):string {check(typeof v==='string'&&v.length<=48&&/^[A-Za-z_][A-Za-z0-9_-]*$/.test(v),'ASCII ID1..48 required');return v;}
+const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
-function dot(a:Point,b:Point):number{return finite(a.reduce((s,x,i)=>{const product=finite(x*b[i]);check(x===0||b[i]===0||product!==0,'nonzero native dot-product term underflowed to zero');return finite(s+product);},0));}
+const dot = makeCheckedDot(finite, check);
 
 function multiply(a:number,b:number):number {const value=finite(a*b);check(a===0||b===0||value!==0,'nonzero native tangent product underflowed to zero');return value;}
 function cross(a:Point,b:Point):Point{return[finite(multiply(a[1],b[2])-multiply(a[2],b[1])),finite(multiply(a[2],b[0])-multiply(a[0],b[2])),finite(multiply(a[0],b[1])-multiply(a[1],b[0]))];}

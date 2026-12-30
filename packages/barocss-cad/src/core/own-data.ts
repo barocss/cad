@@ -27,6 +27,143 @@ export const OWN_RECORD_REQUIRED = 'An own record is required';
 export const EXACT_OWN_FIELDS_REQUIRED = 'Exact own fields are required';
 export const OWN_RECORD = 'own record';
 export const EXACT_FIELDS_REQUIRED = 'exact fields required: ';
+export const ASCII_ID_1_48_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+export type LabelAssert = (condition: boolean, detail: string) => asserts condition;
+
+/** Build a labelled assertion guard `(condition, detail) => asserts condition`. */
+export function makeLabelCheck(label: string): LabelAssert {
+  return (condition: boolean, detail: string): asserts condition => {
+    if (!condition) throw new Error((label + ': ' + detail).slice(0, 1024));
+  };
+}
+
+/** Build an ASCII 1..48 identifier validator bound to a coded `(condition, code, detail)` checker. */
+export function makeCodedAsciiIdValidator<C>(
+  check: (condition: boolean, code: C, detail: string) => void,
+  code: C,
+  detail: string,
+): (value: unknown) => string {
+  return (value: unknown): string => {
+    check(typeof value === 'string' && value.length <= 48 && ASCII_ID_1_48_RE.test(value), code, detail);
+    return value as string;
+  };
+}
+
+/** Build an ASCII 1..48 identifier validator bound to a labelled `(condition, detail)` checker. */
+export function makeLabelAsciiIdValidator(
+  check: (condition: boolean, detail: string) => void,
+  detail = 'ASCII ID1..48 required',
+): (value: unknown) => string {
+  return (value: unknown): string => {
+    check(typeof value === 'string' && value.length <= 48 && ASCII_ID_1_48_RE.test(value), detail);
+    return value as string;
+  };
+}
+
+/** Build a finite-number guard bound to a labelled `(condition, detail)` checker. */
+export function makeLabelFiniteGuard(
+  check: (condition: boolean, detail: string) => void,
+  detail: string,
+): (value: number) => number {
+  return (value: number): number => {
+    check(Number.isFinite(value), detail);
+    return value;
+  };
+}
+
+/** Build an exact-fields own-record validator bound to a labelled `(condition, detail)` checker. */
+export function makeLabelOwnRecordValidator(
+  check: (condition: boolean, detail: string) => void,
+  recordDetail = OWN_RECORD,
+  fieldsPrefix = EXACT_FIELDS_REQUIRED,
+): (value: unknown, fields: readonly string[]) => Record<string, unknown> {
+  return (value: unknown, fields: readonly string[]): Record<string, unknown> => {
+    check(isOwnRecord(value), recordDetail);
+    const data = value as Record<string, unknown>;
+    check(hasExactOwnFields(data, fields), fieldsPrefix + fields.join(','));
+    return data;
+  };
+}
+
+/** Build a bounded Source0 UTF-16/UTF-8 size checker (<= 262,144 units/bytes). */
+export function makeBoundedSourceSizeChecker<C>(
+  check: (condition: boolean, code: C, detail: string) => void,
+  budgetCode: C,
+  detail = 'Complete Source0 exceeds262144 UTF16 units or UTF8 bytes',
+): (source: string) => { utf16: number; utf8: number } {
+  return (source: string): { utf16: number; utf8: number } => {
+    const size = { utf16: source.length, utf8: new TextEncoder().encode(source).length };
+    check(size.utf16 <= 262144 && size.utf8 <= 262144, budgetCode, detail);
+    return size;
+  };
+}
+
+interface SourceWideCopyState<C> {
+  remaining: number;
+  readonly ancestors: Set<object>;
+  readonly code: C;
+  readonly budget: C;
+  readonly check: (condition: boolean, code: C, detail: string) => void;
+}
+
+function copySourceWideOwn<C>(st: SourceWideCopyState<C>, value: unknown, depth: number): unknown {
+  const { check, code, budget } = st;
+  check(--st.remaining >= 0 && depth <= 64, budget, 'Own value or depth limit exceeded');
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    check(Number.isFinite(value), code, 'Finite own numbers are required');
+    return value;
+  }
+  if (typeof value === 'string') {
+    check(value.length <= 262144, budget, 'Own string limit exceeded');
+    return value;
+  }
+  check(typeof value === 'object' && !st.ancestors.has(value as object), code, 'Acyclic own data is required');
+  const obj = value as object;
+  const array = Array.isArray(obj);
+  const prototype = Object.getPrototypeOf(obj);
+  check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
+    code, 'Plain own-data prototypes are required');
+  const descriptors = Object.getOwnPropertyDescriptors(obj);
+  const keys = Reflect.ownKeys(obj);
+  check(keys.length <= (array ? 8193 : 64), budget, 'Own field limit exceeded');
+  check(keys.every(key => typeof key === 'string' && key.length <= 128 &&
+    'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)),
+  code, 'Getters, symbols and hidden fields are refused');
+  st.ancestors.add(obj);
+  let result: unknown;
+  if (array) {
+    const length = descriptors.length.value as number;
+    check(Number.isInteger(length) && length >= 0 && length <= 8192,
+      budget, 'Own array limit exceeded');
+    check(keys.length === length + 1, code, 'Dense arrays without extra fields are required');
+    result = Array.from({ length }, (_, index) => {
+      check(Object.hasOwn(descriptors, String(index)), code, 'Sparse arrays are refused');
+      return copySourceWideOwn(st, descriptors[String(index)].value, depth + 1);
+    });
+  } else {
+    result = Object.fromEntries((keys as string[]).map(key =>
+      [key, copySourceWideOwn(st, descriptors[key].value, depth + 1)]));
+  }
+  st.ancestors.delete(obj);
+  return result;
+}
+
+/** Build a source-wide bounded own-data snapshot function bound to module error codes. */
+export function makeSourceWideOwnSnapshot<C>(
+  check: (condition: boolean, code: C, detail: string) => void,
+  codes: { readonly INPUT: C; readonly OWNED: C; readonly BUDGET: C },
+): (input: unknown, owned?: boolean) => unknown {
+  return (input: unknown, owned = false): unknown =>
+    copySourceWideOwn({
+      remaining: 1048576,
+      ancestors: new Set<object>(),
+      code: owned ? codes.OWNED : codes.INPUT,
+      budget: owned ? codes.OWNED : codes.BUDGET,
+      check,
+    }, input, 0);
+}
 
 /** Whether a value is an object that is not an array (a record to read fields from). */
 export const isOwnRecord = (input: unknown): input is Record<string, unknown> => input !== null && typeof input === 'object' && !Array.isArray(input);

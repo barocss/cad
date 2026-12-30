@@ -1,4 +1,4 @@
-import type { Curve } from '../types.js';
+import type { Curve, Point } from '../types.js';
 
 /** Shared internal D1 evaluation state used by exact proof and trim diagnostics. */
 export type EvaluatedD1State<T> =
@@ -27,6 +27,31 @@ export function equalNumberArrays(a: readonly number[], b: readonly number[]): b
 /** Parameter domain `[knots[degree], knots[controlPoints.length]]` of a NURBS curve. */
 export function curveKnotDomain(curve: Curve): [number, number] {
   return [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]];
+}
+
+/** Build a checked 3D dot product guarding against non-finite intermediates and product underflow. */
+export function makeCheckedDot(
+  finite: (n: number) => number,
+  check: (condition: boolean, detail: string) => void,
+): (a: Point, b: Point) => number {
+  return (a: Point, b: Point): number =>
+    finite(a.reduce((s, x, i) => {
+      const product = finite(x * b[i]);
+      check(x === 0 || b[i] === 0 || product !== 0, 'nonzero native dot-product term underflowed to zero');
+      return finite(s + product);
+    }, 0));
+}
+
+/** Build a checked 3D cross product using caller-supplied `finite` and `product` arithmetic guards. */
+export function makeCheckedCross(
+  finite: (n: number) => number,
+  product: (a: number, b: number) => number,
+): (a: Point, b: Point) => Point {
+  return (a: Point, b: Point): Point => [
+    finite(product(a[1], b[2]) - product(a[2], b[1])),
+    finite(product(a[2], b[0]) - product(a[0], b[2])),
+    finite(product(a[0], b[1]) - product(a[1], b[0])),
+  ];
 }
 
 /** Collect identity strings (`id`, `name`, `*Id`, `*Ids`, `resultIdPrefix`) across copied own-data records. */

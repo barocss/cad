@@ -6,7 +6,7 @@ import { curveDecimal } from '../curves/curve-source.js';
 import type { Curve, Surface, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
 import { KernelError } from '../../core/barocss-error.js';
-import { EXACT_OWN_FIELDS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, SPARSE_OWN_ARRAY_FIELDS_REFUSED, hasExactOwnFields, isOwnRecord, ownSnapshot } from '../../core/own-data.js';
+import { EXACT_OWN_FIELDS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, SPARSE_OWN_ARRAY_FIELDS_REFUSED, hasExactOwnFields, isOwnRecord, ownSnapshot, makeCodedAsciiIdValidator } from '../../core/own-data.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -41,7 +41,7 @@ const CODE = PiecewiseRationalLoftDiagnosticCode;
 function check(condition: boolean, code: PiecewiseRationalLoftDiagnosticCode, detail: string): asserts condition { if (!condition) throw new PiecewiseRationalLoftError(code, detail); }
 function child<T>(action: () => T, detail: string): T { try { return action(); } catch (cause) { throw new PiecewiseRationalLoftError(CODE.NATIVE, detail, cause); } }
 function record(input: unknown, fields: string[], code: PiecewiseRationalLoftDiagnosticCode = CODE.INPUT): Record<string, unknown> { check(isOwnRecord(input), code, OWN_RECORD_REQUIRED); check(hasExactOwnFields(input, fields), code, EXACT_OWN_FIELDS_REQUIRED); return input; }
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), CODE.IDENTITY, 'ASCII ID1..48 is required'); return input; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 is required');
 const OWN: OwnSnapshotSpec<PiecewiseRationalLoftDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new PiecewiseRationalLoftError(code, detail); }, wrap: (code, detail, cause) => { throw new PiecewiseRationalLoftError(code, detail, cause); }, isRefusal: e => e instanceof PiecewiseRationalLoftError, sparse: SPARSE_OWN_ARRAY_FIELDS_REFUSED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'Finite native homogeneous observation arithmetic is required'); return value; }

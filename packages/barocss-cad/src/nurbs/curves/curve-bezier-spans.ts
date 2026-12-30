@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { evaluateCurveD1 } from '../../core/derivatives.js';
@@ -132,11 +133,7 @@ function record(value: unknown, fields: string[]): Record<string, unknown> {
     CODE.INPUT, 'exact fields required: ' + fields.join(','));
   return data;
 }
-function id(value: unknown): string {
-  check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..48 required');
-  return value;
-}
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function sourceCurve(curve: Curve, name: string): { curve: Curve; source: string; model: Model } {
   const decimal = (value: number) => native(() => curveDecimal(value, 'Curve Bezier span extraction'), 'source decimal');
   const list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';

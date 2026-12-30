@@ -1,3 +1,4 @@
+import { safeBrepVolume } from '../brep/safe-volume-internal.js';
 // #1563: Real B-Rep TNP v3 Revision Diff, Face-Anchored 3D Review Pin Rebinding & Visual Diff SVG Overlay.
 import type { Brep, BrepFace } from '../brep/brep-core.js';
 import { checkBrep } from '../brep/brep-check-internal.js';
@@ -7,7 +8,6 @@ import {
   resolveEntityV3,
   type BrepFaceSignature,
 } from '../brep/brep-lineage.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
 import { tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
 import {
   reconcileMergedFeatureGraph,
@@ -61,13 +61,7 @@ export interface TnpReboundPinResult {
   readonly displacementMM: number;
 }
 
-function safeVol(brep: Brep): number {
-  try {
-    return brepMassProperties(brep, 1).volume;
-  } catch {
-    return 0;
-  }
-}
+const safeVol = safeBrepVolume;
 
 function stableFaceLabel(f: BrepFace): string {
   return f.name ?? (f.id.split('/').pop() ?? f.id);

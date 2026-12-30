@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../core/own-data.js';
 import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { buildInterpolatingCurve, CurveInterpolationError } from '../nurbs/curves/curve-interpolation.js';
@@ -111,7 +112,7 @@ function record(input: unknown, fields: string[], code: MultiSectionLoftDiagnost
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'finite native parameter/observation arithmetic required'); return value; }
 function distance(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, i) => finite(value - b[i])))); }
 function relative(a: Point, b: Point): number { const difference = distance(a, b), value = finite(difference / Math.max(1, finite(Math.hypot(...a)), finite(Math.hypot(...b))));

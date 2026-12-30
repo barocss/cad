@@ -7,7 +7,7 @@ import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
-import { EXACT_FIELDS_REQUIRED, OWN_RECORD, hasExactOwnFields, isOwnRecord } from '../../core/own-data.js';
+import { EXACT_FIELDS_REQUIRED, OWN_RECORD, makeLabelAsciiIdValidator, makeLabelOwnRecordValidator, makeLabelFiniteGuard, makeLabelCheck, type LabelAssert } from '../../core/own-data.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
@@ -44,13 +44,13 @@ export interface AdaptiveCurveSamplingResult {
   parameters:number[];pointsMM:Point[];samples:AdaptiveCurveSample[];segments:AdaptiveCurveSegment[];operations:AdaptiveCurveSplitOperation[];report:AdaptiveCurveSamplingReport;
 }
 const LABEL='Adaptive native Curve sampling',EPS=64*Number.EPSILON;
-function check(c:boolean,detail:string):asserts c {if(!c)throw new Error((LABEL+': '+detail).slice(0,1024));}
-function finite(n:number):number {check(Number.isFinite(n),'finite native homogeneous/Gram arithmetic required');return n;}
+const check: LabelAssert = makeLabelCheck(LABEL);
+const finite = makeLabelFiniteGuard(check, 'finite native homogeneous/Gram arithmetic required');
 function snapshot(input:unknown,results=false):unknown {
   let budget=results?262144:4096;const copy=(v:unknown,depth:number):unknown=>{check(--budget>=0&&depth<=(results?24:8),'own-data values/depth bound');if(v===null&&results)return null;if(typeof v==='number'){check(Number.isFinite(v),'finite own numbers');return v;}if(typeof v==='string'){check(v.length<=(results?262144:128),'bounded own string');return v;}if(typeof v==='boolean'&&results)return v;check(v!==null&&typeof v==='object','plain own data');const array=Array.isArray(v),proto=Object.getPrototypeOf(v),keys=Reflect.ownKeys(v),descriptors=Object.getOwnPropertyDescriptors(v);check(array?proto===Array.prototype:proto===Object.prototype||proto===null,'foreign own-data prototype');check(keys.length<=(array?(results?4097:65):(results?64:16))&&keys.every(k=>typeof k==='string'&&k.length<=128&&'value'in descriptors[k]&&(array&&k==='length'||descriptors[k].enumerable===true)),'getter/symbol/hidden/excess own data');if(array){const n=descriptors.length.value as number;check(Number.isInteger(n)&&n>=0&&n<=(results?4096:64)&&keys.length===n+1,'dense bounded own array');return Array.from({length:n},(_,i)=>{check(Object.hasOwn(descriptors,String(i)),'sparse own array');return copy(descriptors[String(i)].value,depth+1);});}return Object.fromEntries((keys as string[]).map(k=>[k,copy(descriptors[k].value,depth+1)]));};return copy(input,0);
 }
-function record(v: unknown, keys: string[]): Record<string, unknown> { check(isOwnRecord(v), OWN_RECORD); check(hasExactOwnFields(v, keys), EXACT_FIELDS_REQUIRED + keys.join(',')); return v; }
-function id(v:unknown):string {check(typeof v==='string'&&v.length<=48&&/^[A-Za-z_][A-Za-z0-9_-]*$/.test(v),'ASCII ID1..48 required');return v;}
+const record = makeLabelOwnRecordValidator(check, OWN_RECORD, EXACT_FIELDS_REQUIRED);
+const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
 

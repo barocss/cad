@@ -78,6 +78,18 @@ export class PairedSurfaceBUVSplitFacesProofError extends KernelError {
   }
 }
 
+type CheckPairedBProof = (condition: boolean, code: PairedSurfaceBUVSplitFacesProofError['code'], detail: string, edgeIndex?: number | null) => asserts condition;
+
+function assertPairedBProof(
+  edges: readonly Edge[],
+  condition: boolean,
+  code: PairedSurfaceBUVSplitFacesProofError['code'],
+  detail: string,
+  edgeIndex: number | null = null,
+): asserts condition {
+  if (!condition) throw new PairedSurfaceBUVSplitFacesProofError(code, detail, edgeIndex, edgeIndex === null ? null : edges[edgeIndex]?.role ?? null);
+}
+
 /** Exact actual-source/image/region proof; no native calls or coordinate conversion. */
 export function provePairedSurfaceBUVSplitFacesTrusted(
   section: ExactPairedVLinearSurfaceIntersectionResult,
@@ -86,11 +98,8 @@ export function provePairedSurfaceBUVSplitFacesTrusted(
   world: World, vertices: Vertex[], edges: Edge[], loops: [Loop, Loop], faces: [Face, Face],
   q: SectionRationalContext,
 ): Proof {
-  function check(condition: boolean, code: PairedSurfaceBUVSplitFacesProofError['code'], detail: string,
-    edgeIndex: number | null = null): asserts condition {
-    if (!condition) throw new PairedSurfaceBUVSplitFacesProofError(code, detail,
-      edgeIndex, edgeIndex === null ? null : edges[edgeIndex]?.role ?? null);
-  }
+  const check: CheckPairedBProof = (condition, code, detail, edgeIndex = null) =>
+    assertPairedBProof(edges, condition, code, detail, edgeIndex);
   const same = (a: unknown, b: unknown): boolean => {
     if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) &&
       a.length === b.length && a.every((value, i) => same(value, b[i]));

@@ -461,6 +461,43 @@ function recipeRecordsInMillimetres(data: Map<number, StepEntity>, contextValue:
   return { record, auxiliary };
 }
 
+function recipeValueKey(
+  value: StepValue,
+  visitId: (id: number) => number,
+): unknown {
+  if (typeof value === 'string') return '';
+  if (typeof value === 'number' && !Number.isFinite(value)) return stepRefuse('non-finite recipe coordinate');
+  if (Array.isArray(value)) return value.map(item => recipeValueKey(item, visitId));
+  if (value && typeof value === 'object') {
+    if ('ref' in value) return { ref: visitId(value.ref) };
+    if ('type' in value) return { type: value.type, args: value.args.map(item => recipeValueKey(item, visitId)) };
+  }
+  return value;
+}
+
+function visitStepRecipeEntity(
+  id: number,
+  data: ReadonlyMap<number, StepEntity>,
+  normalized: ReturnType<typeof recipeRecordsInMillimetres> | undefined,
+  ids: Map<number, number>,
+  records: unknown[],
+): number {
+  const previous = ids.get(id);
+  if (previous !== undefined) return previous;
+  const raw = data.get(id);
+  if (!raw) return stepRefuse('missing recipe geometry instance');
+  const entity = normalized?.record(id, raw) ?? raw;
+  const ordinal = ids.size;
+  ids.set(id, ordinal);
+  const nextVisit = (refId: number) => visitStepRecipeEntity(refId, data, normalized, ids, records);
+  records[ordinal] = [
+    entity.type,
+    entity.args.map(arg => recipeValueKey(arg, nextVisit)),
+    entity.parts?.map(part => [part.type, part.args.map(arg => recipeValueKey(arg, nextVisit))]),
+  ];
+  return ordinal;
+}
+
 /** @internal Compare the submitted writer-profile geometry before import normalizes it. */
 export function stepGeometryRecipeKey(source: string, normalize?: RecipeLengthUnit): string {
   const data = parseStepData(source, true);
@@ -475,28 +512,7 @@ export function stepGeometryRecipeKey(source: string, normalize?: RecipeLengthUn
 
   // Preserve reference sharing and every geometric argument. Record numbers and descriptive strings can change.
   const ids = new Map<number, number>(), records: unknown[] = [];
-  const valueKey = (value: StepValue): unknown => {
-    if (typeof value === 'string') return '';
-    if (typeof value === 'number' && !Number.isFinite(value)) return stepRefuse('non-finite recipe coordinate');
-    if (Array.isArray(value)) return value.map(valueKey);
-    if (value && typeof value === 'object') {
-      if ('ref' in value) return { ref: visit(value.ref) };
-      if ('type' in value) return { type: value.type, args: value.args.map(valueKey) };
-    }
-    return value;
-  };
-  function visit(id: number): number {
-    const previous = ids.get(id);
-    if (previous !== undefined) return previous;
-    const raw = data.get(id);
-    if (!raw) return stepRefuse('missing recipe geometry instance');
-    const entity = normalized?.record(id, raw) ?? raw;
-    const ordinal = ids.size;
-    ids.set(id, ordinal);
-    records[ordinal] = [entity.type, entity.args.map(valueKey), entity.parts?.map(part => [part.type, part.args.map(valueKey)])];
-    return ordinal;
-  }
-  visit(root);
+  visitStepRecipeEntity(root, data, normalized, ids, records);
   for (const [id, entity] of data) {
     if (!ids.has(id) && !normalized?.auxiliary.has(id) && !recipeMetadata.has(entity.type)) stepRefuse('extra geometry or units outside the recipe representation');
   }

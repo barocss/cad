@@ -99,14 +99,19 @@ export class PairedSurfaceMaterialBodyProofError extends KernelError {
   }
 }
 
+type CheckPairedMaterialBodyProof = (condition: boolean, code: PairedSurfaceMaterialBodyProofError['code'], detail: string,
+  edgeIndex?: number | null, faceRole?: FaceRole | null) => asserts condition;
+
+function assertPairedMaterialBodyProof(condition: boolean, code: PairedSurfaceMaterialBodyProofError['code'], detail: string,
+  edgeIndex: number | null = null, faceRole: FaceRole | null = null): asserts condition {
+  if (!condition) throw new PairedSurfaceMaterialBodyProofError(code, detail, edgeIndex, faceRole);
+}
+
 /** Entire actual boundary/graph/source-defined material proof; no provider or qFloat calls. */
 export function provePairedSurfaceMaterialBodyTrusted(
   request: PairedSurfaceMaterialBodyRequest, closures: Closures, graph: Graph, q: SectionRationalContext,
 ): Proof {
-  function check(condition: boolean, code: PairedSurfaceMaterialBodyProofError['code'], detail: string,
-    edgeIndex: number | null = null, faceRole: FaceRole | null = null): asserts condition {
-    if (!condition) throw new PairedSurfaceMaterialBodyProofError(code, detail, edgeIndex, faceRole);
-  }
+  const check: CheckPairedMaterialBodyProof = assertPairedMaterialBodyProof;
   const same = (a: unknown, b: unknown): boolean => {
     if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => same(v, b[i]));
     if (a && b && typeof a === 'object' && typeof b === 'object') {

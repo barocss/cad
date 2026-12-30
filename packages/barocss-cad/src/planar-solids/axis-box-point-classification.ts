@@ -3,7 +3,7 @@ import type { AxisBoxSolidBooleanResult } from '../axis-box-boolean.js';
 import type { Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
-import { EXACT_OWN_FIELDS_REQUIRED, FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, SPARSE_OWN_ARRAY_FIELDS_REFUSED, hasExactOwnFields, isOwnRecord, ownSnapshot } from '../core/own-data.js';
+import { EXACT_OWN_FIELDS_REQUIRED, FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, OWN_RECORD_REQUIRED, type OwnSnapshotSpec, SPARSE_OWN_ARRAY_FIELDS_REFUSED, hasExactOwnFields, isOwnRecord, ownSnapshot, makeCodedAsciiIdValidator } from '../core/own-data.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
@@ -38,7 +38,7 @@ export interface AxisBoxSolidBooleanPointResult { boolean: AxisBoxSolidBooleanRe
 const CODE = AxisBoxSolidBooleanPointDiagnosticCode;
 function check(condition: boolean, code: AxisBoxSolidBooleanPointDiagnosticCode, detail: string): asserts condition { if (!condition) throw new AxisBoxSolidBooleanPointError(code, detail); }
 function record(input: unknown, fields: string[], code: AxisBoxSolidBooleanPointDiagnosticCode = CODE.INPUT): Record<string, unknown> { check(isOwnRecord(input), code, OWN_RECORD_REQUIRED); check(hasExactOwnFields(input, fields), code, EXACT_OWN_FIELDS_REQUIRED); return input; }
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), CODE.IDENTITY, 'ASCII ID1..48 is required'); return input; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 is required');
 const OWN: OwnSnapshotSpec<AxisBoxSolidBooleanPointDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new AxisBoxSolidBooleanPointError(code, detail); }, wrap: (code, detail, cause) => { throw new AxisBoxSolidBooleanPointError(code, detail, cause); }, isRefusal: e => e instanceof AxisBoxSolidBooleanPointError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, sparse: SPARSE_OWN_ARRAY_FIELDS_REFUSED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 function contexts(input: unknown): Set<string> { const values = new Set<string>(); const visit = (value: unknown, key = '') => { if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') values.add(value); } else if (Array.isArray(value)) value.forEach(item => visit(item, key)); else if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field); }; visit(input); return values; }

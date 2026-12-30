@@ -658,6 +658,43 @@ function certifiedDistanceUpperBound(
   return Math.hypot(h0, h1, h2) * (1 + 4 * Number.EPSILON);
 }
 
+function nearestPatchGridUV(G: FlatPatchGrid, x: Point): XY {
+  const data = G.data, xx = x[0], xy = x[1], xz = x[2];
+  let bestOff = 0, bestD2 = Infinity;
+  for (let off = 0; off < data.length; off += 5) {
+    const dx = data[off + 2] - xx, dy = data[off + 3] - xy, dz = data[off + 4] - xz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestD2) { bestD2 = d2; bestOff = off; }
+  }
+  return [data[bestOff], data[bestOff + 1]];
+}
+
+function* generatePatchIntersectionSeeds(
+  A: Patch,
+  B: Patch,
+  GA: FlatPatchGrid,
+  GB: FlatPatchGrid,
+  explicitSeeds: readonly Point[] | undefined,
+  raw: readonly { readonly x: Point; readonly ua: XY; readonly ub: XY }[],
+  h: number,
+  tol: number,
+  scratch: MarchScratch,
+  withinTolerance: (r: NonNullable<ReturnType<typeof onBoth>>) => boolean,
+  near: (x: Point, r: number) => boolean,
+  skipNear: ((x: Point, r: number) => boolean) | undefined,
+): Generator<{ hit: NonNullable<ReturnType<typeof onBoth>>; explicit: boolean }> {
+  for (const x of explicitSeeds ?? []) {
+    const s = onBoth(A, B, project(A, x, nearestPatchGridUV(GA, x), scratch), project(B, x, nearestPatchGridUV(GB, x), scratch), scratch);
+    if (s && withinTolerance(s) && len(sub(s.x, x)) <= 100 * tol && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield { hit: s, explicit: true };
+  }
+  for (const c of raw) {
+    // A crossing well within a traced chain's reach refines onto that chain: skipped unrefined.
+    if (near(c.x, h / 2) || skipNear?.(c.x, h / 2)) continue;
+    const s = onBoth(A, B, project(A, c.x, c.ua, scratch), project(B, c.x, c.ub, scratch), scratch);
+    if (s && withinTolerance(s) && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield { hit: s, explicit: false };
+  }
+}
+
 export function intersectPatches(A: Patch, B: Patch, options: {
   readonly step: number; readonly tolerance: number; readonly grid?: number;
   /** Seeds to leave out (points of an intersection the caller already has). */
@@ -1219,29 +1256,7 @@ export function intersectPatches(A: Patch, B: Patch, options: {
     return false;
   };
   // Given points first: each from the nearest grid point of either patch.
-  const nearest = (G: FlatPatchGrid, x: Point): XY => {
-    const data = G.data, xx = x[0], xy = x[1], xz = x[2];
-    let bestOff = 0, bestD2 = Infinity;
-    for (let off = 0; off < data.length; off += 5) {
-      const dx = data[off + 2] - xx, dy = data[off + 3] - xy, dz = data[off + 4] - xz;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 < bestD2) { bestD2 = d2; bestOff = off; }
-    }
-    return [data[bestOff], data[bestOff + 1]];
-  };
-  function* seeds(): Generator<{ hit: Hit; explicit: boolean }> {
-    for (const x of options.seeds ?? []) {
-      const s = onBoth(A, B, project(A, x, nearest(GA, x), scratch), project(B, x, nearest(GB, x), scratch), scratch);
-      if (s && withinTolerance(s) && len(sub(s.x, x)) <= 100 * tol && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield { hit: s, explicit: true };
-    }
-    for (const c of raw) {
-      // A crossing well within a traced chain's reach refines onto that chain: skipped unrefined.
-      if (near(c.x, h / 2) || options.skipNear?.(c.x, h / 2)) continue;
-      const s = onBoth(A, B, project(A, c.x, c.ua, scratch), project(B, c.x, c.ub, scratch), scratch);
-      if (s && withinTolerance(s) && inside(A, s.pa, 1e-9) && inside(B, s.pb, 1e-9)) yield { hit: s, explicit: false };
-    }
-  }
-  for (const { hit: initial, explicit } of seeds()) {
+  for (const { hit: initial, explicit } of generatePatchIntersectionSeeds(A, B, GA, GB, options.seeds, raw, h, tol, scratch, withinTolerance, near, options.skipNear)) {
     const isCovered = explicit ? coveredExplicit : covered;
     if (isCovered(initial.x) || options.skip?.(initial.x)) continue;
     let seed = initial;

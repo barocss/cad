@@ -1,3 +1,4 @@
+import { makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCoplanarFaceBooleanExtrusion } from './coplanar-face-boolean-extrusion.js';
 import type { CoplanarFaceBooleanExtrusionResult } from './coplanar-face-boolean-extrusion.js';
@@ -165,8 +166,7 @@ function finite(value: number): number { check(Number.isFinite(value), CODE.REPR
 function product(a: number, b: number): number { const value = finite(a * b);
   check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero display arithmetic product underflow'); return value; }
 function delta(a: Point, b: Point): Point { return a.map((value, i) => finite(value - b[i])) as Point; }
-function cross(a: Point, b: Point): Point { return [finite(product(a[1], b[2]) - product(a[2], b[1])),
-  finite(product(a[2], b[0]) - product(a[0], b[2])), finite(product(a[0], b[1]) - product(a[1], b[0]))]; }
+const cross = makeCheckedCross(finite, product);
 function dot(a: Point, b: Point): number { return a.reduce((sum, value, i) => finite(sum + product(value, b[i])), 0); }
 function unit(value: Point): Point { const length = finite(Math.hypot(...value)); check(length > 0, CODE.REPRESENTABILITY, 'nonzero actual native/display normal required');
   return value.map(component => { const result = finite(component / length); check(component === 0 || result !== 0, CODE.REPRESENTABILITY, 'nonzero normalized component underflow'); return result; }) as Point; }

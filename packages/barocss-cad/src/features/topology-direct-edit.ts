@@ -1,3 +1,4 @@
+import { safeBrepVolume } from '../brep/safe-volume-internal.js';
 // Topology-Changing Local Face Move / Tilt / Draft with Automatic Un-Fillet -> Edit -> Re-Fillet Loop (#3487).
 // Supports history-free and imported STEP solids, local mold draft around a neutral plane,
 // topology-changing face merge/split via exact analytic Boolean push-pull fallback,
@@ -8,10 +9,9 @@ import { checkBrep, type Brep, type BrepCheckReport, type BrepFace, isLineCurve 
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
 import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, clamp, neg, unitCross } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, addScaled, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Point } from '../types.js';
 import {
   deleteFacesAndHeal,
@@ -137,13 +137,7 @@ function topoBodyScale(brep: Brep): number {
   return maxC;
 }
 
-function topoSafeVolume(brep: Brep): number {
-  try {
-    return brepMassProperties(brep, 1).volume;
-  } catch {
-    return 0;
-  }
-}
+const topoSafeVolume = safeBrepVolume;
 
 function topoSolve3(rows: readonly [Point, Point, Point], b: readonly [number, number, number]): Point | null {
   const c0 = cross(rows[1], rows[2]);

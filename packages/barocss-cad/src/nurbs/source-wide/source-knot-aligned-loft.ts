@@ -1,3 +1,4 @@
+import { makeBoundedSourceSizeChecker } from '../../core/own-data.js';
 import { compileCadModel } from '../../model-compiler.js';
 import type { CadCompileResult } from '../../model-compiler.js';
 import type { CadAstDeclaration, CadAstValue } from '../../language/source-ast.js';
@@ -219,12 +220,7 @@ function snapshot(input: unknown, owned = false): unknown {
   };
   return copy(input, 0);
 }
-function sourceSize(source: string): Size {
-  const size = { utf16: source.length, utf8: new TextEncoder().encode(source).length };
-  check(size.utf16 <= 262144 && size.utf8 <= 262144, CODE.BUDGET,
-    'Complete Source0 exceeds262144 UTF16 units or UTF8 bytes');
-  return size;
-}
+const sourceSize = makeBoundedSourceSizeChecker(check, CODE.BUDGET);
 /** Count compact native JSON with original signed zeros and exactly one newline. */
 function fileSize(input: unknown, limit = 16777216): Size {
   let utf16 = 0, utf8 = 0;

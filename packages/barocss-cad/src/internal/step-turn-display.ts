@@ -258,6 +258,64 @@ function curvedStepFamily(brep: Brep): 'curved-screw' | 'curved-turn' | false {
 }
 
 /** Recognize compact turn and Screw families in a STEP solid for display sampling. */
+interface CompactTurnFrame {
+  readonly rows: XY[][];
+  readonly poles: Point[][];
+  readonly heights: number[];
+  matches(fit: ReturnType<typeof fitRectangularTurn>, pivot?: XY): boolean;
+}
+
+function buildCompactTurnFrame(
+  axis: Point,
+  height: number,
+  xAxis: Point,
+  origin: Point,
+  startNormal: Point,
+  endNormal: Point,
+  samplePoints: readonly (readonly Point[])[],
+  curves: readonly Curve[],
+  stations: readonly number[],
+  tolerance: number,
+): CompactTurnFrame | undefined {
+  if (height <= tolerance || [startNormal, endNormal].some(n => Math.abs(Math.abs(dot(n, axis)) - 1) > 1e-10)) return;
+  const y = cross(axis, xAxis);
+  const local = (point: Point): Point => {
+    const offset = sub(point, origin);
+    return [dot(offset, xAxis), dot(offset, y), dot(offset, axis)];
+  };
+  const rows = samplePoints.map(row => row.map(point => local(point).slice(0, 2) as XY));
+  const poles = curves.map(curve => curve.controlPoints.map(local));
+  const heights = stations.map(t => height * t);
+  const matches = (fit: ReturnType<typeof fitRectangularTurn>, [u, v]: XY = [0, 0]) =>
+    !!fit && curves.every((curve, i) => curve.knots.every((knot, j) => Math.abs(knot - fit.knots[j]) <= 8 * Number.EPSILON)
+      && poles[i].every(([a, b, z], j) => dist([a - u, b - v, z], fit.rails[i][j]) <= tolerance));
+  return { rows, poles, heights, matches };
+}
+
+function matchCompactPolygonScrew(
+  candidate: CompactTurnFrame,
+  sides: number,
+  stations: readonly number[],
+  tolerance: number,
+): 'screw' | undefined {
+  const pivot = externalScrewPivot(candidate.poles, tolerance, true);
+  if (!pivot) return;
+  const [u, v] = pivot;
+  const relative = candidate.rows.map(row => row.map(([a, b]): XY => [a - u, b - v]));
+  const fitTolerance = convexPolygonScrewAxisTolerance(relative[0]);
+  if (fitTolerance === undefined) return;
+  const centroid = (row: readonly XY[]): XY => row.reduce(([x, y], [a, b]): XY =>
+    [x + a / sides, y + b / sides], [0, 0] as XY);
+  const [x, y] = centroid(candidate.rows[0]);
+  if (!candidate.rows.some(row => {
+    const [a, b] = centroid(row);
+    return Math.hypot(a - x, b - y) > 4 * Math.max(fitTolerance, tolerance);
+  })) return;
+  // The native fitter proves all ordered sections and signed winding; the pole match proves
+  // the imported charts between those sections, including linear axial advance.
+  if (candidate.matches(fitConvexPolygonScrew(relative, candidate.heights, stations), pivot)) return 'screw';
+}
+
 export function compactStepTurnKind(brep: Brep): 'turn' | 'screw' | 'curved-screw' | 'curved-turn' | undefined {
   if (brep.edges.some(edge => edge.curve.degree === 2)) {
     try { return curvedStepFamily(brep) || undefined; } catch { return; }
@@ -323,40 +381,10 @@ export function compactStepTurnKind(brep: Brep): 'turn' | 'screw' | 'curved-scre
   const curves = ordered.map((edge, i) => edge!.vertices[0] === start.ring[i] ? edge!.curve : reverseCurve(edge!.curve));
   const stations = Array.from({ length: count }, (_, i) => i / (count - 1));
   const samplePoints = stations.map(t => curves.map(curve => evaluateCurve(curve, t)));
-  function frame(axis: Point, height: number, xAxis: Point = x) {
-    if (height <= tolerance || [start.normal, end.normal].some(n => Math.abs(Math.abs(dot(n, axis)) - 1) > 1e-10)) return;
-    const y = cross(axis, xAxis);
-    const local = (point: Point): Point => {
-      const offset = sub(point, origin);
-      return [dot(offset, xAxis), dot(offset, y), dot(offset, axis)];
-    };
-    const rows = samplePoints.map(row => row.map(point => local(point).slice(0, 2) as XY));
-    const poles = curves.map(curve => curve.controlPoints.map(local));
-    const heights = stations.map(t => height * t);
-    const matches = (fit: ReturnType<typeof fitRectangularTurn>, [u, v]: XY = [0, 0]) =>
-      !!fit && curves.every((curve, i) => curve.knots.every((knot, j) => Math.abs(knot - fit.knots[j]) <= 8 * Number.EPSILON)
-        && poles[i].every(([a, b, z], j) => dist([a - u, b - v, z], fit.rails[i][j]) <= tolerance));
-    return { rows, poles, heights, matches };
-  }
-
-  function polygonScrew(candidate: NonNullable<ReturnType<typeof frame>>): 'screw' | undefined {
-    const pivot = externalScrewPivot(candidate.poles, tolerance, true);
-    if (!pivot) return;
-    const [u, v] = pivot;
-    const relative = candidate.rows.map(row => row.map(([a, b]): XY => [a - u, b - v]));
-    const fitTolerance = convexPolygonScrewAxisTolerance(relative[0]);
-    if (fitTolerance === undefined) return;
-    const centroid = (row: readonly XY[]): XY => row.reduce(([x, y], [a, b]): XY =>
-      [x + a / sides, y + b / sides], [0, 0] as XY);
-    const [x, y] = centroid(candidate.rows[0]);
-    if (!candidate.rows.some(row => {
-      const [a, b] = centroid(row);
-      return Math.hypot(a - x, b - y) > 4 * Math.max(fitTolerance, tolerance);
-    })) return;
-    // The native fitter proves all ordered sections and signed winding; the pole match proves
-    // the imported charts between those sections, including linear axial advance.
-    if (candidate.matches(fitConvexPolygonScrew(relative, candidate.heights, stations), pivot)) return 'screw';
-  }
+  const frame = (axis: Point, height: number, xAxis: Point = x) =>
+    buildCompactTurnFrame(axis, height, xAxis, origin, start.normal, end.normal, samplePoints, curves, stations, tolerance);
+  const polygonScrew = (candidate: CompactTurnFrame) =>
+    matchCompactPolygonScrew(candidate, sides, stations, tolerance);
 
   if (sides <= 4) {
     const centered = frame(unit(delta), len(delta));

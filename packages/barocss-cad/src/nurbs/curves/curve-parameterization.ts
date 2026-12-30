@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { buildInterpolatingCurve, CurveInterpolationError } from './curve-interpolation.js';
 import type { CurveInterpolationResult } from './curve-interpolation.js';
 import { curveDomain } from '../../core/math.js';
@@ -77,7 +78,7 @@ function record(input: unknown, fields: string[], code: CurveParameterizationDia
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'finite chord/increment/fraction/mapped-parameter arithmetic required'); return value; }
 function product(a: number, b: number): number { const value = finite(a * b); check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero mapped parameter product underflow'); return value; }
 function quotient(a: number, b: number): number { const value = finite(a / b); check(a === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero parameter fraction underflow'); return value; }

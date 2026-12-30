@@ -1,3 +1,4 @@
+import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { evaluateCurveD1 } from '../../core/derivatives.js';
 import type { CurveD1Result } from '../../core/derivatives.js';
@@ -62,11 +63,8 @@ function snapshot(input: unknown): unknown {
   };
   return copy(input, 0);
 }
-function record(input: unknown, fields: string[]): Record<string, unknown> {
-  check(input !== null && typeof input === 'object' && !Array.isArray(input), 'record required');
-  const value = input as Record<string, unknown>; check(Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key)), 'exact fields required: ' + fields.join(',')); return value;
-}
-function id(input: unknown): string { check(typeof input === 'string' && input.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), 'ASCII ID1..48 required'); return input; }
+const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
+const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function finite(n: number): number { check(Number.isFinite(n), 'finite homogeneous coefficient arithmetic required'); return n; }
 function derivative(curve: Curve, parameter: number): BezierCurveDegreeD1Evaluation {

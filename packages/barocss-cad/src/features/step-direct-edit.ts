@@ -1,3 +1,4 @@
+import { safeBrepVolume } from '../brep/safe-volume-internal.js';
 // Imported STEP Direct-Edit Feature Recognition, 1-Click Resize, and Remove+Heal Defeaturing (#3443).
 // Works on history-free B-Rep solids imported from foreign STEP AP214/AP242 dialects (unnamed faces,
 // split 180° cylindrical seams, coaxial counterbores, fillets, chamfers, holes, pockets, and bosses).
@@ -6,7 +7,6 @@ import { finishBrepEdges } from '../blend/edge-finish.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
 import { checkBrep, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
-import { brepMassProperties } from '../brep/solid-mass.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
 import { cross, dot, len, sub, unit, addScaled, dotSub, neg } from '../core/vec3.js';
@@ -183,13 +183,7 @@ function stepBodyScale(brep: Brep): number {
   return m;
 }
 
-function stepSafeVol(brep: Brep): number {
-  try {
-    return brepMassProperties(brep, 1).volume;
-  } catch {
-    return 0;
-  }
-}
+const stepSafeVol = safeBrepVolume;
 
 function sameStepCylCarrier(
   a: Extract<FaceGeometry, { kind: 'cylinder' }>,

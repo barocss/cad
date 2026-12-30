@@ -1,7 +1,7 @@
 import type { Brep } from '../brep/brep-core.js';
 import { reportStageProgress, throwIfCancelled } from '../core/cancel.js';
 import { curveDomain, evaluateCurve, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, neg, unitCross, reject3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, dotSub, neg, unitCross, reject3 } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { readSurfaceColours } from './step-colours.js';
 import {
@@ -15,9 +15,7 @@ import {
   coneRecord,
   coneWrapper,
   expand,
-  geoAt,
   reverseCurve,
-  ringSlices,
   wrap,
   sweptAt,
   TAU,
@@ -26,7 +24,6 @@ import {
   type IEdge,
   type IFace,
   type ILoop,
-  type IUse,
   type OffsetBasisKind,
   type SurfDef,
   type Swept,
@@ -76,6 +73,50 @@ export interface StepParsedSolidState {
   readonly meshes: Brep[];
 }
 
+function stepAttrRefNo(v: StepValue | undefined): number {
+  if (!v || typeof v !== 'object' || !('ref' in v) || typeof (v as { ref: unknown }).ref !== 'number') return stepRefuse('expected an entity reference');
+  return (v as { ref: number }).ref;
+}
+
+function stepAttrNum(v: StepValue | undefined): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return stepRefuse('expected a finite numeric attribute');
+  return v;
+}
+
+function stepAttrList(v: StepValue | undefined): StepValue[] {
+  if (!Array.isArray(v)) return stepRefuse('expected a list attribute');
+  return v;
+}
+
+function stepAttrFlag(v: StepValue | undefined): boolean {
+  if (!v || typeof v !== 'object' || !('enum' in v) || ((v as { enum: unknown }).enum !== 'T' && (v as { enum: unknown }).enum !== 'F')) {
+    return stepRefuse('expected a STEP boolean (.T. or .F.)');
+  }
+  return (v as { enum: string }).enum === 'T';
+}
+
+function parseStepBsplineCurve(
+  e: StepEntity,
+  pointOf: (v: StepValue) => Point,
+  splineParts: (e: StepEntity, kind: 'CURVE' | 'SURFACE') => { base: StepValue[]; knots: StepValue[]; weights: StepEntity | undefined } | null,
+): Curve | null {
+  let c: Curve | null = null;
+  if (e.type === 'B_SPLINE_CURVE_WITH_KNOTS') {
+    const g = e.args, degree = stepAttrNum(g[1]), controlPoints = stepAttrList(g[2]).map(pointOf);
+    c = makeCurve('c', degree, expand(stepAttrList(g[7]).map(stepAttrNum), stepAttrList(g[6]).map(stepAttrNum), degree, controlPoints.length), controlPoints, controlPoints.map(() => 1));
+  } else {
+    const parts = splineParts(e, 'CURVE');
+    if (parts) {
+      const { base: bc, knots: kn, weights: w } = parts, degree = stepAttrNum(bc[0]), controlPoints = stepAttrList(bc[1]).map(pointOf);
+      c = makeCurve('c', degree, expand(stepAttrList(kn[1]).map(stepAttrNum), stepAttrList(kn[0]).map(stepAttrNum), degree, controlPoints.length), controlPoints, w ? stepAttrList(w.args[0]).map(stepAttrNum) : controlPoints.map(() => 1));
+    }
+  }
+  if (c) {
+    try { validateCurve(c); } catch (err) { stepRefuse((err as Error).message); }
+  }
+  return c;
+}
+
 export function parseStepSolidEntities(
   data: Map<number, StepEntity>,
   id: string,
@@ -84,24 +125,10 @@ export function parseStepSolidEntities(
   const requireRadianCone = checkConeAngleUnits(data);
   let trackOffsets = false; for (const entity of data.values()) if (entity.type === 'OFFSET_SURFACE') { trackOffsets = true; break; }
   const get = (v: StepValue | undefined): StepEntity => { if (!v || typeof v !== 'object' || !('ref' in v)) stepRefuse('expected a reference'); const e = data.get((v as { ref: number }).ref); if (!e) stepRefuse(`#${(v as { ref: number }).ref} is missing`); return e!; };
-  const refNo = (v: StepValue | undefined): number => {
-    if (!v || typeof v !== 'object' || !('ref' in v) || typeof (v as { ref: unknown }).ref !== 'number') return stepRefuse('expected an entity reference');
-    return (v as { ref: number }).ref;
-  };
-  const num = (v: StepValue | undefined): number => {
-    if (typeof v !== 'number' || !Number.isFinite(v)) return stepRefuse('expected a finite numeric attribute');
-    return v;
-  };
-  const list = (v: StepValue | undefined): StepValue[] => {
-    if (!Array.isArray(v)) return stepRefuse('expected a list attribute');
-    return v;
-  };
-  const flag = (v: StepValue | undefined): boolean => {
-    if (!v || typeof v !== 'object' || !('enum' in v) || ((v as { enum: unknown }).enum !== 'T' && (v as { enum: unknown }).enum !== 'F')) {
-      return stepRefuse('expected a STEP boolean (.T. or .F.)');
-    }
-    return (v as { enum: string }).enum === 'T';
-  };
+  const refNo = stepAttrRefNo;
+  const num = stepAttrNum;
+  const list = stepAttrList;
+  const flag = stepAttrFlag;
   const splineParts = (e: StepEntity, kind: 'CURVE' | 'SURFACE') => {
     if (!e.parts) return null;
     const baseType = `B_SPLINE_${kind}`, explicitType = `${baseType}_WITH_KNOTS`, rationalType = `RATIONAL_${baseType}`;
@@ -246,23 +273,7 @@ export function parseStepSolidEntities(
     const c = same ? applyBsplineTrim(rawCurve, trimmed, a, b) : reverseCurve(applyBsplineTrim(rawCurve, trimmed, b, a));
     return { kind: 'curve', c };
   };
-  function bsplineOf(e: StepEntity): Curve | null {
-    let c: Curve | null = null;
-    if (e.type === 'B_SPLINE_CURVE_WITH_KNOTS') {
-      const g = e.args, degree = num(g[1]), controlPoints = list(g[2]).map(pointOf);
-      c = makeCurve('c', degree, expand(list(g[7]).map(num), list(g[6]).map(num), degree, controlPoints.length), controlPoints, controlPoints.map(() => 1));
-    } else {
-      const parts = splineParts(e, 'CURVE');
-      if (parts) {
-        const { base: bc, knots: kn, weights: w } = parts, degree = num(bc[0]), controlPoints = list(bc[1]).map(pointOf);
-        c = makeCurve('c', degree, expand(list(kn[1]).map(num), list(kn[0]).map(num), degree, controlPoints.length), controlPoints, w ? list(w.args[0]).map(num) : controlPoints.map(() => 1));
-      }
-    }
-    if (c) {
-      try { validateCurve(c); } catch (err) { stepRefuse((err as Error).message); }
-    }
-    return c;
-  }
+  const bsplineOf = (e: StepEntity): Curve | null => parseStepBsplineCurve(e, pointOf, splineParts);
   /** A swept curve; a line gives an analytic surface instead (a plane, cylinder or cone). */
   const sweptOf = (source: StepValue): Swept | { line: Point; dir: Point } => {
     const { e, trimmed } = unwrapChain(source);

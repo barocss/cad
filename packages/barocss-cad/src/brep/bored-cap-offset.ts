@@ -102,22 +102,43 @@ function cylinderPair(cylinders: readonly BrepFace[], extent: number, out: 1 | -
   return { center: a.center, radius: a.radius };
 }
 
+function readNativeLoopUses(
+  loopById: ReadonlyMap<string, BrepLoop>,
+  coedgeById: ReadonlyMap<string, Brep['coedges'][number]>,
+  edgeById: ReadonlyMap<string, BrepEdge>,
+  faceById: ReadonlyMap<string, BrepFace>,
+  face: BrepFace,
+  loop: BrepLoop,
+  count: number,
+): Use[] | undefined {
+  if (loop.face !== face.id || loop.coedges.length !== count) return undefined;
+  const result: Use[] = [];
+  for (const id of loop.coedges) {
+    const use = coedgeById.get(id), twin = use?.twin ? coedgeById.get(use.twin) : undefined;
+    const edge = use && edgeById.get(use.edge), other = twin && loopById.get(twin.loop);
+    const neighbor = other && faceById.get(other.face);
+    if (!use?.pcurve || use.loop !== loop.id || !edge || !twin || twin.twin !== id || twin.edge !== use.edge
+      || twin.sense === use.sense || !other || !neighbor || neighbor === face || !neighbor.loops.includes(other.id)) return undefined;
+    result.push({ edge, pcurve: use.pcurve, neighbor, neighborLoop: other });
+  }
+  return new Set(result.map(use => use.edge.id)).size === count ? result : undefined;
+}
+
+function readOuterLoopUses(
+  loopById: ReadonlyMap<string, BrepLoop>,
+  readUses: (face: BrepFace, loop: BrepLoop, count: number) => Use[] | undefined,
+  face: BrepFace,
+  count: number,
+): Use[] | undefined {
+  const matches = face.loops.map(id => loopById.get(id)).filter(loop => loop?.kind === 'outer');
+  return matches.length === 1 && matches[0] ? readUses(face, matches[0], count) : undefined;
+}
+
 function nativeLoopReader(brep: Brep) {
   const loopById = byId(brep.loops), coedgeById = byId(brep.coedges), edgeById = byId(brep.edges), faceById = byId(brep.faces);
   // Resolve every use through its actual twin, independently of the authored face names.
-  function readUses(face: BrepFace, loop: BrepLoop, count: number): Use[] | undefined {
-    if (loop.face !== face.id || loop.coedges.length !== count) return undefined;
-    const result: Use[] = [];
-    for (const id of loop.coedges) {
-      const use = coedgeById.get(id), twin = use?.twin ? coedgeById.get(use.twin) : undefined;
-      const edge = use && edgeById.get(use.edge), other = twin && loopById.get(twin.loop);
-      const neighbor = other && faceById.get(other.face);
-      if (!use?.pcurve || use.loop !== loop.id || !edge || !twin || twin.twin !== id || twin.edge !== use.edge
-        || twin.sense === use.sense || !other || !neighbor || neighbor === face || !neighbor.loops.includes(other.id)) return undefined;
-      result.push({ edge, pcurve: use.pcurve, neighbor, neighborLoop: other });
-    }
-    return new Set(result.map(use => use.edge.id)).size === count ? result : undefined;
-  }
+  const readUses = (face: BrepFace, loop: BrepLoop, count: number): Use[] | undefined =>
+    readNativeLoopUses(loopById, coedgeById, edgeById, faceById, face, loop, count);
   return { loopById, readUses };
 }
 
@@ -153,10 +174,8 @@ function admittedAxialStock(brep: Brep, kind: StockKind, retainedCardinalTrims =
     if (!poles.every(p => p.length === 3 && p.every(Number.isFinite)) || !(geometryScaleMM(poles) <= CadNumericPolicy.coordinateAbs)) return undefined;
   }
 
-  function uses(face: BrepFace, count: number): Use[] | undefined {
-    const matches = face.loops.map(id => loopById.get(id)).filter(loop => loop?.kind === 'outer');
-    return matches.length === 1 && matches[0] ? readUses(face, matches[0], count) : undefined;
-  }
+  const uses = (face: BrepFace, count: number): Use[] | undefined =>
+    readOuterLoopUses(loopById, readUses, face, count);
 
   const caps = new Map<number, BrepFace>(), cylinders: BrepFace[] = [];
   const outerWalls = new Set<BrepFace>(), innerWalls = new Set<BrepFace>();

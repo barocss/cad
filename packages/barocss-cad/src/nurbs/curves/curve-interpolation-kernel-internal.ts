@@ -1,3 +1,4 @@
+import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, evaluateCurve, curveDomain } from '../../core/math.js';
 import { KernelError } from '../../core/barocss-error.js';
@@ -60,7 +61,7 @@ export function sameCurveInterpolationKernelData(a: unknown, b: unknown): boolea
   if (a && b && typeof a === 'object' && typeof b === 'object') { const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
     return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(key => Object.hasOwn(y, key) && sameCurveInterpolationKernelData(x[key], y[key])); } return Object.is(a, b);
 }
-function id(value: unknown): string { check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required'); return value; }
+const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'finite knot/basis/elimination/backsubstitution arithmetic required'); return value; }
 function product(a: number, b: number): number { const value = finite(a * b); check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero interpolation product underflow'); return value; }
 function quotient(a: number, b: number): number { const value = finite(a / b); check(a === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero interpolation quotient underflow'); return value; }

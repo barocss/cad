@@ -1,3 +1,4 @@
+import { isDeepSame as same } from '../core/internal-hygiene.js';
 import { validateQualifiedTranslatedStripBody } from './qualified-translated-strip-body.js';
 import type { QualifiedTranslatedStripBodyResult } from './qualified-translated-strip-body.js';
 import { buildQualifiedStripMeshFaceSamplesTrusted } from './qualified-translated-strip-body-mesh-domain-internal.js';
@@ -48,7 +49,7 @@ function check(condition:boolean,code:QualifiedTranslatedStripBodyMeshDiagnostic
 function finite(value:number):number {check(Number.isFinite(value),CODE.REPRESENTABILITY,'Native mesh arithmetic must be finite');return value}
 function point(value:Point):Point {check(Array.isArray(value)&&value.length===3&&value.every(Number.isFinite),CODE.REPRESENTABILITY,'An actual finite native XYZ triple is required');return [value[0],value[1],value[2]]}
 function gap(a:Point,b:Point):number {return finite(Math.hypot(finite(a[0]-b[0]),finite(a[1]-b[1]),finite(a[2]-b[2])))}
-function same(a:unknown,b:unknown):boolean {if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,i)=>same(value,b[i]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const x=a as Record<string,unknown>,y=b as Record<string,unknown>;return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(key=>Object.hasOwn(y,key)&&same(x[key],y[key]))}return Object.is(a,b)}
+
 function record(input:unknown,fields:string[],code:QualifiedTranslatedStripBodyMeshDiagnosticCode=CODE.INPUT):Record<string,unknown> {check(input!==null&&typeof input==='object'&&!Array.isArray(input),code,'Exact own record required');const value=input as Record<string,unknown>;check(Object.keys(value).length===fields.length&&fields.every(field=>Object.hasOwn(value,field)),code,'Exact frozen own fields required');return value}
 function id(input:unknown):string {check(typeof input==='string'&&input.length<=48&&/^[A-Za-z_][A-Za-z0-9_]*$/.test(input),CODE.INPUT,'New ASCII identifier1..48 required');return input}
 function snapshot(input:unknown,owned=false):unknown {
