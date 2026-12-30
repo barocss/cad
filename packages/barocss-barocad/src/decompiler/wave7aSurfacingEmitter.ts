@@ -1,25 +1,10 @@
-import { bodyKey, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { type SharedDecompileContext as Wave7ADecompileContext } from './decompilerSharedHelpers.js';
+import { bodyKey, type ModelNode } from '@barocss/cad-model/doc';
 import { getUpstreamNodeRefs } from '../compiler/pathAndSweepBuilders.js';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { emitPlanarCubicCurveOrSplineLines } from './sketchChainEmitter.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
-
-interface Wave7ADecompileContext {
-  readonly doc: StudioDoc;
-  readonly nodes: readonly ModelNode[];
-  readonly params: Readonly<Record<string, number>>;
-  readonly bodyIdOfNode: Map<number, string>;
-  readonly foldTransformChain: (idx: number) => {
-    terminalIdx: number;
-    rot: [number, number, number];
-    at: [number, number, number];
-  };
-  readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
-  readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
-  readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
-  readonly nextSketchId: () => string;
-}
 
 function fmtStrList(items: readonly string[]): string {
   return `[${items.map((item) => JSON.stringify(item)).join(', ')}]`;

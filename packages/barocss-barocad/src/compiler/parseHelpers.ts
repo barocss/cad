@@ -1,3 +1,4 @@
+import { matMul3 as mulMat3, buildStrutXAxis, cross3 } from '../sharedHelpers.js';
 import { suggestClosestIdentifier } from './diagnostics.js';
 import type { DocPlane } from '@barocss/cad-model/doc';
 import {
@@ -602,13 +603,7 @@ export function dot3(a: readonly [number, number, number], b: readonly [number, 
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-export function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
+export { cross3 };
 
 export function normalize3(v: readonly [number, number, number]): [number, number, number] {
   const len = Math.hypot(v[0], v[1], v[2]);
@@ -616,13 +611,7 @@ export function normalize3(v: readonly [number, number, number]): [number, numbe
   return [v[0] / len, v[1] / len, v[2] / len];
 }
 
-export function buildStrutXAxis(u: readonly [number, number, number]): [number, number, number] {
-  const xy = Math.hypot(u[0], u[1]);
-  if (xy > 1e-6) {
-    return [-u[1] / xy, u[0] / xy, 0];
-  }
-  return [1, 0, 0];
-}
+export { buildStrutXAxis };
 
 export function parseShellOpenTokens(
   rawOpen: string | undefined,
@@ -768,19 +757,7 @@ export function eulerXYZToMat3(rotDeg: readonly [number, number, number]): Mat3 
   ];
 }
 
-export function mulMat3(a: Mat3, b: Mat3): Mat3 {
-  return [
-    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
-    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
-    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
-    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
-    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
-    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
-    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
-    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
-    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
-  ];
-}
+export { mulMat3 };
 
 export function mulMat3Vec3(m: Mat3, v: readonly [number, number, number]): [number, number, number] {
   return [

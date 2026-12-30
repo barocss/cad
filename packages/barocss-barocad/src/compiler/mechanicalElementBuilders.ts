@@ -1,9 +1,9 @@
+import { parseBracketIntInRange as parsePositiveIntInRange, applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import { ISO_FASTENER_DIMS, type IsoFastenerDims, type LoopSegment, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
-  evalScalarExpr,
   parseAngleVec3,
   parseKvArgs,
   parseQuotedString,
@@ -66,53 +66,8 @@ const VALID_CAM_KEYS: ReadonlySet<string> = new Set([
   'follower', 'roller', 'axis', 'at', 'rot', 'color', 'material',
 ]);
 
-function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
-  if (localBodies.has(id)) {
-    throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-  }
-}
-
-function parseAxisOpt(raw: string | undefined, construct: string): 'x' | 'y' | 'z' {
-  if (raw === undefined) return 'z';
-  const cleaned = raw.replace(/^["']|["']$/g, '').trim().toLowerCase();
-  if (cleaned === 'x' || cleaned === 'y' || cleaned === 'z') return cleaned;
-  throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
-}
-
-function axisRotDeg(axis: 'x' | 'y' | 'z'): [number, number, number] {
-  if (axis === 'x') return [0, 90, 0];
-  if (axis === 'y') return [-90, 0, 0];
-  return [0, 0, 0];
-}
-
-function applyAxisAndTransforms(
-  ctx: SliceEvaluatorContext,
-  rootIdx: number,
-  axis: 'x' | 'y' | 'z',
-  rot: [number, number, number],
-  at: [number, number, number],
-): number {
-  const afterAxis = axis === 'z' ? rootIdx : ctx.applyTransforms(rootIdx, axisRotDeg(axis), [0, 0, 0]);
-  return ctx.applyTransforms(afterAxis, rot, at);
-}
-
 function isZeroVec(v: readonly [number, number, number]): boolean {
   return Math.abs(v[0]) < 1e-9 && Math.abs(v[1]) < 1e-9 && Math.abs(v[2]) < 1e-9;
-}
-
-function parsePositiveIntInRange(
-  raw: string,
-  label: string,
-  minVal: number,
-  maxVal: number,
-  env: Readonly<Record<string, number>>,
-): number {
-  const v = evalScalarExpr(raw, env, label);
-  const rounded = Math.round(v);
-  if (!Number.isFinite(v) || Math.abs(v - rounded) > 1e-6 || rounded < minVal || rounded > maxVal) {
-    throw new Error(`${label} must be an integer in [${minVal}, ${maxVal}] (got ${raw})`);
-  }
-  return rounded;
 }
 
 function parseIsoFastener(rawSize: string | undefined, construct: string): { readonly size: string; readonly row: IsoFastenerDims } {

@@ -1,23 +1,12 @@
+import { faceCentroidOfMesh as faceCentroid } from '../sharedHelpers.js';
+import { type SharedDecompileContext as Wave7cDecompileContext } from './decompilerSharedHelpers.js';
 import { frameSegmentEnds, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { dot3 } from '../compiler/parseHelpers.js';
 import { pickSemanticSheetEdge, SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
 import { comparePlanarFaceCandidates, isSheetSkinFace } from '../compiler/sheetFormingHelpers.js';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
-import type { SliceBody } from '../compiler/types.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
-
-interface Wave7cDecompileContext {
-  readonly doc: StudioDoc;
-  readonly nodes: readonly ModelNode[];
-  readonly params: Readonly<Record<string, number>>;
-  readonly bodyIdOfNode: Map<number, string>;
-  readonly foldTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
-  readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
-  readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
-  readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
-  readonly nextSketchId: () => string;
-}
 
 const SEMANTIC_DIRS: readonly (readonly [string, readonly [number, number, number]])[] = [
   ['top', SHEET_DIR_VECTORS.top],
@@ -28,23 +17,6 @@ const SEMANTIC_DIRS: readonly (readonly [string, readonly [number, number, numbe
   ['left', SHEET_DIR_VECTORS.left],
   ['right', SHEET_DIR_VECTORS.right],
 ];
-
-function faceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  let sx = 0;
-  let sy = 0;
-  let sz = 0;
-  let count = 0;
-  for (let v = 0; v < fids.length; v++) {
-    if (fids[v] !== faceIdx) continue;
-    sx += pos[v * 3];
-    sy += pos[v * 3 + 1];
-    sz += pos[v * 3 + 2];
-    count++;
-  }
-  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
-}
 
 function fmt2D(pair: readonly [unknown, unknown], params: Readonly<Record<string, number>>): string {
   return `[${fmtNum(numDim(pair[0] as number, params, 0))}, ${fmtNum(numDim(pair[1] as number, params, 0))}]`;

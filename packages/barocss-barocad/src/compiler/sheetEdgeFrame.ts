@@ -1,3 +1,4 @@
+import { faceMeshArea } from '../sharedHelpers.js';
 import { cross3, dot3, normalize3 } from './parseHelpers.js';
 import type { SliceBody } from './types.js';
 
@@ -35,27 +36,6 @@ const isCapEndFace = (n: string): boolean => /\.(?:start|end)$/.test(n);
 const isPlateSideFace = (n: string): boolean => /\.side\d+$/.test(n) && !isCutSideFace(n) && !isTrimFace(n);
 const isPlateTopFace = (n: string): boolean => /\.top$/.test(n) && !isCutSideFace(n) && !isTrimFace(n);
 const isPlateBottomFace = (n: string): boolean => /\.bottom$/.test(n) && !isCutSideFace(n) && !isTrimFace(n);
-
-function faceMeshArea(body: SliceBody, faceIdx: number): number {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  const idx = body.mesh.indices;
-  let area = 0;
-  for (let t = 0; t + 2 < idx.length; t += 3) {
-    const a = idx[t];
-    if (fids[a] !== faceIdx) continue;
-    const b = idx[t + 1];
-    const c = idx[t + 2];
-    const abx = pos[b * 3] - pos[a * 3];
-    const aby = pos[b * 3 + 1] - pos[a * 3 + 1];
-    const abz = pos[b * 3 + 2] - pos[a * 3 + 2];
-    const acx = pos[c * 3] - pos[a * 3];
-    const acy = pos[c * 3 + 1] - pos[a * 3 + 1];
-    const acz = pos[c * 3 + 2] - pos[a * 3 + 2];
-    area += 0.5 * Math.hypot(aby * acz - abz * acy, abz * acx - abx * acz, abx * acy - aby * acx);
-  }
-  return area;
-}
 
 /** Resolves the base sheet skin normal, deterministic in-plane basis (uAxis, vAxis), and bbox center projection. */
 export function resolveSheetFrame(body: SliceBody): SheetFrame {

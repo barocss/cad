@@ -1,3 +1,6 @@
+import { finalizeModifierBody as finalizeSheetModifier, splitTargetAndAsAlias } from './builderSharedHelpers.js';
+import { faceCentroidOfMesh as faceCentroid } from '../sharedHelpers.js';
+import { edgeStructuralKey as stripEdgeNodePrefixSorted } from './edgeKeyMatching.js';
 import { partBreps } from '@barocss/cad-model/engine';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import {
@@ -44,20 +47,6 @@ const VALID_CORNER_RELIEF_KEYS: ReadonlySet<string> = new Set([
   'type', 'shape', 'r', 'w', 'h', 'size', 'edge', 'as',
 ]);
 
-function splitTargetAndAsAlias(rawHeader: string, construct: string): { targetId: string; aliasId: string; rest: string } {
-  const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
-  if (!m) throw new Error(`${construct} requires a target body identifier`);
-  const targetId = m[1];
-  let rest = m[2].trim();
-  let aliasId = targetId;
-  const asTrailing = rest.match(/\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
-  if (asTrailing && asTrailing.index !== undefined) {
-    aliasId = asTrailing[1];
-    rest = rest.slice(0, asTrailing.index).trim();
-  }
-  return { targetId, aliasId, rest };
-}
-
 function parseOptionalAsId(
   kv: Record<string, string>,
   fallbackAlias: string,
@@ -73,21 +62,6 @@ function parseOptionalAsId(
     throw new Error(`Duplicate body identifier "${rawAs}" in the same scope`);
   }
   return rawAs;
-}
-
-function finalizeSheetModifier(
-  localBodies: Map<string, BodyRecord>,
-  targetId: string,
-  aliasId: string,
-  target: BodyRecord,
-  newNodeIdx: number,
-): void {
-  if (aliasId === targetId) {
-    localBodies.set(targetId, { ...target, nodeIdx: newNodeIdx, loftMeta: undefined });
-  } else {
-    target.consumed = true;
-    localBodies.set(aliasId, { ...target, nodeIdx: newNodeIdx, rootIdx: newNodeIdx, consumed: false, loftMeta: undefined });
-  }
 }
 
 function parsePoint2Or3(raw: string, env: Readonly<Record<string, number>>, label: string): { pt: [number, number, number]; hasZ: boolean } {
@@ -110,23 +84,6 @@ function parsePoint2Or3(raw: string, env: Readonly<Record<string, number>>, labe
     return { pt: parseVec3(raw, env, [0, 0, 0], 'length', label), hasZ: true };
   }
   throw new Error(`Invalid ${label} "${raw}" (expected 2 or 3 coordinates)`);
-}
-
-function faceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  let sx = 0;
-  let sy = 0;
-  let sz = 0;
-  let count = 0;
-  for (let v = 0; v < fids.length; v++) {
-    if (fids[v] !== faceIdx) continue;
-    sx += pos[v * 3];
-    sy += pos[v * 3 + 1];
-    sz += pos[v * 3 + 2];
-    count++;
-  }
-  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
 }
 
 function faceArea(body: SliceBody, faceIdx: number): number {
@@ -175,14 +132,6 @@ function getBrepFacePlaneOrigin(
     if (p00) return [p00[0], p00[1], p00[2]];
   } catch { /* Fall back to face centroid when plane origin is unavailable. */ }
   return null;
-}
-
-function stripEdgeNodePrefixSorted(edgeKey: string): string {
-  return edgeKey
-    .split('|')
-    .map((part) => part.trim().replace(/^n\d+\./, ''))
-    .sort()
-    .join('|');
 }
 
 function findUniqueStructuralEdgeName(

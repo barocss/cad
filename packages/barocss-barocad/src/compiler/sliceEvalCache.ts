@@ -1,3 +1,4 @@
+import { nowMs } from '../sharedHelpers.js';
 import { bodyKey, bodyNodeOf, emptyDoc, prefixDoc, type BodyRef, type ModelNode, type Side, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, partBreps, type Brep, type EvalResult } from '@barocss/cad-model/engine';
 import type { BarocadMaterialDef, BarocadSkippedBlend } from '../types.js';
@@ -12,11 +13,6 @@ import {
 } from './types.js';
 
 const MAX_STRUCTURAL_CACHE_ENTRIES = 512;
-
-function nowMs(): number {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
-  return typeof perf?.now === 'function' ? perf.now() : Date.now();
-}
 
 interface CachedCanonicalBrep {
   readonly refNode: number;

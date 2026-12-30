@@ -1,3 +1,4 @@
+import { splitTopLevelBrackets } from './builderSharedHelpers.js';
 import { bodyKey, type FrameCorners, type MemberSection, type ModelNode } from '@barocss/cad-model/doc';
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
@@ -120,25 +121,6 @@ function applyBracketAxisAndTransforms(
   const axisRot: [number, number, number] = axis === 'x' ? [0, 90, 0] : axis === 'y' ? [-90, 0, 0] : [0, 0, 0];
   const afterAxis = axis === 'z' ? rootIdx : ctx.applyTransforms(rootIdx, axisRot, [0, 0, 0]);
   return ctx.applyTransforms(afterAxis, rot, at);
-}
-
-function splitTopLevelBrackets(raw: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '[' || ch === '(') depth++;
-    else if (ch === ']' || ch === ')') depth--;
-    else if (ch === ',' && depth === 0) {
-      const part = raw.slice(start, i).trim();
-      if (part) out.push(part);
-      start = i + 1;
-    }
-  }
-  const tail = raw.slice(start).trim();
-  if (tail) out.push(tail);
-  return out;
 }
 
 function parseFramePointList(

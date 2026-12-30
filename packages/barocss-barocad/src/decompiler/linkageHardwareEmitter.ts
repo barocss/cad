@@ -1,6 +1,7 @@
-import { type Dim, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { placementSuffix, optDimArg } from './decompilerSharedHelpers.js';
+import { type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
-import { composePlacementSuffix, dot3, fmtNum, fmtVec3, numDim } from './transformFolding.js';
+import { dot3, fmtNum, fmtVec3 } from './transformFolding.js';
 
 export interface LinkageDecompileState {
   readonly emittedOringRows: Set<string>;
@@ -19,27 +20,6 @@ interface LinkageDecompileContext {
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
   readonly linkageState: LinkageDecompileState;
-}
-
-function optDimArg(key: string, val: Dim | undefined, params: Readonly<Record<string, number>>): string {
-  return val !== undefined ? `${key}=${fmtNum(numDim(val, params, 0))}` : '';
-}
-
-function placementSuffix(
-  center: readonly [Dim, Dim] | undefined,
-  from: Dim | undefined,
-  rotation: number | undefined,
-  rot: [number, number, number],
-  at: [number, number, number],
-  params: Readonly<Record<string, number>>,
-): string {
-  const localAt: [number, number, number] = [
-    center ? numDim(center[0], params, 0) : 0,
-    center ? numDim(center[1], params, 0) : 0,
-    from !== undefined ? numDim(from, params, 0) : 0,
-  ];
-  const localRot: [number, number, number] = [0, 0, rotation ?? 0];
-  return composePlacementSuffix(rot, at, localRot, localAt);
 }
 
 function isUniqueOringFace(doc: StudioDoc, node: Extract<ModelNode, { kind: 'oring-gland' }>): boolean {

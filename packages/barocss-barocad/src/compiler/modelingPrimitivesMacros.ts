@@ -1,6 +1,6 @@
+import { pushDifference, pushUnion, registerHardwareAnchors as registerMacroAnchors, applyAxisAndTransforms as applyAxisRotAt, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { LoopSegment } from '@barocss/cad-model/doc';
-import type { BarocadAnchorSpec } from '../types.js';
-import { resolvePointRefOrVec3, transformAnchor } from './anchorHelpers.js';
+import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
   evalLengthExpr,
@@ -14,7 +14,6 @@ import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './typ
 
 type Kv = Record<string, string>;
 type Env = Readonly<Record<string, number>>;
-type Axis = 'x' | 'y' | 'z';
 type TubeAnchor = 'center' | 'bottom' | 'top' | 'base';
 type ClampAnchor = 'center' | 'bottom' | 'top' | 'ear_mid' | 'base';
 type PanelSocketAnchor = 'flange_bottom' | 'center' | 'top' | 'base';
@@ -30,19 +29,6 @@ const VALID_PANEL_SOCKET_KEYS = makeKeySet([
 
 const q6 = (v: number): number => Number(v.toFixed(6));
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
-
-function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
-  if (localBodies.has(id)) {
-    throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-  }
-}
-
-function parseAxisOpt(raw: string | undefined, construct: string): Axis {
-  if (raw === undefined) return 'z';
-  const c = unquote(raw).toLowerCase();
-  if (c === 'x' || c === 'y' || c === 'z') return c;
-  throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
-}
 
 function parseTubeAnchor(raw: string | undefined, construct: string): TubeAnchor {
   if (raw === undefined) return 'center';
@@ -83,71 +69,6 @@ function optLen(kv: Kv, key: string, env: Env, construct: string, allowZero = tr
     throw new Error(`${construct} ${key} must be ${allowZero ? 'non-negative' : 'positive'} (got ${kv[key]})`);
   }
   return v;
-}
-
-function axisRotDeg(axis: Axis): [number, number, number] {
-  if (axis === 'x') return [0, 90, 0];
-  if (axis === 'y') return [-90, 0, 0];
-  return [0, 0, 0];
-}
-
-function applyAxisRotAt(
-  ctx: SliceEvaluatorContext,
-  rootIdx: number,
-  axis: Axis,
-  rot: [number, number, number],
-  at: [number, number, number],
-): number {
-  const afterAxis = axis === 'z' ? rootIdx : ctx.applyTransforms(rootIdx, axisRotDeg(axis), [0, 0, 0]);
-  return ctx.applyTransforms(afterAxis, rot, at);
-}
-
-function registerMacroAnchors(
-  id: string,
-  localSpecs: readonly { readonly name: string; readonly at: readonly [number, number, number]; readonly dir: readonly [number, number, number] }[],
-  axis: Axis,
-  rot: [number, number, number],
-  at: [number, number, number],
-  scope: GeometryScopeSpec,
-): void {
-  const localMap = scope.localAnchors as Map<string, BarocadAnchorSpec> | undefined;
-  const globalMap = scope.anchors as Map<string, BarocadAnchorSpec> | undefined;
-  const aRot = axisRotDeg(axis);
-  for (const spec of localSpecs) {
-    const afterAxis = axis === 'z'
-      ? { at: spec.at, dir: spec.dir }
-      : transformAnchor({ at: spec.at, dir: spec.dir }, aRot, [0, 0, 0]);
-    const inScope = transformAnchor(afterAxis, rot, at);
-    const localKey = `${id}.${spec.name}`;
-    if (localMap && !localMap.has(localKey)) {
-      localMap.set(localKey, inScope);
-    }
-    if (globalMap) {
-      if (scope.prefix) {
-        const worldAnchor = transformAnchor(inScope, scope.instanceRot, scope.instanceAt, scope.instanceMirror);
-        const worldKey = `${scope.prefix}.${localKey}`;
-        if (!globalMap.has(worldKey)) globalMap.set(worldKey, worldAnchor);
-      } else if (!globalMap.has(localKey)) {
-        globalMap.set(localKey, inScope);
-      }
-    }
-  }
-}
-
-function pushUnion(ctx: SliceEvaluatorContext, a: number, b: number): number {
-  return ctx.pushNode({
-    kind: 'union',
-    left: { node: a, side: 'solid' },
-    right: { node: b, side: 'solid' },
-  });
-}
-
-function pushDifference(ctx: SliceEvaluatorContext, a: number, b: number): number {
-  return ctx.pushNode({
-    kind: 'difference',
-    parent: { node: a, side: 'solid' },
-    tool: { node: b, side: 'solid' },
-  });
 }
 
 function buildRevolvedPolygon(ctx: SliceEvaluatorContext, pts: readonly [number, number][]): number {

@@ -1,3 +1,5 @@
+import { cross3 as cross3Arr } from '../sharedHelpers.js';
+import { type ArcSweepSpec as ScaleTicksArcSpec, reduceBalancedUnion as reduceBalancedUnionLocal } from './builderSharedHelpers.js';
 import { type DocPlane, type ModelNode } from '@barocss/cad-model/doc';
 import { type Brep } from '@barocss/cad-model/engine';
 import type { BarocadFaceDirection } from '../types.js';
@@ -49,14 +51,6 @@ const SIDE_VECTORS: Readonly<Record<BarocadFaceDirection, readonly [number, numb
 
 function dot3Arr(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3Arr(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
 }
 
 function normalize3Arr(v: readonly [number, number, number]): [number, number, number] {
@@ -589,33 +583,7 @@ function factorCopiesWithinLimit(total: number, limit: number): number[] | null 
   return factors;
 }
 
-function reduceBalancedUnionLocal(ctx: SliceEvaluatorContext, bodyIndices: readonly number[]): number {
-  let layer = [...bodyIndices];
-  while (layer.length > 1) {
-    const next: number[] = [];
-    for (let i = 0; i < layer.length; i += 2) {
-      if (i + 1 < layer.length) {
-        next.push(
-          ctx.pushNode({
-            kind: 'union',
-            left: { node: layer[i], side: 'solid' },
-            right: { node: layer[i + 1], side: 'solid' },
-          }),
-        );
-      } else {
-        next.push(layer[i]);
-      }
-    }
-    layer = next;
-  }
-  return layer[0];
-}
-
-export interface ScaleTicksArcSpec {
-  readonly startDeg: number;
-  readonly spanDeg: number;
-  readonly clockwise: boolean;
-}
+export type { ScaleTicksArcSpec };
 
 export function buildPlanarTickToolIdx(
   ctx: SliceEvaluatorContext,

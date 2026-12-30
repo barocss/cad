@@ -1,3 +1,4 @@
+import { reduceBalancedUnion, parseOptNonNegLen, parsePosLen, parseIntInRange } from './builderSharedHelpers.js';
 import type { BodyRef, ModelNode } from '@barocss/cad-model/doc';
 import { evaluateBarocadValue } from '../expr.js';
 import { resolveAlias, splitTargetAndAlias } from './directShapingBuilders.js';
@@ -22,36 +23,6 @@ export type SpreadRegionSpec =
   | { readonly kind: 'rect'; readonly cx: number; readonly cy: number; readonly w: number; readonly h: number; readonly points: [number, number][] }
   | { readonly kind: 'circle'; readonly cx: number; readonly cy: number; readonly r: number; readonly points: [number, number][] }
   | { readonly kind: 'slot'; readonly cx: number; readonly cy: number; readonly w: number; readonly h: number; readonly points: [number, number][] };
-
-function parseIntInRange(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  label: string,
-  min: number,
-  max: number,
-): number {
-  if (raw === undefined) throw new Error(`${label} is required`);
-  const val = evalScalarExpr(raw, env, label);
-  const rounded = Math.round(val);
-  if (!Number.isFinite(val) || Math.abs(val - rounded) > 1e-6 || rounded < min || rounded > max) {
-    throw new Error(`Invalid ${label} "${raw}" (expected integer in ${min}..${max})`);
-  }
-  return rounded;
-}
-
-function parsePosLen(raw: string | undefined, env: Readonly<Record<string, number>>, label: string): number {
-  if (raw === undefined) throw new Error(`${label} is required`);
-  const val = evalLengthExpr(raw, env, label);
-  if (!Number.isFinite(val) || val <= 0) throw new Error(`Invalid ${label} "${raw}" (expected finite > 0)`);
-  return val;
-}
-
-function parseOptNonNegLen(raw: string | undefined, env: Readonly<Record<string, number>>, label: string): number | undefined {
-  if (raw === undefined) return undefined;
-  const val = evalLengthExpr(raw, env, label);
-  if (!Number.isFinite(val) || val < 0) throw new Error(`Invalid ${label} "${raw}" (expected finite >= 0)`);
-  return val;
-}
 
 function parsePoint2(raw: string, env: Readonly<Record<string, number>>, label: string): [number, number] {
   const trimmed = raw.trim();
@@ -260,22 +231,6 @@ export function generateSpreadFillPoints(params: {
     }
   }
   return out;
-}
-
-function reduceBalancedUnion(ctx: SliceEvaluatorContext, indices: readonly number[]): number {
-  let layer = [...indices];
-  while (layer.length > 1) {
-    const next: number[] = [];
-    for (let i = 0; i < layer.length; i += 2) {
-      if (i + 1 < layer.length) {
-        next.push(ctx.pushNode({ kind: 'union', left: { node: layer[i], side: 'solid' }, right: { node: layer[i + 1], side: 'solid' } }));
-      } else {
-        next.push(layer[i]);
-      }
-    }
-    layer = next;
-  }
-  return layer[0];
 }
 
 /**

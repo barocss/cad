@@ -1,3 +1,4 @@
+import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import { type DocPlane } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import {
@@ -545,28 +546,6 @@ export function extractTargetCurvedHost(
     tMin: chosen.tMin,
     tMax: chosen.tMax,
   };
-}
-
-function reduceBalancedUnion(ctx: SliceEvaluatorContext, bodyIndices: readonly number[]): number {
-  let layer = [...bodyIndices];
-  while (layer.length > 1) {
-    const next: number[] = [];
-    for (let i = 0; i < layer.length; i += 2) {
-      if (i + 1 < layer.length) {
-        next.push(
-          ctx.pushNode({
-            kind: 'union',
-            left: { node: layer[i], side: 'solid' },
-            right: { node: layer[i + 1], side: 'solid' },
-          }),
-        );
-      } else {
-        next.push(layer[i]);
-      }
-    }
-    layer = next;
-  }
-  return layer[0];
 }
 
 function buildTickToolIdx(

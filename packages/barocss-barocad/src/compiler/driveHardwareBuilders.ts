@@ -1,4 +1,6 @@
-import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { parseBracketIntInRange as parseIntInRange, applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
+import { vec3Near as vecNear, type BarocadDriveRow } from '../sharedHelpers.js';
+import type { ModelNode } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -13,7 +15,7 @@ import {
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceBody, SliceEvaluatorContext } from './types.js';
 
-export type BarocadDriveRow = NonNullable<StudioDoc['drives']>['rows'][number];
+export type { BarocadDriveRow };
 
 const VALID_SPROCKET_KEYS: ReadonlySet<string> = new Set([
   'row', 'teeth', 'n', 'tip', 'w', 'width', 'seat', 'bore',
@@ -43,53 +45,8 @@ const VALID_SPRING_KEYS: ReadonlySet<string> = new Set([
   'axis', 'at', 'rot', 'color', 'material',
 ]);
 
-function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
-  if (localBodies.has(id)) {
-    throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-  }
-}
-
 function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
-}
-
-function parseAxisOpt(raw: string | undefined, construct: string): 'x' | 'y' | 'z' {
-  if (raw === undefined) return 'z';
-  const cleaned = unquote(raw).toLowerCase();
-  if (cleaned === 'x' || cleaned === 'y' || cleaned === 'z') return cleaned;
-  throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
-}
-
-function axisRotDeg(axis: 'x' | 'y' | 'z'): [number, number, number] {
-  if (axis === 'x') return [0, 90, 0];
-  if (axis === 'y') return [-90, 0, 0];
-  return [0, 0, 0];
-}
-
-function applyAxisAndTransforms(
-  ctx: SliceEvaluatorContext,
-  rootIdx: number,
-  axis: 'x' | 'y' | 'z',
-  rot: [number, number, number],
-  at: [number, number, number],
-): number {
-  const afterAxis = axis === 'z' ? rootIdx : ctx.applyTransforms(rootIdx, axisRotDeg(axis), [0, 0, 0]);
-  return ctx.applyTransforms(afterAxis, rot, at);
-}
-
-function parseIntInRange(
-  raw: string,
-  label: string,
-  minVal: number,
-  maxVal: number,
-  env: Readonly<Record<string, number>>,
-): number {
-  const v = evalScalarExpr(raw, env, label);
-  const rounded = Math.round(v);
-  if (!Number.isFinite(v) || Math.abs(v - rounded) > 1e-6 || rounded < minVal || rounded > maxVal) {
-    throw new Error(`${label} must be an integer in [${minVal}, ${maxVal}] (got ${raw})`);
-  }
-  return rounded;
 }
 
 function parsePair(
@@ -231,10 +188,6 @@ function readTransformChainFromRoot(
     }
   }
   return { matched: true, rot, at, translateIndices };
-}
-
-function vecNear(a: readonly [number, number, number], b: readonly [number, number, number], eps = 1e-5): boolean {
-  return Math.abs(a[0] - b[0]) <= eps && Math.abs(a[1] - b[1]) <= eps && Math.abs(a[2] - b[2]) <= eps;
 }
 
 function emitSprocket(

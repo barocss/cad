@@ -1,3 +1,4 @@
+import { nowMs } from './sharedHelpers.js';
 import { bodyKey, emptyDoc, prefixDoc, unwrapTransformNodeIndex, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import {
   booleanAnalytic,
@@ -273,11 +274,6 @@ function computeBodyAabbFromBrep(brep: Brep): Aabb3 | null {
     }
   }
   return hasPt ? { minX, minY, minZ, maxX, maxY, maxZ } : null;
-}
-
-function nowMs(): number {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
-  return typeof perf?.now === 'function' ? perf.now() : Date.now();
 }
 
 interface MeasuredPairResult {

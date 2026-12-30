@@ -1,3 +1,4 @@
+import { emitProbeAndPush, splitTopLevelBrackets } from './builderSharedHelpers.js';
 import { bodyKey, type ModelNode } from '@barocss/cad-model/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine';
 import {
@@ -29,25 +30,6 @@ import { pickSemanticSheetEdge } from './sheetEdgeFrame.js';
 import { resolveFrameAttachmentFaceName } from './semanticRefHelpers.js';
 import { buildSheetPathFlangeNode, resolveSheetSkinSemanticFace } from './sheetFormingHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
-
-function splitTopLevelBrackets(raw: string): string[] {
-  const out: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '[' || ch === '(') depth++;
-    else if (ch === ']' || ch === ')') depth--;
-    else if (ch === ',' && depth === 0) {
-      const part = raw.slice(start, i).trim();
-      if (part) out.push(part);
-      start = i + 1;
-    }
-  }
-  const tail = raw.slice(start).trim();
-  if (tail) out.push(tail);
-  return out;
-}
 
 function parse2DPathPoints(raw: string, env: Readonly<Record<string, number>>, label: string): [number, number][] {
   const trimmed = raw.trim();
@@ -220,12 +202,6 @@ function parseFrameAttachmentHeader(
   const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (!m) throw new Error(`${construct} requires syntax: ${construct} <id> on <targetId> ...`);
   return { id: m[1], targetId: m[2], rest: m[3].trim() };
-}
-
-function emitProbeAndPush(ctx: SliceEvaluatorContext, node: ModelNode, construct: string): number {
-  const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) throw new Error(`${construct} failed: ${probe.errorMessage}`);
-  return ctx.pushNode(node);
 }
 
 const VALID_TSLOT_KEYS = new Set(['path', 'segments', 'size', 'cells', 'open_slots', 'opening', 'lip', 'undercut', 'depth', 'bore', 'corner', 'closed', 'at', 'rot', 'color', 'material']);

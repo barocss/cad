@@ -1,3 +1,4 @@
+import { fmtCurveNum } from '../sharedHelpers.js';
 import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import {
   buildSketchPlane,
@@ -423,12 +424,6 @@ export function parseCurveSpec3D(
   if (openLoopCurve) return openLoopCurve;
   const pts = sk.pathPoints3D!.map((p) => [p[0], p[1], p[2]] as [number, number, number]);
   return interpolatePoints3DToNurbs(pts, label);
-}
-
-function fmtCurveNum(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  const r = Math.round(n * 1e9) / 1e9;
-  return Object.is(r, -0) ? '0' : String(r);
 }
 
 /**
