@@ -347,3 +347,201 @@ test('#6220: measureJoints fails both air gaps (>0.25mm) and solid overlaps (>0.
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// -----------------------------------------------------------------------------
+// Issue #6233 Regression: Analytical Coaxial/Parallel Cylindrical Bore Clearance
+// -----------------------------------------------------------------------------
+
+function makeHollowCollarDoc(rOuter: number, rBore: number, height: number): StudioDoc {
+  return {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'sk_outer', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rOuter } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_outer', kind: 'extrude', sketch: 0, height } as unknown as StudioDoc['nodes'][number],
+      { id: 'sk_bore', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rBore, plane: { origin: [0, 0, -2], normal: [0, 0, 1], xAxis: [1, 0, 0] } } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_bore', kind: 'extrude', sketch: 2, height: height + 4 } as unknown as StudioDoc['nodes'][number],
+      { id: 'collar_cut', kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 3, side: 'solid' } } as unknown as StudioDoc['nodes'][number],
+    ],
+  };
+}
+
+function makeShaftDoc(rShaft: number, height: number): StudioDoc {
+  return {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'sk_sh', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rShaft } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_sh', kind: 'extrude', sketch: 0, height } as unknown as StudioDoc['nodes'][number],
+    ],
+  };
+}
+
+function makeToothedGearBoreDoc(teeth: number, rRoot: number, rTip: number, rBore: number, height: number): StudioDoc {
+  // Build a multi-tooth polygon (>64 side faces) with a circular analytic bore so measureMinClearance
+  // takes the coarse-tessellation branch (faces > 48 => segs=4) and must rely on #6222 analytic refinement.
+  const pts: [number, number][] = [];
+  const steps = teeth * 4;
+  for (let i = 0; i < steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    const phase = i % 4;
+    const r = phase === 1 || phase === 2 ? rTip : rRoot;
+    pts.push([Number((Math.cos(a) * r).toFixed(6)), Number((Math.sin(a) * r).toFixed(6))]);
+  }
+  return {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'sk_gear', kind: 'sketch', profile: 'polygon', points: pts } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_gear', kind: 'extrude', sketch: 0, height } as unknown as StudioDoc['nodes'][number],
+      { id: 'sk_bore', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rBore, plane: { origin: [0, 0, -2], normal: [0, 0, 1], xAxis: [1, 0, 0] } } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_bore', kind: 'extrude', sketch: 2, height: height + 4 } as unknown as StudioDoc['nodes'][number],
+      { id: 'gear_cut', kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 3, side: 'solid' } } as unknown as StudioDoc['nodes'][number],
+    ],
+  };
+}
+
+function makeCollarWithKeywayTabDoc(rOuter: number, rBore: number, tabInnerY: number, height: number): StudioDoc {
+  // Collar with bore r=5.15 plus an internal keyway tab protruding down to y=tabInnerY (5.05 mm)
+  return {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'sk_outer', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rOuter } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_outer', kind: 'extrude', sketch: 0, height } as unknown as StudioDoc['nodes'][number],
+      { id: 'sk_bore', kind: 'sketch', profile: 'circle', center: [0, 0], radius: rBore, plane: { origin: [0, 0, -2], normal: [0, 0, 1], xAxis: [1, 0, 0] } } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_bore', kind: 'extrude', sketch: 2, height: height + 4 } as unknown as StudioDoc['nodes'][number],
+      { id: 'collar_cut', kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 3, side: 'solid' } } as unknown as StudioDoc['nodes'][number],
+      { id: 'sk_tab', kind: 'sketch', profile: 'rectangle', min: [-1.0, tabInnerY], max: [1.0, rBore + 1.0] } as unknown as StudioDoc['nodes'][number],
+      { id: 'ex_tab', kind: 'extrude', sketch: 5, height } as unknown as StudioDoc['nodes'][number],
+      { id: 'collar_tab', kind: 'union', left: { node: 4, side: 'solid' }, right: { node: 6, side: 'solid' } } as unknown as StudioDoc['nodes'][number],
+    ],
+  };
+}
+
+test('#6233: measureJoints reports exact analytical coaxial/parallel cylindrical bore clearance (no chordal sagitta under-reporting) across coaxial, coarse-gear, eccentric, interfering, keyway-tab, and axially separated cases', () => {
+  // 1. Minimal repro from #6233: collar (r_outer=10, r_bore=5.15, h=10) + shaft (r=5.00, h=20) on axis=X
+  const rotToX: [number, number, number] = [0, 90, 0]; // +Z -> +X
+  const coaxialXDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'collar', name: 'collar', doc: makeHollowCollarDoc(10, 5.15, 10), position: [-5, 0, 0], rotation: rotToX, grounded: true },
+      { id: 'shaft', name: 'shaft', doc: makeShaftDoc(5.0, 20), position: [-10, 0, 0], rotation: rotToX, grounded: false },
+    ],
+  };
+  const coaxialRep = measureJoints({
+    doc: coaxialXDoc,
+    pairs: [{ a: 'collar', b: 'shaft', label: 'collar_shaft_x' }],
+    defaultMaxAirGapMm: 0.25,
+    defaultMaxOverlapMm3: 0.001,
+  });
+  assert.equal(coaxialRep.passed, true);
+  assert.equal(coaxialRep.joints[0].status, 'PASS');
+  assert.equal(coaxialRep.joints[0].overlapMm3, 0);
+  assert.ok(
+    Math.abs(coaxialRep.joints[0].airGapMm - 0.15) < 1e-3,
+    `expected exact analytical 0.1500 mm clearance (no sagitta under-reporting), got ${coaxialRep.joints[0].airGapMm}`,
+  );
+  const deltaMag = Math.hypot(...coaxialRep.joints[0].correctionDeltaMm);
+  assert.ok(Math.abs(deltaMag - 0.15) < 1e-3, `expected |correctionDeltaMm| ~ 0.15, got ${deltaMag}`);
+  const contactRadius = Math.hypot(coaxialRep.joints[0].contactWorldPos[1], coaxialRep.joints[0].contactWorldPos[2]);
+  assert.ok(Math.abs(contactRadius - 5.075) < 1e-2, `expected contactWorldPos radial distance ~5.075 mm, got ${contactRadius}`);
+
+  // 2. Coarse-tessellation high-face-count gear bore (z=16 teeth, >64 faces, R_bore=5.00, pin r=4.85 -> exact 0.1500 mm, NOT 0.1204 mm)
+  const gearDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'gear', name: 'brass_gear', doc: makeToothedGearBoreDoc(16, 12, 14, 5.0, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'pin', name: 'output_shaft', doc: makeShaftDoc(4.85, 20), position: [0, 0, -5], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+  const gearRep = measureJoints({
+    doc: gearDoc,
+    pairs: [{ a: 'gear', b: 'pin', label: 'gear_bore_pin' }],
+    defaultMaxAirGapMm: 0.25,
+    defaultMaxOverlapMm3: 0.001,
+  });
+  assert.equal(gearRep.passed, true);
+  assert.equal(gearRep.joints[0].overlapMm3, 0);
+  assert.ok(
+    Math.abs(gearRep.joints[0].airGapMm - 0.15) < 1e-3,
+    `expected exact 0.1500 mm gear bore clearance (NOT ~0.1204 mm sagitta), got ${gearRep.joints[0].airGapMm}`,
+  );
+
+  // 3. Eccentric shaft (radial offset dy=0.05 mm on axis=X -> exact 0.1000 mm clearance)
+  const eccentricDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'collar', name: 'collar', doc: makeHollowCollarDoc(10, 5.15, 10), position: [-5, 0, 0], rotation: rotToX, grounded: true },
+      { id: 'shaft', name: 'shaft', doc: makeShaftDoc(5.0, 20), position: [-10, 0.05, 0], rotation: rotToX, grounded: false },
+    ],
+  };
+  const eccRep = measureJoints({
+    doc: eccentricDoc,
+    pairs: [{ a: 'collar', b: 'shaft', label: 'eccentric_shaft' }],
+  });
+  assert.equal(eccRep.passed, true);
+  assert.equal(eccRep.joints[0].overlapMm3, 0);
+  assert.ok(
+    Math.abs(eccRep.joints[0].airGapMm - 0.1) < 1e-3,
+    `expected exact 0.1000 mm eccentric clearance, got ${eccRep.joints[0].airGapMm}`,
+  );
+  assert.ok(
+    Math.abs(eccRep.joints[0].correctionDeltaMm[1] - 0.1) < 1e-3,
+    `expected correctionDeltaMm.y ~ +0.1000 mm, got ${JSON.stringify(eccRep.joints[0].correctionDeltaMm)}`,
+  );
+
+  // 4. Interfering shaft (r_shaft=5.20 mm inside r_bore=5.15 mm -> airGapMm=0, overlapMm3>0, FAIL)
+  const interferingDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'collar', name: 'collar', doc: makeHollowCollarDoc(10, 5.15, 10), position: [-5, 0, 0], rotation: rotToX, grounded: true },
+      { id: 'shaft', name: 'shaft', doc: makeShaftDoc(5.2, 20), position: [-10, 0, 0], rotation: rotToX, grounded: false },
+    ],
+  };
+  const intRep = measureJoints({
+    doc: interferingDoc,
+    pairs: [{ a: 'collar', b: 'shaft', label: 'interfering_shaft' }],
+  });
+  assert.equal(intRep.passed, false);
+  assert.equal(intRep.joints[0].status, 'FAIL');
+  assert.deepEqual(intRep.joints[0].failureReasons, ['overlap_exceeded']);
+  assert.equal(intRep.joints[0].airGapMm, 0);
+  assert.ok(intRep.joints[0].overlapMm3 > 10, `expected >10 mm3 annular overlap, got ${intRep.joints[0].overlapMm3}`);
+
+  // 5. Closer non-cylindrical feature (keyway tab at y=5.05 mm inside r=5.15 mm bore with r=5.00 mm shaft -> MUST report 0.0500 mm, NOT mask to 0.1500 mm!)
+  const keywayDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'collar', name: 'collar', doc: makeCollarWithKeywayTabDoc(10, 5.15, 5.05, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'shaft', name: 'shaft', doc: makeShaftDoc(5.0, 20), position: [0, 0, -5], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+  const keywayRep = measureJoints({
+    doc: keywayDoc,
+    pairs: [{ a: 'collar', b: 'shaft', label: 'keyway_tab' }],
+  });
+  assert.equal(keywayRep.passed, true);
+  assert.equal(keywayRep.joints[0].overlapMm3, 0);
+  assert.ok(
+    Math.abs(keywayRep.joints[0].airGapMm - 0.05) < 5e-3,
+    `expected closer keyway tab clearance ~0.0500 mm (must not mask to 0.1500 mm), got ${keywayRep.joints[0].airGapMm}`,
+  );
+
+  // 6. Axially separated shaft (collar x in [-5, 5], shaft x in [8, 28] -> true 3D distance >= 3.0000 mm, NOT radial 0.1500 mm!)
+  const axialSepDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'collar', name: 'collar', doc: makeHollowCollarDoc(10, 5.15, 10), position: [-5, 0, 0], rotation: rotToX, grounded: true },
+      { id: 'shaft', name: 'shaft', doc: makeShaftDoc(5.0, 20), position: [8, 0, 0], rotation: rotToX, grounded: false },
+    ],
+  };
+  const axialRep = measureJoints({
+    doc: axialSepDoc,
+    pairs: [{ a: 'collar', b: 'shaft', label: 'axially_separated' }],
+  });
+  assert.equal(axialRep.passed, false);
+  assert.equal(axialRep.joints[0].status, 'FAIL');
+  assert.deepEqual(axialRep.joints[0].failureReasons, ['air_gap_exceeded']);
+  const expected3d = Math.hypot(3.0, 0.15);
+  assert.ok(
+    Math.abs(axialRep.joints[0].airGapMm - expected3d) < 0.05,
+    `expected true 3D axial distance ~${expected3d.toFixed(4)} mm (NOT radial 0.1500 mm), got ${axialRep.joints[0].airGapMm}`,
+  );
+});
