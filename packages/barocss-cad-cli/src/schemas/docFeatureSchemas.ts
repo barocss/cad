@@ -327,17 +327,18 @@ export const DOC_FEATURE_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   },
   {
     name: 'export_asset',
-    title: 'Export GLB / SVG / DXF / PDF / STEP / STL / PNG / Turntable',
-    description: 'Export the active document (or given .bcad path) to STEP, STL, GLB, SVG, DXF, PDF, studio 3D PBR PNG (`png`), or 360-degree turntable (`turntable`, .png contact sheet or .mp4) at `out`.',
+    title: 'Export GLB / SVG / DXF / PDF / STEP / STL / PNG / Turntable / USD',
+    description: 'Export the active document (or given .bcad path) to STEP, STL, GLB, SVG, DXF, PDF, studio 3D PBR PNG (`png`), 360-degree turntable (`turntable`, .png contact sheet or .mp4), or UsdPhysics OpenUSD (`usd`, .usda) at `out`.',
     inputSchema: {
       type: 'object',
       properties: {
-        format: { type: 'string', enum: ['step', 'stl', 'glb', 'svg', 'dxf', 'pdf', 'png', 'turntable'] },
+        format: { type: 'string', enum: ['step', 'stl', 'glb', 'svg', 'dxf', 'pdf', 'png', 'turntable', 'usd'] },
         out: { type: 'string', minLength: 1 },
         path: { type: 'string' },
         body: { type: 'string' },
         sheet: { type: 'integer', minimum: 1 },
         name: { type: 'string' },
+        collisionMode: { type: 'string', enum: ['box', 'convex_hull', 'multi_convex', 'exact_mesh'], description: 'Collision proxy mode for format="usd" (default: "convex_hull").' },
         meshValidationMode: { type: 'string', enum: ['refuse', 'warn', 'off'], description: 'Post-tessellation mesh validation policy for stl (default: "refuse") and glb (default: "warn").' },
         theme: { type: 'string', enum: ['dark', 'light'], description: 'Studio backdrop theme for png/turntable exports (default: "dark").' },
         width: { type: 'integer', minimum: 32, maximum: 4096, description: 'Pixel width for png (default 1280) or per-frame width for turntable.' },

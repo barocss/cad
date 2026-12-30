@@ -7,6 +7,14 @@ import { isPlainRecord as isPlainObject } from './pathGuard.ts';
 export const ROBOT_MCP_REPORT_SCHEMA = 'barocss-robot-mcp-report' as const;
 export const ROBOT_MCP_REPORT_VERSION = '1.0' as const;
 
+export const ROBOT_COLLISION_MODES_CLI = [
+  'box',
+  'convex_hull',
+  'multi_convex',
+  'exact_mesh',
+] as const;
+export type RobotCollisionModeCli = (typeof ROBOT_COLLISION_MODES_CLI)[number];
+
 export const ROBOT_MCP_TOOL_NAMES = [
   'get_joints',
   'set_joints',

@@ -845,3 +845,317 @@ test('robot MCP adversarial security: core profile blocks, null/non-object/NaN/I
     rmSync(outsideDir, { recursive: true, force: true });
   }
 });
+
+test('#3459/#4928 BaroCAD 2-DOF concave-L arm -> export_usd (multi_convex) + direct .barocad robotics + Stop-for-Review annotate_review & external motion-clip verification', async () => {
+  assert.equal(CORE_MCP_TOOL_NAMES.size, 10, 'core 10-tool budget must remain strictly 10');
+
+  // 2-DOF articulated arm with a concave L-shaped forearm so multi_convex emits >= 2 convex collision hulls
+  const arm2DofBarocad = [
+    'box base size=[50, 50, 12] at=[0, 0, 6]',
+    'box link1 size=[60, 14, 12] at=[30, 0, 22]',
+    'box link2 size=[60, 14, 12] at=[80, 0, 42]',
+    'box link2_leg size=[14, 52, 12] at=[57, 26, 42]',
+    'union link2 link2_leg',
+    'mate j1 revolute base link1 axis=z at=[0, 0, 16] limits=[-120, 120] effort=30 velocity=180 damping=0.2',
+    'mate j2 revolute link1 link2 axis=z at=[58, 0, 36] limits=[-110, 110] effort=20 velocity=180 damping=0.15',
+  ].join('\n');
+
+  const workDir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-sim2real-3459-')));
+  const outsideDir = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-sim2real-outside-')));
+  const armBarocadPath = join(workDir, 'arm-2dof.barocad');
+  writeFileSync(armBarocadPath, arm2DofBarocad, 'utf8');
+
+  const dispatcher = await createMcpDispatcher({
+    workspaceDir: workDir,
+    toolExposure: 'full',
+    paramCheck: 'strict',
+    loadEnvPlugins: false,
+  });
+
+  const callTool = async (id: number, name: string, args: Record<string, unknown> = {}) => {
+    const resp = await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    });
+    assert.ok(resp && 'result' in resp, `missing result for ${name}: ${JSON.stringify(resp?.error)}`);
+    const res = resp.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    return { isError: res.isError === true, data: res.structuredContent };
+  };
+
+  try {
+    // 1. export_usd with collisionMode='multi_convex' from .barocad source -> writes USDA with PhysicsCollisionAPI + multiple hulls
+    const usdOutPath = join(workDir, 'arm-2dof.usda');
+    const usdRes = await callTool(201, 'manufacturing_export', {
+      action: 'export_usd',
+      source: arm2DofBarocad,
+      name: 'concave_arm_2dof',
+      collisionMode: 'multi_convex',
+      out: usdOutPath,
+    });
+    assert.equal(usdRes.isError, false, JSON.stringify(usdRes.data));
+    assert.equal(usdRes.data.format, 'usd');
+    assert.equal(usdRes.data.collisionMode, 'multi_convex');
+    assert.equal(usdRes.data.out, usdOutPath);
+    assert.ok(Number(usdRes.data.collisionPrimCount) >= 3, `expected >= 3 PhysicsCollisionAPI prims, got ${usdRes.data.collisionPrimCount}`);
+    assert.ok(Number(usdRes.data.multiConvexHullCount) >= 2, `expected multi_convex decomposition hulls >= 2, got ${usdRes.data.multiConvexHullCount}`);
+    assert.ok(existsSync(usdOutPath), 'expected USDA file written inside workspaceDir');
+    const usdaText = readFileSync(usdOutPath, 'utf8');
+    assert.ok(usdaText.includes('#usda 1.0'));
+    assert.ok(usdaText.includes('PhysicsArticulationRootAPI'));
+    assert.ok(usdaText.includes('PhysicsCollisionAPI'));
+    assert.ok(usdaText.includes('def Mesh "collision_0"'));
+    assert.ok(usdaText.includes('def Mesh "collision_1"'));
+
+    // 1b. Workspace sandbox guards on export_usd (path traversal + relative docPath never escapes to process.cwd())
+    const usdEscape = await callTool(202, 'manufacturing_export', {
+      action: 'export_usd',
+      source: arm2DofBarocad,
+      out: '../escape.usda',
+    });
+    assert.equal(usdEscape.isError, true);
+    assert.equal((usdEscape.data.refusal as { code: string }).code, 'FILE_SCOPE_DENIED');
+
+    const usdRelWs = await callTool(203, 'manufacturing_export', {
+      action: 'export_usd',
+      docPath: 'arm-2dof.barocad',
+      collisionMode: 'multi_convex',
+    });
+    assert.equal(usdRelWs.isError, false, JSON.stringify(usdRelWs.data));
+    assert.equal(usdRelWs.data.sourceKind, 'barocad');
+
+    const cwdOnlyName = `robot-cwd-only-${process.pid}.barocad`;
+    const cwdOnlyPath = join(process.cwd(), cwdOnlyName);
+    writeFileSync(cwdOnlyPath, arm2DofBarocad, 'utf8');
+    try {
+      const cwdEscape = await callTool(204, 'manufacturing_export', {
+        action: 'export_usd',
+        docPath: cwdOnlyName,
+      });
+      assert.equal(cwdEscape.isError, true, 'relative docPath must resolve strictly inside workspaceDir, never process.cwd()');
+      assert.equal((cwdEscape.data.refusal as { code: string }).code, 'FILE_NOT_FOUND');
+    } finally {
+      rmSync(cwdOnlyPath, { force: true });
+    }
+
+    // 2. Direct .barocad input + collisionMode='multi_convex' on export_urdf, export_mjcf, FK, gravity_torques, motion_torques
+    const urdfOut = join(workDir, 'arm-2dof.urdf');
+    const urdfRes = await callTool(205, 'export_urdf', {
+      source: arm2DofBarocad,
+      name: 'concave_arm_2dof',
+      collisionMode: 'multi_convex',
+      out: urdfOut,
+    });
+    assert.equal(urdfRes.isError, false, JSON.stringify(urdfRes.data));
+    assert.equal(urdfRes.data.sourceKind, 'barocad');
+    assert.ok(existsSync(urdfOut));
+    const urdfXml = String((urdfRes.data.content as { urdf: string }).urdf);
+    assert.ok(urdfXml.includes('<robot name="concave_arm_2dof">'));
+
+    const mjcfRes = await callTool(206, 'export_mjcf', {
+      docPath: 'arm-2dof.barocad',
+      name: 'concave_arm_2dof',
+      collisionMode: 'multi_convex',
+    });
+    assert.equal(mjcfRes.isError, false, JSON.stringify(mjcfRes.data));
+    assert.equal(mjcfRes.data.sourceKind, 'barocad');
+
+    const fkRes = await callTool(207, 'forward_kinematics', {
+      source: arm2DofBarocad,
+      values: { j1: 30, j2: -45 },
+    });
+    assert.equal(fkRes.isError, false, JSON.stringify(fkRes.data));
+    assert.equal(fkRes.data.sourceKind, 'barocad');
+    const fkContent = fkRes.data.content as { links: Array<{ link: string }>; values: Record<string, number> };
+    assert.ok(fkContent.links.length >= 3);
+    assert.ok(Math.abs(fkContent.values.j1 - 30) < 1e-4);
+
+    const gravRes = await callTool(208, 'gravity_torques', {
+      source: arm2DofBarocad,
+      values: { j1: 15, j2: 20 },
+    });
+    assert.equal(gravRes.isError, false, JSON.stringify(gravRes.data));
+
+    const motRes = await callTool(209, 'motion_torques', {
+      source: arm2DofBarocad,
+      from: { j1: 0, j2: 0 },
+      to: { j1: 45, j2: -30 },
+      profile: 'trapezoid',
+      limits: { velocity: 90, acceleration: 180 },
+    });
+    assert.equal(motRes.isError, false, JSON.stringify(motRes.data));
+
+    // 3. #4928 Stop-for-Review 2-stage flow via `assembly` (annotate_review) & `manufacturing_export` (robot_annotate)
+    const proposeRes = await callTool(210, 'assembly', {
+      action: 'annotate_review',
+      mode: 'propose',
+      source: arm2DofBarocad,
+    });
+    assert.equal(proposeRes.isError, false, JSON.stringify(proposeRes.data));
+    assert.equal(proposeRes.data.status, 'awaiting_review');
+    assert.equal(proposeRes.data.base, 'base');
+    const reviewToken = String(proposeRes.data.reviewToken);
+    assert.match(reviewToken, /^[a-f0-9]{64}$/);
+    assert.equal(proposeRes.data.movingJointCount, 2);
+
+    // 3a. verify_motion WITHOUT approvedReviewToken -> MUST REFUSE with REVIEW_REQUIRED
+    const noTokenRes = await callTool(211, 'assembly', {
+      action: 'annotate_review',
+      mode: 'verify_motion',
+      source: arm2DofBarocad,
+      waypoints: [{ j1: 0, j2: 0 }, { j1: 30, j2: -20 }],
+      durationS: 1.0,
+    });
+    assert.equal(noTokenRes.isError, true, 'verify_motion without token MUST refuse');
+    assert.equal((noTokenRes.data.refusal as { code: string }).code, 'REVIEW_REQUIRED');
+
+    // 3b. verify_motion WITH stale/wrong token -> MUST REFUSE with REVIEW_TOKEN_MISMATCH
+    const badTokenRes = await callTool(212, 'assembly', {
+      action: 'annotate_review',
+      mode: 'verify_motion',
+      source: arm2DofBarocad,
+      approvedReviewToken: '0'.repeat(64),
+      waypoints: [{ j1: 0, j2: 0 }, { j1: 30, j2: -20 }],
+      durationS: 1.0,
+    });
+    assert.equal(badTokenRes.isError, true, 'verify_motion with stale token MUST refuse');
+    assert.equal((badTokenRes.data.refusal as { code: string }).code, 'REVIEW_TOKEN_MISMATCH');
+
+    // 3c. verify_motion WITH valid reviewToken -> passes with clearance + peak torque telemetry
+    const okMotionRes = await callTool(213, 'assembly', {
+      action: 'annotate_review',
+      mode: 'verify_motion',
+      source: arm2DofBarocad,
+      approvedReviewToken: reviewToken,
+      waypoints: [
+        { j1: 0, j2: 0 },
+        { j1: 25, j2: -15 },
+        { j1: 45, j2: -30 },
+      ],
+      durationS: 2.0,
+    });
+    assert.equal(okMotionRes.isError, false, JSON.stringify(okMotionRes.data));
+    assert.equal(okMotionRes.data.status, 'verified');
+    assert.equal(okMotionRes.data.passed, true);
+    assert.equal(okMotionRes.data.segmentCount, 2);
+    const clr = okMotionRes.data.clearance as { allClear: boolean; globalMinClearanceMm: number | null };
+    assert.equal(clr.allClear, true);
+    const trq = okMotionRes.data.torques as {
+      effortLimitsOk: boolean;
+      peakByJoint: Record<string, { peak: number; ratedEffort: number | null; utilization: number | null }>;
+    };
+    assert.equal(trq.effortLimitsOk, true);
+    assert.ok(trq.peakByJoint.j1 && trq.peakByJoint.j1.peak > 0 && trq.peakByJoint.j1.ratedEffort === 30 && (trq.peakByJoint.j1.utilization ?? 0) > 0, `expected positive torque & utilization on j1, got ${JSON.stringify(trq.peakByJoint.j1)}`);
+    assert.ok(trq.peakByJoint.j2 && trq.peakByJoint.j2.peak > 0 && trq.peakByJoint.j2.ratedEffort === 20 && (trq.peakByJoint.j2.utilization ?? 0) > 0, `expected positive torque & utilization on j2, got ${JSON.stringify(trq.peakByJoint.j2)}`);
+
+    // 3d. Out-of-limit waypoint fails honestly with limitViolations
+    const limitFailRes = await callTool(214, 'manufacturing_export', {
+      action: 'robot_annotate',
+      mode: 'verify_motion',
+      source: arm2DofBarocad,
+      approvedReviewToken: reviewToken,
+      waypoints: [{ j1: 0, j2: 0 }, { j1: 150, j2: 0 }],
+      dtS: 0.5,
+      out: join(outsideDir, 'must-not-write.txt'),
+    });
+    assert.equal(limitFailRes.isError, false, JSON.stringify(limitFailRes.data));
+    assert.equal(limitFailRes.data.passed, false, `expected limitFailRes.passed=false: ${JSON.stringify(limitFailRes.data)}`);
+    assert.ok((limitFailRes.data.limitViolations as unknown[]).length >= 1);
+    assert.equal(existsSync(join(outsideDir, 'must-not-write.txt')), false, 'robot_annotate must never write files');
+
+    // 3e. Unbounded joint emits UNBOUNDED_JOINT warning in propose stage + imported URDF works too
+    const unboundedBarocad = [
+      'box base size=[30, 30, 10] at=[0, 0, 5]',
+      'box arm size=[40, 10, 10] at=[20, 0, 16]',
+      'mate spin revolute base arm axis=z at=[0, 0, 10]',
+    ].join('\n');
+    const unboundedPropose = await callTool(215, 'assembly', {
+      action: 'annotate_review',
+      mode: 'propose',
+      source: unboundedBarocad,
+    });
+    assert.equal(unboundedPropose.isError, false, `unboundedPropose failed: ${JSON.stringify(unboundedPropose.data)}`);
+    assert.ok(
+      (unboundedPropose.data.warnings as Array<{ code: string }>).some(w => w.code === 'UNBOUNDED_JOINT'),
+      'expected UNBOUNDED_JOINT warning for continuous joint',
+    );
+
+    const urdfPropose = await callTool(216, 'assembly', {
+      action: 'annotate_review',
+      mode: 'propose',
+      urdf: urdfXml,
+    });
+    assert.equal(urdfPropose.isError, false, JSON.stringify(urdfPropose.data));
+    assert.equal(urdfPropose.data.sourceKind, 'urdf');
+    assert.equal(urdfPropose.data.status, 'awaiting_review');
+
+    // 4. CLI `barocss-cad export --format usd` + `barocss-cad robot export-usd` + `barocss-cad robot annotate-review`
+    const runCapturedCli = async (argv: string[]) => {
+      const chunks: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      }) as typeof process.stdout.write;
+      try {
+        const code = await runCli(argv);
+        return { code, stdout: chunks.join('') };
+      } finally {
+        process.stdout.write = origWrite;
+      }
+    };
+
+    const cliUsdOut = join(workDir, 'cli-export.usda');
+    const cliExportUsd = await runCapturedCli([
+      'export',
+      armBarocadPath,
+      '--format',
+      'usd',
+      '--collision-mode',
+      'multi_convex',
+      '--out',
+      cliUsdOut,
+    ]);
+    assert.equal(cliExportUsd.code, 0, cliExportUsd.stdout);
+    assert.equal(existsSync(cliUsdOut), true);
+    assert.ok(readFileSync(cliUsdOut, 'utf8').includes('PhysicsCollisionAPI'));
+
+    const cliPropose = await runCapturedCli(['robot', 'annotate-review', armBarocadPath, '--mode', 'propose']);
+    assert.equal(cliPropose.code, 0, cliPropose.stdout);
+    const cliToken = String(JSON.parse(cliPropose.stdout).reviewToken);
+    assert.equal(cliToken, reviewToken);
+
+    const cliVerifyRefuse = await runCapturedCli([
+      'robot',
+      'annotate-review',
+      armBarocadPath,
+      '--mode',
+      'verify_motion',
+      '--waypoints',
+      JSON.stringify([{ j1: 0, j2: 0 }, { j1: 20, j2: -10 }]),
+    ]);
+    assert.equal(cliVerifyRefuse.code, 1);
+    assert.equal(JSON.parse(cliVerifyRefuse.stdout).refusal.code, 'REVIEW_REQUIRED');
+
+    const cliVerifyOk = await runCapturedCli([
+      'robot',
+      'annotate-review',
+      armBarocadPath,
+      '--mode',
+      'verify_motion',
+      '--token',
+      cliToken,
+      '--waypoints',
+      JSON.stringify([{ j1: 0, j2: 0 }, { j1: 20, j2: -10 }]),
+      '--duration',
+      '1.5',
+    ]);
+    assert.equal(cliVerifyOk.code, 0, cliVerifyOk.stdout);
+    assert.equal(JSON.parse(cliVerifyOk.stdout).passed, true);
+  } finally {
+    dispatcher.dispose();
+    rmSync(workDir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});

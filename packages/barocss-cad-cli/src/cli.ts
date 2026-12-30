@@ -55,6 +55,13 @@ import {
   runCamSoftJawForWorkpiece,
   type CamReleaseTier,
 } from './cam.ts';
+import {
+  exportRobotUsdFromAssembly,
+  proposeRobotAnnotationReview,
+  resolveRobotAssembly,
+  validateCliCollisionMode,
+  verifyExternalMotionClip,
+} from './robotSim2Real.ts';
 import { measureJoints, type JointPairSpec } from './measureJoints.ts';
 import {
   queryKernelLimits,
@@ -187,6 +194,9 @@ Usage:
 
   barocss-cad cam <plan|soft-jaw|simulate-stock|backplot|emit-gcode> [file.barocad|file.bcad] [--machine <id>] [--dialect fanuc|grbl|linuxcnc] [--tier preview|verified|releasable] [--verify] [--step-out <jaws.step>] [--html-out <sheet.html>] [--gcode <file.nc>] [--stock-step <mm>] [--out <path>]
       End-to-end CNC CAM pipeline accepting .barocad or .bcad workpieces: toolpath planning, watertight B-Rep soft-jaw AP242 STEP synthesis, multi-dexel stock simulation, G-code backplotting, and release-gated G-code emission (JSON).
+
+  barocss-cad robot <export-usd|annotate-review> <file.barocad|file.bcad|file.urdf|file.xml> [--collision-mode box|convex_hull|multi_convex|exact_mesh] [--name <robot>] [--mode propose|verify_motion] [--token <sha256>] [--waypoints <json|@file>] [--duration <sec>] [--dt <sec>] [--out <path>]
+      Sim2Real UsdPhysics OpenUSD export with multi_convex collision decomposition and #4928 Stop-for-Review robot annotation / external motion-clip verification (JSON).
 
   barocss-cad measure-joints <file.bcad> [--pairs <json|@file>] [--max-air-gap <mm>] [--max-overlap <mm3>] [--out <report.json>]
       Evidence-based joint air-gap & interference measurer returning airGapMm, overlapMm3, contactWorldPos, correctionDeltaMm, guidance, and Gate G1 verdict (JSON).
@@ -1000,7 +1010,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
 
   if (sub === 'export') {
     const valueFlags = new Set([
-      '--format', '-f', '--out', '-o', '--body', '--sheet', '--name',
+      '--format', '-f', '--out', '-o', '--body', '--sheet', '--name', '--collision-mode',
       '--verify-mode', '--mesh-validation',
       '--theme', '--width', '--height', '--ssaa', '--frames', '--fps', '--explode', '--azimuth', '--elevation',
       '--view', '--sheet-size', '--orientation',
@@ -1012,6 +1022,7 @@ export async function runCli(argv: readonly string[]): Promise<number> {
     const body = getFlagValue(rest, ['--body']);
     const sheetRaw = getFlagValue(rest, ['--sheet']);
     const name = getFlagValue(rest, ['--name']);
+    const collisionModeRaw = getFlagValue(rest, ['--collision-mode'])?.toLowerCase();
     const noVerify = rest.includes('--no-verify');
     const verifyModeRaw = getFlagValue(rest, ['--verify-mode'])?.toLowerCase();
     const meshValidationRaw = getFlagValue(rest, ['--mesh-validation'])?.toLowerCase();
@@ -1136,18 +1147,53 @@ export async function runCli(argv: readonly string[]): Promise<number> {
       }
     }
 
+    if (formatRaw === 'usd' && file.toLowerCase().endsWith('.barocad')) {
+      try {
+        const collisionMode = validateCliCollisionMode(collisionModeRaw, '--collision-mode');
+        const resolved = await resolveRobotAssembly({ docPath: resolve(file) });
+        const usdReport = exportRobotUsdFromAssembly(resolved, {
+          ...(name ? { name } : {}),
+          ...(collisionMode ? { collisionMode } : {}),
+          out: resolve(outPath),
+        });
+        writeOut({
+          schema: 'barocss-cad-export',
+          version: 1,
+          ok: true,
+          format: 'usd',
+          out: usdReport.out,
+          bytes: usdReport.bytes,
+          sha256: usdReport.usdaSha256,
+          metadata: {
+            collisionMode: usdReport.collisionMode,
+            linkCount: usdReport.linkCount,
+            jointCount: usdReport.jointCount,
+            collisionPrimCount: usdReport.collisionPrimCount,
+            multiConvexHullCount: usdReport.multiConvexHullCount,
+            notes: usdReport.notes,
+          },
+        });
+        return 0;
+      } catch (error) {
+        writeOut({ schema: 'barocss-cad-export', version: 1, ok: false, refusal: toCliRefusal(error, 'EXPORT_FAILED') });
+        return 1;
+      }
+    }
+
     const loaded = await loadBcadDocument(file);
     if (!loaded.ok) {
       writeOut({ schema: 'barocss-cad-export', version: 1, ok: false, refusal: loaded.refusal });
       return 1;
     }
     try {
+      const collisionMode = validateCliCollisionMode(collisionModeRaw, '--collision-mode');
       const result = exportDocument(loaded.doc, {
         format: formatRaw as ExportFormat,
         out: outPath,
         ...(body ? { body } : {}),
         ...(sheet !== undefined ? { sheet } : {}),
         ...(name ? { name } : {}),
+        ...(collisionMode ? { collisionMode } : {}),
         ...(noVerify ? { verify: false } : {}),
         ...(verifyModeRaw === 'refuse' || verifyModeRaw === 'warn' ? { verifyMode: verifyModeRaw } : {}),
         ...(meshValidationRaw === 'refuse' || meshValidationRaw === 'warn' || meshValidationRaw === 'off' ? { meshValidationMode: meshValidationRaw } : {}),
@@ -3370,6 +3416,78 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return report.ok ? 0 : 1;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE) });
+      return 1;
+    }
+  }
+
+  if (sub === 'robot') {
+    const robotSub = rest[0]?.trim().toLowerCase() ?? '';
+    const robotRest = rest.slice(1);
+    const robotValueFlags = new Set([
+      '--collision-mode', '--name', '--mode', '--token', '--waypoints', '--duration', '--dt', '--profile', '--out', '-o',
+    ]);
+    const target = robotRest.find((a, idx) => !a.startsWith('-') && (idx === 0 || !robotValueFlags.has(robotRest[idx - 1])));
+    const outPath = getFlagValue(robotRest, ['--out', '-o']);
+    try {
+      if (robotSub === 'export-usd' || robotSub === 'export_usd') {
+        if (!target) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'robot export-usd requires <file.barocad|file.bcad|file.urdf|file.xml>.' } });
+          return 2;
+        }
+        const collisionMode = validateCliCollisionMode(getFlagValue(robotRest, ['--collision-mode']), '--collision-mode');
+        const name = getFlagValue(robotRest, ['--name']);
+        const resolved = await resolveRobotAssembly({ docPath: resolve(target) });
+        const report = exportRobotUsdFromAssembly(resolved, {
+          ...(name ? { name } : {}),
+          ...(collisionMode ? { collisionMode } : {}),
+          ...(outPath ? { out: resolve(outPath) } : {}),
+        });
+        writeOut(report);
+        return 0;
+      }
+      if (robotSub === 'annotate-review' || robotSub === 'annotate_review' || robotSub === 'robot_annotate') {
+        if (!target) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'robot annotate-review requires <file.barocad|file.bcad|file.urdf|file.xml>.' } });
+          return 2;
+        }
+        const mode = (getFlagValue(robotRest, ['--mode']) ?? 'propose').trim();
+        const resolved = await resolveRobotAssembly({ docPath: resolve(target) });
+        if (mode === 'propose') {
+          const proposal = proposeRobotAnnotationReview(resolved);
+          if (outPath) writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(proposal, null, 2) + '\n', 'utf8'));
+          writeOut(proposal);
+          return 0;
+        }
+        if (mode === 'verify_motion') {
+          const token = getFlagValue(robotRest, ['--token']);
+          const wpRaw = getFlagValue(robotRest, ['--waypoints']);
+          const waypoints = wpRaw
+            ? (JSON.parse(wpRaw.startsWith('@') ? readFileSync(resolve(wpRaw.slice(1)), 'utf8') : wpRaw) as Record<string, number>[])
+            : undefined;
+          const durationRaw = getFlagValue(robotRest, ['--duration']);
+          const dtRaw = getFlagValue(robotRest, ['--dt']);
+          const profileRaw = getFlagValue(robotRest, ['--profile']);
+          const verified = verifyExternalMotionClip(resolved, {
+            ...(token ? { approvedReviewToken: token } : {}),
+            ...(waypoints ? { waypoints } : {}),
+            ...(durationRaw !== undefined ? { durationS: Number(durationRaw) } : {}),
+            ...(dtRaw !== undefined ? { dtS: Number(dtRaw) } : {}),
+            ...(profileRaw === 'trapezoid' || profileRaw === 's-curve' ? { profile: profileRaw } : {}),
+          });
+          if (outPath) writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(verified, null, 2) + '\n', 'utf8'));
+          writeOut(verified);
+          return verified.passed ? 0 : 1;
+        }
+        writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: `robot annotate-review --mode must be "propose" or "verify_motion" (got "${mode}").` } });
+        return 2;
+      }
+      writeOut({
+        ok: false,
+        refusal: { code: 'INVALID_PARAMS', message: `Unknown robot subcommand "${robotSub}". Expected one of: export-usd, annotate-review.` },
+      });
+      return 2;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'ROBOT_CLI_FAILED') });
       return 1;
     }
   }

@@ -114,10 +114,13 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'robot_list_joints',
     title: 'List Robot Joints',
-    description: 'Read the active assembly as an articulated robot joint tree (links, joints, loops, gear couplings, limits, and problems).',
+    description: 'Read the active assembly (or a .barocad source/docPath) as an articulated robot joint tree (links, joints, loops, gear couplings, limits, and problems).',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        source: { type: 'string', description: 'Optional inline .barocad script lowered via compileBarocad + buildBarocadRobot.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml robot file path.' },
+      },
       additionalProperties: false,
     },
     outputSchema: wrapOutput({
@@ -132,12 +135,16 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'robot_export_urdf',
     title: 'Export Robot URDF',
-    description: 'Export the active articulated assembly as SI URDF XML + mesh bundle with spec check, written file paths, and deterministic SHA-256 export hashes.',
+    description: 'Export the active articulated assembly (or a .barocad source/docPath) as SI URDF XML + mesh bundle with collisionMode (box|convex_hull|multi_convex|exact_mesh), spec check, written file paths, and deterministic SHA-256 export hashes.',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string', description: 'Robot name attribute inside the exported URDF.' },
         leave_out: { type: 'array', items: { type: 'string', enum: ['cam'] }, description: 'Optional couplings to emit as free joints.' },
+        collisionMode: { type: 'string', enum: ['box', 'convex_hull', 'multi_convex', 'exact_mesh'], description: 'Collision proxy mode for exported links (default: convex_hull).' },
+        multiConvex: { type: 'object', description: 'Optional multi-convex decomposition options when collisionMode="multi_convex".' },
+        source: { type: 'string', description: 'Optional inline .barocad script lowered via compileBarocad + buildBarocadRobot.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml robot file path.' },
         out: { type: 'string', description: 'Optional workspace-scoped output .urdf file path.' },
         writeMeshes: { type: 'boolean', description: 'When out is set, also write referenced mesh files beside the XML inside the workspace sandbox (default: true).' },
       },
@@ -185,10 +192,13 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'get_joints',
     title: 'Get Robot Joint Tree',
-    description: 'Returns the robot joint tree from the base link: links, joints, loops, gear couplings, typed problems, and export notes.',
+    description: 'Returns the robot joint tree from the base link (supports active doc or .barocad source/docPath): links, joints, loops, gear couplings, typed problems, and export notes.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
+      },
       additionalProperties: false,
     },
     outputSchema: wrapOutput({
@@ -203,11 +213,13 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'forward_kinematics',
     title: 'Robot Forward Kinematics',
-    description: 'Evaluates link placements (position mm, rotation deg) for given joint values (deg for turning, mm for sliding). Read-only.',
+    description: 'Evaluates link placements (position mm, rotation deg) for given joint values (deg for turning, mm for sliding). Supports active doc or .barocad source/docPath. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
         values: { type: 'object', additionalProperties: { type: 'number' }, description: 'Joint value map by joint key.' },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
       },
       additionalProperties: false,
     },
@@ -223,10 +235,13 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'link_inertia',
     title: 'Robot Link Inertia',
-    description: 'Computes per-link mass (g), centre of mass (mm), and inertia tensor (g·mm²) in each link frame (MMGS). Read-only.',
+    description: 'Computes per-link mass (g), centre of mass (mm), and inertia tensor (g·mm²) in each link frame (MMGS). Supports active doc or .barocad source/docPath. Read-only.',
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
+      },
       additionalProperties: false,
     },
     outputSchema: wrapOutput({
@@ -241,12 +256,14 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'gravity_torques',
     title: 'Robot Gravity Torques',
-    description: 'Computes static gravity torques (N·mm) or forces (N) at a given pose. Read-only.',
+    description: 'Computes static gravity torques (N·mm) or forces (N) at a given pose. Supports active doc or .barocad source/docPath. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
         values: { type: 'object', additionalProperties: { type: 'number' } },
         g: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
       },
       additionalProperties: false,
     },
@@ -279,6 +296,8 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
           additionalProperties: false,
         },
         joint_limits: { type: 'object', additionalProperties: { type: 'object' } },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
       },
       required: ['to', 'profile'],
       additionalProperties: false,
@@ -295,11 +314,13 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'check_path',
     title: 'Check Robot Path',
-    description: 'Checks a stored robot motion for link collisions along its timing using conservative advancement. Read-only.',
+    description: 'Checks a stored robot motion for link collisions along its timing using conservative advancement. Supports active doc or .barocad source/docPath. Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
         motion: { type: 'string', minLength: 1 },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
       },
       required: ['motion'],
       additionalProperties: false,
@@ -316,12 +337,16 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'export_urdf',
     title: 'Export URDF',
-    description: 'Exports the robot as URDF (SI) with mesh file bundle, structural check issues, notes, and deterministic SHA-256 content hashes.',
+    description: 'Exports the robot (active doc or .barocad source/docPath) as URDF (SI) with collisionMode (box|convex_hull|multi_convex|exact_mesh), mesh file bundle, structural check issues, notes, and deterministic SHA-256 content hashes.',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string' },
         leave_out: { type: 'array', items: { type: 'string', enum: ['cam'] } },
+        collisionMode: { type: 'string', enum: ['box', 'convex_hull', 'multi_convex', 'exact_mesh'], description: 'Collision proxy mode for exported links (default: convex_hull).' },
+        multiConvex: { type: 'object', description: 'Optional multi-convex decomposition options when collisionMode="multi_convex".' },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
         out: { type: 'string', description: 'Optional workspace-scoped output .urdf file path.' },
         writeMeshes: { type: 'boolean', description: 'When out is set, also write referenced mesh files beside the XML inside the workspace sandbox (default: true).' },
       },
@@ -342,12 +367,16 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   {
     name: 'export_mjcf',
     title: 'Export MJCF',
-    description: 'Exports the robot as a MuJoCo MJCF model with mesh file bundle, structural check issues, notes, and deterministic SHA-256 content hashes.',
+    description: 'Exports the robot (active doc or .barocad source/docPath) as a MuJoCo MJCF model with collisionMode (box|convex_hull|multi_convex|exact_mesh), mesh file bundle, structural check issues, notes, and deterministic SHA-256 content hashes.',
     inputSchema: {
       type: 'object',
       properties: {
         name: { type: 'string' },
         leave_out: { type: 'array', items: { type: 'string', enum: ['cam'] } },
+        collisionMode: { type: 'string', enum: ['box', 'convex_hull', 'multi_convex', 'exact_mesh'], description: 'Collision proxy mode for exported links (default: convex_hull).' },
+        multiConvex: { type: 'object', description: 'Optional multi-convex decomposition options when collisionMode="multi_convex".' },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
         out: { type: 'string', description: 'Optional workspace-scoped output .xml file path.' },
         writeMeshes: { type: 'boolean', description: 'When out is set, also write referenced mesh files beside the XML inside the workspace sandbox (default: true).' },
       },
@@ -534,6 +563,8 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
         motors: { type: 'array', items: { type: 'object' } },
         reducers: { type: 'array', items: { type: 'object' } },
         only_given: { type: 'boolean' },
+        source: { type: 'string', description: 'Optional inline .barocad script.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .barocad, .bcad, .urdf, or .xml path.' },
       },
       required: ['to', 'profile'],
       additionalProperties: false,
@@ -688,13 +719,23 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
   },
   {
     name: 'assembly',
-    title: 'Measure Assembly Joints & Gate G1',
-    description: 'Structured assembly verification surface. Supports action "measure_joints" (cad_measure_joints): measures airGapMm and solid overlapMm3 simultaneously across explicit or auto-adjacent part pairs, returning PASS/FAIL, contactWorldPos, correctionDeltaMm, guidance, and Gate G1 verdicts.',
+    title: 'Measure Assembly Joints, Gate G1 & Stop-for-Review Robot Annotation',
+    description: 'Structured assembly & robotics verification surface. Supports action "measure_joints" (Gate G1 air-gap & overlap checks) and action "annotate_review" / "robot_annotate" (#4928 2-stage Stop-for-Review proposal and reviewToken-gated external motion-clip verification). Read-only.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['measure_joints'], description: 'Assembly verification action ("measure_joints").' },
-        docPath: { type: 'string', description: 'Optional workspace-scoped .bcad or .json document path (defaults to active session doc).' },
+        action: { type: 'string', enum: ['measure_joints', 'annotate_review', 'robot_annotate'], description: 'Assembly/robotics verification action.' },
+        docPath: { type: 'string', description: 'Optional workspace-scoped .bcad, .barocad, .urdf, or .xml file path (defaults to active session doc).' },
+        source: { type: 'string', description: 'Optional inline .barocad script for annotate_review / robot_annotate.' },
+        urdf: { type: 'string', description: 'Optional inline URDF XML for annotate_review / robot_annotate.' },
+        mjcf: { type: 'string', description: 'Optional inline MJCF XML for annotate_review / robot_annotate.' },
+        mode: { type: 'string', enum: ['propose', 'verify_motion'], description: 'Stop-for-Review stage for annotate_review / robot_annotate (default: propose).' },
+        approvedReviewToken: { type: 'string', description: 'Explicit SHA-256 reviewToken from mode="propose" required for mode="verify_motion".' },
+        waypoints: { type: 'array', items: { type: 'object', additionalProperties: { type: 'number' } }, description: 'External joint-space motion clip waypoints (deg/mm) for mode="verify_motion".' },
+        durationS: { type: 'number', exclusiveMinimum: 0, description: 'Total motion clip duration in seconds for mode="verify_motion".' },
+        dtS: { type: 'number', exclusiveMinimum: 0, description: 'Per-segment time step in seconds for mode="verify_motion" (overrides durationS).' },
+        profile: { type: 'string', enum: ['trapezoid', 's-curve'], description: 'Segment motion profile for torque verification (default: trapezoid).' },
+        g: { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3, description: 'Gravity vector [gx, gy, gz] in mm/s² (default: [0, 0, -9806.65]).' },
         pairs: {
           type: 'array',
           items: {
@@ -709,7 +750,7 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
             required: ['a', 'b'],
             additionalProperties: false,
           },
-          description: 'Optional list of mating part pairs to check (auto-discovers mated and adjacent pairs when omitted).',
+          description: 'Optional list of mating part pairs to check for measure_joints.',
         },
         defaultMaxAirGapMm: { type: 'number', minimum: 0, description: 'Default air-gap FAIL threshold in mm (default: 0.25).' },
         defaultMaxOverlapMm3: { type: 'number', minimum: 0, description: 'Default overlap FAIL threshold in mm³ (default: 0.5).' },
@@ -723,14 +764,16 @@ export const ROBOTICS_OPT_GROUPED_SCHEMAS: readonly StructuredMcpToolSpec[] = [
       schema: { type: 'string' },
       version: { type: 'integer' },
       passed: { type: 'boolean' },
+      status: { type: 'string' },
+      reviewToken: { type: 'string' },
       revision: { type: 'string' },
       digest: { type: 'string' },
       pairSelectionMode: { type: 'string', enum: ['explicit', 'auto-adjacent'] },
       joints: { type: 'array', items: { type: 'object' } },
       gateG1: { type: 'object' },
       evidence: { type: 'object' },
-    }, ['passed', 'revision', 'digest', 'joints', 'gateG1', 'evidence']),
-    annotations: { title: 'Measure Assembly Joints & Gate G1', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    }, ['schema']),
+    annotations: { title: 'Measure Assembly Joints, Gate G1 & Stop-for-Review Robot Annotation', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   {
     name: 'image',
