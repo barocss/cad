@@ -37,6 +37,16 @@ import {
   type RobotExportBinaryFile,
   type RobotMcpToolName,
 } from '../robotMcpTools.ts';
+import {
+  exportRobotUrdfOrMjcfFromAssembly,
+  proposeRobotAnnotationReview,
+  resolveRobotAssembly,
+  runAssemblyRobotAnalysis,
+  validateCliCollisionMode,
+  verifyExternalMotionClip,
+  type MultiConvexOptions,
+  type RobotExternalMotionVerifyInput,
+} from '../robotSim2Real.ts';
 import { handleOptimizationLifecycleTool } from '../optimizationLifecycle.ts';
 import {
   type McpSession,
@@ -195,15 +205,99 @@ export async function handleRoboticsOptGroupedTool(
         message: `${name}: "writeMeshes" must be a boolean.`,
       });
     }
+    const collisionMode = canWriteOut ? validateCliCollisionMode(args.collisionMode) : undefined;
+    const multiConvex =
+      canWriteOut && isRecord(args.multiConvex) ? (args.multiConvex as MultiConvexOptions) : undefined;
+    if (canWriteOut && args.multiConvex !== undefined && !isRecord(args.multiConvex)) {
+      return toolRefusal({
+        code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+        message: `${name}: "multiConvex" must be an object.`,
+      });
+    }
+    const hasInlineSource = typeof args.source === 'string' && args.source.trim().length > 0;
+    const rawDocPath =
+      typeof args.docPath === 'string' && args.docPath.trim().length > 0 ? args.docPath.trim() : undefined;
+    // Validate workspace sandbox on docPath and out fail-fast before any compilation or export.
+    const scopedDocPath = rawDocPath ? scopePath(session, rawDocPath) : undefined;
     const outPathRaw = canWriteOut && typeof args.out === 'string' && args.out.trim() ? args.out.trim() : undefined;
     const writeMeshes = canWriteOut ? args.writeMeshes !== false : false;
-    // Validate file-scope sandbox fail-fast before running URDF/MJCF generation.
     const scopedOutPath = outPathRaw ? scopePath(session, outPathRaw) : null;
+
+    // Strip all MCP-only, path, and internal runtime keys before forwarding to handleRobotMcpTool.
+    const strippedRobotKeys = new Set([
+      'source',
+      'docPath',
+      'path',
+      'doc',
+      'barocadRuntime',
+      ...(canWriteOut ? ['out', 'writeMeshes', 'collisionMode', 'multiConvex'] : []),
+    ]);
     const robotArgs: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(args)) {
-      if (canWriteOut && (k === 'out' || k === 'writeMeshes')) continue;
+      if (strippedRobotKeys.has(k)) continue;
       robotArgs[k] = v;
     }
+
+    // Direct .barocad / external file input OR collisionMode-aware URDF/MJCF export path
+    const isReadOrExportForExternal =
+      canWriteOut
+      || canonicalTool === 'get_joints'
+      || canonicalTool === 'link_inertia'
+      || canonicalTool === 'forward_kinematics'
+      || canonicalTool === 'set_pose'
+      || canonicalTool === 'gravity_torques'
+      || canonicalTool === 'motion_torques'
+      || canonicalTool === 'size_actuators'
+      || canonicalTool === 'sweep_path'
+      || canonicalTool === 'check_path';
+
+    if ((hasInlineSource || scopedDocPath) && isReadOrExportForExternal) {
+      const resolved = await resolveRobotAssembly({
+        ...(hasInlineSource ? { source: args.source as string } : {}),
+        ...(scopedDocPath ? { docPath: scopedDocPath } : {}),
+      });
+      if (canWriteOut) {
+        const leaveOut: 'cam'[] =
+          Array.isArray(robotArgs.leave_out) && robotArgs.leave_out.includes('cam') ? ['cam'] : [];
+        const fmt = canonicalTool === 'export_mjcf' ? 'mjcf' : 'urdf';
+        const exported = exportRobotUrdfOrMjcfFromAssembly(resolved, fmt, {
+          name: typeof robotArgs.name === 'string' ? robotArgs.name : 'robot',
+          leaveOut,
+          ...(collisionMode ? { collisionMode } : {}),
+          ...(multiConvex ? { multiConvex } : {}),
+          ...(scopedOutPath ? { out: scopedOutPath } : {}),
+          writeMeshes,
+          scopeMeshPath: p => scopePath(session, p),
+        });
+        return toolOk({
+          ok: true,
+          tool: name,
+          canonicalTool,
+          category: 'export',
+          sourceKind: resolved.sourceKind,
+          content: exported.content,
+          changed: false,
+          summary: exported.summary,
+          exportHashes: exported.exportHashes,
+          out: exported.out,
+          writtenFiles: exported.writtenFiles,
+          revision: revisionOf(session.doc),
+        });
+      }
+      const analyzed = runAssemblyRobotAnalysis(resolved, canonicalTool, robotArgs);
+      return toolOk({
+        ok: true,
+        tool: name,
+        canonicalTool,
+        category: canonicalTool === 'set_pose' ? 'preview' : 'read',
+        sourceKind: resolved.sourceKind,
+        content: analyzed.content,
+        changed: false,
+        summary: analyzed.summary,
+        revision: revisionOf(session.doc),
+      });
+    }
+
     const baseState = makeSessionBaseState(session);
     let nextDoc: StudioDoc | null = null;
     let capturedExportFiles: readonly RobotExportBinaryFile[] = [];
@@ -214,14 +308,19 @@ export async function handleRoboticsOptGroupedTool(
           const exportName = typeof rArgs.name === 'string' ? rArgs.name : 'robot';
           const leaveOut: 'cam'[] =
             Array.isArray(rArgs.leave_out) && rArgs.leave_out.includes('cam') ? ['cam'] : [];
+          const colOpts = {
+            ...(collisionMode ? { collisionMode } : {}),
+            ...(multiConvex ? { multiConvex } : {}),
+          };
           if (rName === 'export_mjcf') {
-            const r = mjcfOf(view, exportName, treeOf(view), { leaveOut });
+            const r = mjcfOf(view, exportName, treeOf(view), { leaveOut, ...colOpts });
             if (!r.ok) return { error: `MJCF refused: ${r.refusals.map(x => `[${x.code}] ${x.message}`).join(' ')}` };
             const check = readMjcf(r.xml, new Set(r.files.map(f => f.path)));
             capturedExportFiles = r.files;
             return {
               content: {
                 mjcf: r.xml,
+                ...(collisionMode ? { collisionMode } : {}),
                 files: r.files.map(f => ({ path: f.path, bytes: f.data.length })),
                 notes: r.notes,
                 check: check.issues,
@@ -231,13 +330,14 @@ export async function handleRoboticsOptGroupedTool(
               summary: `MJCF: ${check.model.bodies.length} bodies${check.issues.length ? `, ${check.issues.length} issues` : ''}`,
             };
           }
-          const r = urdfOf(view, exportName, treeOf(view), { leaveOut });
+          const r = urdfOf(view, exportName, treeOf(view), { leaveOut, ...colOpts });
           if (!r.ok) return { error: `URDF refused: ${r.refusals.map(x => `[${x.code}] ${x.message}`).join(' ')}` };
           const check = readUrdf(r.urdf, new Set(r.files.map(f => f.path)));
           capturedExportFiles = r.files;
           return {
             content: {
               urdf: r.urdf,
+              ...(collisionMode ? { collisionMode } : {}),
               files: r.files.map(f => ({ path: f.path, bytes: f.data.length })),
               notes: r.notes,
               check: check.issues,
@@ -640,10 +740,55 @@ export async function handleRoboticsOptGroupedTool(
   }
   case 'assembly': {
     const action = typeof args.action === 'string' ? args.action.trim() : '';
+    if (action === 'annotate_review' || action === 'robot_annotate') {
+      const safetyErr = validateRobotInputSafety(rawArgs ?? {}, action);
+      if (safetyErr) {
+        return toolRefusal({ code: safetyErr.code, message: safetyErr.message });
+      }
+      if (args.docPath !== undefined && (typeof args.docPath !== 'string' || !args.docPath.trim())) {
+        return toolRefusal({
+          code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+          message: `assembly.${action}: "docPath" must be a non-empty string file path.`,
+        });
+      }
+      const mode = typeof args.mode === 'string' ? args.mode.trim() : 'propose';
+      if (mode !== 'propose' && mode !== 'verify_motion') {
+        return toolRefusal({
+          code: ROBOT_MCP_REFUSAL_CODES.INVALID_INPUT,
+          message: `assembly.${action} "mode" must be "propose" or "verify_motion" (got "${mode}").`,
+        });
+      }
+      const hasInlineSource = typeof args.source === 'string' && args.source.trim().length > 0;
+      const hasInlineUrdf = typeof args.urdf === 'string' && args.urdf.trim().length > 0;
+      const hasInlineMjcf = typeof args.mjcf === 'string' && args.mjcf.trim().length > 0;
+      const rawDocPath = typeof args.docPath === 'string' && args.docPath.trim().length > 0 ? args.docPath.trim() : undefined;
+      const scopedDocPath = rawDocPath ? scopePath(session, rawDocPath) : undefined;
+      const resolved = await resolveRobotAssembly({
+        ...(hasInlineSource ? { source: args.source as string } : {}),
+        ...(hasInlineUrdf ? { urdf: args.urdf as string } : {}),
+        ...(hasInlineMjcf ? { mjcf: args.mjcf as string } : {}),
+        ...(scopedDocPath ? { docPath: scopedDocPath } : {}),
+        ...(!hasInlineSource && !hasInlineUrdf && !hasInlineMjcf && !scopedDocPath ? { doc: session.doc } : {}),
+      });
+      if (mode === 'propose') {
+        const proposal = proposeRobotAnnotationReview(resolved);
+        return toolOk({ action, ...(proposal as unknown as Record<string, unknown>) });
+      }
+      const verifyInput: RobotExternalMotionVerifyInput = {
+        ...(typeof args.approvedReviewToken === 'string' ? { approvedReviewToken: args.approvedReviewToken } : {}),
+        ...(Array.isArray(args.waypoints) ? { waypoints: args.waypoints as readonly Record<string, number>[] } : {}),
+        ...(typeof args.durationS === 'number' ? { durationS: args.durationS } : {}),
+        ...(typeof args.dtS === 'number' ? { dtS: args.dtS } : {}),
+        ...(args.profile === 'trapezoid' || args.profile === 's-curve' ? { profile: args.profile } : {}),
+        ...(Array.isArray(args.g) ? { g: args.g as [number, number, number] } : {}),
+      };
+      const verified = verifyExternalMotionClip(resolved, verifyInput);
+      return toolOk({ action, ...(verified as unknown as Record<string, unknown>) });
+    }
     if (action !== 'measure_joints') {
       return toolRefusal({
         code: 'UNKNOWN_ACTION',
-        message: `Unknown assembly action "${action}". Supported actions: measure_joints.`,
+        message: `Unknown assembly action "${action}". Supported actions: measure_joints, annotate_review, robot_annotate.`,
       });
     }
     if (args.pairs !== undefined && !Array.isArray(args.pairs)) {

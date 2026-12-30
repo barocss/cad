@@ -31,6 +31,16 @@ import {
   type CamSoftJawInput,
 } from '../cae.ts';
 import {
+  exportRobotUsdFromAssembly,
+  proposeRobotAnnotationReview,
+  resolveRobotAssembly,
+  validateCliCollisionMode,
+  verifyExternalMotionClip,
+  type MultiConvexOptions,
+  type RobotExternalMotionVerifyInput,
+} from '../robotSim2Real.ts';
+import { validateRobotInputSafety } from '../robotMcpTools.ts';
+import {
   comparePictureAgainstModel,
   type BinaryMaskInput,
   type PictureAlignMode,
@@ -462,6 +472,8 @@ export async function handlePreviewCaeTool(
       'docPath',
       'doc',
       'source',
+      'urdf',
+      'mjcf',
       'body',
       'partName',
       'stepOut',
@@ -529,9 +541,88 @@ export async function handlePreviewCaeTool(
       });
       return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
     }
+    if (rawAction === 'export_usd') {
+      const safetyErr = validateRobotInputSafety(args, 'export_usd');
+      if (safetyErr) {
+        return toolRefusal({ code: safetyErr.code, message: safetyErr.message });
+      }
+      if (args.out !== undefined && (typeof args.out !== 'string' || !args.out.trim())) {
+        return toolRefusal({ code: 'ROBOT_INVALID_INPUT', message: 'export_usd: "out" must be a non-empty string file path.' });
+      }
+      if (args.docPath !== undefined && (typeof args.docPath !== 'string' || !args.docPath.trim())) {
+        return toolRefusal({ code: 'ROBOT_INVALID_INPUT', message: 'export_usd: "docPath" must be a non-empty string file path.' });
+      }
+      const scopedOut =
+        typeof args.out === 'string' && args.out.trim()
+          ? scopePath(session, args.out.trim())
+          : undefined;
+      const collisionMode = validateCliCollisionMode(args.collisionMode);
+      const multiConvex = isRecord(args.multiConvex) ? (args.multiConvex as MultiConvexOptions) : undefined;
+      if (args.multiConvex !== undefined && !isRecord(args.multiConvex)) {
+        return toolRefusal({ code: 'ROBOT_INVALID_INPUT', message: 'export_usd: "multiConvex" must be an object.' });
+      }
+      const hasInlineUrdf = typeof args.urdf === 'string' && args.urdf.trim().length > 0;
+      const hasInlineMjcf = typeof args.mjcf === 'string' && args.mjcf.trim().length > 0;
+      const resolved = await resolveRobotAssembly({
+        ...(hasInlineSource ? { source: args.source as string } : {}),
+        ...(hasInlineUrdf ? { urdf: args.urdf as string } : {}),
+        ...(hasInlineMjcf ? { mjcf: args.mjcf as string } : {}),
+        ...(scopedDocPath ? { docPath: scopedDocPath } : {}),
+        ...(!hasInlineSource && !hasInlineUrdf && !hasInlineMjcf && !scopedDocPath ? { doc: session.doc } : {}),
+      });
+      const leaveOut: 'cam'[] =
+        Array.isArray(args.leave_out) && args.leave_out.includes('cam') ? ['cam'] : [];
+      const report = exportRobotUsdFromAssembly(resolved, {
+        ...(typeof args.name === 'string' && args.name.trim() ? { name: args.name.trim() } : {}),
+        ...(collisionMode ? { collisionMode } : {}),
+        ...(multiConvex ? { multiConvex } : {}),
+        ...(leaveOut.length ? { leaveOut } : {}),
+        ...(scopedOut ? { out: scopedOut } : {}),
+      });
+      return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
+    }
+    if (rawAction === 'annotate_review' || rawAction === 'robot_annotate') {
+      const safetyErr = validateRobotInputSafety(args, rawAction);
+      if (safetyErr) {
+        return toolRefusal({ code: safetyErr.code, message: safetyErr.message });
+      }
+      if (args.docPath !== undefined && (typeof args.docPath !== 'string' || !args.docPath.trim())) {
+        return toolRefusal({ code: 'ROBOT_INVALID_INPUT', message: `${rawAction}: "docPath" must be a non-empty string file path.` });
+      }
+      const mode = typeof args.mode === 'string' ? args.mode.trim() : 'propose';
+      if (mode !== 'propose' && mode !== 'verify_motion') {
+        return toolRefusal({
+          code: 'ROBOT_INVALID_INPUT',
+          message: `manufacturing_export.${rawAction} "mode" must be "propose" or "verify_motion" (got "${mode}").`,
+        });
+      }
+      const hasInlineUrdf = typeof args.urdf === 'string' && args.urdf.trim().length > 0;
+      const hasInlineMjcf = typeof args.mjcf === 'string' && args.mjcf.trim().length > 0;
+      const resolved = await resolveRobotAssembly({
+        ...(hasInlineSource ? { source: args.source as string } : {}),
+        ...(hasInlineUrdf ? { urdf: args.urdf as string } : {}),
+        ...(hasInlineMjcf ? { mjcf: args.mjcf as string } : {}),
+        ...(scopedDocPath ? { docPath: scopedDocPath } : {}),
+        ...(!hasInlineSource && !hasInlineUrdf && !hasInlineMjcf && !scopedDocPath ? { doc: session.doc } : {}),
+      });
+      if (mode === 'propose') {
+        const proposal = proposeRobotAnnotationReview(resolved);
+        return toolOk({ action: rawAction, ...(proposal as unknown as Record<string, unknown>) });
+      }
+      const verifyInput: RobotExternalMotionVerifyInput = {
+        ...(typeof args.approvedReviewToken === 'string' ? { approvedReviewToken: args.approvedReviewToken } : {}),
+        ...(Array.isArray(args.waypoints) ? { waypoints: args.waypoints as readonly Record<string, number>[] } : {}),
+        ...(typeof args.durationS === 'number' ? { durationS: args.durationS } : {}),
+        ...(typeof args.dtS === 'number' ? { dtS: args.dtS } : {}),
+        ...(args.profile === 'trapezoid' || args.profile === 's-curve' ? { profile: args.profile } : {}),
+        ...(Array.isArray(args.g) ? { g: args.g as [number, number, number] } : {}),
+      };
+      const verified = verifyExternalMotionClip(resolved, verifyInput);
+      return toolOk({ action: rawAction, ...(verified as unknown as Record<string, unknown>) });
+    }
     return toolRefusal({
       code: 'UNKNOWN_ACTION',
-      message: `Unknown manufacturing_export action "${rawAction}". Supported actions: cam_plan (plan), cam_soft_jaw (soft_jaw), cam_simulate_stock (simulate_stock), cam_backplot (backplot), cam_emit_gcode (emit_gcode).`,
+      message: `Unknown manufacturing_export action "${rawAction}". Supported actions: cam_plan (plan), cam_soft_jaw (soft_jaw), cam_simulate_stock (simulate_stock), cam_backplot (backplot), cam_emit_gcode (emit_gcode), export_usd, annotate_review (robot_annotate).`,
     });
   }
     default:

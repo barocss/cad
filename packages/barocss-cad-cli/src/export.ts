@@ -45,6 +45,12 @@ import {
   type SheetSizeName,
 } from '@barocss/cad-projection/pdf';
 import { solveDoc } from '@barocss/cad-model/assembly/edit';
+import { cutDocOf } from '@barocss/cad-model/assembly/cuts';
+import { tablesFor } from '@barocss/cad-model/assembly/faces';
+import { BASE } from '@barocss/cad-model/assembly/mates';
+import { jointTreeOf } from '@barocss/cad-model/robot';
+import { exportUsd } from '@barocss/cad-model/robot/usd';
+import { partsOf } from '@barocss/cad-model/robot/verbs';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, exportStudioStep, partBreps, stlFor, type BodyResult } from '@barocss/cad-model/engine/evaluate';
 import { matMul, rotationMatrix, type Mat3 } from '@barocss/cad-model/engine/placement';
@@ -65,9 +71,10 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join } from 'node:path';
 import { deflateSync } from 'node:zlib';
 import { encodeBodiesGlbWithReport } from './glb.ts';
+import { validateCliCollisionMode, type CliRobotCollisionMode } from './robotSim2Real.ts';
 import { CliRefusalError, toCliRefusal, writeAtomicBytes } from './refusal.ts';
 
-export const EXPORT_FORMATS = ['step', 'stl', 'glb', 'svg', 'dxf', 'pdf', 'png', 'turntable'] as const;
+export const EXPORT_FORMATS = ['step', 'stl', 'glb', 'svg', 'dxf', 'pdf', 'png', 'turntable', 'usd'] as const;
 export type ExportFormat = (typeof EXPORT_FORMATS)[number];
 export const DRAWING_EXPORT_FORMATS = ['svg', 'dxf', 'pdf'] as const;
 export type DrawingExportFormat = (typeof DRAWING_EXPORT_FORMATS)[number];
@@ -118,6 +125,8 @@ export interface ExportOptions {
    * Defaults to `'refuse'` for STL (3D printing) and `'warn'` for GLB (display visualization).
    */
   meshValidationMode?: MeshValidationMode;
+  /** Optional collision proxy mode for USD robot export (`'box' | 'convex_hull' | 'multi_convex' | 'exact_mesh'`). */
+  collisionMode?: CliRobotCollisionMode;
   /** Optional ISO/ASME break view for `svg`, `dxf`, or `pdf` drawing exports (supports curved edges & multi-breaks). */
   breakView?: ExportBreakViewOptions;
   /** Single projection view id when exporting with `breakView` or `export_drawing`. Default: `'front'` when `breakView` is set, else `'iso'`. */
@@ -1170,6 +1179,66 @@ function exportDocumentInner(doc: StudioDoc, options: ExportOptions): ExportResu
         explode,
         triangles: strip.triangles,
         bodyKeys: collected.bodyKeys,
+      },
+    };
+  }
+
+  if (format === 'usd') {
+    const collisionMode = validateCliCollisionMode(options.collisionMode);
+    const solved = solveDoc(doc);
+    const baseEv = doc.nodes.length ? evaluateDoc(doc, 0, 8, false) : null;
+    const baseBodies: readonly BodyResult[] = baseEv && baseEv.ok ? baseEv.bodies : [];
+    const partsMap = new Map<string, readonly BodyResult[]>();
+    for (const inst of solved.doc.instances ?? []) {
+      const cut = cutDocOf(inst, solved.doc);
+      const r = cut.nodes.length ? evaluateDoc(cut, 0, 8, false) : null;
+      partsMap.set(inst.id, r && r.ok ? r.bodies : []);
+    }
+    const gearsOf = (bs: readonly BodyResult[]) => bs.flatMap(b => (b.gear ? [b.gear] : []));
+    const gears = new Map([[BASE, gearsOf(baseBodies)]]);
+    for (const inst of solved.doc.instances ?? []) {
+      gears.set(inst.id, gearsOf(partsMap.get(inst.id) ?? []));
+    }
+    const baseHasSolid = baseBodies.length > 0 ? baseBodies.some(b => b.volume !== null && b.volume > 0) : undefined;
+    const tree = jointTreeOf(
+      solved.doc,
+      { instances: solved.doc.instances ?? [], problems: solved.problems },
+      tablesFor(solved.doc),
+      p => gears.get(p) ?? [],
+      { baseHasSolid },
+    );
+    const view = { doc, bodies: baseBodies, parts: partsMap };
+    const usdRes = exportUsd(
+      tree,
+      partsOf(view),
+      docName,
+      [],
+      collisionMode ? { collisionMode } : undefined,
+    );
+    if (!usdRes.ok) {
+      throw new CliRefusalError({
+        code: usdRes.refusals[0]?.code ?? 'ROBOT_USD_EXPORT_REFUSED',
+        message: `USD export refused: ${usdRes.refusals.map(r => `[${r.code}] ${r.message}`).join(' ')}`,
+      });
+    }
+    const written = writeAtomicBytes(safeOut, Buffer.from(usdRes.usda, 'utf8'));
+    const collisionPrimCount = (usdRes.usda.match(/PhysicsCollisionAPI/g) ?? []).length;
+    const multiConvexHullCount = (usdRes.usda.match(/def Mesh "collision_\d+"/g) ?? []).length;
+    return {
+      schema: 'barocss-cad-export',
+      version: 1,
+      ok: true,
+      format: 'usd',
+      out: written.path,
+      bytes: written.bytes,
+      sha256: written.sha256,
+      metadata: {
+        collisionMode: collisionMode ?? 'convex_hull',
+        linkCount: Object.keys(usdRes.names.links).length,
+        jointCount: Object.keys(usdRes.names.joints).length,
+        collisionPrimCount,
+        multiConvexHullCount,
+        notes: usdRes.notes,
       },
     };
   }

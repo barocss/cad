@@ -783,6 +783,7 @@ export async function handleDocExportTool(
       ...(typeof args.body === 'string' ? { body: args.body } : {}),
       ...(typeof args.sheet === 'number' ? { sheet: args.sheet } : {}),
       ...(typeof args.name === 'string' ? { name: args.name } : {}),
+      ...(typeof args.collisionMode === 'string' ? { collisionMode: args.collisionMode as 'box' | 'convex_hull' | 'multi_convex' | 'exact_mesh' } : {}),
       ...(args.meshValidationMode !== undefined ? { meshValidationMode: args.meshValidationMode as 'refuse' | 'warn' | 'off' } : {}),
       ...(args.theme === 'dark' || args.theme === 'light' ? { theme: args.theme } : {}),
       ...(typeof args.width === 'number' ? { width: args.width } : {}),
