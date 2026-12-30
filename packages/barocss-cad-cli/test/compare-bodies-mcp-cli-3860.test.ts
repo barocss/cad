@@ -691,3 +691,166 @@ test('Handbook Tier 2 Item 4: measureJoints floating-part air_gap > 0.25 mm FAIL
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('#6278: measureJoints auto-adjacent excludes non-adjacent stacked pairs in connected contact graph while strictly catching floating parts, overlaps, explicit pairs, explicit mates, and boundary gaps', async () => {
+  // 1. Exact #6278 minimal .barocad repro via MCP assembly.measure_joints
+  const stackedBarocad = [
+    'cylinder base_pad r=40 h=3.5 at=[0, 0, 1.75]',
+    'cylinder puck_body r=38 h=26 at=[0, 0, 16.5]',
+    'cylinder brass_knob r=23 h=19 at=[0, 0, 39]',
+  ].join('\n');
+
+  const mcp = await createMcpDispatcher({
+    toolExposure: 'full',
+    loadEnvPlugins: false,
+    paramCheck: 'off',
+  });
+  try {
+    const okStacked = await callTool(mcp, 1, 'assembly', {
+      action: 'measure_joints',
+      source: stackedBarocad,
+      maxAirGapMm: 0.25,
+      checkFloatingParts: true,
+      defaultMaxOverlapMm3: 0.001,
+    });
+    assert.equal(okStacked.isError, false, JSON.stringify(okStacked.structuredContent));
+    assert.equal(okStacked.structuredContent.pairSelectionMode, 'auto-adjacent');
+    assert.equal(okStacked.structuredContent.passed, true, `okStacked failed: ${JSON.stringify(okStacked.structuredContent)}`);
+    const gate = okStacked.structuredContent.gateG1 as {
+      passed: boolean;
+      strictPassed: boolean;
+      totalPairs: number;
+      passCount: number;
+      failCount: number;
+      floatingPartCount: number;
+      maxAirGapObservedMm: number;
+    };
+    assert.equal(gate.passed, true, `gate.passed: ${JSON.stringify(gate)}`);
+    assert.equal(gate.strictPassed, true, `gate.strictPassed: ${JSON.stringify(gate)}`);
+    assert.equal(gate.totalPairs, 2, `gate.totalPairs: ${JSON.stringify(gate)}`);
+    assert.equal(gate.passCount, 2, `gate.passCount: ${JSON.stringify(gate)}`);
+    assert.equal(gate.failCount, 0, `gate.failCount: ${JSON.stringify(gate)}`);
+    assert.equal(gate.floatingPartCount, 0, `gate.floatingPartCount: ${JSON.stringify(gate)}`);
+    assert.equal(gate.maxAirGapObservedMm, 0, `gate.maxAirGapObservedMm: ${JSON.stringify(gate)}`);
+
+    // 2. Adversarial: top knob floats by 0.8 mm -> MUST still FAIL (floatingPartCount=1, airGapFailures=1)
+    const floatingTopBarocad = [
+      'cylinder base_pad r=40 h=3.5 at=[0, 0, 1.75]',
+      'cylinder puck_body r=38 h=26 at=[0, 0, 16.5]',
+      'cylinder brass_knob r=23 h=19 at=[0, 0, 39.8]',
+    ].join('\n');
+    const floatRes = await callTool(mcp, 2, 'assembly', {
+      action: 'measure_joints',
+      source: floatingTopBarocad,
+      maxAirGapMm: 0.25,
+      checkFloatingParts: true,
+      defaultMaxOverlapMm3: 0.001,
+    });
+    assert.equal(floatRes.isError, false);
+    assert.equal(floatRes.structuredContent.passed, false);
+    const floatGate = floatRes.structuredContent.gateG1 as { passed: boolean; floatingPartCount: number };
+    assert.equal(floatGate.passed, false);
+    assert.equal(floatGate.floatingPartCount, 1);
+    const airGapFailures = floatRes.structuredContent.airGapFailures as Array<{ minClearanceMm: number }>;
+    assert.equal(airGapFailures.length, 1);
+    assert.ok(Math.abs(airGapFailures[0].minClearanceMm - 0.8) < 1e-2);
+  } finally {
+    mcp.dispose();
+  }
+
+  // 3. Direct StudioDoc 3-tier vertical stack (even with checkFloatingParts: false) -> PASS with 2 adjacent pairs
+  const makeCylPartDoc = (r: number, h: number): StudioDoc => ({
+    ...emptyDoc(),
+    nodes: [
+      {
+        id: 'sk1',
+        kind: 'sketch',
+        profile: 'circle',
+        center: [0, 0],
+        radius: r,
+      } as unknown as StudioDoc['nodes'][number],
+      {
+        id: 'ex1',
+        kind: 'extrude',
+        sketch: 0,
+        height: h,
+      } as unknown as StudioDoc['nodes'][number],
+    ],
+  });
+
+  const stackedDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'base_pad', name: 'base_pad', doc: makeCylPartDoc(40, 3.5), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'puck_body', name: 'puck_body', doc: makeCylPartDoc(38, 26), position: [0, 0, 3.5], rotation: [0, 0, 0], grounded: false },
+      { id: 'brass_knob', name: 'brass_knob', doc: makeCylPartDoc(23, 19), position: [0, 0, 29.5], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+
+  const stackAuto = measureJoints({ doc: stackedDoc, maxAirGapMm: 0.25, checkFloatingParts: true, defaultMaxOverlapMm3: 0.001 });
+  assert.equal(stackAuto.passed, true, `stackAuto: ${JSON.stringify(stackAuto.gateG1)}`);
+  assert.equal(stackAuto.gateG1.strictPassed, true);
+  assert.equal(stackAuto.joints.length, 2);
+  assert.equal(stackAuto.gateG1.floatingPartCount, 0);
+  assert.equal(stackAuto.gateG1.maxAirGapObservedMm, 0);
+
+  const stackNoFloatCheck = measureJoints({ doc: stackedDoc, maxAirGapMm: 0.25, checkFloatingParts: false });
+  assert.equal(stackNoFloatCheck.passed, true);
+  assert.equal(stackNoFloatCheck.joints.length, 2);
+
+  // 4. Adversarial: explicit pairs requesting non-adjacent (base_pad, brass_knob) MUST still fail air_gap_exceeded
+  const explicitNonAdj = measureJoints({
+    doc: stackedDoc,
+    pairs: [{ a: 'base_pad', b: 'brass_knob' }],
+    maxAirGapMm: 0.25,
+  });
+  assert.equal(explicitNonAdj.pairSelectionMode, 'explicit');
+  assert.equal(explicitNonAdj.passed, false);
+  assert.equal(explicitNonAdj.joints.length, 1);
+  assert.deepEqual(explicitNonAdj.joints[0].failureReasons, ['air_gap_exceeded']);
+  assert.ok(Math.abs(explicitNonAdj.joints[0].airGapMm - 26.0) < 1e-2);
+
+  // 5. Adversarial: explicit doc.mates between grounded non-adjacent (base_pad, brass_knob) MUST still fail air_gap_exceeded in auto-adjacent
+  const matedNonAdjDoc: StudioDoc = {
+    ...stackedDoc,
+    instances: stackedDoc.instances!.map((inst) => (inst.id === 'brass_knob' ? { ...inst, grounded: true } : inst)),
+    mates: [
+      {
+        id: 'mate_non_adj',
+        kind: 'fastened',
+        a: { part: 'base_pad', face: 'top' },
+        b: { part: 'brass_knob', face: 'bottom' },
+      },
+    ],
+  };
+  const matedNonAdj = measureJoints({ doc: matedNonAdjDoc, maxAirGapMm: 0.25 });
+  assert.equal(matedNonAdj.passed, false);
+  assert.ok(
+    matedNonAdj.joints.some((j) => j.label === 'mate:mate_non_adj' && j.failureReasons.includes('air_gap_exceeded')),
+    'explicit doc.mates between non-adjacent parts must remain checked and fail air_gap_exceeded',
+  );
+
+  // 6. Adversarial: connected 3-tier stack where a non-adjacent pin on base_pad penetrates brass_knob MUST still fail overlap_exceeded
+  const overlapPinDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'base_pad', name: 'base_pad', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'spacer', name: 'spacer', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 10], rotation: [0, 0, 0], grounded: false },
+      { id: 'top_with_pin', name: 'top_with_pin', doc: makeBoxPartDoc(10, 10, 25), position: [0, 0, 5], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+  const overlapRes = measureJoints({ doc: overlapPinDoc, maxAirGapMm: 0.25, defaultMaxOverlapMm3: 0.001 });
+  assert.equal(overlapRes.passed, false);
+  assert.ok(
+    overlapRes.joints.some((j) => j.a === 'base_pad' && j.b === 'top_with_pin' && j.failureReasons.includes('overlap_exceeded')),
+    'overlapping pair inside connected component must NEVER be skipped',
+  );
+
+  // 7. Adversarial boundary check: 2-part gap barely exceeding maxAirGapMm (0.2500005 > 0.25) MUST NOT self-unite and drop
+  const boundaryDoc = makeTwoPartAssembly([0, 0, 10.2500005]);
+  const boundaryRep = measureJoints({ doc: boundaryDoc, maxAirGapMm: 0.25 });
+  assert.equal(boundaryRep.passed, false);
+  assert.equal(boundaryRep.joints.length, 1);
+  assert.deepEqual(boundaryRep.joints[0].failureReasons, ['air_gap_exceeded']);
+  assert.equal(boundaryRep.airGapFailures.length, 1);
+});

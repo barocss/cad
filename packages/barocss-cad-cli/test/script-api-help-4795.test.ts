@@ -237,6 +237,27 @@ describe('scriptApiHelp (#4795)', () => {
     assert.match(cotsEntry.summary, /#6135/);
     assert.match(cotsEntry.summary, /#6215/);
 
+    // v0.5.149–v0.5.150 capability sync (#6258–#6278)
+    for (const [query, expectedId, expectedIssue] of [
+      ['dual studio', 'dual-studio-glass-metal-env', '#6264'],
+      ['wood_grain', 'wood-grain-3d-cathedral', '#6264'],
+      ['knolling', 'reverse-cad-metrology-edges-knolling', '#6263'],
+      ['flat-strap', 'anisotropic-flat-strap-sweep-corner-r', '#6265'],
+      ['loft corner_r shell', 'loft-corner-r-shell', '#6272'],
+      ['open move line smooth', 'open-straight-line-sweep-smooth', '#6275'],
+      ['export_usd', 'barocad-robot-usd-multi-convex', '#6261'],
+      ['soft-jaw', 'cam-job-soft-jaw-step', '#6259'],
+      ['tr-bdf2', 'implicit-tr-bdf2-stiff-mbd', '#6258'],
+      ['section cap outline', 'cpu-studio-section-cap-outline', '#6271'],
+      ['stacked', 'assembly-mate-contact-check', '#6278'],
+    ] as const) {
+      const hit = queryKernelLimits({ query });
+      const entry = hit.entries.find(e => e.id === expectedId);
+      assert.ok(entry, `expected kernelLimits entry "${expectedId}" for query "${query}"`);
+      assert.equal(entry.status, 'supported');
+      assert.ok(entry.relatedIssues.includes(expectedIssue), `expected ${expectedId} to reference ${expectedIssue}`);
+    }
+
     assert.throws(() => queryKernelLimits({ domain: 'invalid_domain' as never }), err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_LIMIT_DOMAIN');
     assert.throws(() => queryKernelLimits({ domain: { toString: () => 'kernel' } as never }), err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_LIMIT_DOMAIN');
     assert.throws(() => queryKernelLimits({ status: 'unknown_status' as never }), err => err instanceof CliRefusalError && err.refusal.code === 'INVALID_LIMIT_STATUS');
