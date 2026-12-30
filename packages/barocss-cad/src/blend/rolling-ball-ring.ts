@@ -1,7 +1,7 @@
 // Rolling-ball ring fillet & curved-face chamfer solver (R10.2 / R10.5 / R10.5b).
 import { BrepError, type Brep, brepInput, brepGeometry } from '../brep/brep-core.js';
 import { throwIfCancelled } from '../core/cancel.js';
-import { cross, dot, len, dist, addScaled, clamp, unitCross } from '../core/vec3.js';
+import { cross, dot, len, dist, addScaled, clamp, sub, unitCross } from '../core/vec3.js';
 import type { Point, XY } from '../types.js';
 import { QUARTER_CONTACT_TANGENT, quarterSweepContactAt, quarterSweepContactFit, quarterSweepRimPath } from './rolling-contact-fit.js';
 import { finiteRuledContactChart, registerFiniteRuledRollingTool } from '../brep/finite-ruled-contact.js';
@@ -11,7 +11,7 @@ import {
 } from './rolling-ball-sheet.js';
 import { loftTool } from './rolling-ball-loft.js';
 import {
-  breakBeyond, breakOnEnd, chainPath, contactOk, contactsOf, getFixedStations, growSides, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
+  breakBeyond, breakOnEnd, chainPath, computeStretchWorst, contactOk, contactsOf, getFixedStations, growSides, hermiteStation, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
   type Check, type Ext, type Face, type FilletReport, type RingInput, type Side,
 } from './rolling-ball-chain.js';
 import { cornerFillet } from './rolling-ball-corner.js';
@@ -89,18 +89,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   const solveAt = (x: number, prev: { st: Station; a: number; b: number } | undefined, check: Check) => {
     const { X, t } = at(x);
     const gA = prev ? prev.st.pA : addScaled(X, input.start.wA, backA), gB = prev ? prev.st.pB : addScaled(X, input.start.wB, backB);
-    if (!chamfer) return stationOn(As, Bs, prev ? [prev.a, prev.b] : [0, 0], sigma, rAt(x), X, t, gA, gB, prev?.st.uvA, prev?.st.uvB, scaleMM, check);
-    const last: [number, number] = prev ? [prev.a, prev.b] : [0, 0];
-    let best: { st: Station; a: number; b: number; cost: number } | null = null;
-    for (let i = 0; i < As.length; i++) for (let j = 0; j < Bs.length; j++) {
-      const a = (last[0] + i) % As.length, b = (last[1] + j) % Bs.length, A = As[a], B = Bs[b];
-      const st = solvePair(A.sheet, B.sheet, x, X, t, invertOn(A.sheet, gA, i === 0 ? prev?.st.uvA : undefined), invertOn(B.sheet, gB, j === 0 ? prev?.st.uvB : undefined));
-      if (!st || !contactOk(A, st.uvA, st.pA, check) || !contactOk(B, st.uvB, st.pB, check)) continue;
-      const cost = dist(st.pA, gA) + dist(st.pB, gB);
-      if (i === 0 && j === 0 && cost <= 2 * r) return { st, a, b };
-      if (!best || cost < best.cost) best = { st, a, b, cost };
-    }
-    return best ? { st: best.st, a: best.a, b: best.b } : null;
+    return stationOn(As, Bs, prev ? [prev.a, prev.b] : [0, 0], sigma, rAt(x), X, t, gA, gB, prev?.st.uvA, prev?.st.uvB, scaleMM, check, chamfer ? (A, B, sA, sB) => solvePair(A, B, x, X, t, sA, sB) : undefined);
   };
   // (Within reach of an end run past, a contact may run off its face across that end — beyond it, it is not checked —
   // but not off across the face's side, D97.)
@@ -182,43 +171,32 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
     }
     const xMid = L * jMid / N0;
     if (!midGot) throw leaves(xMid);
-    const fwd: { st: Station; a: number; b: number; s: number }[] = [{ ...midGot, s: xMid }];
-    for (let j = jMid + 1; j <= N0; j++) {
-      const x = L * j / N0;
-      let got = solveAt(x, fwd.at(-1), beside(x));
-      for (let k = 0; !got && k < 3 && growSides(body, As, Bs, fwd.at(-1)!, !closed, scaleMM); k++) {
-        got = solveAt(x, fwd.at(-1), beside(x));
+    const marchSing = (step: 1 | -1, isSing: boolean, seed: { st: Station; a: number; b: number; s: number }) => {
+      const out: { st: Station; a: number; b: number; s: number }[] = [];
+      let prev = seed, clipped = false;
+      for (let j = jMid + step; step > 0 ? j <= N0 : j >= 0; j += step) {
+        const x = L * j / N0;
+        let got = solveAt(x, prev, beside(x));
+        for (let k = 0; !got && k < 3 && growSides(body, As, Bs, prev, !closed, scaleMM); k++) got = solveAt(x, prev, beside(x));
+        if (!got) {
+          if (isSing) { clipped = true; break; }
+          throw leaves(x);
+        }
+        if (isSing && (isShallowSingularityStation(got.st, got.a, got.b, rAt(x)) || !makeSection(got.st, x, As[got.a].sheet, Bs[got.b].sheet))) {
+          clipped = true;
+          break;
+        }
+        prev = { ...got, s: x };
+        out.push(prev);
       }
-      if (!got) {
-        if (endTangentSingularity) { clippedEndSingularity = true; break; }
-        throw leaves(x);
-      }
-      if (endTangentSingularity && (isShallowSingularityStation(got.st, got.a, got.b, rAt(x)) || !makeSection(got.st, x, As[got.a].sheet, Bs[got.b].sheet))) {
-        clippedEndSingularity = true;
-        break;
-      }
-      fwd.push({ ...got, s: x });
-    }
-    const bwd: { st: Station; a: number; b: number; s: number }[] = [];
-    let prevBwd: { st: Station; a: number; b: number; s: number } = fwd[0];
-    for (let j = jMid - 1; j >= 0; j--) {
-      const x = L * j / N0;
-      let got = solveAt(x, prevBwd, beside(x));
-      for (let k = 0; !got && k < 3 && growSides(body, As, Bs, prevBwd, !closed, scaleMM); k++) {
-        got = solveAt(x, prevBwd, beside(x));
-      }
-      if (!got) {
-        if (startTangentSingularity) { clippedStartSingularity = true; break; }
-        throw leaves(x);
-      }
-      if (startTangentSingularity && (isShallowSingularityStation(got.st, got.a, got.b, rAt(x)) || !makeSection(got.st, x, As[got.a].sheet, Bs[got.b].sheet))) {
-        clippedStartSingularity = true;
-        break;
-      }
-      prevBwd = { ...got, s: x };
-      bwd.push(prevBwd);
-    }
-    bwd.reverse();
+      return { out, clipped };
+    };
+    const midSeed = { ...midGot, s: xMid };
+    const fwdRes = marchSing(1, endTangentSingularity, midSeed);
+    const bwdRes = marchSing(-1, startTangentSingularity, midSeed);
+    clippedEndSingularity = fwdRes.clipped;
+    clippedStartSingularity = bwdRes.clipped;
+    const fwd = [midSeed, ...fwdRes.out], bwd = bwdRes.out.reverse();
     // Step 1 station inward from any clipped singularity end so refined loft stations stay strictly inside both faces
     if (clippedStartSingularity && bwd.length > 1) bwd.shift();
     if (clippedEndSingularity && fwd.length > 2) fwd.pop();
@@ -368,9 +346,16 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       const a0 = breaks[k].s, a1 = k + 1 < breaks.length ? breaks[k + 1].s : closed ? breaks[0].s + L : s1, n = stretchCounts[k];
       const A = As[breaks[k].a], B = Bs[breaks[k].b], last = !closed && k === breaks.length - 1;
       cuts.push(sols.length / 2);
+      const dS = a1 - a0, e0 = at(a0), e1 = at(a1), ch = sub(e1.X, e0.X), chL = len(ch);
+      const hasSpineStart = !chamfer && !prof && !quarterContact && (closed || (a0 >= 0 && a1 <= L)) && path.starts.some(st => {
+        const w = closed ? ((st - a0) % L + L) % L : st - a0;
+        return w > 1e-6 * L && w < dS - 1e-6 * L;
+      });
+      const useHermite = hasSpineStart && dS > 1e-6 * L && chL > 0.5 * dS && dot(e0.t, e1.t) > 0.25 && dot(e0.t, ch) > 0.5 * chL && dot(e1.t, ch) > 0.5 * chL
+        && [0.25, 0.5, 0.75].every(f => dist(hermiteStation(e0, e1, f, dS).X, at(a0 + f * dS).X) <= 0.25 * rMin);
       for (let j = 0; j < n + (last ? 1 : 0); j++) {
         if ((j & 7) === 0) throwIfCancelled();
-        const x = a0 + (a1 - a0) * j / n, { X, t } = at(x), prev = sols.at(-1);
+        const x = a0 + dS * j / n, { X, t } = useHermite && j > 0 && j < n ? hermiteStation(e0, e1, j / n, dS) : at(x), prev = sols.at(-1);
         // (Seeded by the last station in the stretch; its first by the previous contact, inverted afresh on this face —
         // the last one's (u, v) belong to the face across the seam.)
         const near = prev ?? first.reduce((best, c) => Math.abs(c.s - x) < Math.abs(best.s - x) ? c : best).st, seedA = j ? invertOn(A.sheet, near.pA, near.uvA) : invertOn(A.sheet, near.pA), seedB = j ? invertOn(B.sheet, near.pB, near.uvB) : invertOn(B.sheet, near.pB);
@@ -431,16 +416,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       for (let k = 0; k < breaks.length; k++) stretchCounts[k] = Math.max(stretchCounts[k], globalNext[k]);
       continue;
     }
-    const stretchWorst = new Array<number>(breaks.length).fill(0);
-    for (let p = 0; p < contactStations.length; p++) {
-      const halfIdx = contactStations[p] / 2;
-      let sk = breaks.length - 1;
-      for (let k = 0; k + 1 < cuts.length; k++) {
-        if (halfIdx >= cuts[k] && halfIdx < cuts[k + 1]) { sk = k; break; }
-      }
-      const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / secTolMM);
-      if (pw > stretchWorst[sk]) stretchWorst[sk] = pw;
-    }
+    const stretchWorst = computeStretchWorst(breaks.length, cuts, contactStations, patchContacts, patchDeviations, tolMM, secTolMM);
     const anyStretchFails = stretchWorst.some(w => w > 1);
     if (!anyStretchFails) {
       N = nextN;

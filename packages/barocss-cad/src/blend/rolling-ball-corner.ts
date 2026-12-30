@@ -11,7 +11,7 @@ import {
 } from './rolling-ball-sheet.js';
 import { loftTool } from './rolling-ball-loft.js';
 import {
-  breakBeyond, breakOnEnd, chainPath, contactOk, contactsOf, curveDistance, curveTangent, extendedSurface, footOn, getFixedStations, insideFace, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
+  breakBeyond, breakOnEnd, chainPath, computeStretchWorst, contactOk, contactsOf, curveDistance, curveTangent, extendedSurface, footOn, getFixedStations, insideFace, marchPast, pastAt, pastEnds, radiusOn, radiusProfile, ringTrace, sideOf, stationOn, strictlyInside,
   type Check, type Ext, type FilletReport, type FirstStation, type RingInput, type Side,
 } from './rolling-ball-chain.js';
 import {
@@ -575,16 +575,7 @@ export function cornerFillet(body: Brep, input: RingInput): { brep: Brep; report
       stretchCounts[0] = 8192;
       continue;
     }
-    const stretchWorst = new Array<number>(breaks.length).fill(0);
-    for (let p = 0; p < contactStations.length; p++) {
-      const halfIdx = contactStations[p] / 2;
-      let sk = breaks.length - 1;
-      for (let k = 0; k + 1 < cuts.length; k++) {
-        if (halfIdx >= cuts[k] && halfIdx < cuts[k + 1]) { sk = k; break; }
-      }
-      const pw = Math.max((patchContacts[p] ?? 0) / tolMM, (patchDeviations[p] ?? 0) / secTolMM);
-      if (pw > stretchWorst[sk]) stretchWorst[sk] = pw;
-    }
+    const stretchWorst = computeStretchWorst(breaks.length, cuts, contactStations, patchContacts, patchDeviations, tolMM, secTolMM);
     if (stretchWorst.some(w => w > 1) && breaks.length >= 16) {
       for (let k = 0; k < breaks.length; k++) {
         if (stretchWorst[k] > 1) {

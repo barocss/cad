@@ -3243,3 +3243,52 @@ test('#6146: composite XZ bezier+line extruded C-handles fillet 100% of edges=le
     assert.equal(v.roundTripVolRelErr, 0, `#6146 [${label}] round-trip drift: ${v.roundTripVolRelErr}`);
   }
 });
+
+test('#6221: mixed-point closed spline loft + fillet compiles without APPROX_TOLERANCE_NOT_MET skip and chains with shell cleanly', () => {
+  const mixedLoftFilletSrc = [
+    'sketch s0 on yz at=[-30,0,0]:',
+    '  spline [[-14,0],[0,0],[14,0],[12,18],[-12,18]] closed=true',
+    'sketch s1 on yz at=[0,0,0]:',
+    '  spline [[-20,0],[-8,0],[8,0],[20,0],[18,24],[0,28],[-18,24]] closed=true',
+    'sketch s2 on yz at=[30,0,0]:',
+    '  spline [[-12,0],[0,0],[12,0],[10,16],[-10,16]] closed=true',
+    'loft hull from [s0,s1,s2] smooth=true',
+    'fillet hull r=1.5 edges=top',
+  ].join('\n');
+
+  const compiled = compileBarocad(mixedLoftFilletSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  assert.equal(
+    compiled.warnings.some((w) => /APPROX_TOLERANCE_NOT_MET|skipped fillet/i.test(w)),
+    false,
+    `expected zero skipped-fillet warnings, got: ${compiled.warnings.join('; ')}`,
+  );
+  const brep = partBreps(compiled.doc)[0].brep;
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+  assert.equal(brep.faces.length, 52);
+
+  const verified = verifyBarocadScript(mixedLoftFilletSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(verified.ok, true, verified.errors.join('; '));
+  assert.ok((verified.roundTripVolRelErr ?? 1) <= 1e-6, `round-trip drift ${verified.roundTripVolRelErr}`);
+
+  // Valid loft -> shell -> fillet chain on 6->12->8 mixed-point spline loft
+  const shellThenFilletSrc = [
+    'sketch s1 on xy at=[0, 0, 0]:',
+    '  spline [[20,0],[10,12.12],[-10,12.12],[-20,0],[-10,-12.12],[10,-12.12]] closed=true',
+    'sketch s2 on xy at=[0, 0, 25]:',
+    '  spline [[28,0],[24.25,11],[14,19.05],[0,22],[-14,19.05],[-24.25,11],[-28,0],[-24.25,-11],[-14,-19.05],[0,-22],[14,-19.05],[24.25,-11]] closed=true',
+    'sketch s3 on xy at=[0, 0, 50]:',
+    '  spline [[18,0],[12.73,9.19],[0,13],[-12.73,9.19],[-18,0],[-12.73,-9.19],[0,-13],[12.73,-9.19]] closed=true',
+    'loft vessel from [s1, s2, s3] smooth=true',
+    'shell vessel t=3 open=top',
+    'fillet vessel r=1.0 edges=bottom',
+  ].join('\n');
+  const shCompiled = compileBarocad(shellThenFilletSrc);
+  assert.equal(shCompiled.ok, true, shCompiled.ok ? '' : shCompiled.errors.join('; '));
+  if (shCompiled.ok) {
+    assert.equal(shCompiled.warnings.length, 0, shCompiled.warnings.join('; '));
+    const shBrep = partBreps(shCompiled.doc)[0].brep;
+    assert.equal(checkBrep(shBrep, { strict: true }).valid, true);
+  }
+});
