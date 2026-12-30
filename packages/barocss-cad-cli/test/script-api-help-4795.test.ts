@@ -203,7 +203,7 @@ describe('scriptApiHelp (#4795)', () => {
     assert.ok(sweepRes.entries.some(e => e.id === 'sweep-profile-offset' && e.status === 'supported' && e.relatedIssues.includes('#6212')));
 
     const shaderLimited = queryKernelLimits({ domain: 'shader', status: 'limited' });
-    assert.ok(shaderLimited.matchCount >= 2);
+    assert.ok(shaderLimited.matchCount >= 1);
     assert.ok(shaderLimited.entries.every(e => e.domain === 'shader' && e.status === 'limited'));
 
     const leather = queryKernelLimits({ query: 'leather' });
@@ -211,9 +211,25 @@ describe('scriptApiHelp (#4795)', () => {
 
     const scaleTicks = queryKernelLimits({ query: 'scale_ticks' });
     const stEntry = scaleTicks.entries.find(e => e.id === 'scale-ticks-planar-at-uv');
-    assert.ok(stEntry && stEntry.status === 'limited');
+    assert.ok(stEntry && stEntry.status === 'supported');
+    assert.ok(stEntry.relatedIssues.includes('#6234'));
     assert.match(stEntry.summary, /face=curved/i);
     assert.match(stEntry.summary, /at=\[u,\s*v\]/i);
+
+    const nestedTrans = queryKernelLimits({ query: 'nested' });
+    const ntEntry = nestedTrans.entries.find(e => e.id === 'nested-double-transmission-rt');
+    assert.ok(ntEntry && ntEntry.status === 'supported' && ntEntry.relatedIssues.includes('#6238'));
+    assert.match(ntEntry.summary, /computeTransmissiveNestRoles/);
+
+    const tiltedGlass = queryKernelLimits({ query: 'tilted' });
+    const tgEntry = tiltedGlass.entries.find(e => e.id === 'tilted-front-pt-glass-reflection');
+    assert.ok(tgEntry && tgEntry.status === 'supported' && tgEntry.relatedIssues.includes('#6238'));
+    assert.match(tgEntry.summary, /milky veil/i);
+
+    const loftFilletShell = queryKernelLimits({ query: 'loft-fillet-shell' });
+    const lfsEntry = loftFilletShell.entries.find(e => e.id === 'loft-fillet-shell');
+    assert.ok(lfsEntry && lfsEntry.status === 'supported' && lfsEntry.relatedIssues.includes('#6239'));
+    assert.match(lfsEntry.summary, /OFFSET_FOLDS/);
 
     const cots = queryKernelLimits({ query: 'cots' });
     const cotsEntry = cots.entries.find(e => e.id === 'cots-hardware-macros');
