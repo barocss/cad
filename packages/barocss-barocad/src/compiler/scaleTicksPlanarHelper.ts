@@ -15,17 +15,26 @@ import {
 import {
   applyPlanarScaleTicksOffset,
   assertOffCenterPlanarBoreClearance,
+  collectInteriorBores,
+  findConcentricInnerBore,
+  parsePlanarScaleTicksOffset,
+  tryExactNurbsCircle,
+  tryFitArcCircleAndSamples,
+  type PlanarInnerBoreSpec,
+} from './planarBoreHelper.js';
+import {
   buildPlanarCustomLabelIndices,
   computeCustomLabelAnglesDeg,
   computePlanarLabelRadius,
   formatScaleNumericLabel,
   normalizePlanarSideToken,
   parsePlanarLabelOverrides,
-  parsePlanarScaleTicksOffset,
   resolvePlanarUprightXAxis,
   type ScaleTicksLabelsSpec,
 } from './textArcDecalHelper.js';
 import { type BodyRecord, type GeometryScopeSpec, type Mat3, type SliceEvaluatorContext } from './types.js';
+
+export type { PlanarInnerBoreSpec } from './planarBoreHelper.js';
 
 export interface PlanarHostSpec {
   readonly center: readonly [number, number, number];
@@ -34,6 +43,8 @@ export interface PlanarHostSpec {
   readonly vAxis: readonly [number, number, number];
   readonly maxRadius: number;
   readonly minRadius: number;
+  readonly boreCenterOffset?: readonly [number, number];
+  readonly innerBores?: readonly PlanarInnerBoreSpec[];
   readonly halfU: number;
   readonly halfV: number;
   readonly isCircular: boolean;
@@ -168,167 +179,24 @@ function basisForPlanarHost(
   return { uAxis, vAxis };
 }
 
-function tryExactNurbsCircle(
-  curve: NonNullable<Brep['edges'][number]['curve']>,
-): { center: [number, number, number]; radius: number } | null {
-  const cps = curve.controlPoints;
-  const w = curve.weights;
-  if (curve.degree !== 2 || !w || cps.length !== 9 || w.length !== 9) return null;
-  if (Math.abs(w[0] - 1) > 1e-4 || Math.abs(w[2] - 1) > 1e-4 || Math.abs(w[4] - 1) > 1e-4 || Math.abs(w[6] - 1) > 1e-4) {
-    return null;
-  }
-  const p0 = cps[0];
-  const p2 = cps[2];
-  const p4 = cps[4];
-  const p6 = cps[6];
-  const cx = 0.25 * (p0[0] + p2[0] + p4[0] + p6[0]);
-  const cy = 0.25 * (p0[1] + p2[1] + p4[1] + p6[1]);
-  const cz = 0.25 * (p0[2] + p2[2] + p4[2] + p6[2]);
-  const r0 = Math.hypot(p0[0] - cx, p0[1] - cy, p0[2] - cz);
-  const r2 = Math.hypot(p2[0] - cx, p2[1] - cy, p2[2] - cz);
-  const r4 = Math.hypot(p4[0] - cx, p4[1] - cy, p4[2] - cz);
-  const r6 = Math.hypot(p6[0] - cx, p6[1] - cy, p6[2] - cz);
-  if (!Number.isFinite(r0) || r0 <= 1e-4) return null;
-  const tol = Math.max(1e-3, r0 * 1e-3);
-  if (Math.abs(r2 - r0) > tol || Math.abs(r4 - r0) > tol || Math.abs(r6 - r0) > tol) return null;
-  return { center: [cx, cy, cz], radius: r0 };
-}
-
-function evalNurbsCurve3D(
-  curve: NonNullable<Brep['edges'][number]['curve']>,
-  u: number,
-): [number, number, number] | null {
-  const cps = curve.controlPoints;
-  const knots = curve.knots;
-  const p = curve.degree;
-  const n = cps.length;
-  if (n < p + 1 || !knots || knots.length < n + p + 1) return null;
-  const w = curve.weights;
-  const uMin = knots[p];
-  const uMax = knots[n];
-  if (!Number.isFinite(uMin) || !Number.isFinite(uMax) || uMax <= uMin) return null;
-  const uu = Math.min(uMax, Math.max(uMin, u));
-  let span = p;
-  if (uu >= uMax) {
-    span = n - 1;
-  } else {
-    while (span + 1 < n && knots[span + 1] <= uu) span++;
-  }
-  const N = new Array<number>(p + 1).fill(0);
-  N[0] = 1;
-  const left = new Array<number>(p + 1).fill(0);
-  const right = new Array<number>(p + 1).fill(0);
-  for (let j = 1; j <= p; j++) {
-    left[j] = uu - knots[span + 1 - j];
-    right[j] = knots[span + j] - uu;
-    let saved = 0;
-    for (let r = 0; r < j; r++) {
-      const denom = right[r + 1] + left[j - r];
-      const temp = denom > 1e-15 ? N[r] / denom : 0;
-      N[r] = saved + right[r + 1] * temp;
-      saved = left[j - r] * temp;
-    }
-    N[j] = saved;
-  }
-  let x = 0, y = 0, z = 0, ws = 0;
-  for (let j = 0; j <= p; j++) {
-    const idx = span - p + j;
-    const wi = w ? (w[idx] ?? 1) : 1;
-    const b = N[j] * wi;
-    x += b * cps[idx][0];
-    y += b * cps[idx][1];
-    z += b * cps[idx][2];
-    ws += b;
-  }
-  if (!Number.isFinite(ws) || Math.abs(ws) <= 1e-15) return null;
-  return [x / ws, y / ws, z / ws];
-}
-
-function circumcircle3D(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-  c: readonly [number, number, number],
-): { center: [number, number, number]; radius: number } | null {
-  const ab: [number, number, number] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-  const ac: [number, number, number] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
-  const cr = cross3Arr(ab, ac);
-  const crSq = dot3Arr(cr, cr);
-  if (!Number.isFinite(crSq) || crSq <= 1e-12) return null;
-  const abSq = dot3Arr(ab, ab);
-  const acSq = dot3Arr(ac, ac);
-  const t1 = cross3Arr(cr, ab);
-  const t2 = cross3Arr(ac, cr);
-  const inv = 1 / (2 * crSq);
-  const cx = a[0] + (t1[0] * acSq + t2[0] * abSq) * inv;
-  const cy = a[1] + (t1[1] * acSq + t2[1] * abSq) * inv;
-  const cz = a[2] + (t1[2] * acSq + t2[2] * abSq) * inv;
-  const r = Math.hypot(a[0] - cx, a[1] - cy, a[2] - cz);
-  if (!Number.isFinite(r) || r <= 1e-4) return null;
-  return { center: [cx, cy, cz], radius: r };
-}
-
-function tryFitArcCircleAndSamples(
-  curve: NonNullable<Brep['edges'][number]['curve']>,
-): { circle: { center: [number, number, number]; radius: number } | null; samples: [number, number, number][] } {
-  const exact = tryExactNurbsCircle(curve);
-  const knots = curve.knots;
-  const p = curve.degree;
-  const n = curve.controlPoints.length;
-  const samples: [number, number, number][] = [];
-  if (knots && knots.length >= n + p + 1 && knots[n] > knots[p]) {
-    const u0 = knots[p];
-    const u1 = knots[n];
-    const steps = p >= 2 ? 8 : 2;
-    for (let k = 0; k <= steps; k++) {
-      const pt = evalNurbsCurve3D(curve, u0 + ((u1 - u0) * k) / steps);
-      if (pt) samples.push(pt);
-    }
-  }
-  if (exact) return { circle: exact, samples };
-  if (p < 2 || samples.length < 5) return { circle: null, samples };
-  const p0 = samples[0];
-  const pEnd = samples[samples.length - 1];
-  const closed = Math.hypot(p0[0] - pEnd[0], p0[1] - pEnd[1], p0[2] - pEnd[2]) <= 1e-4;
-  const fit = closed
-    ? circumcircle3D(samples[0], samples[Math.floor(samples.length / 3)], samples[Math.floor((2 * samples.length) / 3)])
-    : circumcircle3D(p0, samples[Math.floor(samples.length / 2)], pEnd);
-  if (!fit) return { circle: null, samples };
-  const tol = Math.max(2e-3, fit.radius * 2e-3);
-  for (const s of samples) {
-    const d = Math.hypot(s[0] - fit.center[0], s[1] - fit.center[1], s[2] - fit.center[2]);
-    if (Math.abs(d - fit.radius) > tol) return { circle: null, samples };
-  }
-  return { circle: fit, samples };
-}
-
-function findConcentricInnerRadius(
-  circles: readonly { center: [number, number, number]; radius: number }[],
-  uAxis: readonly [number, number, number],
-  vAxis: readonly [number, number, number],
-  centerU: number,
-  centerV: number,
-  maxRadius: number,
-): number {
-  let innerR = 0;
-  const centerTol = Math.max(0.5, maxRadius * 0.15);
-  for (const c of circles) {
-    if (!(c.radius > 0.05 && c.radius < maxRadius - 0.05)) continue;
-    const cu = dot3Arr(c.center, uAxis);
-    const cv = dot3Arr(c.center, vAxis);
-    if (Math.hypot(cu - centerU, cv - centerV) <= centerTol && c.radius > innerR) {
-      innerR = c.radius;
-    }
-  }
-  return innerR;
-}
-
 function collectCoplanarFacesExtentInfo(
   brep: Brep,
   faces: readonly Brep['faces'][number][],
   normal: readonly [number, number, number],
   uAxis: readonly [number, number, number],
   vAxis: readonly [number, number, number],
-): { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number; halfU: number; halfV: number; isCircular: boolean } | null {
+): {
+  avgProj: number;
+  centerU: number;
+  centerV: number;
+  maxRadius: number;
+  minRadius: number;
+  boreCenterOffset: readonly [number, number];
+  innerBores: readonly PlanarInnerBoreSpec[];
+  halfU: number;
+  halfV: number;
+  isCircular: boolean;
+} | null {
   const loopById = new Map(brep.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
@@ -371,9 +239,11 @@ function collectCoplanarFacesExtentInfo(
     const cu = dot3Arr(c, uAxis);
     const cv = dot3Arr(c, vAxis);
     const maxR = fullCircles[0].radius;
+    const bore = findConcentricInnerBore(circles, uAxis, vAxis, cu, cv, maxR);
+    const innerBores = collectInteriorBores(circles, uAxis, vAxis, cu, cv, maxR, { isCircular: true });
     return {
       avgProj: dot3Arr(c, normal), centerU: cu, centerV: cv,
-      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      maxRadius: maxR, minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
       halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
@@ -419,24 +289,32 @@ function collectCoplanarFacesExtentInfo(
   if (bestCenteredCircle && bestCenteredCircle.radius >= polyMaxR - 1e-2) {
     const cu = dot3Arr(bestCenteredCircle.center, uAxis), cv = dot3Arr(bestCenteredCircle.center, vAxis);
     const maxR = bestCenteredCircle.radius;
+    const bore = findConcentricInnerBore(circles, uAxis, vAxis, cu, cv, maxR);
+    const innerBores = collectInteriorBores(circles, uAxis, vAxis, cu, cv, maxR, { isCircular: true });
     return {
       avgProj: dot3Arr(bestCenteredCircle.center, normal), centerU: cu, centerV: cv,
-      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      maxRadius: maxR, minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
       halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
   if (fullCircles.length > 0 && fullCircles[0].radius > polyMaxR + 1e-3) {
     const cu = dot3Arr(fullCircles[0].center, uAxis), cv = dot3Arr(fullCircles[0].center, vAxis);
     const maxR = fullCircles[0].radius;
+    const bore = findConcentricInnerBore(circles, uAxis, vAxis, cu, cv, maxR);
+    const innerBores = collectInteriorBores(circles, uAxis, vAxis, cu, cv, maxR, { isCircular: true });
     return {
       avgProj: dot3Arr(fullCircles[0].center, normal), centerU: cu, centerV: cv,
-      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      maxRadius: maxR, minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
       halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
+  const bore = findConcentricInnerBore(circles, uAxis, vAxis, centerU, centerV, polyMaxR);
+  const innerBores = collectInteriorBores(circles, uAxis, vAxis, centerU, centerV, polyMaxR, {
+    isCircular: false, minU, maxU, minV, maxV,
+  });
   return {
     avgProj, centerU, centerV, maxRadius: polyMaxR,
-    minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, centerU, centerV, polyMaxR),
+    minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
     halfU, halfV, isCircular: false,
   };
 }
@@ -488,7 +366,18 @@ export function extractTargetPlanarHost(
   let bestNormal: [number, number, number] = [worldSideVec[0], worldSideVec[1], worldSideVec[2]];
   let bestUAxis: [number, number, number] = [1, 0, 0];
   let bestVAxis: [number, number, number] = [0, 1, 0];
-  let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number; halfU: number; halfV: number; isCircular: boolean } | null = null;
+  let bestInfo: {
+    avgProj: number;
+    centerU: number;
+    centerV: number;
+    maxRadius: number;
+    minRadius: number;
+    boreCenterOffset: readonly [number, number];
+    innerBores: readonly PlanarInnerBoreSpec[];
+    halfU: number;
+    halfV: number;
+    isCircular: boolean;
+  } | null = null;
 
   for (const sideVec of candidateSideVecs) {
     // Group coplanar faces sharing normal (align >= 0.98, mutual dot >= 0.9999) and plane offset (<= 1e-4 mm) (#6032).
@@ -557,7 +446,9 @@ export function extractTargetPlanarHost(
   const bodyThickness = Number.isFinite(maxAlong - minAlong) && maxAlong > minAlong ? maxAlong - minAlong : 1e6;
   return {
     center, normal: bestNormal, uAxis: bestUAxis, vAxis: bestVAxis,
-    maxRadius, minRadius: bestInfo.minRadius, halfU: bestInfo.halfU, halfV: bestInfo.halfV,
+    maxRadius, minRadius: bestInfo.minRadius, boreCenterOffset: bestInfo.boreCenterOffset,
+    innerBores: bestInfo.innerBores,
+    halfU: bestInfo.halfU, halfV: bestInfo.halfV,
     isCircular: bestInfo.isCircular, bodyThickness,
   };
 }
