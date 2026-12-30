@@ -1,3 +1,5 @@
+import { makeDirectEditFail } from './geometry-pattern-shared.js';
+import { brepCoordinateScaleMM as stepBodyScale } from '../brep/brep-hygiene-internal.js';
 import { safeBrepVolume } from '../brep/safe-volume-internal.js';
 // Imported STEP Direct-Edit Feature Recognition, 1-Click Resize, and Remove+Heal Defeaturing (#3443).
 // Works on history-free B-Rep solids imported from foreign STEP AP214/AP242 dialects (unnamed faces,
@@ -8,16 +10,11 @@ import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analyt
 import { checkBrep, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
+import { type KernelDiagnostic } from '../core/barocss-error.js';
 import { cross, dot, len, sub, unit, addScaled, dotSub, neg } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import type { Point } from '../types.js';
-import {
-  deleteFacesAndHeal,
-  recognizeDirectFeatures,
-  resizeCylindricalFeature,
-  type DirectFeatureKind,
-} from './direct-modeling.js';
+import { deleteFacesAndHeal, recognizeDirectFeatures, resizeCylindricalFeature, type DirectFeatureKind } from './direct-modeling.js';
 import type { XY } from './extruded-profile-solid.js';
 import { revolveProfile } from './revolve.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -148,13 +145,7 @@ export interface StepDefeatureReport {
   readonly check: BrepCheckReport;
 }
 
-function directEditFail(
-  code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY',
-  message: string,
-  diagnostic: KernelDiagnostic,
-): never {
-  throw kernelRefusal(SOURCE, code, `[${code}] ${message}`, undefined, diagnostic);
-}
+const directEditFail: ReturnType<typeof makeDirectEditFail> = makeDirectEditFail(SOURCE);
 
 function normalizeStepNames(brep: Brep): Brep {
   const needsFaces = brep.faces.some(f => !f.name);
@@ -175,13 +166,7 @@ function stepFaceLabel(f: BrepFace): string {
   return f.name ?? (f.id.split('/').pop() ?? f.id);
 }
 
-function stepBodyScale(brep: Brep): number {
-  let m = 1;
-  for (const v of brep.vertices) {
-    for (let k = 0; k < 3; k++) m = Math.max(m, Math.abs(v.point[k]));
-  }
-  return m;
-}
+
 
 const stepSafeVol = safeBrepVolume;
 

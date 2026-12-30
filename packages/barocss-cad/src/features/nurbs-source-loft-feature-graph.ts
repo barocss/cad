@@ -1,3 +1,4 @@
+import { same } from '../core/structural-equality.js';
 import { editSourceCurveControlPolygon, SourceCurveControlPolygonError } from '../nurbs/source-wide/source-curve-control-polygon.js';
 import type { SourceCurveControlPolygonResult } from '../nurbs/source-wide/source-curve-control-polygon.js';
 import type { CurveControlPolygonEdits } from '../nurbs/curves/curve-control-polygon.js';
@@ -144,7 +145,7 @@ function snapshot(input:unknown,owned=false):unknown {
   };
   try{return copy(input,0);}catch(cause){if(cause instanceof NurbsSourceLoftFeatureGraphError)throw cause;throw new NurbsSourceLoftFeatureGraphError(code,'Own snapshot failed',cause);}
 }
-function same(a:unknown,b:unknown):boolean {if(Array.isArray(a)||Array.isArray(b))return Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&a.every((value,index)=>same(value,b[index]));if(a&&b&&typeof a==='object'&&typeof b==='object'){const x=a as Record<string,unknown>,y=b as Record<string,unknown>;return Object.keys(x).length===Object.keys(y).length&&Object.keys(x).every(key=>Object.hasOwn(y,key)&&same(x[key],y[key]));}return Object.is(a,b);}
+
 function json(value:unknown):string {if(typeof value==='number'){check(Number.isFinite(value),CODE.REPRESENTABILITY,'Finite JSON numbers required');return Object.is(value,-0)?'-0':JSON.stringify(value);}if(value===null||typeof value==='string'||typeof value==='boolean')return JSON.stringify(value);if(Array.isArray(value))return '['+value.map(json).join(',')+']';check(value!==null&&typeof value==='object',CODE.INPUT,'Only owned JSON data may be encoded');return '{'+Object.entries(value).map(([key,child])=>JSON.stringify(key)+':'+json(child)).join(',')+'}';}
 function utf8(text:string,code:NurbsSourceLoftFeatureGraphDiagnosticCode):number {try{return cadDocumentOwnUtf8Bytes(text,'JSON');}catch(cause){throw new NurbsSourceLoftFeatureGraphError(code,'Original UTF8 envelope refused malformed Unicode',cause);}}
 function fileSize(value:unknown,limit:number):{utf16:number;utf8:number} {const text=json(value)+'\n';check(text.length<=limit,CODE.BUDGET,'Complete JSON UTF16 envelope exceeded');const bytes=utf8(text,CODE.CODEC);check(bytes<=limit,CODE.BUDGET,'Complete JSON UTF8 envelope exceeded');return {utf16:text.length,utf8:bytes};}

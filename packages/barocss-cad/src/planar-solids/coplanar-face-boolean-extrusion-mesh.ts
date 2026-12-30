@@ -1,4 +1,5 @@
-import { makeCheckedCross } from '../core/internal-hygiene.js';
+import { makeBoundedCodedId, makeFiniteDelta, makeFiniteDot } from '../core/proof-own-helpers.js';
+import { makeCheckedCross, collectIdAndNameFields as collectIds } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCoplanarFaceBooleanExtrusion } from './coplanar-face-boolean-extrusion.js';
 import type { CoplanarFaceBooleanExtrusionResult } from './coplanar-face-boolean-extrusion.js';
@@ -129,9 +130,7 @@ function record(input: unknown, fields: string[], code: CoplanarFaceBooleanExtru
   const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown, maximum = 48): string {
-  check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..' + maximum + ' required'); return value;
-}
+const id = makeBoundedCodedId(check, CODE.IDENTITY, m => 'ASCII ID1..' + m + ' required');
 function admitOptions(input: unknown): CoplanarFaceBooleanExtrusionMeshOptions {
   const data = record(input, ['meshId', 'maximumVertices', 'maximumTriangles', 'maximumEdgePaths', 'maximumNativeSamples']);
   for (const [field, maximum] of [['maximumVertices', 384], ['maximumTriangles', 288], ['maximumEdgePaths', 192], ['maximumNativeSamples', 1024]] as const)
@@ -140,16 +139,7 @@ function admitOptions(input: unknown): CoplanarFaceBooleanExtrusionMeshOptions {
   return { meshId: id(data.meshId, 12), maximumVertices: data.maximumVertices as number, maximumTriangles: data.maximumTriangles as number,
     maximumEdgePaths: data.maximumEdgePaths as number, maximumNativeSamples: data.maximumNativeSamples as number };
 }
-function collectIds(input: unknown): Set<string> {
-  const result = new Set<string>(), collect = (value: unknown): void => {
-    if (Array.isArray(value)) { value.forEach(collect); return; }
-    if (value !== null && typeof value === 'object') for (const [key, item] of Object.entries(value)) {
-      if (typeof item === 'string' && (key === 'id' || key.endsWith('Id') || key === 'name')) result.add(item);
-      else if (key.endsWith('Ids') && Array.isArray(item)) for (const value of item) { if (typeof value === 'string') result.add(value); }
-      else collect(item);
-    }
-  }; collect(input); return result;
-}
+
 function reserveRoles(extrusion: CoplanarFaceBooleanExtrusionResult, regionMesh: CoplanarFaceBooleanMeshResult,
   options: CoplanarFaceBooleanExtrusionMeshOptions): (suffix: string) => string {
   const nativeIds = collectIds(extrusion), generated = new Set([regionMesh.mesh.id, ...regionMesh.triangulation.triangles.map(triangle => triangle.id),
@@ -165,9 +155,9 @@ function reserveRoles(extrusion: CoplanarFaceBooleanExtrusionResult, regionMesh:
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'finite native display point/normal/plane arithmetic required'); return value; }
 function product(a: number, b: number): number { const value = finite(a * b);
   check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero display arithmetic product underflow'); return value; }
-function delta(a: Point, b: Point): Point { return a.map((value, i) => finite(value - b[i])) as Point; }
+const delta = makeFiniteDelta(finite);
 const cross = makeCheckedCross(finite, product);
-function dot(a: Point, b: Point): number { return a.reduce((sum, value, i) => finite(sum + product(value, b[i])), 0); }
+const dot = makeFiniteDot(finite, product);
 function unit(value: Point): Point { const length = finite(Math.hypot(...value)); check(length > 0, CODE.REPRESENTABILITY, 'nonzero actual native/display normal required');
   return value.map(component => { const result = finite(component / length); check(component === 0 || result !== 0, CODE.REPRESENTABILITY, 'nonzero normalized component underflow'); return result; }) as Point; }
 function distance(a: Point, b: Point): number { return finite(Math.hypot(...delta(a, b))); }

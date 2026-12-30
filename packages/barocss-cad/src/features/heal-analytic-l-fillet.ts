@@ -1,5 +1,7 @@
+import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
-import { checkBrep, lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isLineCurve, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { lineCurve, type Brep, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isLineCurve, isForward, checkBrepStrict } from '../brep/brep-core.js';
+
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
@@ -12,7 +14,7 @@ type SectionPoint = [number, number];
 const axes = [0, 1, 2] as const;
 const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const near = (a: number, b: number, tolerance: number) => Math.abs(a - b) <= tolerance;
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 const lineKnots = [0, 0, 1, 1];
 const quarterKnots = [0, 0, 0, 1, 1, 1];
 const isLine = ({ curve }: BrepEdge) => isLineCurve(curve) && same(curve.weights, [1, 1]) && same(curve.knots, lineKnots);

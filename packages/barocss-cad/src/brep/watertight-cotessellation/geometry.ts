@@ -1,3 +1,4 @@
+import { orient2D } from '../../core/internal-hygiene.js';
 import { dist, dist2, clamp } from '../../core/vec3.js';
 import type { Curve, Point, XY } from '../../types.js';
 import { BrepError, isLineCurve } from '../brep-core.js';
@@ -93,9 +94,7 @@ export function cotessCreateSpatialWeldIndex(weldTolMM: number): CotessSpatialWe
   };
 }
 
-export function cotessOrient2D(a: XY, b: XY, c: XY): number {
-  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-}
+export const cotessOrient2D = orient2D;
 
 export function cotessIncircle2D(a: XY, b: XY, c: XY, d: XY): number {
   const adx = a[0] - d[0];

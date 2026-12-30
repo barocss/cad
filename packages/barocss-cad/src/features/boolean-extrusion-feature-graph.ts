@@ -1,3 +1,4 @@
+import { collectIdAndNameFields as collectIds } from '../core/internal-hygiene.js';
 import { admitParameter, definition, resolve, length } from '../sketch/circle-graph-internal.js';
 import type { SketchCircleLengthDefinition, SketchCircleLengthParameter, SketchCircleResolvedParameter } from '../sketch/sketch-circle-feature-graph.js';
 import { buildConvexPlanarFace } from '../own-convex-planar-face.js';
@@ -79,7 +80,7 @@ export interface BooleanExtrusionFeatureGraphResult { document: BooleanExtrusion
 
 const CODE = BooleanExtrusionFeatureGraphDiagnosticCode, LABEL = 'Boolean extrusion feature graph native length';
 type Context = { path?: string; featureId?: string | null; parameterId?: string | null; cause?: unknown };
-function check(condition: boolean, code: BooleanExtrusionFeatureGraphDiagnosticCode, detail: string, context: Context = {}): asserts condition {
+export function check(condition: boolean, code: BooleanExtrusionFeatureGraphDiagnosticCode, detail: string, context: Context = {}): asserts condition {
   if (!condition) throw new BooleanExtrusionFeatureGraphError(code, detail, context);
 }
 function helper<T>(action: () => T, code: BooleanExtrusionFeatureGraphDiagnosticCode, detail: string, context: Context): T {
@@ -122,7 +123,7 @@ function record(input: unknown, fields: string[], context: Context = {}, code: B
 function id(value: unknown, context: Context, maximum = 48): string {
   check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..' + maximum + ' required', context); return value;
 }
-function revision(value: unknown, path: string): number {
+export function revision(value: unknown, path: string): number {
   check(typeof value === 'number' && Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 1000000000,
     CODE.REVISION, 'unsigned stable revision0..1000000000 required', { path }); return value;
 }
@@ -207,16 +208,7 @@ function admitDocument(input: unknown): BooleanExtrusionFeatureGraphV0 {
   return { format: 'barocss-native-boolean-extrusion-feature-graph', version: 0, id: graphId, revision: graphRevision, lengthUnit: 'mm',
     sourceFrame: 'authored-xyz-no-axis-conversion', parameters, features };
 }
-function collectIds(input: unknown): Set<string> {
-  const result = new Set<string>(), collect = (value: unknown): void => {
-    if (Array.isArray(value)) { value.forEach(collect); return; }
-    if (value !== null && typeof value === 'object') for (const [key, item] of Object.entries(value)) {
-      if (typeof item === 'string' && (key === 'id' || key.endsWith('Id') || key === 'name')) result.add(item);
-      else if (key.endsWith('Ids') && Array.isArray(item)) for (const value of item) { if (typeof value === 'string') result.add(value); }
-      else collect(item);
-    }
-  }; collect(input); return result;
-}
+
 /** Same complete native extrusion role enumeration, including unused slots and source assets. */
 function extrusionNativeRoles(feature: BooleanExtrusionExtrusionFeature): Set<string> {
   const roles = new Set<string>(), context = { path: '$.features.options', featureId: feature.id };

@@ -1,3 +1,4 @@
+import { identifierLabelPath, recordLabelPath } from '../core/proof-own-helpers.js';
 import type { SketchCircleLengthDefinition, SketchCircleLengthParameter, SketchCircleGraphFeature, SketchCircleResolvedParameter, SketchCircleFeatureGraphV0 } from './sketch-circle-feature-graph.js';
 import { indexById, isFiniteNum } from '../core/kernel-ssot-utils.js';
 
@@ -33,12 +34,9 @@ export function snapshot(input: unknown, label: string, rootPath: string): unkno
   return copy(input, 0, rootPath);
 }
 
-export function record(value: unknown, fields: string[], label: string, path: string): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), label, path, 'own-data record required'); const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(key => Object.hasOwn(data, key)), label, path, 'exact fields required: ' + fields.join(',')); return data;
-}
+export const record = recordLabelPath;
 
-export function identifier(value: unknown, label: string, path: string): string { check(typeof value === 'string' && value.length <= 64 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), label, path, 'ASCII ID1..64 required'); return value; }
+export const identifier = identifierLabelPath;
 
 export function length(value: unknown, label: string, path: string): number {
   check(isFiniteNum(value) && Math.abs(value) <= 10000, label, path, 'finite fractional length within±10000mm required'); return value;

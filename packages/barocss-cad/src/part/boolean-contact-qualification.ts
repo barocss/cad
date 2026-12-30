@@ -1,3 +1,4 @@
+import { makePartDocWithFeatures as docOf } from './part-model-geometry-utils.js';
 /**
  * Boolean contact, commutativity, mixed facet/exact classification & four-seed
  * refusal disposition qualification suite (#798).
@@ -287,9 +288,7 @@ function facetedCubeMeshFeature(id: string): CadPartFeature {
   return { kind: 'mesh', id, positions, indices, representation: 'facets' } as unknown as CadPartFeature;
 }
 
-function docOf(features: CadPartFeature[]): CadPartDocument {
-  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features } as unknown as CadPartDocument;
-}
+
 
 function outputById(doc: CadPartDocument, id: string): CadPartOutput {
   const out = evaluateCadPart(doc).outputs.find(o => o.id === id);

@@ -1,6 +1,9 @@
+import type { GeometryParameterSchedule as Schedule } from './geometry-pattern-shared.js';
+import { makePatternGeometryAdmitter, makePatternScheduleBuilder } from './geometry-pattern-shared.js';
+import { makeDualCodedSnapshot, makeBoundedCodedId } from '../core/proof-own-helpers.js';
 import { transformNativeGeometryAffine, AffineGeometryTransformError } from './affine-geometry-transform.js';
 import type { AffineGeometryTransformResult, CadAffineMatrix3x4 } from './affine-geometry-transform.js';
-import { validateCurve, validateSurface, curveDomain, surfaceDomain } from '../core/math.js';
+import { curveDomain, surfaceDomain } from '../core/math.js';
 import { adopt } from '../intersect/own-plane-cylinder-intersection-internal.js';
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Surface, Model, Point } from '../types.js';
@@ -60,69 +63,15 @@ function native<T>(action: () => T, detail: string, context: Context = {}, code:
     throw new LinearGeometryPatternError(childCode, detail + ': ' + (cause instanceof Error ? cause.message : 'native operation refused'), { ...context, cause });
   }
 }
-function snapshot(input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT; let remaining = owned ? 1048576 : 32768;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= (owned ? 40 : 8), code, 'own-value/depth budget exceeded');
-    if (owned && (value === null || typeof value === 'boolean')) return value;
-    if (typeof value === 'number') { check(Number.isFinite(value), code, 'finite own numbers required'); return value; }
-    if (typeof value === 'string') { check(value.length <= (owned ? 262144 : 128), code, 'own/source string budget exceeded'); return value; }
-    check(value !== null && typeof value === 'object', code, 'plain own data required'); check(!ancestors.has(value), code, 'ancestor cycles refused');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, code, 'foreign own-data prototype refused');
-    check(keys.length <= (array ? (owned ? 8193 : 129) : (owned ? 64 : 16)) && keys.every(key => typeof key === 'string' && key.length <= 128
-      && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable === true)), code, 'getter/symbol/hidden/excess own fields refused');
-    ancestors.add(value);
-    try {
-      if (array) {
-        const n = descriptors.length.value as number;
-        check(Number.isInteger(n) && n >= 0 && n <= (owned ? 8192 : 128) && keys.length === n + 1, code, 'dense bounded own array required');
-        return Array.from({ length: n }, (_, i) => { check(Object.hasOwn(descriptors, String(i)), code, 'sparse/foreign own array field refused'); return copy(descriptors[String(i)].value, depth + 1); });
-      }
-      return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    } finally { ancestors.delete(value); }
-  }; return copy(input, 0);
-}
+const snapshot = makeDualCodedSnapshot(check, { inputCode: CODE.INPUT, ownedCode: CODE.OWNED, ownedValues: 1048576, ownedDepth: 40, ownedArray: 8192, stringDetail: 'own/source string budget exceeded', cycleDetail: 'ancestor cycles refused', fieldDetail: 'getter/symbol/hidden/excess own fields refused', arrayDetail: 'dense bounded own array required', sparseDetail: 'sparse/foreign own array field refused' });
 function record(input: unknown, fields: string[], code: LinearGeometryPatternDiagnosticCode = CODE.INPUT): Record<string, unknown> {
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown, maximum = 48): string {
-  check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'bounded ASCII ID required'); return value;
-}
-function admit(input: unknown): Curve | Surface {
-  const data = input as Record<string, unknown>; check(data && (data.kind === 'curve' || data.kind === 'surface'), CODE.INPUT, 'original native Curve/Surface required');
-  const original = record(input, data.kind === 'curve' ? ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']
-    : ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']) as unknown as Curve | Surface; id(original.id);
-  native(() => original.kind === 'curve' ? validateCurve(original) : validateSurface(original), 'actual original native positive clamped validation', {}, CODE.INPUT);
-  const poles = original.kind === 'curve' ? original.controlPoints : original.controlPoints.flat();
-  check(poles.every(point => point.every(value => Math.abs(value) <= 10000)), CODE.INPUT, 'original native XYZ within10000mm required');
-  const knots = original.kind === 'curve' ? original.knots : [...original.knotsU, ...original.knotsV];
-  check(knots.every(value => Math.abs(value) <= 10000), CODE.INPUT, 'original native knots within10000 required');
-  if (original.kind === 'curve') check(original.degree >= 1 && original.degree <= 5 && original.controlPoints.length >= 2 && original.controlPoints.length <= 64,
-    CODE.INPUT, 'native degree1..5/poles2..64 Curve required');
-  else check(original.degreeU >= 1 && original.degreeU <= 5 && original.degreeV >= 1 && original.degreeV <= 5
-    && original.controlPoints.length >= 2 && original.controlPoints.length <= 16 && original.controlPoints[0].length >= 2 && original.controlPoints[0].length <= 16
-    && poles.length <= 256, CODE.INPUT, 'native degree1..5/axes2..16 Surface required'); return original;
-}
-type Schedule = { values: number[]; gaps: { domain: [number, number]; attemptedParameter: number }[] };
+const id = makeBoundedCodedId(check, CODE.IDENTITY, 'bounded ASCII ID required');
+const admit = makePatternGeometryAdmitter(check, record, id, native, CODE.INPUT);
 /** Count and retain the unchanged native knot/midpoint schedule; this performs no native point queries. */
-function schedule(knots: number[], degree: number, count: number, maximum: number): Schedule {
-  const domain: [number, number] = [knots[degree], knots[count]];
-  check(domain[1] > domain[0] && Number.isFinite(domain[1] - domain[0]), CODE.INPUT, 'finite positive original domain required');
-  const breaks = [domain[0]];
-  for (const knot of knots) if (knot > domain[0] && knot < domain[1] && knot !== breaks[breaks.length - 1]) breaks.push(knot);
-  breaks.push(domain[1]); const values: number[] = [], gaps: Schedule['gaps'] = [];
-  for (let i = 0; i < breaks.length; i++) {
-    values.push(breaks[i]); if (i + 1 === breaks.length) continue;
-    const middle = breaks[i] + (breaks[i + 1] - breaks[i]) / 2;
-    check(Number.isFinite(middle), CODE.REPRESENTABILITY, 'finite original sample midpoint required');
-    if (middle > breaks[i] && middle < breaks[i + 1]) values.push(middle);
-    else gaps.push({ domain: [breaks[i], breaks[i + 1]], attemptedParameter: middle });
-  }
-  check(values.length <= maximum, CODE.BUDGET, 'complete original parameter sample capacity exceeded'); return { values, gaps };
-}
+const schedule = makePatternScheduleBuilder(check, CODE);
 
 /** One atomic native Model containing the seed and direct, independently evaluated affine copies. */
 export function buildLinearGeometryPattern(originalInput: Curve | Surface, optionsInput: LinearGeometryPatternOptions): LinearGeometryPatternResult {

@@ -1,3 +1,4 @@
+import { dyadicChartInterval as interval } from '../core/internal-hygiene.js';
 import { ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import {
   ChartContext, chartBox, chartCompareRatios, chartFailure, isCylindricalWrapChartError, splitChartNode,
@@ -62,7 +63,6 @@ interface Settings { maxDepth: number; maxPairs: number; witnesses: boolean }
 interface Cell { first: ChartNode; second: ChartNode }
 interface Separation { axis: 'slope' | 'height'; before: 'first' | 'second'; upper: ChartRatio; lower: ChartRatio }
 const MAX_DEPTH = 8, MAX_PAIRS = 512, MAX_WITNESSES = 256;
-function wrap(code: Code, detail: string): never { return chartFailure(code, detail); }
 const SNAPSHOT: OwnSnapshotSpec<Code> = standardOwnSpec(chartFailure, isCylindricalWrapChartError);
 function settings(input: unknown, ctx: ChartContext): Settings {
   const data = ownSnapshot(input, false, SNAPSHOT);
@@ -77,11 +77,7 @@ function settings(input: unknown, ctx: ChartContext): Settings {
   if (typeof witnesses !== 'boolean') chartFailure('INPUT', 'the witnesses option must be boolean');
   return { maxDepth, maxPairs, witnesses };
 }
-function interval(node: ChartNode): ChartSeparationInterval {
-  // At depth<=8 these powers and both endpoint quotients are exactly representable binary64 dyadics.
-  const denominator = 2 ** node.depth;
-  return Object.freeze({ depth: node.depth, index: node.index, range: Object.freeze([node.index / denominator, (node.index + 1) / denominator] as const) });
-}
+
 function fraction(value: ChartRatio): { readonly numerator: string; readonly denominator: string } {
   return Object.freeze({ numerator: value.n.toString(), denominator: value.d.toString() });
 }

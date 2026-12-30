@@ -1,3 +1,5 @@
+import type { SignedEdgeUse as Use } from '../core/internal-hygiene.js';
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateExactSurfaceLowerTrim } from '../exact-proof/exact-surface-lower-trim.js';
 import type { ExactSurfaceLowerTrimResult } from '../exact-proof/exact-surface-lower-trim.js';
@@ -9,7 +11,7 @@ import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { compileCadModel } from '../model-compiler.js';
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import type { Curve, Surface, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -22,12 +24,10 @@ export class TranslatedSurfaceEndFacesError extends KernelError {
   constructor(code: TranslatedSurfaceEndFacesDiagnosticCode, detail: string, cause?: unknown) { super(('Translated Surface end Faces: '+detail).slice(0,1024),cause===undefined?undefined:{cause}); this.name='TranslatedSurfaceEndFacesError'; this.code=code; }
 }
 export interface TranslatedSurfaceEndFacesOptions { evaluationId:string; resultIdPrefix:string; baseLeftCurveId:string; baseRightCurveId:string; maximumParents:3; maximumObservations:24 }
-type Bound = {exact:SectionFraction;upper:number};
 type Role = 'u-min' | 'u-max';
 type Vertex = {id:string;world:Point;uv:Point};
 type Origin = {parent:'lowerWall'|'upperWall'|'cap'|'new';parentEdgeId:string|null;sourceId:string;surfaceId:string};
 type Edge = {id:string;curve:Curve;vertexIds:[string,string];pcurve:{coordinateSystem:'native-surface-uv';lengthUnit:'dimensionless';curve:Curve};origin:Origin};
-type Use = {id:string;edgeId:string;vertexIds:[string,string];sense:'forward'|'reverse';interval:[number,number];pcurveId:string};
 export interface TranslatedSurfaceEndFace {role:Role;id:string;surfaceId:string;orientation:'forward'|'reverse';vertices:Vertex[];edges:Edge[];loop:{id:string;uses:Use[]}}
 type Translation = {
   lowerSourceId:string;upperSourceId:string;lowerSurfaceId:string;upperSurfaceId:string;height:SectionFraction;vector:SectionFraction[];
@@ -65,8 +65,8 @@ const OWN: OwnSnapshotSpec<TranslatedSurfaceEndFacesDiagnosticCode> = { input: C
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
 
-function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
-function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Native comparison arithmetic must be finite');
+const gap = makeFiniteDistance(finite);
 
 /** Build two real affine U-end Supports and their exact oriented trimmed Faces. */
 export function buildTranslatedSurfaceEndFaces(lowerInput:ExactSurfaceLowerTrimResult,upperInput:ExactSurfaceLowerTrimResult,capInput:PairedSectionPlaneCapResult,optionsInput:TranslatedSurfaceEndFacesOptions):TranslatedSurfaceEndFacesResult {

@@ -1,6 +1,8 @@
+import type { KindD1Evaluation } from '../../core/internal-hygiene.js';
+import { evaluateCurveD1Kind as derivative } from '../nurbs-proof-shared.js';
+import { makeSmallLabelSnapshot } from '../../core/proof-own-helpers.js';
 import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
-import { evaluateCurveD1 } from '../../core/derivatives.js';
 import type { CurveD1Result } from '../../core/derivatives.js';
 import { compileCurveSource, requireCurveValue } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -22,7 +24,7 @@ export interface BezierCurveDegreeElevationProvenance {
   endpoints: { originalPoleIndex: number; elevatedPoleIndex: number; pointMM: Point; weight: number }[];
   interior: BezierCurveElevatedInteriorPole[]; knots: BezierCurveElevationKnot[];
 }
-export type BezierCurveDegreeD1Evaluation = { kind: 'evaluated'; result: CurveD1Result } | { kind: 'refused'; message: string };
+export type BezierCurveDegreeD1Evaluation = KindD1Evaluation<CurveD1Result>;
 export interface BezierCurveDegreeD1Observation { parameter: number; original: BezierCurveDegreeD1Evaluation; elevated: BezierCurveDegreeD1Evaluation }
 export interface BezierCurveDegreeElevationReport {
   kind: 'bezier-curve-degree-elevation'; curveId: string; lengthUnit: 'mm'; originalDegree: number; targetDegree: 2 | 3;
@@ -40,37 +42,12 @@ export interface BezierCurveDegreeElevationResult {
 }
 const LABEL = 'Bezier Curve degree elevation';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 1024;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 6, 'input exceeds1024 own values/depth6');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
+const snapshot = makeSmallLabelSnapshot(check, 1024, 6, 'input exceeds1024 own values/depth6');
 const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function finite(n: number): number { check(Number.isFinite(n), 'finite homogeneous coefficient arithmetic required'); return n; }
-function derivative(curve: Curve, parameter: number): BezierCurveDegreeD1Evaluation {
-  try { return { kind: 'evaluated', result: evaluateCurveD1(curve, parameter) }; }
-  catch (error) { return { kind: 'refused', message: (error instanceof Error ? error.message : 'native D1 refused').slice(0, 512) }; }
-}
+
 /** One-step homogeneous Bernstein elevation of an original rational Bezier Curve. */
 export function elevateBezierCurveDegree(input: Curve, options: BezierCurveDegreeElevationOptions): BezierCurveDegreeElevationResult {
   try {

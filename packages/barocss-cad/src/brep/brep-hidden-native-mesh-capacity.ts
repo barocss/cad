@@ -1,7 +1,7 @@
 // Internal logical metadata preparation accounting; not a V8 heap or CPU-time guarantee.
 import type { Brep } from './brep-core.js';
 import type { BrepMesh, NativeMeshPreparationGuard, NativeMeshPreparationKind } from './brep-tessellate.js';
-import { NativeProbeInvariantError, NativeProbePreparationCapacity } from './brep-hidden-native-probe-budget.js';
+import { NativeProbeInvariantError, NativeProbePreparationCapacity, assertProbeInvariant as source } from './brep-hidden-native-probe-budget.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
 import { clamp } from '../core/vec3.js';
 
@@ -10,7 +10,7 @@ export class NativeMeshPreparationCapacity extends NativeProbePreparationCapacit
   constructor(detail: string) { super(detail); this.name = 'NativeMeshPreparationCapacity'; }
 }
 function capacity(condition: boolean, detail: string): asserts condition { if (!condition) throw new NativeMeshPreparationCapacity(detail); }
-function source(condition: unknown, detail: string): asserts condition { if (!condition) throw new NativeProbeInvariantError(detail); }
+
 function integer(x: number): boolean { return Number.isSafeInteger(x) && x >= 0; }
 export function createNativeMeshPreparationAccount(chargePreparation: (count: number) => void) {
   let retained = 0, working = 0, preparations = 0;

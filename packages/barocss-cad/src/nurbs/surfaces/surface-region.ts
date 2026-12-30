@@ -1,6 +1,8 @@
+import type { SimpleD1State } from '../../core/internal-hygiene.js';
+import { makeNativeBindingDistance, evaluateNativeSurfaceD1State as d1, makeFiniteSurfacePointEvaluator } from '../nurbs-proof-shared.js';
+import { makeBoundedCodedId, makeCodedOwnRecord } from '../../core/proof-own-helpers.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
-import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
-import { evaluateSurfaceD1 } from '../../core/derivatives.js';
+import { validateSurface, surfaceDomain } from '../../core/math.js';
 import type { SurfaceD1Result } from '../../core/derivatives.js';
 import { splitSurfaceAtParameter } from './surface-parameter-split.js';
 import type { SurfaceParameterSplitResult } from './surface-parameter-split.js';
@@ -30,8 +32,7 @@ export interface SurfaceRegionDomain { u: [number, number]; v: [number, number] 
 export interface SurfaceRegionOptions {
   surfaceId: string; uInterval: [number, number]; vInterval: [number, number]; resultIdPrefix: string;
 }
-export type SurfaceRegionD1State =
-  { status: 'evaluated'; value: SurfaceD1Result } | { status: 'native-refused'; reason: string };
+export type SurfaceRegionD1State = SimpleD1State<SurfaceD1Result>;
 export interface SurfaceRegionBoundaryChoice {
   axis: 'u' | 'v'; boundary: 'start' | 'end'; requested: number; effective: number;
   origin: 'original-domain-endpoint' | 'interior-request'; adoptedOriginalEndpointBits: boolean;
@@ -121,18 +122,8 @@ function snapshot(input: unknown, result = false, code: SurfaceRegionDiagnosticC
   };
   return copy(input, 0);
 }
-function record(value: unknown, fields: string[]): Record<string, unknown> {
-  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'own record required');
-  const data = value as Record<string, unknown>;
-  requireValue(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    CODE.INPUT, 'exact fields required: ' + fields.join(','));
-  return data;
-}
-function id(value: unknown): string {
-  requireValue(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..48 required');
-  return value;
-}
+const record = makeCodedOwnRecord(requireValue, CODE.INPUT);
+const id = makeBoundedCodedId(requireValue, CODE.IDENTITY, 'ASCII ID1..48 required');
 function native<T>(operation: () => T, detail: string, code: SurfaceRegionDiagnosticCode = CODE.NATIVE): T {
   try { return operation(); } catch (cause) {
     if (cause instanceof SurfaceRegionError) throw cause;
@@ -141,20 +132,9 @@ function native<T>(operation: () => T, detail: string, code: SurfaceRegionDiagno
   }
 }
 
-function d1(surface: Surface, u: number, v: number): SurfaceRegionD1State {
-  try { return { status: 'evaluated', value: evaluateSurfaceD1(surface, u, v) }; } catch (cause) {
-    return { status: 'native-refused', reason: (cause instanceof Error ? cause.message : 'native combined D1 refused').slice(0, 1024) };
-  }
-}
-function point(surface: Surface, u: number, v: number): Point {
-  const result = native(() => evaluateSurface(surface, u, v), 'native Surface point evaluation');
-  requireValue(result.every(Number.isFinite), CODE.NATIVE, 'native Surface point must be finite');
-  return result;
-}
-function distance(a: Point, b: Point): number {
-  return finite(Math.hypot(...a.map((value, index) => finite(value - b[index], CODE.BINDING,
-    'native binding subtraction overflow'))), CODE.BINDING, 'native binding norm overflow');
-}
+
+const point = makeFiniteSurfacePointEvaluator(native, requireValue, CODE.NATIVE);
+const distance = makeNativeBindingDistance(finite, CODE.BINDING);
 
 function sourceSurface(surface: Surface, name: string): { surface: Surface; source: string; model: Model } {
   const decimal = (value: number) => native(() => curveDecimal(value, 'Surface region extraction'), 'native source decimal');

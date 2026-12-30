@@ -1,3 +1,4 @@
+import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { checkBrep, type Brep, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
@@ -13,7 +14,7 @@ import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 const straightKnots = [0, 0, 1, 1];
 const quadraticKnots = [0, 0, 0, 1, 1, 1];
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 const centre = (corners: readonly Point[]) => scale(corners.reduce((sum, point) => add(sum, point), [0, 0, 0]), 1 / corners.length);
 
 /** Use a long cap lever so short polygon edges cannot amplify exchange roundoff. */

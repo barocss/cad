@@ -1,3 +1,4 @@
+import { findBrepFaceByNameOrId as findFaceByNameOrId } from '../brep/brep-hygiene-internal.js';
 import { BrepError, checkBrep, type Brep, type BrepCheckReport, type BrepEdge, type BrepFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
@@ -146,9 +147,7 @@ function validateConicRho(rho: number): void {
   }
 }
 
-function findFaceByNameOrId(body: Brep, selector: string): BrepFace | undefined {
-  return body.faces.find(f => f.name === selector || f.id === selector);
-}
+
 
 function buildEdgeFaceMap(body: Brep): Map<string, Set<string>> {
   const loopToFace = new Map<string, string>();

@@ -1,3 +1,5 @@
+import type { KindD1Evaluation } from '../../core/internal-hygiene.js';
+import { makeAstArrayItemGetter, makeSourceUtf8ByteCounter } from '../nurbs-proof-shared.js';
 import { compileCadModel } from '../../model-compiler.js';
 import type { CadCompileResult } from '../../model-compiler.js';
 import type { CadAstValue, CadAstDeclaration } from '../../language/source-ast.js';
@@ -21,7 +23,7 @@ export class SourceSurfaceControlNetWideError extends KernelError {
 export interface SourceSurfaceControlNetWideRequest { source: string; sourceVersion: 0; surfaceId: string; edits: SurfaceControlNetEdits }
 export interface SourceSurfaceControlNetWidePatch { uIndex: number; vIndex: number; field: SurfacePoleField; startUTF16: number; endUTF16: number; originalText: string; replacementText: string }
 type Observation = { u: number; v: number; beforePoint: Point; afterPoint: Point; observedChange: number };
-type D1Evaluation = { kind: 'evaluated'; result: SurfaceD1Result } | { kind: 'refused'; message: string };
+type D1Evaluation = KindD1Evaluation<SurfaceD1Result>;
 type D1Observation = { u: number; v: number; before: D1Evaluation; after: D1Evaluation };
 export interface SourceSurfaceControlNetWideReport {
   schema: 'barocss-source-surface-control-net-wide-edit'; version: 0; sourceVersion: 0; modelVersion: 0; lengthUnit: 'mm'; modelName: string; surfaceId: string; selectedObjectIndex: number; objectCount: number;
@@ -42,10 +44,10 @@ function child<T>(action: () => T, detail: string): T { try { return action(); }
 function record(input: unknown, fields: string[], code: SourceSurfaceControlNetWideDiagnosticCode = CODE.INPUT): Record<string, unknown> { check(isOwnRecord(input), code, OWN_RECORD_REQUIRED); check(hasExactOwnFields(input, fields), code, EXACT_OWN_FIELDS_REQUIRED); return input; }
 const OWN: OwnSnapshotSpec<SourceSurfaceControlNetWideDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new SourceSurfaceControlNetWideError(code, detail); }, wrap: (code, detail, cause) => { throw new SourceSurfaceControlNetWideError(code, detail, cause); }, isRefusal: e => e instanceof SourceSurfaceControlNetWideError };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
-function bytes(source: string): number { check(source.length <= 262144, CODE.BUDGET, 'Source UTF-16 limit exceeded'); let count = 0; for (let i = 0; i < source.length; i++) { const code = source.charCodeAt(i), next = source.charCodeAt(i + 1); if (code < 128) count++; else if (code < 2048) count += 2; else if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { count += 4; i++; } else count += 3; check(count <= 262144, CODE.BUDGET, 'Source UTF-8 limit exceeded'); } return count; }
+const bytes = makeSourceUtf8ByteCounter(check, CODE.BUDGET);
 function compile(source: string, stage: string): Extract<CadCompileResult, { ok: true }> { let result: CadCompileResult; try { result = compileCadModel(source, { sourceVersion: 0 }); } catch (cause) { throw new SourceSurfaceControlNetWideError(CODE.SOURCE, 'Actual ' + stage + ' Source0 compiler failed', cause); } if (!result.ok) throw new SourceSurfaceControlNetWideError(CODE.SOURCE, 'Actual ' + stage + ' whole Source0 compilation refused', result); return result; }
 function value(surface: Surface, uIndex: number, vIndex: number, field: SurfacePoleField): number { return field === 'weight' ? surface.weights[uIndex][vIndex] : surface.controlPoints[uIndex][vIndex][field === 'xMM' ? 0 : field === 'yMM' ? 1 : 2]; }
-function item(value: CadAstValue, index: number): CadAstValue { check(value.kind === 'array' && Number.isInteger(index) && index >= 0 && index < value.items.length, CODE.BINDING, 'Actual numeric AST array path is required'); return value.items[index]; }
+const item = makeAstArrayItemGetter(check, CODE.BINDING);
 function scalar(declaration: CadAstDeclaration, uIndex: number, vIndex: number, field: SurfacePoleField, surface: Surface, source: string): Extract<CadAstValue, { kind: 'number' }> {
   const fields = declaration.fields.filter(fieldValue => fieldValue.name === (field === 'weight' ? 'weights' : 'control-points')); check(fields.length === 1, CODE.BINDING, 'A unique actual scalar field binding is required');
   const pole = item(item(fields[0].value, uIndex), vIndex), node = field === 'weight' ? pole : item(pole, field === 'xMM' ? 0 : field === 'yMM' ? 1 : 2); check(node.kind === 'number', CODE.BINDING, 'An actual directly authored numeric scalar is required');

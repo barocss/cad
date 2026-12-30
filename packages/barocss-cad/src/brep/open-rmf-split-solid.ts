@@ -1,3 +1,4 @@
+import { equalNumberArrays as equalNumbers } from '../core/internal-hygiene.js';
 import type { Curve, Point } from '../types.js';
 import { buildBrep, type Brep, type BrepFaceInput } from './brep-core.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -26,7 +27,7 @@ export function splitFittedSweepTrackAtKnots(curve: Curve, knots: readonly numbe
   return [...sections, remaining];
 }
 
-const equalNumbers = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 const equalPoints = (a: readonly Point[], b: readonly Point[]) => a.length === b.length && a.every((value, i) => equalNumbers(value, b[i]));
 
 function joinReferences(first: Brep, second: Brep, refuse: Refuse) {

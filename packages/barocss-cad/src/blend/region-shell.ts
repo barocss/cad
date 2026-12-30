@@ -1,3 +1,4 @@
+import { extractFacePlaneInfo as planeOf } from '../brep/brep-hygiene-internal.js';
 // Shell of a body whose smooth regions hold freeform or trimmed faces and meet at sharp edges (R11.2c-2, D113): the wall
 // as the union of a slab per piece of the boundary, and the shell the body within it (the slab route's way, D105–D108),
 // with two kinds of slab that need no growth across an edge:
@@ -17,7 +18,8 @@
 // bound the body beside a region, a face of another kind, an opened face beside a region that is not a plane.
 import { BrepError, buildBrep, nurbsOf, type Brep, type BrepFace, brepEdgeMaps, flipSense, brepInput, brepGeometry, isForward, brepOuterLoop, brepUse } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
-import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
+import { booleanAnalytic } from '../brep/analytic-boolean.js';
+
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { glueAtSharedFace, withCavities } from '../brep/brep-glue.js';
 import { tessellateBrep } from '../brep/brep-tessellate.js';
@@ -212,9 +214,6 @@ function voidSolid(b: Brep, shellId: string, id: string): Brep {
 }
 
 /** A face's plane (outward unit normal, a point on it), or null. */
-function planeOf(f: BrepFace): { n: Point; o: Point } | null {
-  try { const g = faceGeometry(f); return g.kind === 'plane' ? { n: unit(g.n), o: g.o } : null; } catch { return null; }
-}
 
 interface PlanarSlabSpec {
   readonly n: Point;

@@ -1,3 +1,5 @@
+import { makeNamedLoftEdge as edge } from './geometry-pattern-shared.js';
+import { minimumOnUnitSpan as minimumOnSpan, orient2D as turn } from '../core/internal-hygiene.js';
 import { buildBrep, checkBrep, lineCurve, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, brepGeometry, isNurbsFace, brepOuterLoop } from '../brep/brep-core.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { glueAtSharedFace } from '../brep/brep-glue.js';
@@ -35,13 +37,9 @@ const SHAPE_EPS = 1e-12;
 
 const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 const pointInRange = (p: readonly number[]): boolean => p.length === 3 && p.every(x => isFiniteNum(x) && Math.abs(x) <= limit);
-const turn = (a: XY, b: XY, c: XY) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
 
-function minimumOnSpan(f: (t: number) => number): number {
-  const y0 = f(0), ym = f(0.5), y1 = f(1), A = 2 * (y1 + y0 - 2 * ym), B = y1 - y0 - A;
-  const t = A > 0 ? -B / (2 * A) : -1;
-  return Math.min(y0, y1, t > 0 && t < 1 ? f(t) : Infinity);
-}
+
+
 
 function elevateQuadratic([start, middle, end]: Controls): [Point, Point, Point, Point] {
   const inner = (p: Point): Point => p.map((x, i) => x + (middle[i] - x) * (2 / 3)) as Point;
@@ -53,9 +51,7 @@ function sub3(a: Point, b: Point): Point { return sub(a, b); }
 function scale3(a: Point, s: number): Point { return [a[0] * s, a[1] * s, a[2] * s]; }
 function mid3(a: Point, b: Point): Point { return midpoint3(a, b); }
 
-function edge(id: string, curve: Curve, a: string, b: string, left: string, right: string) {
-  return { id, curve, vertices: [a, b] as [string, string], name: [left, right].sort().join('|') };
-}
+
 
 function sideUse(face: string, edgeId: string, sense: 'forward' | 'reversed', start: XY, end: XY): BrepLoopInput['uses'][number] {
   return { edge: edgeId, sense, pcurve: lineCurve(`uv_${face}_${edgeId}`, [...start, 0], [...end, 0]) };

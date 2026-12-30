@@ -1,3 +1,4 @@
+import type { SimpleD1State } from '../core/internal-hygiene.js';
 import type { XYCirclePrismShellBundle } from '../xy-circle-prism-shell.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
@@ -13,8 +14,8 @@ export interface XYCirclePrismPlaneBindings {
   coordinateSystem: 'uv'; domain: [number, number]; evaluationId: string;
   plane: { surfaceId: string; curve: Curve }; wall: { surfaceId: string; curve: Curve };
 }
-export type PlaneCylinderCurveD1State = { status: 'evaluated'; value: CurveD1Result } | { status: 'native-refused'; reason: string };
-export type PlaneCylinderSurfaceD1State = { status: 'evaluated'; value: SurfaceD1Result } | { status: 'native-refused'; reason: string };
+export type PlaneCylinderCurveD1State = SimpleD1State<CurveD1Result>;
+export type PlaneCylinderSurfaceD1State = SimpleD1State<SurfaceD1Result>;
 export interface PlaneCylinderIntersectionObservation {
   parameter: number; pointMM: Point; planeUV: Point; wallUV: Point;
   planePointMM: Point; wallPointMM: Point; planeResidualMM: number; wallResidualMM: number; wallParameterResidual: number;

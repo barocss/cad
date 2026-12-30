@@ -1,7 +1,9 @@
+import { makeNamedLoftEdge as edge } from './geometry-pattern-shared.js';
 import { buildBrep, lineCurve, type Brep, type BrepFaceInput, type BrepLoopInput, brepInput, brepOuterLoop } from '../brep/brep-core.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
 import { registerTwoGuideLoftDisplay } from '../internal/two-guide-loft-display.js';
-import type { Curve, Point } from '../types.js';
+import type { Point } from '../types.js';
+
 import { capSurface, ExtrudedProfileLimits, type XY } from './extruded-profile-solid.js';
 import { admitLoftCommonFrame, loftFrameLocal, loftFramePoint, placeLoftInFrame } from './loft-common-frame.js';
 import type { LoftInput, LoftQuadraticGuide, LoftSectionInput } from './loft.js';
@@ -193,9 +195,7 @@ function elevateQuadratic([start, middle, end]: Point[]): Point[] {
   return [start, inner(start), inner(end), end];
 }
 
-function edge(id: string, curve: Curve, a: string, b: string, left: string, right: string) {
-  return { id, curve, vertices: [a, b] as [string, string], name: [left, right].sort().join('|') };
-}
+
 
 function use(face: string, edge: string, sense: 'forward' | 'reversed', start: XY, end: XY): BrepLoopInput['uses'][number] {
   // Pcurves run with their owning 3D edge; loop sense only changes traversal.

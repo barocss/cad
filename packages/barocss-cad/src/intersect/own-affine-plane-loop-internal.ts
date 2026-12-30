@@ -1,3 +1,4 @@
+import { checkWithExplicitLabel as check } from './own-plane-clip-shared.js';
 import { ExactAffinePlane } from '../exact-proof/exact-affine-plane-internal.js';
 import { validateCurve, validateSurface, surfaceDomain } from '../core/math.js';
 import type { CurveAffinePlaneAxes } from './own-curve-plane-intersection.js';
@@ -8,7 +9,7 @@ export interface AffineConvexLineLoopAdmission {
   convexityEvidence:{edgeIndex:number;vertexIndex:number;determinant:number;unsafeThreshold:number}[];
 }
 const DEFAULT_LABEL='Own affine Plane/native Line loop';
-function check(condition:boolean,message:string,label:string):asserts condition {if(!condition)throw new Error((label+': '+message).slice(0,1024));}
+
 function finite(value:number,label:string):number {check(Number.isFinite(value),'finite native homogeneous/Gram arithmetic required',label);return value;}
 function subtract(a:Point,b:Point,label:string):Point{return a.map((value,i)=>finite(value-b[i],label)) as Point;}
 function dot(a:Point,b:Point,label:string):number{return finite(a.reduce((sum,value,i)=>{const product=finite(value*b[i],label);check(value===0||b[i]===0||product!==0,'nonzero native dot-product term underflowed to zero',label);return finite(sum+product,label);},0),label);}

@@ -1,8 +1,10 @@
-import { checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isLineCurve, checkBrepStrict, brepUse } from '../brep/brep-core.js';
+import { makeExactPlainRecordWithFail } from '../core/proof-own-helpers.js';
+import { lineCurve, type Brep, type BrepCheckReport, type BrepCoedge, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isLineCurve, checkBrepStrict, brepUse } from '../brep/brep-core.js';
+
 import { exactOrient2, exactPoint2FromXY, type ExactPoint2 } from '../brep/planar-arrangement.js';
 import { validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
 import { isFrom, kernelRefusal, type KernelError } from '../core/barocss-error.js';
-import { hasExactOwnFields, ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import type { Part } from '../part/part-model.js';
 import { SectionRationalContext, type SectionFraction, type SectionRational } from '../section-rational-internal.js';
@@ -130,7 +132,6 @@ function fail(code: CylindricalWrapAssemblyCode, detail: string): never {
 export function isCylindricalWrapAssemblyError(error: unknown): error is CylindricalWrapAssemblyError {
   try { return isFrom<CylindricalWrapAssemblyCode>(error, 'cylindrical-wrap-assembly'); } catch { return false; }
 }
-function wrap(code: CylindricalWrapAssemblyCode, detail: string): never { return fail(code, detail); }
 function exactFailure(kind: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { fail(kind === 'BUDGET' ? 'BUDGET' : 'BINDING', detail); }
 const SNAPSHOT: OwnSnapshotSpec<CylindricalWrapAssemblyCode> = standardOwnSpec(fail, isCylindricalWrapAssemblyError);
 class Context {
@@ -182,10 +183,7 @@ class Context {
     if (this.native && this.totalWork() > MAX_WORK) fail('BUDGET', 'the complete native request work budget was exceeded');
   }
 }
-function record(value: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'exact plain own fields are required');
-  return value as Record<string, unknown>;
-}
+const record = makeExactPlainRecordWithFail(isPlainRecord, fail, 'INPUT');
 function finite(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > CadNumericPolicy.coordinateAbs) fail('INPUT', 'finite bounded native numbers are required');
   return value;

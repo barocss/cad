@@ -1,10 +1,12 @@
+import type { DraftFailFn as Fail } from './geometry-pattern-shared.js';
 // Two-Sided / Symmetric Parting-Plane Draft (#2479):
 // Splits a straight prism along an interior parting plane perpendicular to the pull direction,
 // drafts the +pull half inward away from the parting plane by `angle1Rad` and the -pull half
 // inward away from the parting plane by `angle2Rad`, and stitches both halves cleanly along
 // their identical parting-plane cross-section into one strict watertight solid B-rep with zero
 // internal faces and zero mold undercuts.
-import { buildBrep, checkBrep, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, isNurbsFace, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, type AnalyticSurfaceDescriptor, type Brep, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, isNurbsFace, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import {
   normalizeBrepEdgeNames,
@@ -13,18 +15,11 @@ import {
 import { evaluateCurve } from '../core/math.js';
 import { dot, unit, dist, addScaled, neg } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftPlanarWallGroup } from './planar-group-draft.js';
 import { draftTangentCurvedWallGroup } from './tangent-curved-draft.js';
 import { draftCircularWallIfAdmitted } from './bored-cap-offset.js';
-import { indexById } from '../core/kernel-ssot-utils.js';
 
-type Fail = (
-  code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
-  detail: string,
-  diagnostic?: KernelDiagnostic,
-) => never;
 
 function remapPointAlongAxis(p: Point, axis: Point, sMin: number, span: number, newMin: number, newSpan: number): Point {
   const s = dot(p, axis);

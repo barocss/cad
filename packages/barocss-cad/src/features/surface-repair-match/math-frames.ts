@@ -1,14 +1,10 @@
+import { unitSafe3 } from '../../core/internal-hygiene.js';
 // Class-A Surface Repair & Continuity Matching (#3452) — Cubic Basis, Boundary Frames & Resampling.
 import { evaluateSurface, surfaceDomain } from '../../core/math.js';
-import { clamp, cross, dist, div3, dot, dotSub, len, neg, scale, sub, subScaled } from '../../core/vec3.js';
+import { clamp, cross, dist, dot, dotSub, neg, scale, sub, subScaled } from '../../core/vec3.js';
 import { BrepError } from '../../brep/brep-core.js';
 import type { Point, Surface } from '../../types.js';
-import type {
-  SrmBoundaryFrame,
-  SrmSurfaceDerivs,
-  SurfaceExtendAngleLaw,
-  SurfaceRepairBoundaryEdge,
-} from './types.js';
+import type { SrmBoundaryFrame, SrmSurfaceDerivs, SurfaceExtendAngleLaw, SurfaceRepairBoundaryEdge } from './types.js';
 
 export const SRM_U_COUNT = 12;
 export const SRM_STATIONS_U_12: readonly number[] = Object.freeze(
@@ -37,11 +33,7 @@ export function srmInputError(detail: string): BrepError {
   return new BrepError('INPUT', `[INVALID_INPUT] Surface repair/match: ${detail}`);
 }
 
-export function srmUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
-  const m = len(v);
-  if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return div3(v, m);
-}
+export const srmUnitSafe = unitSafe3;
 
 export function srmEvalSurfaceDerivs(surface: Surface, uRaw: number, vRaw: number): SrmSurfaceDerivs {
   const dom = surfaceDomain(surface);

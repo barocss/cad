@@ -21,7 +21,7 @@ export class CurveInterpolationError extends KernelError {
 }
 
 const CODE = CurveInterpolationDiagnosticCode, PIVOT_EPSILON = 128 * Number.EPSILON, TOLERANCE = CadNumericPolicy.linearTolerance;
-function check(condition: boolean, code: CurveInterpolationDiagnosticCode, detail: string): asserts condition { if (!condition) throw new CurveInterpolationError(code, detail); }
+export function check(condition: boolean, code: CurveInterpolationDiagnosticCode, detail: string): asserts condition { if (!condition) throw new CurveInterpolationError(code, detail); }
 function native<T>(action: () => T, detail: string, code: CurveInterpolationDiagnosticCode = CODE.NATIVE): T {
   try { return action(); } catch (cause) { if (cause instanceof CurveInterpolationError) throw cause;
     throw new CurveInterpolationError(code, detail + ': ' + (cause instanceof Error ? cause.message : 'native operation refused'), cause); }

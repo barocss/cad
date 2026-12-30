@@ -1,3 +1,4 @@
+import { solveDenseLinearSystem as solveDense, multiplyQuatNormalized as mulQuat } from '../core/internal-hygiene.js';
 // 3D Assembly Mate & Kinematic Constraint Solver (SE(3) Lie-Algebra Levenberg-Marquardt).
 //
 // Solves rigid-body 3D assembly mates and kinematic joints (coincident-point, coincident-plane,
@@ -220,16 +221,7 @@ function normalizeQuat(q?: Quat4): Quat4 {
   return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
 }
 
-function mulQuat(a: Quat4, b: Quat4): Quat4 {
-  const [ax, ay, az, aw] = a;
-  const [bx, by, bz, bw] = b;
-  return normalizeQuat([
-    aw * bx + ax * bw + ay * bz - az * by,
-    aw * by - ax * bz + ay * bw + az * bx,
-    aw * bz + ax * by - ay * bx + az * bw,
-    aw * bw - ax * bx - ay * by - az * bz,
-  ]);
-}
+
 
 function conjQuat(q: Quat4): Quat4 {
   return [-q[0], -q[1], -q[2], q[3]];
@@ -351,38 +343,7 @@ function qrRank(rows: readonly (readonly number[])[], cols: number, relTol = 1e-
   return { rank, order };
 }
 
-function solveDense(A: Float64Array[], b: Float64Array, n: number): Float64Array | null {
-  const M = A.map(row => row.slice());
-  const rhs = b.slice();
-  for (let c = 0; c < n; c++) {
-    let piv = c, best = Math.abs(M[c][c]);
-    for (let r = c + 1; r < n; r++) {
-      const v = Math.abs(M[r][c]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (!(best > 1e-30)) return null;
-    if (piv !== c) {
-      const tmp = M[c]; M[c] = M[piv]; M[piv] = tmp;
-      const tb = rhs[c]; rhs[c] = rhs[piv]; rhs[piv] = tb;
-    }
-    const mc = M[c], diag = mc[c], rc = rhs[c];
-    for (let r = c + 1; r < n; r++) {
-      const mr = M[r], f = mr[c] / diag;
-      if (f === 0) continue;
-      for (let k = c + 1; k < n; k++) mr[k] -= f * mc[k];
-      rhs[r] -= f * rc;
-    }
-  }
-  const x = new Float64Array(n);
-  for (let r = n - 1; r >= 0; r--) {
-    const mr = M[r];
-    let s = rhs[r];
-    for (let k = r + 1; k < n; k++) s -= mr[k] * x[k];
-    x[r] = s / mr[r];
-    if (!Number.isFinite(x[r])) return null;
-  }
-  return x;
-}
+
 
 function solveCholeskyFlat(
   H: Float64Array,

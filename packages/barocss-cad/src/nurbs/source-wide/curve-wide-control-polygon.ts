@@ -1,3 +1,4 @@
+import { makeDualCodedSnapshot } from '../../core/proof-own-helpers.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { evaluateCurveD1 } from '../../core/derivatives.js';
 import { applyCurvePoleEditsTrusted } from '../curves/curve-control-polygon.js';
@@ -63,40 +64,7 @@ function native<T>(action: () => T, detail: string, code: WideCurveControlPolygo
     throw new WideCurveControlPolygonEditError(code, detail + ': ' + (cause instanceof Error ? cause.message : 'native operation refused'), cause);
   }
 }
-function snapshot(input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT;
-  let remaining = owned ? 524288 : 32768;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= (owned ? 32 : 8), code, 'own-value/depth budget exceeded');
-    if (value === null && owned) return null;
-    if (typeof value === 'boolean' && owned) return value;
-    if (typeof value === 'number') { check(Number.isFinite(value), code, 'finite own numbers required'); return value; }
-    if (typeof value === 'string') { check(value.length <= (owned ? 262144 : 128), code, 'own string budget exceeded'); return value; }
-    check(value !== null && typeof value === 'object', code, 'plain own data required');
-    check(!ancestors.has(value), code, 'cyclic own data refused');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      code, 'foreign own-data prototype refused');
-    const keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.length <= (array ? (owned ? 4097 : 129) : (owned ? 64 : 16)), code, 'own field budget exceeded');
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key]
-      && (array && key === 'length' || descriptors[key].enumerable === true)), code, 'getter/symbol/hidden own data refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= (owned ? 4096 : 128)
-        && keys.length === length + 1, code, 'dense bounded own arrays required');
-      result = Array.from({ length }, (_, index) => {
-        check(Object.hasOwn(descriptors, String(index)), code, 'sparse/extra own array field refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else result = Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    ancestors.delete(value); return result;
-  };
-  return native(() => copy(input, 0), 'own data snapshot', code);
-}
+const snapshot = makeDualCodedSnapshot(check, { inputCode: CODE.INPUT, ownedCode: CODE.OWNED, ownedValues: 524288, ownedDepth: 32, ownedArray: 4096, stringDetail: 'own string budget exceeded', cycleDetail: 'cyclic own data refused', fieldDetail: 'getter/symbol/hidden own data refused', arrayDetail: 'dense bounded own arrays required', sparseDetail: 'sparse/extra own array field refused', wrap: (fn, code) => native(fn, 'own data snapshot', code) });
 function record(value: unknown, fields: string[], code: WideCurveControlPolygonEditDiagnosticCode = CODE.INPUT): Record<string, unknown> {
   check(value !== null && typeof value === 'object' && !Array.isArray(value), code, 'own record required');
   const data = value as Record<string, unknown>;

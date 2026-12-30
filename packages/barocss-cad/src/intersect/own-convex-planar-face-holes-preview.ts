@@ -1,5 +1,6 @@
+import { makeOrientedSurfaceNormal, makeTangentProductGuard } from './own-plane-clip-shared.js';
 import { makeLabelAsciiIdValidator, makeLabelFiniteGuard, makeLabelCheck, type LabelAssert } from '../core/own-data.js';
-import { isDeepSame as same, makeCheckedDot } from '../core/internal-hygiene.js';
+import { isDeepSame as same, makeCheckedDot, makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
@@ -55,9 +56,9 @@ const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
 const dot = makeCheckedDot(finite, check);
 
-function multiply(a:number,b:number):number {const value=finite(a*b);check(a===0||b===0||value!==0,'nonzero native tangent product underflowed to zero');return value;}
-function cross(a:Point,b:Point):Point{return[finite(multiply(a[1],b[2])-multiply(a[2],b[1])),finite(multiply(a[2],b[0])-multiply(a[0],b[2])),finite(multiply(a[0],b[1])-multiply(a[1],b[0]))];}
-function normal(surface:SurfaceD1Result,sense:'forward'|'reverse'):Point {const value=cross(surface.du,surface.dv),length=finite(Math.hypot(...value));check(length>0,'actual native Surface D1 normal not represented');return value.map(v=>finite(v/length)*(sense==='forward'?1:-1)) as Point;}
+const multiply = makeTangentProductGuard(finite, check);
+const cross = makeCheckedCross(finite, multiply);
+const normal = makeOrientedSurfaceNormal(cross, finite, check);
 
 /** Internal shared UV predicates; original convex-hole admission and numeric operations stay unchanged. */
 export function createNativeUVGraphPredicates(

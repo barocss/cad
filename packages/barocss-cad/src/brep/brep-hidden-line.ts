@@ -1,3 +1,4 @@
+import { isFinitePoint3 as isFiniteVec3 } from '../core/internal-hygiene.js';
 import { sampleHiddenLineCurve } from './brep-hidden-curve-sampling.js';
 import { buildTriangleBvh2D } from './brep-hidden-bvh.js';
 // Hidden-line projection of B-rep solids for 2D drawings: an orthographic view of one or more B-reps
@@ -270,9 +271,7 @@ function meshOf(b: Brep, perQuarter: number): HiddenMeshSource {
   }
   return source;
 }
-function isFiniteVec3(v: unknown): v is Point {
-  return Array.isArray(v) && v.length === 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
-}
+
 
 function assertValidBrepForHiddenLine(brep: unknown, index: number): void {
   const b = brep as Partial<Brep> | null | undefined;

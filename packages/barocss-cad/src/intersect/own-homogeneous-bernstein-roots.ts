@@ -1,3 +1,4 @@
+import { checkWithExplicitLabel as requireRoot } from './own-plane-clip-shared.js';
 export interface HomogeneousBernsteinEquation {
   bernstein: number[]; power: number[]; degree: 'quadratic'|'linear'|'constant'|'zero';
   discriminant: number|null; uncertainty: number; exclusionPolicy?: 'strict-Bernstein-sign-control-hull-exclusion';
@@ -5,7 +6,7 @@ export interface HomogeneousBernsteinEquation {
 export interface HomogeneousBernsteinRoot { t: number; bracket: [number,number]; iterations: number; touch: boolean }
 export interface HomogeneousBernsteinRootOptions { parameterWidthTarget?: number; label?: string }
 const DEFAULT_LABEL='Own homogeneous Bernstein root';
-function requireRoot(condition:boolean,message:string,label:string):asserts condition {if(!condition)throw new Error((label+': '+message).slice(0,1024));}
+
 function finiteRoot(value:number,label:string):number {requireRoot(Number.isFinite(value),'finite native root/coefficient arithmetic required',label);return value;}
 function midpoint(a:number,b:number):number{return a+(b-a)/2;}
 /** Original homogeneous coefficients, without changing native Curve coefficients. */

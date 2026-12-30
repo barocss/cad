@@ -1,3 +1,4 @@
+import { makeAdjacencyBoxSnapshot, makeGateAsciiId, makeGateOwnRecord, makeGateSameReference, makeGateTuple, makeQualifiedEdgeRef as reference } from './proof-own-helpers.js';
 import { validateFaceBundle } from './face.js';
 import type { FaceBundle } from './face.js';
 import { evaluateCurveD1 } from './derivatives.js';
@@ -17,40 +18,10 @@ export interface RectangleAdjacencyValidationReport { incidenceValid: true; geom
 function requireValue(condition: boolean, gate: string, message: string): asserts condition {
   if (!condition) throw new Error('Rectangle adjacency '+gate+' gate: '+message);
 }
-function snapshot(input: unknown): unknown {
-  let remaining = 32768;
-  const copy = (value: unknown, depth: number): unknown => {
-    requireValue(--remaining >= 0 && depth <= 18,'data','bounded structure exceeded');
-    if (typeof value === 'number') { requireValue(Number.isFinite(value),'data','nonfinite scalar'); return value; }
-    if (typeof value === 'string') { requireValue(value.length <= 128,'data','string exceeds128 characters'); return value; }
-    if (typeof value === 'boolean') return value;
-    requireValue(value !== null && typeof value === 'object','data','plain values required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,'data','plain data required');
-    const keys = Reflect.ownKeys(value);
-    requireValue(keys.length <= (array ? 129 : 16),'data','too many own fields');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    requireValue(keys.every(key => typeof key === 'string' && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable === true)),'data','symbols, accessors or nonenumerable fields');
-    if (array) {
-      const length = descriptors.length.value as number;
-      requireValue(Number.isInteger(length) && length <= 128 && keys.length === length+1,'data','bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { requireValue(Object.hasOwn(descriptors,String(i)),'data','sparse or foreign array field'); result.push(copy(descriptors[String(i)].value,depth+1)); }
-      return result;
-    }
-    const result: Record<string,unknown> = {};
-    for (const key of keys as string[]) Object.defineProperty(result,key,{value:copy(descriptors[key].value,depth+1),enumerable:true,writable:true,configurable:true});
-    return result;
-  };
-  return copy(input,0);
-}
-function record(value: unknown, keys: string[]): Record<string,unknown> {
-  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value),'data','record required');
-  requireValue(Object.keys(value).length === keys.length && keys.every(key=>Object.hasOwn(value,key)),'data','foreign or missing field');
-  return value as Record<string,unknown>;
-}
-function tuple(value: unknown, length: number): unknown[] { requireValue(Array.isArray(value) && value.length === length,'data','wrong tuple length'); return value; }
-function id(value: unknown): string { requireValue(typeof value === 'string' && value.length <= 128 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),'IDs','invalid identifier'); return value; }
+const snapshot = makeAdjacencyBoxSnapshot((detail: string): never => { throw new Error('Rectangle adjacency data gate: ' + detail); }, { nonfiniteDetail: 'nonfinite scalar', stringDetail: 'string exceeds128 characters', fieldsDetail: 'too many own fields', symbolsDetail: 'symbols, accessors or nonenumerable fields', denseDetail: 'bounded dense arrays required', sparseDetail: 'sparse or foreign array field' });
+const record = makeGateOwnRecord(requireValue);
+const tuple = makeGateTuple(requireValue);
+const id = makeGateAsciiId(requireValue);
 const equal = (a: unknown[],b: unknown[]) => a.length === b.length && a.every((x,i)=>x===b[i]);
 function rectangle(bundle: FaceBundle) {
   validateFaceBundle(bundle);
@@ -72,16 +43,10 @@ function recognizedPair(left: FaceBundle, right: FaceBundle) {
   requireValue(r.origin.every((x,k)=>x===l.origin[k]+l.a[k]),'family','right origin must exactly equal left origin plus A');
   return [l,r] as const;
 }
-function reference(face: RectangleAdjacencyFace, localIndex: number): QualifiedEdgeReference {
-  const edge = face.bundle.topology.edges[localIndex];
-  return {faceId:face.id,edgeId:edge.id,curveId:edge.curveId};
-}
+
 const canonicalIndices = [[0,0],[0,1],[0,2],[0,3],[1,0],[1,1],[1,2]];
 const vertexIndices = [[0,1],[1,2],[2,3],[3,0],[1,4],[4,5],[5,2]];
-function sameReference(value: unknown, expected: QualifiedEdgeReference, sense?: 'forward' | 'reverse') {
-  const data = record(value,sense ? ['faceId','edgeId','curveId','sense'] : ['faceId','edgeId','curveId']);
-  requireValue(data.faceId===expected.faceId && data.edgeId===expected.edgeId && data.curveId===expected.curveId && (sense===undefined || data.sense===sense),'references','wrong qualified owner, local curve/edge or sense');
-}
+const sameReference = makeGateSameReference(record, requireValue);
 
 /** Exact restricted coefficient/axis association, not a sewn shell or general face certificate. */
 export function validateRectangleAdjacency(input: unknown): RectangleAdjacencyValidationReport {

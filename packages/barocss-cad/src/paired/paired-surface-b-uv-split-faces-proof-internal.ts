@@ -1,3 +1,5 @@
+import type { PairedUVSplitEdgeRole as Role, PairedUVSplitVertexRole as VertexRole } from './paired-uv-split-shared.js';
+import type { QuadUseLoop, SignedEdgeUse as Use } from '../core/internal-hygiene.js';
 import type { Curve, Model, Point } from '../types.js';
 import type { ExactPairedVLinearSurfaceIntersectionResult } from '../exact-proof/exact-paired-vlinear-surface-intersection.js';
 import type { SurfaceIsoCurveResult } from '../nurbs/surfaces/surface-isocurve.js';
@@ -7,8 +9,6 @@ import { KernelError } from '../core/barocss-error.js';
 
 type F = SectionFraction;
 type R = SectionRational;
-type Role = 'bottom' | 'rightLow' | 'rightHigh' | 'top' | 'leftLow' | 'leftHigh' | 'sharedCut';
-type VertexRole = 'bottomLeft' | 'bottomRight' | 'topRight' | 'topLeft' | 'cutLeft' | 'cutRight';
 type Sense = 'forward' | 'reverse';
 type SourceRef = { sourceField: 'world.source'; modelField: 'world.model';
   modelName: string; objectIndex: number; curveId: string };
@@ -20,9 +20,7 @@ type Edge = { id: string; role: Role; curve: Curve; vertexIds: [string, string];
   pcurve: { coordinateSystem: 'original-native-uv'; lengthUnit: 'dimensionless'; curve: Curve };
   origin: { kind: 'restricted-isocurve' | 'exact-fixed-u-line' | 'paired-section'; index: number | null };
   sourceRef: SourceRef };
-type Use = { id: string; edgeId: string; vertexIds: [string, string]; sense: Sense;
-  interval: [number, number]; pcurveId: string };
-type Loop = { id: string; uses: [Use, Use, Use, Use] };
+type Loop = QuadUseLoop<Use>;
 type Face = { id: string; sourceId: string; surfaceId: string; outerLoopId: string;
   orientation: Sense; region: 'below-cut' | 'above-cut' };
 type World = { source: string; sourceVersion: 0; model: Model };

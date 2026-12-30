@@ -1,14 +1,13 @@
-import { isDeepSame as same } from '../core/internal-hygiene.js';
+import { isDeepSame as same, curveCoefficientBits as curveGeometry } from '../core/internal-hygiene.js';
 import type { TranslatedSurfaceBaseFaceResult } from './translated-surface-base-face.js';
 import type { TranslatedSurfaceEndFacesResult } from './translated-surface-end-faces.js';
 import type { TranslatedSurfaceStripVolumeResult } from './translated-surface-strip-volume.js';
-import type { SectionRationalContext, SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionRationalContext, SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import type { Curve, Surface, SurfaceDomain } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
 type Role='lower'|'upper'|'cap'|'base'|'uMin'|'uMax';
 type Domains = SurfaceDomain;
-type Bound={exact:SectionFraction;upper:number};
 export interface QualifiedTranslatedStripMaterialBindings {
   faceIds:{lower:string;upper:string;cap:string;base:string;uMin:string;uMax:string};
   shellId:string;bodyId:string;sourceModelIds:[string,string];
@@ -34,7 +33,7 @@ class MaterialError extends KernelError {
 }
 function check(condition:boolean,detail:string,orientation=false):asserts condition {if(!condition)throw new MaterialError(orientation?'ORIENTATION':'MATERIAL',detail)}
 
-function curveGeometry(curve:Curve):Omit<Curve,'id'>{return {kind:curve.kind,degree:curve.degree,knots:curve.knots,controlPoints:curve.controlPoints,weights:curve.weights}}
+
 
 /** Private trusted proof. The main leaf first validates ownership, all parents, global graph and actual source bindings. */
 export function proveQualifiedTranslatedStripMaterialTrusted(base:TranslatedSurfaceBaseFaceResult,ends:TranslatedSurfaceEndFacesResult,volume:TranslatedSurfaceStripVolumeResult,bindings:QualifiedTranslatedStripMaterialBindings,q:SectionRationalContext):QualifiedTranslatedStripMaterialProof {

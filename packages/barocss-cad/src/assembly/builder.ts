@@ -1,3 +1,4 @@
+import { multiplyQuatNormalized } from '../core/internal-hygiene.js';
 // Ergonomic Parametric Assembly Builder (`createAssembly` / `Assembly`) supporting nested subassemblies,
 // named part anchors, and all 6 core mechanical mates (`@barocss/cad/assembly`, M4.1).
 import type { Brep } from '../brep/brep-core.js';
@@ -46,16 +47,7 @@ function normalizeQuat(q: Quat4): Quat4 {
   return [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
 }
 
-export function multiplyQuat(a: Quat4, b: Quat4): Quat4 {
-  const [ax, ay, az, aw] = a;
-  const [bx, by, bz, bw] = b;
-  return normalizeQuat([
-    aw * bx + ax * bw + ay * bz - az * by,
-    aw * by - ax * bz + ay * bw + az * bx,
-    aw * bz + ax * by - ay * bx + az * bw,
-    aw * bw - ax * bx - ay * by - az * bz,
-  ]);
-}
+export const multiplyQuat: (a: Quat4, b: Quat4) => Quat4 = multiplyQuatNormalized;
 
 export function composePoses(parent: RigidPose3D, child: RigidPose3D): RigidPose3D {
   const rotPos = rotateVecByQuat(parent.rotation, child.position);

@@ -1,3 +1,4 @@
+import { minimumOnUnitSpan as minimumOnSpan, orient2D as turn } from '../core/internal-hygiene.js';
 // CG1.1: two affine-corresponding convex polygons on explicit planes. Each intermediate section
 // is planar. Positive det(A(t), B(t), D(q)) on the whole polygon and span separates every pair
 // of sections: P(s,q) lies strictly on the s-t side of the plane at t. This is an admission
@@ -5,7 +6,8 @@
 // frames with identical axes: every intermediate polygon must remain strictly convex, certified
 // by all edge/vertex orientation quadratics. The strictly ordered parallel planes cannot meet.
 // Circle/ellipse pairs use the separate exact conic path; general curves stay out; two to eight identical-axis conic sections share the ruled path.
-import { BrepError, buildBrep, lineCurve, type BrepFaceInput, brepInput, brepGeometry, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type BrepFaceInput, brepInput, brepGeometry, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+
 import { solidMassFromIntegrals } from '../brep/solid-mass.js';
 import { gauss } from '../core/quadrature.js';
 import { buildProfileLoop, capSurface, ExtrudedProfileLimits, type ProfileSegmentInput } from './extruded-profile-solid.js';
@@ -25,15 +27,11 @@ type Basis = { origin: Point; u: Point; v: Point };
 const sub = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const mix = (a: Point, b: Point, t: number): Point => [0, 1, 2].map(i => a[i] + t * (b[i] - a[i])) as Point;
 const point = (f: Basis, q: XY): Point => [0, 1, 2].map(i => f.origin[i] + q[0] * f.u[i] + q[1] * f.v[i]) as Point;
-const turn = (a: XY, b: XY, c: XY) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+
 const fail = (detail: string): never => { brepInput(`loft: oriented sections ${detail}`); };
 const folded = (): never => { brepGeometry('loft: oriented sections intersect, fold, or have no certified positive separation'); };
 /** Exact location of a quadratic's minimum on [0,1], including an interior minimum. */
-function minimumOnSpan(f: (t: number) => number): number {
-  const y0 = f(0), ym = f(0.5), y1 = f(1), A = 2 * (y1 + y0 - 2 * ym), B = y1 - y0 - A;
-  const t = A > 0 ? -B / (2 * A) : -1;
-  return Math.min(y0, y1, t > 0 && t < 1 ? f(t) : Infinity);
-}
+
 
 function finiteFrameNumber(value: unknown): boolean { return isFiniteNum(value); }
 function frameVector(x: unknown): Point {

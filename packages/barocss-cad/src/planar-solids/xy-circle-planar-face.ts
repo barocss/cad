@@ -1,3 +1,5 @@
+import { same as exact } from '../core/structural-equality.js';
+import { makePathBoundedIdentifier, makePathOwnRecord } from '../core/proof-own-helpers.js';
 import { buildXYArc } from '../xy-arc.js';
 import type { XYArcRequest, XYArcResult } from '../xy-arc.js';
 import { bilinearSurface, validateModel, validateCurve, validateSurface, evaluateCurve, curveDomain, surfaceDomain } from '../core/math.js';
@@ -49,12 +51,9 @@ function snapshot(input: unknown, rootPath: string): unknown {
     return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1, path + '.' + key)]));
   }; return copy(input, 0, rootPath);
 }
-function record(value: unknown, fields: string[], path: string): Record<string, unknown> { check(value !== null && typeof value === 'object' && !Array.isArray(value), path, 'record required'); const data = value as Record<string, unknown>; check(Object.keys(data).length === fields.length && fields.every(key => Object.hasOwn(data, key)), path, 'exact fields required: ' + fields.join(',')); return data; }
-function identifier(value: unknown, bound: number, path: string): string { check(typeof value === 'string' && value.length <= bound && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), path, 'bounded ASCII ID required'); return value; }
-function exact(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((value, i) => exact(value, b[i]));
-  if (a && b && typeof a === 'object' && typeof b === 'object') { const x = a as Record<string, unknown>, y = b as Record<string, unknown>; return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(key => Object.hasOwn(y, key) && exact(x[key], y[key])); } return Object.is(a, b);
-}
+const record = makePathOwnRecord(check);
+const identifier = makePathBoundedIdentifier(check);
+
 function circleRequest(input: unknown): XYCircleFaceProfile {
   const data = record(input, ['kind', 'id', 'center', 'radius'], '$construction');
   check(data.kind === 'circle', '$construction.kind', 'exact original circle request required');

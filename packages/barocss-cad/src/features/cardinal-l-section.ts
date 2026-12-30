@@ -1,8 +1,9 @@
+import { cardinalSegmentAxis as axis } from '../core/internal-hygiene.js';
 import type { CurveSegment2, XY } from '../brep/curved-arrangement.js';
 
 type Line = Extract<CurveSegment2, { kind: 'line' }>;
 const samePoint = (a: XY, b: XY) => a[0] === b[0] && a[1] === b[1];
-const axis = ({ a, b }: Line) => a[1] === b[1] && a[0] !== b[0] ? 0 : a[0] === b[0] && a[1] !== b[1] ? 1 : undefined;
+
 
 /** Six cardinal walls, with one reflex vertex at the middle of the three-by-three coordinate grid. */
 export function isSharpL(lines: readonly Line[], corner: XY, tolerance: number): boolean {

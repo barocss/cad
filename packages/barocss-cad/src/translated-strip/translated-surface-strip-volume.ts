@@ -1,5 +1,5 @@
 import { makeCodedAsciiIdValidator } from '../core/own-data.js';
-import { isDeepSame as same } from '../core/internal-hygiene.js';
+import { isDeepSame as same, collectIdentityContexts as contexts } from '../core/internal-hygiene.js';
 import { validateExactSurfaceLowerTrim } from '../exact-proof/exact-surface-lower-trim.js';
 import type { ExactSurfaceLowerTrimResult } from '../exact-proof/exact-surface-lower-trim.js';
 import { validatePairedSectionPlaneCap } from '../paired/paired-section-plane-cap.js';
@@ -8,7 +8,7 @@ import { evaluateCurve, evaluateSurface } from '../core/math.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { SurfaceD1Result } from '../core/derivatives.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import type { Point } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
@@ -19,7 +19,6 @@ export class TranslatedSurfaceStripVolumeError extends KernelError {
   constructor(code: TranslatedSurfaceStripVolumeDiagnosticCode, detail: string, cause?: unknown) { super(('Translated Surface strip volume: '+detail).slice(0,1024),cause===undefined?undefined:{cause});this.name='TranslatedSurfaceStripVolumeError';this.code=code; }
 }
 export interface TranslatedSurfaceStripVolumeOptions { evaluationId:string;maximumParents:3;maximumObservations:17 }
-type Bound={exact:SectionFraction;upper:number};
 type Domains=ExactSurfaceLowerTrimResult['binding']['section']['report']['surfaceDomains'];
 type Relationship={wallFaceId:string;wallEdgeId:string;capFaceId:string;capEdgeId:string;curveId:string;wallSense:'forward'|'reverse';capSense:'forward'|'reverse';sameSourceQualifiedCurveGeometry:true;oppositeUseSenses:true;sharedSewnBRepEdge:false};
 type Translation={lowerSourceId:string;upperSourceId:string;lowerSurfaceId:string;upperSurfaceId:string;degreeU:number;degreeV:1;knotsU:number[];knotsV:number[];nativeDomains:Domains;uniformWeight:SectionFraction;h:SectionFraction;differences:SectionFraction[][][];residuals:SectionFraction[][][];planeSourceId:string;planeId:string;planeRawNormal:SectionFraction[];matchedNewUVGeometry:true;canonicalRelationships:Relationship[]};
@@ -52,7 +51,7 @@ function snapshot(input:unknown,owned=false):unknown {
   try{return copy(input,0)}catch(cause){if(cause instanceof TranslatedSurfaceStripVolumeError)throw cause;throw new TranslatedSurfaceStripVolumeError(code,'Own snapshot failed',cause)}
 }
 
-function contexts(input:unknown):Set<string> {const result=new Set<string>();const visit=(value:unknown,key=''):void=>{if(typeof value==='string'){if(key==='id'||key==='name'||/Ids?$/.test(key)||key==='resultIdPrefix')result.add(value);return}if(Array.isArray(value)){value.forEach(item=>visit(item,key));return}if(value&&typeof value==='object')for(const[field,item]of Object.entries(value))visit(item,field)};visit(input);return result}
+
 function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Native observation arithmetic must be finite');return value}
 
 /** Measure the exact geometric volume of a source-defined injective parameterized region. */

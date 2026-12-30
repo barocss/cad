@@ -1,5 +1,6 @@
+import { makeExactPlainRecordWithFail } from '../core/proof-own-helpers.js';
 import { kernelRefusal, isFrom, type KernelError } from '../core/barocss-error.js';
-import { ownSnapshot, hasExactOwnFields, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
+import { ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { solidMassFromIntegrals, type MassProperties } from '../brep/solid-mass.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { SectionRationalContext, type SectionRational, type SectionFraction } from '../section-rational-internal.js';
@@ -101,10 +102,7 @@ class Context {
   text(value: R): SectionFraction { const r = this.q.text(value); this.check(); return r; }
   round(value: R): Interval { const n = this.mulInteger(value.n, SCALE); return { lo: this.floor(n, value.d), hi: this.ceil(n, value.d) }; }
 }
-function exactRecord(value: unknown, fields: readonly string[]): Record<string, unknown> {
-  if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'exact plain own fields are required');
-  return value as Record<string, unknown>;
-}
+const exactRecord = makeExactPlainRecordWithFail(isPlainRecord, fail, 'INPUT');
 function positive(value: unknown): number { if (typeof value !== 'number' || !Number.isFinite(value) || !(value > 0)) fail('INPUT', 'positive finite density and absolute budgets are required'); return value; }
 function numbers(value: unknown, count: number, positiveOnly: boolean): number[] {
   if (!Array.isArray(value) || value.length !== count) fail('INPUT', 'the exact number of scalar values is required');

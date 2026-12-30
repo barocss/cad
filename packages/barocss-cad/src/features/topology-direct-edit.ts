@@ -1,3 +1,5 @@
+import { makeDirectEditFail } from './geometry-pattern-shared.js';
+import { brepCoordinateScaleMM as topoBodyScale } from '../brep/brep-hygiene-internal.js';
 import { safeBrepVolume } from '../brep/safe-volume-internal.js';
 // Topology-Changing Local Face Move / Tilt / Draft with Automatic Un-Fillet -> Edit -> Re-Fillet Loop (#3487).
 // Supports history-free and imported STEP solids, local mold draft around a neutral plane,
@@ -9,17 +11,11 @@ import { checkBrep, type Brep, type BrepCheckReport, type BrepFace, isLineCurve 
 import { attachOperationLineage } from '../brep/brep-lineage.js';
 import { extrudeProfileWithHoles } from '../brep/brep-sweep.js';
 import { transformBrep } from '../brep/brep-transform.js';
-import { kernelRefusal, type KernelDiagnostic } from '../core/barocss-error.js';
+import { type KernelDiagnostic } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve } from '../core/math.js';
 import { cross, dot, len, scale, sub, unit, addScaled, clamp, neg, unitCross } from '../core/vec3.js';
 import type { Point } from '../types.js';
-import {
-  deleteFacesAndHeal,
-  directMoveFaces,
-  recognizeDirectFeatures,
-  type DirectMoveFaceSpec,
-  type ReblendBlendRecord,
-} from './direct-modeling.js';
+import { deleteFacesAndHeal, directMoveFaces, recognizeDirectFeatures, type DirectMoveFaceSpec, type ReblendBlendRecord } from './direct-modeling.js';
 import type { ProfileSegmentInput, XY } from './extruded-profile-solid.js';
 import { transformFaceBrep } from './transform-face.js';
 import { indexById } from '../core/kernel-ssot-utils.js';
@@ -102,13 +98,7 @@ export interface TopologyDirectPreviewResult {
   readonly check: BrepCheckReport | null;
 }
 
-function topoDirectFail(
-  code: 'INPUT' | 'PARAMETER' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'CAPABILITY',
-  message: string,
-  diagnostic: KernelDiagnostic,
-): never {
-  throw kernelRefusal(SOURCE, code, `[${code}] ${message}`, undefined, diagnostic);
-}
+const topoDirectFail: ReturnType<typeof makeDirectEditFail> = makeDirectEditFail(SOURCE);
 
 function topoNormalizeNames(brep: Brep): Brep {
   const needsFaces = brep.faces.some(f => !f.name);
@@ -129,13 +119,7 @@ function topoFaceLabel(f: BrepFace): string {
   return f.name ?? (f.id.split('/').pop() ?? f.id);
 }
 
-function topoBodyScale(brep: Brep): number {
-  let maxC = 1;
-  for (const v of brep.vertices) {
-    for (let k = 0; k < 3; k++) maxC = Math.max(maxC, Math.abs(v.point[k]));
-  }
-  return maxC;
-}
+
 
 const topoSafeVolume = safeBrepVolume;
 

@@ -1,3 +1,4 @@
+import { makeBoundedCodedId, makeFiniteDelta, makeFiniteDot } from '../core/proof-own-helpers.js';
 import { makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCoplanarFaceBoolean } from './coplanar-face-boolean.js';
@@ -134,9 +135,7 @@ function record(input: unknown, fields: string[], code: CoplanarFaceBooleanExtru
   const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown, maximum = 48): string {
-  check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..' + maximum + ' required'); return value;
-}
+const id = makeBoundedCodedId(check, CODE.IDENTITY, m => 'ASCII ID1..' + m + ' required');
 function admitOptions(input: unknown): CoplanarFaceBooleanExtrusionOptions {
   const data = record(input, ['evaluationId', 'resultIdPrefix', 'distanceMM', 'maximumVertices', 'maximumFaces', 'maximumSourceChunks', 'maximumBindingSamples']);
   check(typeof data.distanceMM === 'number' && data.distanceMM >= 0.0001 && data.distanceMM <= 10000, CODE.INPUT, 'positive distance0.0001..10000mm required');
@@ -173,9 +172,9 @@ function reserveRoles(region: CoplanarFaceBooleanResult, options: CoplanarFaceBo
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'finite extrusion binding/normal arithmetic required'); return value; }
 function product(a: number, b: number): number { const value = finite(a * b);
   check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero extrusion product underflow'); return value; }
-function delta(a: Point, b: Point): Point { return a.map((value, i) => finite(value - b[i])) as Point; }
+const delta = makeFiniteDelta(finite);
 const cross = makeCheckedCross(finite, product);
-function dot(a: Point, b: Point): number { return a.reduce((sum, value, i) => finite(sum + product(value, b[i])), 0); }
+const dot = makeFiniteDot(finite, product);
 function distance(a: Point, b: Point): number { return finite(Math.hypot(...delta(a, b))); }
 function unit(value: Point): Point { const length = finite(Math.hypot(...value)); check(length > 0, CODE.REPRESENTABILITY, 'represented nonzero native normal required');
   return value.map(component => { const result = finite(component / length);

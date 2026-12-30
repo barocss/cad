@@ -1,5 +1,7 @@
+import { makeSurfaceChainTangent } from './own-plane-clip-shared.js';
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { makeCodedAsciiIdValidator } from '../core/own-data.js';
-import { type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
+import { type EvaluatedD1State as D1State, binomialSmall as comb } from '../core/internal-hygiene.js';
 import { compileCadModel } from '../model-compiler.js';
 import { compileCurveSource } from '../nurbs/curves/curve-source.js';
 import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
@@ -118,10 +120,10 @@ function profile(surface: Surface, plane = false): Domains {
   check(same(surface.knotsU, expected), CODE.SUPPORT, 'Original knot blocks must retain exact represented bits and multiplicity equal to Udegree');
   check(surface.controlPoints.every(row => row.every(point => point.every(v => Math.abs(v) <= 10000))) && [...surface.knotsU, ...surface.knotsV].every(v => Math.abs(v) <= 10000), CODE.INPUT, 'Original coordinates and knots within10000 required'); return domain;
 }
-function finite(value: number): number { check(Number.isFinite(value), CODE.BINDING, 'Native observation arithmetic is not finite'); return value; }
-function difference(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, index) => finite(value - b[index])))); }
-function chain(surface: SurfaceD1Result, uv: CurveD1Result): Point { return surface.du.map((value, index) => finite(finite(value * uv.derivative[0]) + finite(surface.dv[index] * uv.derivative[1]))) as Point; }
-function comb(n: number, k: number): number { const table = [[1], [1, 1], [1, 2, 1], [1, 3, 3, 1], [1, 4, 6, 4, 1]]; return table[n][k]; }
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Native observation arithmetic is not finite');
+const difference = makeFiniteDistance(finite);
+const chain = makeSurfaceChainTangent(finite);
+
 
 /** Exact coefficient construction plus bounded model-representation gaps; native evaluations are separate local observations. */
 export function buildMultiSpanVLinearSurfacePlaneSection(surfaceInput: MultiSpanVLinearSurfacePlaneSectionAsset, planeInput: MultiSpanVLinearSurfacePlaneSectionAsset, optionsInput: MultiSpanVLinearSurfacePlaneSectionOptions): MultiSpanVLinearSurfacePlaneSectionResult {

@@ -1,4 +1,6 @@
-import { basis, validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, makeSurface } from '../../core/math.js';
+import type { KindD1Evaluation } from '../../core/internal-hygiene.js';
+import { makeSectionCurveAdmitter } from '../nurbs-proof-shared.js';
+import { basis, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, makeSurface } from '../../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../../core/derivatives.js';
 import { compileNurbsObjectsSource, requireAsciiId48, requireCurveValue, requireExactRecord, runLabeledNurbs, snapshotNurbsData } from '../curves/curve-source.js';
@@ -21,8 +23,8 @@ export type RationalRuledSurfaceObservation = {
   firstDenominator: number; secondDenominator: number; surfaceDenominator: number; secondFraction: number;
   expectedPointMM: Point; actualPointMM: Point; differenceMM: number; naiveCartesianPointMM: Point; naiveCartesianDifferenceMM: number;
 } | { kind: 'refused'; u: number; v: number; message: string };
-export type RationalRuledCurveD1Evaluation = { kind: 'evaluated'; result: CurveD1Result } | { kind: 'refused'; message: string };
-export type RationalRuledSurfaceD1Evaluation = { kind: 'evaluated'; result: SurfaceD1Result } | { kind: 'refused'; message: string };
+export type RationalRuledCurveD1Evaluation = KindD1Evaluation<CurveD1Result>;
+export type RationalRuledSurfaceD1Evaluation = KindD1Evaluation<SurfaceD1Result>;
 export interface RationalRuledSurfaceD1Observation {
   u: number; v: number; first: RationalRuledCurveD1Evaluation; second: RationalRuledCurveD1Evaluation; surface: RationalRuledSurfaceD1Evaluation;
 }
@@ -48,15 +50,7 @@ function check(condition: boolean, detail: string): asserts condition { requireC
 const snapshot = (input: unknown): unknown => snapshotNurbsData(input, LABEL, 1024, 6);
 const record = (input: unknown, fields: string[]): Record<string, unknown> => requireExactRecord(input, fields, LABEL);
 const id = (input: unknown): string => requireAsciiId48(input, LABEL);
-function admitCurve(input: unknown): Curve {
-  const data = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
-  check(data.kind === 'curve', 'original Curve required'); id(data.id);
-  check(typeof data.degree === 'number' && Number.isInteger(data.degree) && data.degree >= 1 && data.degree <= 3, 'section degree1..3 required');
-  check(Array.isArray(data.controlPoints) && data.controlPoints.length >= 2 && data.controlPoints.length <= 16, 'section poles2..16 required');
-  const curve = data as unknown as Curve; validateCurve(curve);
-  check(curve.controlPoints.every(p => p.every(n => Math.abs(n) <= 10000)), 'section XYZ coordinates must stay within±10000mm');
-  return curve;
-}
+const admitCurve = makeSectionCurveAdmitter(record, id, check);
 
 function finite(n: number): number { check(Number.isFinite(n), 'finite observation arithmetic required'); return n; }
 function message(error: unknown): string { return (error instanceof Error ? error.message : 'native observation refused').slice(0, 512); }

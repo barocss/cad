@@ -1,5 +1,7 @@
+import { makeSmallSurfaceAdmitter } from '../nurbs-proof-shared.js';
+import { makeSmallLabelSnapshot } from '../../core/proof-own-helpers.js';
 import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
-import { validateSurface, surfaceDomain, evaluateSurface } from '../../core/math.js';
+import { surfaceDomain, evaluateSurface } from '../../core/math.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -24,39 +26,10 @@ export interface SurfaceControlNetReport {
 export interface SurfaceControlNetResult { original: Surface; surface: Surface; source: string; sourceVersion: 0; model: Model; provenance: SurfacePoleEditProvenance[]; report: SurfaceControlNetReport }
 const LABEL = 'Surface control-net edit';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 4096;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 8, 'input exceeds4096 own values/depth8');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
+const snapshot = makeSmallLabelSnapshot(check, 4096, 8, 'input exceeds4096 own values/depth8');
 const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
-function admit(input: unknown): Surface {
-  const data = record(input, ['kind', 'id', 'degreeU', 'degreeV', 'knotsU', 'knotsV', 'controlPoints', 'weights']);
-  check(data.kind === 'surface', 'original Surface required'); id(data.id);
-  check(typeof data.degreeU === 'number' && Number.isInteger(data.degreeU) && data.degreeU >= 1 && data.degreeU <= 3 && typeof data.degreeV === 'number' && Number.isInteger(data.degreeV) && data.degreeV >= 1 && data.degreeV <= 3, 'original U/V degree1..3 required');
-  const surface = data as unknown as Surface; validateSurface(surface);
-  check(surface.controlPoints.every(row => row.every(p => p.every(n => Math.abs(n) <= 10000))), 'original XYZ coordinates within±10000mm required');
-  return surface;
-}
+const admit = makeSmallSurfaceAdmitter(record, id, check);
 function parameters(domain: [number, number]): number[] {
   const [a, b] = domain, delta = b - a, mid = Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
   return mid > a && mid < b ? [a, mid, b] : [a, b];

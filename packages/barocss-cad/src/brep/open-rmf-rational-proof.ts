@@ -1,3 +1,4 @@
+import { binomialBigInt as choose } from '../core/internal-hygiene.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Point } from '../types.js';
 import { insertExactSweepKnot, sweepGcd } from './open-rmf-exact-knot.js';
@@ -32,11 +33,7 @@ class ProofBudget {
   }
 }
 
-function choose(n: number, k: number): bigint {
-  let value = 1n;
-  for (let i = 1; i <= k; i++) value = value * BigInt(n + 1 - i) / BigInt(i);
-  return value;
-}
+
 
 function derivative(values: readonly bigint[], budget: ProofBudget): bigint[] {
   const degree = BigInt(values.length - 1);

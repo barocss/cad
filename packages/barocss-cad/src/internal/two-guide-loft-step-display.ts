@@ -1,3 +1,4 @@
+import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { checkBrep, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { twoGuideLoftSolid } from '../features/loft-two-guides.js';
@@ -5,7 +6,7 @@ import type { Point } from '../types.js';
 import { tessellateTwoGuideLoftDisplay } from './two-guide-loft-display.js';
 import { indexFieldById } from '../core/kernel-ssot-utils.js';
 
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 const sameGrid = (a: readonly (readonly number[])[], b: readonly (readonly number[])[]) =>
   a.length === b.length && a.every((row, i) => same(row, b[i]));
 

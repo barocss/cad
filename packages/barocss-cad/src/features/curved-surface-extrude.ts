@@ -1,3 +1,4 @@
+import { findBrepFaceByNameOrId as findFaceByNameOrId } from '../brep/brep-hygiene-internal.js';
 import { BrepError, checkBrep, type Brep, type BrepCheckReport, type BrepFace } from '../brep/brep-core.js';
 import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { booleanAnalytic, faceGeometry, type FaceGeometry } from '../brep/analytic-boolean.js';
@@ -224,9 +225,7 @@ function profileSamplePoints3D(profile: readonly ProfileSegmentInput[], frame: N
   return pts2.map(([u, v]) => add(frame.origin, addScaled(scale(frame.uAxis, u), frame.vAxis, v)));
 }
 
-function findFaceByNameOrId(body: Brep, selector: string): BrepFace | undefined {
-  return body.faces.find(f => f.name === selector || f.id === selector);
-}
+
 
 function surfaceNormalAtUV(surface: Surface, sense: 'forward' | 'reversed', u: number, v: number): Point | null {
   const u0 = surface.knotsU[surface.degreeU];

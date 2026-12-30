@@ -1,3 +1,4 @@
+import { equalNumberArrays as same } from '../core/internal-hygiene.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { type Brep, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, brepInput, brepGeometry, senseSign, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { planeDescriptorFromBilinear } from './analytic-descriptor.js';
@@ -47,7 +48,7 @@ function projectCapCoedges(
   });
 }
 
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
+
 const byId = <T extends { readonly id: string }>(items: readonly T[]) => indexById(items);
 const samePoles = (a: readonly Point[], b: readonly Point[]) => a.length === b.length && a.every((point, i) => same(point, b[i]));
 const level = (edge: BrepEdge, z: number) => edge.curve.controlPoints.every(point => point[2] === z);

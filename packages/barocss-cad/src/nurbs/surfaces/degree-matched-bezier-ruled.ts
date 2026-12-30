@@ -1,6 +1,8 @@
+import type { KindD1Evaluation } from '../../core/internal-hygiene.js';
+import { makeSectionCurveAdmitter, evaluateCurveD1Kind as derivative } from '../nurbs-proof-shared.js';
+import { makeSmallLabelSnapshot } from '../../core/proof-own-helpers.js';
 import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
-import { curveDomain, evaluateCurve, validateCurve } from '../../core/math.js';
-import { evaluateCurveD1 } from '../../core/derivatives.js';
+import { curveDomain, evaluateCurve } from '../../core/math.js';
 import type { CurveD1Result } from '../../core/derivatives.js';
 import { elevateBezierCurveDegree } from '../curves/bezier-curve-degree-elevation.js';
 import type { BezierCurveDegreeElevationResult, BezierCurveDegreeElevationProvenance } from '../curves/bezier-curve-degree-elevation.js';
@@ -23,7 +25,7 @@ export interface DegreeMatchedBezierRuledProvenance {
   first: DegreeMatchedBezierSectionProvenance; second: DegreeMatchedBezierSectionProvenance;
 }
 export type DegreeMatchedBezierPointObservation = { kind: 'evaluated'; parameter: number; originalPointMM: Point; matchedPointMM: Point; differenceMM: number } | { kind: 'refused'; parameter: number; message: string };
-export type DegreeMatchedBezierD1Evaluation = { kind: 'evaluated'; result: CurveD1Result } | { kind: 'refused'; message: string };
+export type DegreeMatchedBezierD1Evaluation = KindD1Evaluation<CurveD1Result>;
 export interface DegreeMatchedBezierD1Observation { parameter: number; original: DegreeMatchedBezierD1Evaluation; matched: DegreeMatchedBezierD1Evaluation }
 export interface DegreeMatchedBezierSectionReport {
   curveId: string; originalDegree: number; matchedDegree: 2 | 3; originalPoleCount: number; matchedPoleCount: number; stepCount: number;
@@ -47,40 +49,10 @@ export interface DegreeMatchedBezierRuledResult {
 }
 const LABEL = 'Degree-matched Bezier ruled Surface';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 1024;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 6, 'input exceeds1024 own values/depth6');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
+const snapshot = makeSmallLabelSnapshot(check, 1024, 6, 'input exceeds1024 own values/depth6');
 const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
-function admitCurve(input: unknown): Curve {
-  const data = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
-  check(data.kind === 'curve', 'original Curve required'); id(data.id);
-  check(typeof data.degree === 'number' && Number.isInteger(data.degree) && data.degree >= 1 && data.degree <= 3, 'section degree1..3 required');
-  check(Array.isArray(data.controlPoints) && data.controlPoints.length >= 2 && data.controlPoints.length <= 16, 'section poles2..16 required');
-  const curve = data as unknown as Curve; validateCurve(curve);
-  check(curve.controlPoints.every(p => p.every(n => Math.abs(n) <= 10000)), 'section XYZ coordinates must stay within±10000mm');
-  return curve;
-}
+const admitCurve = makeSectionCurveAdmitter(record, id, check);
 
 function admitBezier(input: unknown): Curve {
   const curve = admitCurve(input), domain = curveDomain(curve), span = domain[1] - domain[0];
@@ -114,9 +86,7 @@ function sectionProvenance(original: Curve, matched: Curve, steps: BezierCurveDe
   return { curveId: original.id, mode: steps.length === 0 ? 'direct-copy' : 'degree-elevation', originalDomain: curveDomain(original), matchedDomain: curveDomain(matched), endpoints, retainedKnots, elevations: steps.map(step => step.provenance) };
 }
 function detail(error: unknown): string { return (error instanceof Error ? error.message : 'native section observation refused').slice(0, 512); }
-function derivative(curve: Curve, parameter: number): DegreeMatchedBezierD1Evaluation {
-  try { return { kind: 'evaluated', result: evaluateCurveD1(curve, parameter) }; } catch (error) { return { kind: 'refused', message: detail(error) }; }
-}
+
 function sectionReport(original: Curve, matched: Curve, stepCount: number, targetDegree: 2 | 3): DegreeMatchedBezierSectionReport {
   const domain = curveDomain(original), span = domain[1] - domain[0];
   const interiors = [0.25, 0.5, 0.75].map(f => domain[0] + span * f).filter((n, i, values) => n > domain[0] && n < domain[1] && values.indexOf(n) === i);

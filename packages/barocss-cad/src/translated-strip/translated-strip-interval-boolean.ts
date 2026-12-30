@@ -1,3 +1,4 @@
+import { collectTranslatedStripRecipeIds as recipeIds } from './translated-strip-shared.js';
 import { makeCodedAsciiIdValidator } from '../core/own-data.js';
 import { validateQualifiedTranslatedStripBody } from './qualified-translated-strip-body.js';
 import type { QualifiedTranslatedStripBodyResult, QualifiedTranslatedStripBodyOptions } from './qualified-translated-strip-body.js';
@@ -58,15 +59,7 @@ function recipe(prefix:string,index:number):Recipe {
  return {stem,lowerSection:{evaluationId:stem+'_ls',curveId:stem+'_lc',surfacePcurveId:stem+'_lsuv',planePcurveId:stem+'_lpuv',maximumObservations:17},upperSection:{evaluationId:stem+'_us',curveId:stem+'_uc',surfacePcurveId:stem+'_usuv',planePcurveId:stem+'_upuv',maximumObservations:17},lowerBinding:{evaluationId:stem+'_lb',pcurveId:stem+'_lexuv',maximumObservations:17},upperBinding:{evaluationId:stem+'_ub',pcurveId:stem+'_uexuv',maximumObservations:17},lowerWall:{evaluationId:stem+'_lw',resultIdPrefix:stem+'l',orientation:'forward',maximumObservations:40},upperWall:{evaluationId:stem+'_uw',resultIdPrefix:stem+'h',orientation:'reverse',maximumObservations:40},cap:{evaluationId:stem+'_cap',resultIdPrefix:stem+'c',maximumSections:2,maximumConnectors:2,maximumObservations:40},base:{evaluationId:stem+'_base',resultIdPrefix:stem+'b',...lines,maximumParents:2,maximumObservations:40},ends:{evaluationId:stem+'_ends',resultIdPrefix:stem+'e',...lines,maximumParents:3,maximumObservations:24},volume:{evaluationId:stem+'_volume',maximumParents:3,maximumObservations:17},body:{evaluationId:stem+'_body',resultIdPrefix:stem+'d',maximumParents:3,maximumModels:2,maximumObservations:24}};
 }
 /** Enumerate fresh values once; the fixed profile namespace and borrowed aliases are not allocations. */
-function recipeIds(r:Recipe):string[] {
- const result:string[]=[],push=(value:string)=>result.push(value),group=(prefix:string,suffixes:string[])=>suffixes.forEach(suffix=>push(prefix+'_'+suffix)),range=(prefix:string,tag:string,n:number)=>{for(let i=0;i<n;i++)push(prefix+'_'+tag+i)};
- for(const section of [r.lowerSection,r.upperSection]){push(section.evaluationId);push(section.curveId);push(section.surfacePcurveId);push(section.planePcurveId)}for(const binding of [r.lowerBinding,r.upperBinding]){push(binding.evaluationId);push(binding.pcurveId)}
- for(const wall of [r.lowerWall,r.upperWall]){push(wall.evaluationId);group(wall.resultIdPrefix,['bottom','right','left','bottom_uv','right_uv','left_uv']);for(const tag of ['v','e','use'])range(wall.resultIdPrefix,tag,4);group(wall.resultIdPrefix,['loop','face'])}
- push(r.cap.evaluationId);group(r.cap.resultIdPrefix,['right','left','right_uv','left_uv']);for(const tag of ['v','e','use'])range(r.cap.resultIdPrefix,tag,4);group(r.cap.resultIdPrefix,['loop','face']);
- push(r.base.evaluationId);push(r.base.baseLeftCurveId);push(r.base.baseRightCurveId);group(r.base.resultIdPrefix,['surface']);for(const tag of ['uv','v','e','use'])range(r.base.resultIdPrefix,tag,4);group(r.base.resultIdPrefix,['loop','face']);
- push(r.ends.evaluationId);for(const tag of ['s','f','l'])range(r.ends.resultIdPrefix,tag,2);for(let i=0;i<2;i++)for(const tag of ['v','e','use','uv'])range(r.ends.resultIdPrefix+'_f'+i,tag,4);
- push(r.volume.evaluationId);push(r.body.evaluationId);for(const [tag,n]of [['v',8],['e',12],['f',6],['l',6],['use',24]] as const)range(r.body.resultIdPrefix,tag,n);group(r.body.resultIdPrefix,['shell','body','body_material','m0','m1','source0','source1']);return result;
-}
+
 
 /** Rebuild actual restricted Bodies selected by exact regularized common-map Y intervals. */
 export function buildTranslatedStripIntervalBoolean(aInput:QualifiedTranslatedStripBodyResult,bInput:QualifiedTranslatedStripBodyResult,optionsInput:TranslatedStripIntervalBooleanOptions):TranslatedStripIntervalBooleanResult {

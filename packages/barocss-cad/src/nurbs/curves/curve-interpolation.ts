@@ -1,6 +1,4 @@
-import { buildCurveInterpolationKernel, CurveInterpolationDiagnosticCode, CurveInterpolationError,
-  snapshotCurveInterpolationKernelData as snapshot, recordCurveInterpolationKernelData as record,
-  sameCurveInterpolationKernelData as same } from './curve-interpolation-kernel-internal.js';
+import { buildCurveInterpolationKernel, CurveInterpolationDiagnosticCode, CurveInterpolationError, snapshotCurveInterpolationKernelData as snapshot, recordCurveInterpolationKernelData as record, sameCurveInterpolationKernelData as same, check } from './curve-interpolation-kernel-internal.js';
 import type { Curve, Model, Point } from '../../types.js';
 
 export { CurveInterpolationDiagnosticCode, CurveInterpolationError } from './curve-interpolation-kernel-internal.js';
@@ -37,7 +35,7 @@ export interface CurveInterpolationReport {
 export interface CurveInterpolationResult { points: CurveInterpolationPoint[]; options: CurveInterpolationOptions; curve: Curve; source: string; sourceVersion: 0; model: Model; report: CurveInterpolationReport }
 
 const CODE = CurveInterpolationDiagnosticCode;
-function check(condition: boolean, code: CurveInterpolationDiagnosticCode, detail: string): asserts condition { if (!condition) throw new CurveInterpolationError(code, detail); }
+
 /** Global polynomial through-point interpolation in caller-supplied native parameter units. */
 export function buildInterpolatingCurve(pointsInput: CurveInterpolationPoint[], optionsInput: CurveInterpolationOptions): CurveInterpolationResult {
   return buildCurveInterpolationKernel(pointsInput, optionsInput);

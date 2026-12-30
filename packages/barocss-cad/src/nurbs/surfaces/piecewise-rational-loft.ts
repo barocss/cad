@@ -1,3 +1,4 @@
+import { makeFiniteDistance } from '../../core/proof-own-helpers.js';
 import { validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface, basis } from '../../core/math.js';
 import { evaluateSurfaceD1 } from '../../core/derivatives.js';
 import type { SurfaceD1Result } from '../../core/derivatives.js';
@@ -45,7 +46,7 @@ const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 is req
 const OWN: OwnSnapshotSpec<PiecewiseRationalLoftDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new PiecewiseRationalLoftError(code, detail); }, wrap: (code, detail, cause) => { throw new PiecewiseRationalLoftError(code, detail, cause); }, isRefusal: e => e instanceof PiecewiseRationalLoftError, sparse: SPARSE_OWN_ARRAY_FIELDS_REFUSED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 function finite(value: number): number { check(Number.isFinite(value), CODE.REPRESENTABILITY, 'Finite native homogeneous observation arithmetic is required'); return value; }
-function distance(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, axis) => finite(value - b[axis])))); }
+const distance = makeFiniteDistance(finite);
 
 /** Copy ordered independent-weight section columns into a real piecewise-linear-V native construction Surface. */
 export function buildPiecewiseRationalLoftSurface(sectionsInput: Curve[], parametersInput: number[], optionsInput: PiecewiseRationalLoftOptions): PiecewiseRationalLoftResult {

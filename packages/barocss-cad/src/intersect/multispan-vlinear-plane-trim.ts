@@ -1,4 +1,6 @@
-import { curveKnotDomain as domain, type EvaluatedD1State as D1State } from '../core/internal-hygiene.js';
+import type { SignedEdgeUse as Use, QuadUseLoop } from '../core/internal-hygiene.js';
+import { makeBoundedCodedId, makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
+import { curveKnotDomain as domain, type EvaluatedD1State as D1State, binomialSmall as comb } from '../core/internal-hygiene.js';
 import { validateMultiSpanVLinearSurfacePlaneSection } from './multispan-vlinear-plane-section.js';
 import type { MultiSpanVLinearSurfacePlaneSectionResult } from './multispan-vlinear-plane-section.js';
 import { extractSurfaceBoundary } from '../core/boundary.js';
@@ -6,7 +8,7 @@ import type { SurfaceBoundary } from '../core/boundary.js';
 import { extractCurveInterval } from '../nurbs/curves/curve-interval-extraction.js';
 import type { ExtractedCurveIntervalResult } from '../nurbs/curves/curve-interval-extraction.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import { compileCadModel } from '../model-compiler.js';
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
@@ -25,7 +27,6 @@ export class MultiSpanVLinearSurfacePlaneTrimError extends KernelError {
   }
 }
 export interface MultiSpanVLinearSurfacePlaneTrimOptions { evaluationId: string; resultIdPrefix: string; maximumBoundaries: number; maximumIntervals: number; maximumObservations: number }
-type Bound = { exact: SectionFraction; upper: number };
 type Role = 'bottom' | 'rightLow' | 'rightHigh' | 'top' | 'leftLow' | 'leftHigh' | 'sharedCut';
 type Vertex = { id: string; sourceId: string; surfaceId: string; role: 'bottomLeft' | 'bottomRight' | 'topRight' | 'topLeft' | 'cutLeft' | 'cutRight'; uv: Point };
 export interface MultiSpanVLinearSurfacePlaneTrimEdge {
@@ -33,8 +34,7 @@ export interface MultiSpanVLinearSurfacePlaneTrimEdge {
   pcurve: { coordinateSystem: 'native-surface-uv'; lengthUnit: 'dimensionless'; curve: Curve };
   origin: { kind: 'natural-boundary' | 'interval' | 'section'; index: number };
 }
-type Use = { id: string; edgeId: string; vertexIds: [string, string]; sense: 'forward' | 'reverse'; interval: [number, number]; pcurveId: string };
-type Loop = { id: string; uses: [Use, Use, Use, Use] };
+type Loop = QuadUseLoop<Use>;
 type Face = { id: string; sourceId: string; surfaceId: string; outerLoopId: string; orientation: 'forward'; region: 'below-stored-uv-graph' | 'above-stored-uv-graph' };
 type Cut = { boundaryIndex: number; requestedV: number; requestedParameter: SectionFraction; roundedParameter: number; mappedV: SectionFraction; vError: Bound };
 type Restriction = { intervalIndex: number; boundaryIndex: number; idealHomogeneous: SectionFraction[][]; storedHomogeneous: SectionFraction[][]; crossDifference: SectionFraction[][];
@@ -73,7 +73,7 @@ function record(input: unknown, fields: string[], code: MultiSpanVLinearSurfaceP
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'An own record is required'); const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'Exact own fields are required'); return data;
 }
-function id(input: unknown, maximum = 48): string { check(typeof input === 'string' && input.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), CODE.IDENTITY, 'A bounded ASCII ID is required'); return input; }
+const id = makeBoundedCodedId(check, CODE.IDENTITY, 'A bounded ASCII ID is required');
 function snapshot(input: unknown, owned = false): unknown {
   const code = owned ? CODE.OWNED : CODE.INPUT; let remaining = 1048576; const ancestors = new Set<object>();
   const copy = (value: unknown, depth: number): unknown => {
@@ -94,9 +94,9 @@ function snapshot(input: unknown, owned = false): unknown {
   try { return copy(input, 0); } catch (cause) { if (cause instanceof MultiSpanVLinearSurfacePlaneTrimError) throw cause; throw new MultiSpanVLinearSurfacePlaneTrimError(code, 'Own snapshot failed', cause); }
 }
 
-function comb(n: number, k: number): number { return [[1], [1, 1], [1, 2, 1], [1, 3, 3, 1], [1, 4, 6, 4, 1], [1, 5, 10, 10, 5, 1]][n][k]; }
-function finite(value: number): number { check(Number.isFinite(value), CODE.BINDING, 'Native binding arithmetic is not finite'); return value; }
-function gap(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, index) => finite(value - b[index])))); }
+
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Native binding arithmetic is not finite');
+const gap = makeFiniteDistance(finite);
 function sourceModel(surface: Surface, edges: MultiSpanVLinearSurfacePlaneTrimEdge[], name: string): { source: string; sourceVersion: 0; model: Model } {
   const decimal = (value: number) => curveDecimal(value, 'V-linear Plane trim'), list = (values: number[]) => '[' + values.map(decimal).join(',') + ']', points = (values: Point[]) => '[' + values.map(list).join(',') + ']';
   const source = '@model ' + name + ' { version:0; length-unit:mm; @surface #' + surface.id + ' { type:nurbs; degree-u:' + decimal(surface.degreeU) + '; degree-v:' + decimal(surface.degreeV) + '; knots-u:' + list(surface.knotsU) + '; knots-v:' + list(surface.knotsV) + '; control-points:[' + surface.controlPoints.map(points).join(',') + ']; weights:[' + surface.weights.map(list).join(',') + ']; } '

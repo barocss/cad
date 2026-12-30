@@ -1,4 +1,4 @@
-import { clamp, div3 } from './core/vec3.js';
+import { clamp, div3, cross } from './core/vec3.js';
 export type Vec3Tuple = readonly [number, number, number];
 
 export type PatternFrameMode = 'frenet' | 'surface-normal' | 'world-up';
@@ -63,13 +63,7 @@ function dot(a: Vec3Tuple, b: Vec3Tuple): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-function cross(a: Vec3Tuple, b: Vec3Tuple): Vec3Tuple {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
+
 
 function length(v: Vec3Tuple): number {
   return Math.hypot(v[0], v[1], v[2]);

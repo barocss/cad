@@ -1,3 +1,5 @@
+import type { DraftFailFn as Fail } from './geometry-pattern-shared.js';
+import { safeBrepIdentifier as safeId, unit2Safe as unit2 } from '../core/internal-hygiene.js';
 /**
  * Face-Finish Draft solver for curved faces and smooth tangent-chain wall groups (#803).
  *
@@ -16,7 +18,6 @@ import { faceGeometry } from '../brep/analytic-boolean.js';
 import { circleOf } from '../brep/brep-tessellate.js';
 import { evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, validateCurve, validateSurface, makeCurve, makeSurface } from '../core/math.js';
-import type { KernelDiagnostic } from '../core/barocss-error.js';
 import { add, cardinalOrthonormalBasis as pullBasis, cross, dot, len, scale, sub, wrapPi, dist, addScaled, dotSub, dist2, clamp, neg, cross2, lenSq, reject3, addScaled2 } from '../core/vec3.js';
 import { chainCurve, intersectPatches, type IntersectionChain, type Patch } from '../intersect/surface-intersection.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
@@ -27,21 +28,13 @@ import type { Curve, Point, Surface } from '../types.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
 
-type Fail = (
-  code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
-  detail: string,
-  diagnostic?: KernelDiagnostic,
-) => never;
 
 type PatchWithD1 = Patch & { readonly d1?: (p: readonly [number, number], out: Float64Array | number[]) => boolean };
 
 const TANGENT_COS_TOL = 1 - 1e-6;
 const QUADRATIC_KNOTS = [0, 0, 0, 1, 1, 1] as const;
 
-function unit2(x: number, y: number): XY {
-  const l = Math.hypot(x, y);
-  return l > 0 ? [x / l, y / l] : [0, 0];
-}
+
 
 function segEndpointsAndTangents(s: ProfileSegment): { startTangent: XY; endTangent: XY; outNormal0: XY; outNormal1: XY; signedAreaContrib: number } {
   if (s.kind === 'line') {
@@ -285,10 +278,7 @@ function fit3DIntersectionCurve(
   return makeCurve(id, p, knots, cps, new Array(n).fill(1));
 }
 
-function safeId(raw: string): string {
-  const s = raw.replace(/[^A-Za-z0-9_-]/g, '_');
-  return /^[A-Za-z_]/.test(s) ? s : `_${s}`;
-}
+
 
 function makeRuledSurfaceFrom2DCurves(
   id: string,

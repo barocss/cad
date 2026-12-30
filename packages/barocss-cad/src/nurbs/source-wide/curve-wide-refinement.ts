@@ -1,6 +1,8 @@
+import type { SimpleD1State } from '../../core/internal-hygiene.js';
+import { makeNativeBindingDistance, evaluateNativeCurveD1State as d1 } from '../nurbs-proof-shared.js';
+import { makeBoundedCodedId, makeCodedOwnRecord } from '../../core/proof-own-helpers.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
-import { evaluateCurveD1 } from '../../core/derivatives.js';
 import type { CurveD1Result } from '../../core/derivatives.js';
 import { insertCurveKnotCoefficientsTrusted } from '../curves/curve-knot-insertion.js';
 import type { CurveKnotUnchangedPole, CurveKnotUnchangedKnot, CurveKnotInsertionStep, CurveHomogeneousInsertionStep } from '../curves/curve-knot-insertion.js';
@@ -9,7 +11,9 @@ import { curveSourceLiteral } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
 import type { Curve, Model, Point } from '../../types.js';
 import { same } from '../../core/structural-equality.js';
-import { hasExactOwnFields, isOwnRecord, ownSnapshot } from '../../core/own-data.js';
+import { ownSnapshot } from '../../core/own-data.js';
+
+
 import { KernelError } from '../../core/barocss-error.js';
 
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
@@ -29,8 +33,7 @@ export class WideCurveRefinementError extends KernelError {
 }
 export interface WideCurveInsertionRequest { parameter: number; count: number }
 export interface WideCurveRefinementOptions { curveId: string; insertions: WideCurveInsertionRequest[]; resultIdPrefix: string }
-export type WideCurveRefinementD1State =
-  { status: 'evaluated'; value: CurveD1Result } | { status: 'native-refused'; reason: string };
+export type WideCurveRefinementD1State = SimpleD1State<CurveD1Result>;
 export type WideCurveHomogeneousPole = [number, number, number, number];
 export interface WideCurveRefinementOperation {
   index: number; request: WideCurveInsertionRequest; prior: Curve; refined: Curve;
@@ -100,16 +103,8 @@ function snapshot(input: unknown, result = false, code: WideCurveRefinementDiagn
     isRefusal: e => e instanceof WideCurveRefinementError,
   });
 }
-function record(value: unknown, fields: string[]): Record<string, unknown> {
-  requireValue(isOwnRecord(value), CODE.INPUT, 'own record required');
-  requireValue(hasExactOwnFields(value, fields), CODE.INPUT, 'exact fields required: ' + fields.join(','));
-  return value;
-}
-function id(value: unknown): string {
-  requireValue(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..48 required');
-  return value;
-}
+const record = makeCodedOwnRecord(requireValue, CODE.INPUT);
+const id = makeBoundedCodedId(requireValue, CODE.IDENTITY, 'ASCII ID1..48 required');
 function native<T>(operation: () => T, detail: string, code: WideCurveRefinementDiagnosticCode = CODE.NATIVE): T {
   try { return operation(); } catch (cause) {
     if (cause instanceof WideCurveRefinementError) throw cause;
@@ -119,20 +114,13 @@ function native<T>(operation: () => T, detail: string, code: WideCurveRefinement
 }
 
 
-function d1(curve: Curve, parameter: number): WideCurveRefinementD1State {
-  try { return { status: 'evaluated', value: evaluateCurveD1(curve, parameter) }; } catch (cause) {
-    return { status: 'native-refused', reason: (cause instanceof Error ? cause.message : 'native D1 refused').slice(0, 1024) };
-  }
-}
+
 function point(curve: Curve, parameter: number): Point {
   const result = native(() => evaluateCurve(curve, parameter), 'native Curve point evaluation');
   requireValue(result.every(Number.isFinite), CODE.NATIVE, 'native Curve point must be finite');
   return result;
 }
-function distance(a: Point, b: Point): number {
-  return finite(Math.hypot(...a.map((value, index) => finite(value - b[index], CODE.BINDING,
-    'native binding subtraction overflow'))), CODE.BINDING, 'native binding norm overflow');
-}
+const distance = makeNativeBindingDistance(finite, CODE.BINDING);
 function sourceCurve(curve: Curve, name: string): { curve: Curve; source: string; model: Model } {
   const literal = native(() => curveSourceLiteral(curve, 'Wide Curve refinement'), 'native source decimal');
   const source = '@model ' + name + ' { version:0; length-unit:mm; ' + literal + ' }\n';

@@ -1,3 +1,4 @@
+import { collectIdentityContexts as contexts } from '../core/internal-hygiene.js';
 import { validateAxisBoxSolidBoolean } from '../axis-box-boolean.js';
 import type { AxisBoxSolidBooleanResult } from '../axis-box-boolean.js';
 import type { Point } from '../types.js';
@@ -41,7 +42,7 @@ function record(input: unknown, fields: string[], code: AxisBoxSolidBooleanPoint
 const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 is required');
 const OWN: OwnSnapshotSpec<AxisBoxSolidBooleanPointDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new AxisBoxSolidBooleanPointError(code, detail); }, wrap: (code, detail, cause) => { throw new AxisBoxSolidBooleanPointError(code, detail, cause); }, isRefusal: e => e instanceof AxisBoxSolidBooleanPointError, finite: FINITE_REPRESENTED_OWN_NUMBERS_REQUIRED, sparse: SPARSE_OWN_ARRAY_FIELDS_REFUSED };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
-function contexts(input: unknown): Set<string> { const values = new Set<string>(); const visit = (value: unknown, key = '') => { if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') values.add(value); } else if (Array.isArray(value)) value.forEach(item => visit(item, key)); else if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field); }; visit(input); return values; }
+
 function axisPosition(axis: AxisPosition['axis'], coordinate: number, planes: number[]): AxisPosition {
   const count = planes.length - 1;
   if (coordinate < planes[0]) return { axis, position: 'below-grid', planeIndex: null, incidentIndices: [-1] };

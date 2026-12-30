@@ -1,3 +1,4 @@
+import { makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { compileCurveSource } from '../nurbs/curves/curve-source.js';
 import { evaluateCurve } from '../core/math.js';
 import { evaluateCurveD1 } from '../core/derivatives.js';
@@ -44,7 +45,7 @@ function product(a: number, b: number): number { const value = finite(a * b); ch
 function translated(center: number, offset: number): number { const value = finite(center + offset); check(offset === 0 || value !== center, CODE.ARITHMETIC, 'A nonzero center-relative offset was completely absorbed'); check(center === 0 || offset === 0 || value !== offset, CODE.ARITHMETIC, 'The nonzero center was completely absorbed'); return value; }
 function trig(angle: number): { sin: number; cos: number } { for (let k = -8; k <= 8; k++) if (angle === k * QUARTER) { const index = (k % 4 + 4) % 4; return { sin: angle === 0 && Object.is(angle, -0) ? -0 : [0, 1, 0, -1][index], cos: [1, 0, -1, 0][index] }; } return { sin: finite(Math.sin(angle)), cos: finite(Math.cos(angle)) }; }
 function point(center: XYPoint, radius: number, angle: number): Point { const { sin, cos } = trig(angle); return [translated(center[0], product(radius, cos)), translated(center[1], product(radius, sin)), 0]; }
-function distance(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, axis) => finite(value - b[axis])))); }
+const distance = makeFiniteDistance(finite);
 function bytes(text: string): number { let count = 0; for (let i = 0; i < text.length; i++) { const c = text.charCodeAt(i), next = text.charCodeAt(i + 1); if (c < 128) count++; else if (c < 2048) count += 2; else if (c >= 0xd800 && c <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { count += 4; i++; } else count += 3; } return count; }
 
 /** Construct a bounded rational quadratic arc from original signed angular intent. */

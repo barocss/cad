@@ -1,3 +1,4 @@
+import { makeAstArrayItemGetter, makeSourceUtf8ByteCounter } from '../nurbs-proof-shared.js';
 import { compileCadModel } from '../../model-compiler.js';
 import type { CadCompileResult } from '../../model-compiler.js';
 import type { CadAstValue, CadAstDeclaration } from '../../language/source-ast.js';
@@ -38,10 +39,10 @@ function child<T>(action: () => T, detail: string): T { try { return action(); }
 function record(input: unknown, fields: string[], code: SourceCurveControlPolygonDiagnosticCode = CODE.INPUT): Record<string, unknown> { check(isOwnRecord(input), code, OWN_RECORD_REQUIRED); check(hasExactOwnFields(input, fields), code, EXACT_OWN_FIELDS_REQUIRED); return input; }
 const OWN: OwnSnapshotSpec<SourceCurveControlPolygonDiagnosticCode> = { input: CODE.INPUT, owned: CODE.OWNED, budget: CODE.BUDGET, fail: (code, detail) => { throw new SourceCurveControlPolygonError(code, detail); }, wrap: (code, detail, cause) => { throw new SourceCurveControlPolygonError(code, detail, cause); }, isRefusal: e => e instanceof SourceCurveControlPolygonError };
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
-function bytes(source: string): number { check(source.length <= 262144, CODE.BUDGET, 'Source UTF-16 limit exceeded'); let count = 0; for (let i = 0; i < source.length; i++) { const code = source.charCodeAt(i), next = source.charCodeAt(i + 1); if (code < 128) count++; else if (code < 2048) count += 2; else if (code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) { count += 4; i++; } else count += 3; check(count <= 262144, CODE.BUDGET, 'Source UTF-8 limit exceeded'); } return count; }
+const bytes = makeSourceUtf8ByteCounter(check, CODE.BUDGET);
 function compile(source: string, stage: string): Extract<CadCompileResult, { ok: true }> { let result: CadCompileResult; try { result = compileCadModel(source, { sourceVersion: 0 }); } catch (cause) { throw new SourceCurveControlPolygonError(CODE.SOURCE, 'Actual ' + stage + ' Source0 compiler failed', cause); } if (!result.ok) throw new SourceCurveControlPolygonError(CODE.SOURCE, 'Actual ' + stage + ' whole Source0 compilation refused', result); return result; }
 function value(curve: Curve, index: number, field: CurvePoleField): number { return field === 'weight' ? curve.weights[index] : curve.controlPoints[index][field === 'xMM' ? 0 : field === 'yMM' ? 1 : 2]; }
-function item(value: CadAstValue, index: number): CadAstValue { check(value.kind === 'array' && Number.isInteger(index) && index >= 0 && index < value.items.length, CODE.BINDING, 'Actual numeric AST array path is required'); return value.items[index]; }
+const item = makeAstArrayItemGetter(check, CODE.BINDING);
 function scalar(declaration: CadAstDeclaration, index: number, field: CurvePoleField, curve: Curve, source: string): Extract<CadAstValue, { kind: 'number' }> {
   const fields = declaration.fields.filter(fieldValue => fieldValue.name === (field === 'weight' ? 'weights' : 'control-points')); check(fields.length === 1, CODE.BINDING, 'A unique actual scalar field binding is required');
   const pole = item(fields[0].value, index), node = field === 'weight' ? pole : item(pole, field === 'xMM' ? 0 : field === 'yMM' ? 1 : 2); check(node.kind === 'number', CODE.BINDING, 'An actual directly authored numeric scalar is required');

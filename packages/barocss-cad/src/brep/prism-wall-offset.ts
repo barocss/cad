@@ -1,8 +1,9 @@
+import { isFinitePoint3 as finitePoint } from '../core/internal-hygiene.js';
 import { BrepError, type Brep, type BrepEdge, type BrepFace, type BrepLoop, type BrepVertex, isForward, checkBrepStrict } from './brep-core.js';
 import { add, cross, dist, dot, len, lerp, scale, sub, addScaled, dotSub, clamp, neg, len2, div3 } from '../core/vec3.js';
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
-import { indexById, isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
+import { indexById, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 const HEXAGON_SIDE_COUNT = 6;
 // Match the authored Part polygon limit. The quadratic support proof is bounded by this count.
@@ -376,7 +377,7 @@ export function prismCapReplacementFrame(brep: Brep, faceName: string): { anchor
   return { anchor, normal: [0, 0, end === 0 ? -1 : 1] };
 }
 
-const finitePoint = (value: unknown): value is Point => Array.isArray(value) && value.length === 3 && value.every(component => isFiniteNum(component));
+
 
 function replacementFailure(code: BrepError['code'], detail: string): never {
   throw new BrepError(code, `Replace face: ${detail}`);

@@ -1,6 +1,8 @@
+import type { KindD1Evaluation } from '../../core/internal-hygiene.js';
+import { sampleCurveBreaksAndMidpoints as samples, evaluateCurveD1Kind as derivative } from '../nurbs-proof-shared.js';
+import { makeSmallLabelSnapshot } from '../../core/proof-own-helpers.js';
 import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
-import { evaluateCurveD1 } from '../../core/derivatives.js';
 import type { CurveD1Result } from '../../core/derivatives.js';
 import { compileCurveSource, requireCurveValue } from './curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -15,7 +17,7 @@ export interface CurvePoleEditProvenance {
   index: number; requestedFields: CurvePoleField[]; changedFields: CurvePoleField[];
   before: { pointMM: Point; weight: number }; after: { pointMM: Point; weight: number };
 }
-export type CurveControlPolygonD1Evaluation = { kind: 'evaluated'; result: CurveD1Result } | { kind: 'refused'; message: string };
+export type CurveControlPolygonD1Evaluation = KindD1Evaluation<CurveD1Result>;
 export interface CurveControlPolygonD1Observation { parameter: number; before: CurveControlPolygonD1Evaluation; after: CurveControlPolygonD1Evaluation }
 export interface CurveControlPolygonReport {
   kind: 'curve-control-polygon-edit'; curveId: string; lengthUnit: 'mm'; domain: [number, number]; degree: number; controlPointCount: number;
@@ -29,44 +31,10 @@ export interface CurveControlPolygonReport {
 export interface CurveControlPolygonResult { original: Curve; curve: Curve; source: string; sourceVersion: 0; model: Model; provenance: CurvePoleEditProvenance[]; report: CurveControlPolygonReport }
 const LABEL = 'Curve control-polygon edit';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 1024;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 6, 'input exceeds1024 own values/depth6');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
+const snapshot = makeSmallLabelSnapshot(check, 1024, 6, 'input exceeds1024 own values/depth6');
 const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
-function samples(curve: Curve): number[] {
-  const [min, max] = curveDomain(curve), values = new Set<number>([min, max]);
-  const breaks = [...new Set(curve.knots)].filter(k => k >= min && k <= max);
-  for (let i = 0; i < breaks.length; i++) {
-    values.add(breaks[i]);
-    if (i + 1 < breaks.length) {
-      const a = breaks[i], b = breaks[i + 1], delta = b - a, mid = Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
-      // Adjacent binary64 knots may have no representable interior sample.
-      if (mid > a && mid < b) values.add(mid);
-    }
-  }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
+
 function admit(input: unknown): Curve {
   const data = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
   check(data.kind === 'curve', 'original Curve required'); id(data.id);
@@ -81,10 +49,7 @@ function guarded(curve: Curve, parameter: number): boolean {
   return parameter > min && parameter < max && curve.knots.filter(k => k === parameter).length >= curve.degree;
 }
 
-function derivative(curve: Curve, parameter: number): CurveControlPolygonD1Evaluation {
-  try { return { kind: 'evaluated', result: evaluateCurveD1(curve, parameter) }; }
-  catch (error) { return { kind: 'refused', message: (error instanceof Error ? error.message : 'native D1 refused').slice(0, 512) }; }
-}
+
 /** Trusted patch admission/application; callers snapshot and establish their own capacity/profile. */
 export function applyCurvePoleEditsTrusted(original:Curve,poleEdits:unknown[]):{candidate:Curve;provenance:CurvePoleEditProvenance[]} {
     const fields: CurvePoleField[] = ['xMM', 'yMM', 'zMM', 'weight'], indices = new Set<number>();

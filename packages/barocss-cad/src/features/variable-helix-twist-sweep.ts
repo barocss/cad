@@ -1,3 +1,4 @@
+import { safeEvaluateSurfaceD1 as sweepEvalSurfaceD1Safe } from './geometry-pattern-shared.js';
 /**
  * #3471 — Variable-Pitch, Tapered/Conical, Barrel & Multi-Start Helices
  * + Guide-Surface Normal & Twist-Law φ(s) Controlled 3D Sweeps.
@@ -6,22 +7,9 @@ import type { Curve, Point, Surface } from '../types.js';
 import { BarocssError } from '../core/barocss-error.js';
 import { evalSafeExpressionAst, parseSafeExpression, type SafeExprAst } from '../core/safe-expression.js';
 import { curveDomain, curveEvaluator, surfaceDomain, surfaceEvaluator } from '../core/math.js';
-import { evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { analyticPlane } from '../brep/analytic-descriptor.js';
-import {
-  buildBrep,
-  checkBrep,
-  lineCurve,
-  type Brep,
-  type BrepCheckReport,
-  type BrepFaceInput,
-} from '../brep/brep-core.js';
-import {
-  averagedKnots,
-  chordParameters,
-  interpolateCurvePlain,
-  type PlainPoint,
-} from './fit-plain.js';
+import { buildBrep, checkBrep, lineCurve, type Brep, type BrepCheckReport, type BrepFaceInput } from '../brep/brep-core.js';
+import { averagedKnots, chordParameters, interpolateCurvePlain, type PlainPoint } from './fit-plain.js';
 import { dist, clamp, sub, dot, div3 } from '../core/vec3.js';
 
 // ─── Public Types: Variable-Pitch / Conical / Barrel / Multi-Start Helices ───
@@ -519,11 +507,7 @@ function sweepTransportRmf(
     : helixOrthonormalBasis(T).u;
 }
 
-function sweepEvalSurfaceD1Safe(surface: Surface, u: number, v: number) {
-  const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, surface.degreeU);
-  const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, surface.degreeV);
-  return evaluateSurfaceD1(surface, su, sv);
-}
+
 
 function sweepFindClosedTwistShift(
   profPts: readonly PlainPoint[],

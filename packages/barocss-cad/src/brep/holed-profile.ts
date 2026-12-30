@@ -1,3 +1,4 @@
+import { orient2D } from '../core/internal-hygiene.js';
 import { brepGeometry } from './brep-core.js';
 import {
   curveTolerance,
@@ -178,9 +179,7 @@ function pointSegDistSq2D(p: XY, a: XY, b: XY): number {
   return qx * qx + qy * qy;
 }
 
-function orient2D(a: XY, b: XY, c: XY): number {
-  return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-}
+
 
 function segmentsCrossOrTouch2D(a0: XY, a1: XY, b0: XY, b1: XY, tolSq: number): boolean {
   const maxAx = a0[0] > a1[0] ? a0[0] : a1[0], minAx = a0[0] < a1[0] ? a0[0] : a1[0];

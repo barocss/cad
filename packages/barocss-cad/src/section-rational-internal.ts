@@ -154,3 +154,5 @@ export class SectionRationalContext {
     return { operations: this.operations, gcdSteps: this.gcdSteps, floatSearchSteps: this.floatSearchSteps, floatConversions: this.floatConversions, maximumObservedBits: this.maximumObservedBits };
   }
 }
+
+export type ExactSectionBound = { exact: SectionFraction; upper: number };
