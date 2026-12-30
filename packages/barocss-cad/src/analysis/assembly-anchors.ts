@@ -1959,12 +1959,22 @@ function isPointInInnerBoreChordSliver(
     const z = dot(dq, c.axis);
     return Math.max(0, dot(dq, dq) - z * z);
   };
+  const zTol = touchTol + 1e-4;
   for (let ci = 0; ci < innerCyls.length; ci++) {
     const c = innerCyls[ci];
+    const isCylTri = triIdx >= c.triStart && triIdx < c.triEnd;
+    if (!isCylTri) {
+      const z0 = dotSub(v0, c.origin, c.axis);
+      const z1 = dotSub(v1, c.origin, c.axis);
+      const z2 = dotSub(v2, c.origin, c.axis);
+      const onMinCap = Math.abs(z0 - c.zMin) <= zTol && Math.abs(z1 - c.zMin) <= zTol && Math.abs(z2 - c.zMin) <= zTol;
+      const onMaxCap = Math.abs(z0 - c.zMax) <= zTol && Math.abs(z1 - c.zMax) <= zTol && Math.abs(z2 - c.zMax) <= zTol;
+      if (!onMinCap && !onMaxCap) continue;
+    }
     const zPt = dotSub(pt, c.origin, c.axis);
-    if (zPt < c.zMin - touchTol - 1e-4 || zPt > c.zMax + touchTol + 1e-4) continue;
+    if (zPt < c.zMin - zTol || zPt > c.zMax + zTol) continue;
     const rPt = Math.sqrt(radDistSq(pt, c));
-    if (rPt >= c.radius - 1e-6 || rPt < c.radius - c.sagitta * 1.25 - touchTol - 1e-4) continue;
+    if (rPt >= c.radius - 1e-6 || rPt < c.radius - c.sagitta * 1.25 - zTol) continue;
     const rVertMin = c.radius - 1e-5;
     const rVertMinSq = rVertMin * rVertMin;
     if (
@@ -2037,7 +2047,7 @@ function refineAnalyticParallelCylinderClearance(
   let exactBest = Infinity;
   let exactA: Point = [0, 0, 0];
   let exactB: Point = [0, 0, 0];
-  const coveredCylPairs = new Set<number>();
+  const candidateCylPairs: { readonly key: number; readonly gap: number; verified: boolean }[] = [];
 
   for (let ai = 0; ai < nCylA; ai++) {
     const cA = prepA.cylinders[ai];
@@ -2072,9 +2082,9 @@ function refineAnalyticParallelCylinderClearance(
       }
       if (mode === 0) continue;
 
-      // By triangle inequality, every point pair on (cA, cB) has distance >= hypot(radialGap, dz).
-      coveredCylPairs.add(ai * nCylB + bi);
       const gap = Math.hypot(radialGap, dz);
+      const pairRec = { key: ai * nCylB + bi, gap, verified: false };
+      candidateCylPairs.push(pairRec);
       if (gap >= exactBest) continue;
 
       const candidateDirs: Point[] = [];
@@ -2101,6 +2111,7 @@ function refineAnalyticParallelCylinderClearance(
           exactBest = gap;
           exactA = pAOnCyl;
           exactB = pBOnCyl;
+          pairRec.verified = true;
           break;
         }
       }
@@ -2113,6 +2124,16 @@ function refineAnalyticParallelCylinderClearance(
   }
   if (!forceReplace && exactBest - currentDist > sagBound + touchTol * 2 + 1e-4) {
     return null;
+  }
+
+  // Only skip cylinder pairs whose witness was verified on both faces OR whose triangle-inequality
+  // lower bound is already >= exactBest (never skip an unverified partial-arc pair with gap < exactBest).
+  const coveredCylPairs = new Set<number>();
+  for (let i = 0; i < candidateCylPairs.length; i++) {
+    const rec = candidateCylPairs[i];
+    if (rec.verified || rec.gap >= exactBest - 1e-9) {
+      coveredCylPairs.add(rec.key);
+    }
   }
 
   const triCylA = new Int32Array(prepA.triCount).fill(-1);

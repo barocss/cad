@@ -607,4 +607,30 @@ test('#6222: measureMinClearance eliminates chordal sagitta under-reporting on c
   assert.equal(clrInter.interfering, true);
   assert.equal(clrInter.minClearanceMm, 0);
   near(clrInter.exactIntersectionVolumeMm3, Math.PI * (5.05 * 5.05 - 25) * 10, 1e-2, 'interfering bore volume');
+
+  // 7. Coarse 128-sided D-bore hub (> 120 faces -> segs=2 8-gon, sagitta ~0.38 mm!):
+  //    R=5.0 bore with vertical flat D-wall at x=4.75 vs pin r=4.70 -> MUST report exact 0.050000 mm, NOT 0.300 mm!
+  const outer128 = [];
+  for (let i = 0; i < 128; i++) {
+    const a = (i / 128) * Math.PI * 2;
+    outer128.push({ kind: 'line', start: [outerR * Math.cos(a), outerR * Math.sin(a)] });
+  }
+  const dFlatX = 4.75;
+  const dFlatY = Math.sqrt(25 - dFlatX * dFlatX);
+  // CW hole winding: vertical flat from +Y to -Y at x=4.75, then 324° CW major arc back to +Y.
+  const dBoreHole = [
+    { kind: 'line', start: [dFlatX, dFlatY] },
+    { kind: 'arc', start: [dFlatX, -dFlatY], center: [0, 0], direction: 'cw' },
+  ];
+  const dBoreHub = brepFromPrismatic(
+    prismaticFromProfile({ outer: outer128, holes: [dBoreHole], height: 10, tag: 'dhub' }),
+    { id: 'dhub' },
+  );
+  assert.ok(dBoreHub.faces.length > 120, `expected > 120 faces for coarse segs=2 D-bore test, got ${dBoreHub.faces.length}`);
+  const clrDBore = measureMinClearance(dBoreHub, makePin(4.70, 16, [0, 0, -3]), { exactCurvedBoolean: false });
+  assert.equal(clrDBore.interfering, false);
+  near(clrDBore.minClearanceMm, 0.05, 1e-5, 'D-bore flat wall clearance (must NOT be masked to 0.300 mm)');
+  const clrDBoreExact = measureMinClearance(dBoreHub, makePin(4.70, 16, [0, 0, -3]), { exactCurvedBoolean: true });
+  assert.equal(clrDBoreExact.interfering, false);
+  near(clrDBoreExact.minClearanceMm, 0.05, 1e-5, 'D-bore flat wall clearance (exactCurvedBoolean=true)');
 });
