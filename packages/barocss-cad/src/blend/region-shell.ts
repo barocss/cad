@@ -41,12 +41,20 @@ const refuse = (detail: string, diagnostic?: KernelDiagnostic): never => { brepG
 /** How far a slab reaches out of the body, in walls (the slab route's). */
 const OUT = 1.37;
 
+const STACKED_FALLBACK_SKIP_RE = /\[(?:OFFSET_FOLDS|WALL_TOO_THIN|WALL_NEAR_RADIUS|OPENING_AT_A_VERTEX|SHELL_OPENING_NOT_PLANAR|SHELL_FACE_KIND|SHELL_PLANE_NOT_BOUNDING)\]/;
+
 /** The shell of `body` t thick, the faces named in `open` opened, by bounding planes' bands and regions' slabs, with the real measured offset deviation report. */
 export function regionShellWithReport(body: Brep, t: number, open: ReadonlySet<string>, id: string): { brep: Brep; report: OffsetCavityReport } {
   try { return shellBy(body, t, open, id); }
   catch (cause) {
-    if (cause instanceof BrepError && (cause.code === 'INPUT' || /CAPABILITY: shell:/.test(cause.message))) throw cause;
-    return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${cause instanceof Error ? cause.message.replace(/^B-rep: /, '') : String(cause)}`, makeDiagnostic('SHELL_NOT_CLOSED', undefined, 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.', t, undefined, 'mm'));
+    if (cause instanceof BrepError && cause.code === 'INPUT') throw cause;
+    const msg = cause instanceof Error ? cause.message : String(cause);
+    if (!STACKED_FALLBACK_SKIP_RE.test(msg)) {
+      const stacked = tryStackedLoftShell(body, t, open, id, true);
+      if (stacked) return stacked;
+    }
+    if (cause instanceof BrepError && /CAPABILITY: shell:/.test(msg)) throw cause;
+    return refuse(`[SHELL_NOT_CLOSED] a wall of ${t} mm cannot be closed on this body by its regions' slabs: ${msg.replace(/^B-rep: /, '')}`, makeDiagnostic('SHELL_NOT_CLOSED', undefined, 'Try a smaller Wall. If Shell still fails, inspect the kernel detail for the affected boundary.', t, undefined, 'mm'));
   }
 }
 

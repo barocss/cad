@@ -251,6 +251,7 @@ function planeInfo(f: BrepFace): { n: Point; o: Point } | null {
 function detectStackedLoftGrid(
   body: Brep,
   open: ReadonlySet<string>,
+  allowSmooth = false,
 ): {
   botFace: BrepFace;
   topFace: BrepFace;
@@ -378,7 +379,7 @@ function detectStackedLoftGrid(
     for (const ang of sideAngles.values()) {
       if (ang > SMOOTH_EDGE) { hasSharpSideEdge = true; break; }
     }
-    if (!hasSharpSideEdge && grid[0].length < 12) continue;
+    if (!allowSmooth && !hasSharpSideEdge && grid[0].length < 12) continue;
     const hasCurvedSide = grid.some(row => row.some(pe => planeInfo(pe.face) === null));
     if (!hasCurvedSide && grid.length < 2) continue;
     return { botFace: bot.face, topFace: top.face, nAxis, z0, zK, grid, size };
@@ -396,8 +397,9 @@ export function tryStackedLoftShell(
   t: number,
   open: ReadonlySet<string>,
   id: string,
+  allowSmooth = false,
 ): { brep: Brep; report: OffsetCavityReport } | null {
-  const detected = detectStackedLoftGrid(body, open);
+  const detected = detectStackedLoftGrid(body, open, allowSmooth);
   if (!detected) return null;
   const { botFace, topFace, nAxis, z0, zK, grid, size } = detected;
   const K = grid.length, M = grid[0].length;

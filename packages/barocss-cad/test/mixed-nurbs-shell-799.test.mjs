@@ -18,6 +18,7 @@ import {
   triangleBvh,
 } from '../dist/index.js';
 import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
+import { alignG1DerivativePair } from '../dist/blend/offset-cavity.js';
 
 const BOTTLE_FEATURES = [
   { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 22 },
@@ -624,4 +625,42 @@ test('#6210: mixed-count closed-spline loft smooth=true + shell preserves smooth
     () => evaluatePart([...mixedLoftBase(), { id: 'sh', kind: 'shell', target: 'v', thickness: 25, open: ['v.top'] }]),
     err => /WALL_TOO_THIN|OFFSET_FOLDS|SHELL_NO_HOLLOW/i.test(String(err?.code) + ' ' + String(err?.message)),
   );
+
+  // 5. Low-segment-count mixed-count smooth lofts (6->8->6 M=8, 4->6->4 M=6) rescue cleanly to smooth NURBS (no mesh fallback)
+  const regPoly = (n, r) => Array.from({ length: n }, (_, i) => [r * Math.cos((2 * Math.PI * i) / n), r * Math.sin((2 * Math.PI * i) / n)]);
+  for (const [label, counts, open] of [
+    ['6->8->6 open-top', [6, 8, 6], ['v.top']],
+    ['6->8->6 open-bottom', [6, 8, 6], ['v.bottom']],
+    ['6->8->6 closed', [6, 8, 6], []],
+    ['4->6->4 open-top', [4, 6, 4], ['v.top']],
+  ]) {
+    const out = evaluatePart([
+      { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(regPoly(counts[0], 20)) },
+      { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(regPoly(counts[1], 26)) },
+      { id: 's2', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(regPoly(counts[2], 18)) },
+      { id: 'v', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 40 }, { sketch: 's2', z: 80 }] },
+      { id: 'sh', kind: 'shell', target: 'v', thickness: 3, open },
+    ]).outputs[0].brep;
+    assert.equal(out.source.family, 'shell', `${label}: expected family=shell, got ${out.source.family}`);
+    assert.equal(out.faces.filter(isFacetFace).length, 0, `${label}: zero facet faces`);
+    assert.ok(out.faces.length <= 60, `${label}: expected <= 60 smooth NURBS faces, got ${out.faces.length}`);
+    assert.equal(checkBrep(out, { strict: true }).valid, true, `${label}: strict B-Rep`);
+    const vol = brepMassProperties(out, 1).volume;
+    const rtVol = brepMassProperties(importStep(exportStep(out, { name: label.replace(/\W+/g, '_') })), 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6, `${label}: STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+  }
+
+  // 6. alignG1DerivativePair refuses non-finite coordinates and non-positive / non-finite derivative scales
+  const pA = [0, 0, 0], pM = [1, 0, 0], pB = [2, 0, 0], qA = [0, 1, 0], qM = [1, 1, 0], qB = [2, 1.1, 0];
+  const aligned = alignG1DerivativePair(pA, pM, pB, qA, qM, qB, 1, 1);
+  assert.ok(aligned && aligned[0].every(Number.isFinite) && aligned[1].every(Number.isFinite));
+  for (const bad of [0, -1, ...makeNonFiniteValues()]) {
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, qB, bad, 1), null, `kA=${bad} must return null`);
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, qB, 1, bad), null, `kB=${bad} must return null`);
+  }
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.equal(alignG1DerivativePair(pA, pM, pB, [bad, 1, 0], qM, qB, 1, 1), null, `qA=${bad} must return null`);
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, [1, bad, 0], qB, 1, 1), null, `qM=${bad} must return null`);
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, [2, bad, 0], 1, 1), null, `qB=${bad} must return null`);
+  }
 });

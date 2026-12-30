@@ -205,9 +205,11 @@ export function interpolateRationalCurve(C: Curve, targetAt: (tau: number, i: nu
 export function alignG1DerivativePair(
   pA: Point, pM: Point, pB: Point, qA: Point, qM: Point, qB: Point, kA: number, kB: number, minRelErr = 0,
 ): [Point, Point] | null {
+  if (!(kA > 0 && kB > 0 && Number.isFinite(kA) && Number.isFinite(kB))) return null;
   const pDA = scale(sub(pM, pA), kA), pDB = scale(sub(pB, pM), kB), lA = len(pDA), lB = len(pDB);
-  if (!(lA > 1e-9 && lB > 1e-9 && dot(pDA, pDB) / (lA * lB) >= 1 - 1e-5)) return null;
+  if (!(lA > 1e-9 && lB > 1e-9 && Number.isFinite(lA) && Number.isFinite(lB) && dot(pDA, pDB) / (lA * lB) >= 1 - 1e-5)) return null;
   const qDA = scale(sub(qM, qA), kA), qDB = scale(sub(qB, qM), kB), lam = lB / lA, qL = len(qDA);
+  if (!Number.isFinite(qL) || !Number.isFinite(len(qDB)) || !qM.every(Number.isFinite)) return null;
   if (minRelErr > 0 && qL > 1e-9 && len(sub(qDA, scale(qDB, 1 / lam))) <= minRelErr * qL) return null;
   const qSh = scale(add(qDA, scale(qDB, 1 / lam)), 0.5);
   return [subScaled(qM, qSh, 1 / kA), addScaled(qM, qSh, lam / kB)];
