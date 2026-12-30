@@ -845,6 +845,7 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
       zPunch = clamp(zPunchNext, zMin, zMax);
       vPunch = vPunchStar;
       if ((zPunch <= zMin && vPunch < 0) || (zPunch >= zMax && vPunch > 0)) {
+        dissipatedEnergyJ += 0.5 * mPunch * vPunch * vPunch;
         vPunch = 0;
       }
 
@@ -881,6 +882,7 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
         rk.theta = clamp(thetaNext, rk.thetaMin, rk.thetaMax);
         rk.omega = omegaStar[i];
         if ((rk.theta <= rk.thetaMin && rk.omega < 0) || (rk.theta >= rk.thetaMax && rk.omega > 0)) {
+          dissipatedEnergyJ += 0.5 * rk.inertia * rk.omega * rk.omega;
           rk.omega = 0;
         }
 

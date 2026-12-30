@@ -345,4 +345,89 @@ test('Multi-DOF rigid-body contact: (5) exact tangential Jacobian sign reversal,
     Math.abs(handoff.bodyPose.rotationDeg[1]) > 5 && Math.abs(lf[0] - wf[0]) > 1.0,
     `deflected rocker (${handoff.bodyPose.rotationDeg[1]} deg) must rotate localLoads into body frame`,
   );
+
+  // 4. Rigid rest-stop impact kinetic energy accounting (both rocker thetaMin & punch zMin stops)
+  const rockerStopImpact = solveMultiDofRigidContact({
+    punch: {
+      massKg: 2.0,
+      initialPositionMm: 0,
+      minPositionMm: 0,
+      maxPositionMm: 25,
+      springStiffnessNPerMm: 0,
+      dampingNsPerMm: 0,
+      preloadN: 0,
+      driveMode: 'force',
+      driveForceN: 0,
+    },
+    rockers: [{
+      id: 'r1',
+      inertiaKgM2: 0.001,
+      leverArmMm: 40,
+      padOffsetHeightMm: 10,
+      engagePositionMm: 2,
+      initialAngleDeg: 5,
+      initialAngularVelocityRadPerS: -10,
+      minAngleDeg: 0,
+      maxAngleDeg: 35,
+      springStiffnessNmmPerRad: 0,
+      dampingNmmSPerRad: 0,
+      preloadNmm: 0,
+    }],
+    frictionMu: 0,
+    durationS: 0.05,
+    dtS: 0.005,
+    substepsPerFrame: 8,
+  });
+  const finalStopFrame = rockerStopImpact.frames[rockerStopImpact.frames.length - 1];
+  assert.equal(finalStopFrame.jointPositions.r1_revolute, 0);
+  assert.equal(finalStopFrame.jointVelocities.r1_revolute, 0);
+  assert.ok(
+    Math.abs(finalStopFrame.dissipatedEnergyJ - 0.05) < 1e-4,
+    `expected exact 0.5*I*omega^2 = 0.05 J stop dissipation, got ${finalStopFrame.dissipatedEnergyJ}`,
+  );
+  assert.ok(
+    rockerStopImpact.relativeEnergyResidual < 0.01,
+    `free rocker rest-stop impact relativeEnergyResidual must be < 0.01, got ${rockerStopImpact.relativeEnergyResidual}`,
+  );
+
+  // Free punch impact + spring return slamming back into both thetaMin=0 and zMin=0 stops
+  const springReturnStop = solveMultiDofRigidContact({
+    punch: {
+      massKg: 1.5,
+      initialPositionMm: 10,
+      initialVelocityMmPerS: 400,
+      minPositionMm: 0,
+      maxPositionMm: 25,
+      springStiffnessNPerMm: 3.0,
+      dampingNsPerMm: 0,
+      preloadN: 15,
+      freePositionMm: 0,
+      driveMode: 'force',
+      driveForceN: 0,
+    },
+    rockers: [{
+      id: 'r1',
+      inertiaKgM2: 0.008,
+      leverArmMm: 40,
+      padOffsetHeightMm: 10,
+      engagePositionMm: 2,
+      initialAngleDeg: 15,
+      minAngleDeg: 0,
+      maxAngleDeg: 35,
+      springStiffnessNmmPerRad: 6000,
+      dampingNmmSPerRad: 0,
+      preloadNmm: 800,
+    }],
+    frictionMu: 0,
+    durationS: 0.3,
+    dtS: 0.005,
+    substepsPerFrame: 16,
+  });
+  const finalReturnFrame = springReturnStop.frames[springReturnStop.frames.length - 1];
+  assert.equal(finalReturnFrame.jointPositions.punch_slider, 0);
+  assert.equal(finalReturnFrame.jointPositions.r1_revolute, 0);
+  assert.ok(
+    springReturnStop.relativeEnergyResidual < 0.01,
+    `free punch + rocker spring return into stops must satisfy relativeEnergyResidual < 0.01, got ${springReturnStop.relativeEnergyResidual}`,
+  );
 });
