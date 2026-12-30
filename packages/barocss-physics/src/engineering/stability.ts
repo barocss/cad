@@ -89,7 +89,10 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
       if (!(massKg > 0) || !Number.isFinite(massKg)) {
         engineeringError('INVALID_CONFIG', `${label} B-Rep produced non-positive mass`);
       }
-      localComMM = [props.centroid[0], props.centroid[1], props.centroid[2]];
+      localComMM = assertVec3(
+        [props.centroid[0], props.centroid[1], props.centroid[2]],
+        `${label}.brep.centroid`,
+      );
       source = 'brep';
     } else {
       massKg = assertFiniteNumber(body.massKg, `${label}.massKg`, 1e-12, 1e12);
@@ -105,7 +108,13 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
     bodySummaries.push({ id: body.id, massKg, comMM: worldComMM, source });
   }
 
+  if (!Number.isFinite(totalMassKg) || !(totalMassKg > 0)) {
+    engineeringError('NUMERIC_LIMIT', 'total assembly mass overflowed finite range');
+  }
   const centerOfMassMM: MutVec3 = [mx / totalMassKg, my / totalMassKg, mz / totalMassKg];
+  if (!Number.isFinite(centerOfMassMM[0]) || !Number.isFinite(centerOfMassMM[1]) || !Number.isFinite(centerOfMassMM[2])) {
+    engineeringError('NUMERIC_LIMIT', 'assembly center of mass overflowed finite range');
+  }
 
   // Resolve support plane and gravity direction.
   const hasPlaneNormal = input.supportPlane?.normal !== undefined;
@@ -151,6 +160,21 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
   const supportPolygonMM = supportPolygon2D.map(to3D);
   const supportAreaMM2 = polygonArea2D(supportPolygon2D);
 
+  // Measure hull span and effective altitude (width = 2*area / span) to reject degenerate collinear slivers.
+  let hullSpanMM = 0;
+  for (let i = 0; i < supportPolygon2D.length; i++) {
+    for (let j = i + 1; j < supportPolygon2D.length; j++) {
+      const d = Math.hypot(
+        supportPolygon2D[j][0] - supportPolygon2D[i][0],
+        supportPolygon2D[j][1] - supportPolygon2D[i][1],
+      );
+      if (d > hullSpanMM) hullSpanMM = d;
+    }
+  }
+  const effectiveSupportWidthMM = hullSpanMM > 1e-12 ? (2 * supportAreaMM2) / hullSpanMM : 0;
+  const hasNonDegenerateSupportArea =
+    supportPolygon2D.length >= 3 && effectiveSupportWidthMM > Math.max(toleranceMM, hullSpanMM * 1e-11);
+
   let marginMM: number;
   let tippingDirection: MutVec3;
   let tippingEdge: StabilityTippingEdge | null = null;
@@ -177,6 +201,10 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
         minInwardEdge = i;
         minInwardNormal2D = [nx, ny];
       }
+    }
+
+    if (!Number.isFinite(minInwardDist)) {
+      minInwardDist = -Infinity;
     }
 
     if (minInwardDist >= 0) {
@@ -285,7 +313,10 @@ export function checkAssemblyStability(input: AssemblyStabilityInput): AssemblyS
   // Project support-plane margin perpendicular to gravity vector: restoring lever arm = inPlaneMarginMM * |g . n|
   marginMM = inPlaneMarginMM * Math.abs(gravDotNormal);
 
-  const stable = supportsAgainstGravity && supportPolygon2D.length >= 3 && marginMM >= minMarginMM - toleranceMM;
+  const stable =
+    supportsAgainstGravity &&
+    hasNonDegenerateSupportArea &&
+    marginMM >= minMarginMM - toleranceMM;
 
   return {
     stable,

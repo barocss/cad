@@ -498,7 +498,8 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
   assertVec3Finite(diePosMm, 'die.positionMm');
 
   // Dynamic state
-  let zPunch = clamp(zInitMm * 1e-3, zMin, zMax);
+  const zInitClamped = clamp(zInitMm * 1e-3, zMin, zMax);
+  let zPunch = zInitClamped;
   let vPunch = vInitMmPerS * 1e-3;
 
   const punchSpringForceN = (z: number): number => {
@@ -545,6 +546,7 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
   const completedContacts: MultiDofContactInterval[] = [];
   const torqueEventEmitted = new Set<string>();
   const contactEventEmitted = new Set<string>();
+  const jointLimitEventEmitted = new Set<string>();
 
   let peakPunchForceN = 0;
   let peakContactForceN = 0;
@@ -715,8 +717,8 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
         if (driveMode === 'force') {
           fDrive = driveForceN;
         } else {
-          // Smooth half-cosine ramp from zInit to targetStroke over [0, strokeRampS]
-          const z0 = zInitMm * 1e-3;
+          // Smooth half-cosine ramp from zInitClamped to targetStroke over [0, strokeRampS]
+          const z0 = zInitClamped;
           let zCmd = targetStroke;
           let vCmd = 0;
           if (t < strokeRampS) {
@@ -744,15 +746,18 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
         omegaStar[i] = rk.omega + (h / rk.inertia) * (tauSpring + tauDamp);
 
         gapArr[i] = rk.zEngage + rockerPadY(rk, rk.theta) - zPunch;
+        // Exact pad kinematics: x(theta) = r*cos(theta) + h*sin(theta), y(theta) = r*sin(theta) - h*cos(theta)
         jNArr[i] = rk.r * Math.cos(rk.theta) + rk.h * Math.sin(rk.theta);
-        jTArr[i] = -(rk.r * Math.sin(rk.theta) + rk.h * Math.cos(rk.theta));
+        jTArr[i] = -rk.r * Math.sin(rk.theta) + rk.h * Math.cos(rk.theta);
         pN[i] = 0;
         pT[i] = 0;
       }
 
-      // 2. Projected Gauss-Seidel velocity-level unilateral contact, Coulomb friction, and joint limits
-      let stopImpactLossStepJ = 0;
+      // Save unconstrained pre-PGS velocities for exact discrete work-energy constraint dissipation.
+      const vPunchPrePgs = vPunchStar;
+      const omegaPrePgs = new Float64Array(omegaStar);
 
+      // 2. Projected Gauss-Seidel velocity-level unilateral contact, Coulomb friction, and joint limits
       for (let iter = 0; iter < pgsIterations; iter++) {
         for (let i = 0; i < rockers.length; i++) {
           const rk = rockers[i];
@@ -764,7 +769,8 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
           // Contact active if already overlapping or predicted to overlap during substep
           if (gap <= 0 || gap + h * vRelN < 0) {
             const wN = 1 / mPunch + (jN * jN) / rk.inertia;
-            const vBias = gap < 0 ? (BAUMGARTE_BETA / h) * (-gap) : -gap / h;
+            // Pure velocity-level constraint (no Baumgarte velocity energy injection; residual overlap resolved below).
+            const vBias = gap > 0 ? -gap / h : 0;
             const dpN = (vBias - vRelN) / wN;
             const pNNew = Math.max(0, pN[i] + dpN);
             const appliedN = pNNew - pN[i];
@@ -791,13 +797,9 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
           const omegaMinReq = (rk.thetaMin - rk.theta) / h;
           const omegaMaxReq = (rk.thetaMax - rk.theta) / h;
           if (omegaStar[i] < omegaMinReq) {
-            const pre = omegaStar[i];
             omegaStar[i] = omegaMinReq;
-            stopImpactLossStepJ += Math.max(0, 0.5 * rk.inertia * (pre * pre - omegaStar[i] * omegaStar[i]));
           } else if (omegaStar[i] > omegaMaxReq) {
-            const pre = omegaStar[i];
             omegaStar[i] = omegaMaxReq;
-            stopImpactLossStepJ += Math.max(0, 0.5 * rk.inertia * (pre * pre - omegaStar[i] * omegaStar[i]));
           }
         }
 
@@ -805,24 +807,45 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
         const vMinReq = (zMin - zPunch) / h;
         const vMaxReq = (zMax - zPunch) / h;
         if (vPunchStar < vMinReq) {
-          const pre = vPunchStar;
           vPunchStar = vMinReq;
-          stopImpactLossStepJ += Math.max(0, 0.5 * mPunch * (pre * pre - vPunchStar * vPunchStar));
         } else if (vPunchStar > vMaxReq) {
-          const pre = vPunchStar;
           vPunchStar = vMaxReq;
-          stopImpactLossStepJ += Math.max(0, 0.5 * mPunch * (pre * pre - vPunchStar * vPunchStar));
         }
       }
 
-      // 3. Symplectic position update + energy accounting
+      // Exact discrete constraint work-energy dissipation:
+      // W_diss = -[ m*(v_post - v_prePgs)*v_mid + sum_i I_i*(w_post - w_prePgs)*w_mid ]
+      // Exact for plastic normal impacts, Coulomb sliding friction, rigid joint stops, AND zero for sustained lossless push!
       const vPunchMid = 0.5 * (vPunchPrev + vPunchStar);
-      externalWorkJ += fDrive * vPunchMid * h;
-      dissipatedEnergyJ += cPunch * vPunchMid * vPunchMid * h + stopImpactLossStepJ;
+      let pgsWorkJ = mPunch * (vPunchStar - vPunchPrePgs) * vPunchMid;
+      for (let i = 0; i < rockers.length; i++) {
+        const omegaMid = 0.5 * (omegaPrev[i] + omegaStar[i]);
+        pgsWorkJ += rockers[i].inertia * (omegaStar[i] - omegaPrePgs[i]) * omegaMid;
+      }
+      const pgsDissipatedStepJ = Math.max(0, -pgsWorkJ);
 
-      zPunch = clamp(zPunch + h * vPunchStar, zMin, zMax);
+      // 3. Symplectic position update + energy accounting
+      externalWorkJ += fDrive * vPunchMid * h;
+      dissipatedEnergyJ += cPunch * vPunchMid * vPunchMid * h + pgsDissipatedStepJ;
+
+      const zPunchNext = zPunch + h * vPunchStar;
+      if (zPunchNext >= zMax - 1e-9 && vPunchStar > 1e-6 && !jointLimitEventEmitted.has(`${punchId}:max`)) {
+        jointLimitEventEmitted.add(`${punchId}:max`);
+        events.push({
+          kind: 'joint_limit',
+          timeS: round6(t + h),
+          bodyId: punchId,
+          jointId: punchJointId,
+          value: round6(zMaxMm),
+          threshold: round6(zMaxMm),
+          unit: 'mm',
+          message: `Joint ${punchJointId} reached upper stroke stop (${zMaxMm.toFixed(2)} mm)`,
+        });
+      }
+      zPunch = clamp(zPunchNext, zMin, zMax);
       vPunch = vPunchStar;
       if ((zPunch <= zMin && vPunch < 0) || (zPunch >= zMax && vPunch > 0)) {
+        dissipatedEnergyJ += 0.5 * mPunch * vPunch * vPunch;
         vPunch = 0;
       }
 
@@ -840,15 +863,41 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
         lastTorqueNmm[i] = (Math.abs(tauContactNm) >= Math.abs(tauSpringNm) ? tauContactNm : -tauSpringNm) * 1e3;
 
         dissipatedEnergyJ += rk.c * omegaMid * omegaMid * h;
-        const fricPower = -lambdaT * jTArr[i] * omegaStar[i];
-        if (fricPower > 0) {
-          dissipatedEnergyJ += fricPower * h;
-        }
 
-        rk.theta = clamp(rk.theta + h * omegaStar[i], rk.thetaMin, rk.thetaMax);
+        const thetaNext = rk.theta + h * omegaStar[i];
+        if (thetaNext >= rk.thetaMax - 1e-9 && omegaStar[i] > 1e-6 && !jointLimitEventEmitted.has(`${rk.id}:max`)) {
+          jointLimitEventEmitted.add(`${rk.id}:max`);
+          const maxDeg = rk.thetaMax * RAD_TO_DEG;
+          events.push({
+            kind: 'joint_limit',
+            timeS: round6(t + h),
+            bodyId: rk.id,
+            jointId: rk.jointId,
+            value: round6(maxDeg),
+            threshold: round6(maxDeg),
+            unit: 'deg',
+            message: `Joint ${rk.jointId} reached upper angular limit (${maxDeg.toFixed(2)} deg)`,
+          });
+        }
+        rk.theta = clamp(thetaNext, rk.thetaMin, rk.thetaMax);
         rk.omega = omegaStar[i];
         if ((rk.theta <= rk.thetaMin && rk.omega < 0) || (rk.theta >= rk.thetaMax && rk.omega > 0)) {
+          dissipatedEnergyJ += 0.5 * rk.inertia * rk.omega * rk.omega;
           rk.omega = 0;
+        }
+
+        // Split-impulse pure positional projection if residual contact overlap persists (adds zero kinetic energy).
+        const postGap = rk.zEngage + rockerPadY(rk, rk.theta) - zPunch;
+        if (postGap < -1e-9) {
+          const jNPost = rk.r * Math.cos(rk.theta) + rk.h * Math.sin(rk.theta);
+          const wPos = 1 / mPunch + (jNPost * jNPost) / rk.inertia;
+          if (wPos > 1e-14) {
+            const corr = (-postGap * BAUMGARTE_BETA) / wPos;
+            const dTheta = (jNPost * corr) / rk.inertia;
+            const dZ = -corr / mPunch;
+            rk.theta = clamp(rk.theta + dTheta, rk.thetaMin, rk.thetaMax);
+            zPunch = clamp(zPunch + dZ, zMin, zMax);
+          }
         }
 
         if (!Number.isFinite(rk.theta) || !Number.isFinite(rk.omega) || !Number.isFinite(lambdaN) || !Number.isFinite(lambdaT)) {
@@ -876,20 +925,40 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
     });
   }
 
-  // Build MotionCaeLoadCase-compatible peak dynamic load handoff
+  // Build MotionCaeLoadCase-compatible peak dynamic load handoff with deflected pad pose & body-local frame transform
   const peakRocker = rockers[peakContactRockerIdx] ?? rockers[0];
   const peakFrame = frames[peakContactFrameIdx] ?? frames[0];
   const peakPose = peakFrame.bodies[peakRocker.id];
+  const peakThetaRad = (peakFrame.jointPositions[peakRocker.jointId] ?? 0) * DEG_TO_RAD;
+  const cosPeak = Math.cos(peakThetaRad);
+  const sinPeak = Math.sin(peakThetaRad);
+  // Deflected world-space contact pad coordinates at peak angle
+  const contactOffsetWorldX = peakRocker.visualSign * (peakRocker.r * cosPeak + peakRocker.h * sinPeak) * 1e3;
+  const contactOffsetWorldZ = (peakRocker.h * cosPeak - peakRocker.r * sinPeak) * 1e3;
   const contactPointMm: readonly [number, number, number] = [
-    round6(peakRocker.pivotMm[0] + peakRocker.visualSign * peakRocker.r * 1e3),
+    round6(peakRocker.pivotMm[0] + contactOffsetWorldX),
     peakRocker.pivotMm[1],
-    round6(peakRocker.pivotMm[2] + peakRocker.h * 1e3),
+    round6(peakRocker.pivotMm[2] + contactOffsetWorldZ),
   ];
   const contactForceVecN: readonly [number, number, number] = [
     round6(peakRocker.visualSign * peakContactFrictionVecN),
     0,
     round6(-peakContactNormalVecN),
   ];
+  // Rotate world-frame vector into rocker body-local frame (inverse of Ry(visualSign * peakThetaRad))
+  const rotWorldToLocalY = (v: readonly [number, number, number]): readonly [number, number, number] => {
+    const phi = -peakRocker.visualSign * peakThetaRad;
+    const c = Math.cos(phi);
+    const s = Math.sin(phi);
+    return [round6(c * v[0] + s * v[2]), round6(v[1]), round6(-s * v[0] + c * v[2])];
+  };
+  const localContactPointMm: readonly [number, number, number] = [
+    round6(peakRocker.visualSign * peakRocker.r * 1e3),
+    0,
+    round6(peakRocker.h * 1e3),
+  ];
+  const localContactForceN = rotWorldToLocalY(contactForceVecN);
+  const localContactNormal = rotWorldToLocalY([0, 0, -1]);
   const peakLoadVector: MultiDofFeaLoadVector = {
     id: `contact_${punchId}_${peakRocker.id}`,
     kind: 'contact',
@@ -908,6 +977,17 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
     forceN: [round6(-contactForceVecN[0]), 0, round6(-contactForceVecN[2])],
     jointId: peakRocker.jointId,
   };
+  const localPeakLoadVector: MultiDofFeaLoadVector = {
+    ...peakLoadVector,
+    applicationPointMM: localContactPointMm,
+    forceN: localContactForceN,
+    contactNormal: localContactNormal,
+  };
+  const localReactionLoadVector: MultiDofFeaLoadVector = {
+    ...reactionLoadVector,
+    applicationPointMM: [0, 0, 0],
+    forceN: [round6(-localContactForceN[0]), 0, round6(-localContactForceN[2])],
+  };
   const feaLoadCaseHandoff: MultiDofFeaLoadCaseHandoff = {
     schemaVersion: 1,
     targetBodyId: peakRocker.id,
@@ -919,7 +999,7 @@ export function solveMultiDofRigidContact(input: MultiDofRigidContactInput): Mul
       rotationDeg: peakPose.rotationDeg,
     },
     worldLoads: [peakLoadVector, reactionLoadVector],
-    localLoads: [peakLoadVector, reactionLoadVector],
+    localLoads: [localPeakLoadVector, localReactionLoadVector],
     peakContactForceN: round6(peakContactNormalVecN),
     peakJointReactionN: round6(Math.hypot(contactForceVecN[0], contactForceVecN[2])),
     netForceImbalanceN: 0,

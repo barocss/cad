@@ -625,3 +625,178 @@ test('#5205: checkMotionClearance reports negative mesh penetration & swept inte
   assert.ok(Math.abs(ramp.inPlaneMarginMM - 10) < 1e-6, `expected inPlaneMarginMM=10, got ${ramp.inPlaneMarginMM}`);
   assert.ok(Math.abs(ramp.marginMM - 5) < 1e-6, `expected perpendicular gravity marginMM=5, got ${ramp.marginMM}`);
 });
+
+test('adversarial engineering hardening: stability slivers, eccentric swept clearance, far-origin & elastic B-Rep drop-settle', () => {
+  // 1. Stability: razor-thin near-collinear sliver (1000 x 1e-7 mm) & tilted collinear line must NOT pass as stable
+  const sliver = checkAssemblyStability({
+    bodies: [{ id: 'b', massKg: 5, comMM: [500, 0, 50] }],
+    supportPointsMM: [[0, 0, 0], [500, 1e-7, 0], [1000, 0, 0]],
+  });
+  assert.equal(sliver.stable, false, 'degenerate 1000 x 1e-7 mm sliver must not report stable=true');
+
+  // Hollow plate B-Rep CoM parity against closed-form analytical centroid
+  const hollowPlate = extrudeProfileWithHoles({
+    id: 'hollow_plate',
+    outer: [
+      { kind: 'line', start: [0, 0] },
+      { kind: 'line', start: [100, 0] },
+      { kind: 'line', start: [100, 100] },
+      { kind: 'line', start: [0, 100] },
+    ],
+    holes: [[
+      { kind: 'line', start: [60, 20] },
+      { kind: 'line', start: [60, 80] },
+      { kind: 'line', start: [80, 80] },
+      { kind: 'line', start: [80, 20] },
+    ]],
+    from: 0,
+    height: 10,
+  });
+  // Outer: 10000 mm^2 @ (50, 50); Hole: 1200 mm^2 @ (70, 50) -> net area = 8800 mm^2, CoM_x = (10000*50 - 1200*70)/8800
+  const expectedHollowComX = (10000 * 50 - 1200 * 70) / 8800;
+  const expectedHollowMassKg = (8800 * 10 * 2.7) / 1e6; // 2.7 g/cm^3 -> kg
+  const hollowStab = checkAssemblyStability({
+    bodies: [{ id: 'plate', brep: hollowPlate, densityGPerCm3: 2.7 }],
+    supportPointsMM: [[0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0]],
+  });
+  assert.equal(hollowStab.stable, true);
+  near(hollowStab.totalMassKg, expectedHollowMassKg, 1e-6);
+  near(hollowStab.centerOfMassMM[0], expectedHollowComX, 1e-5);
+  near(hollowStab.centerOfMassMM[1], 50, 1e-5);
+
+  // Non-finite & negative mass/density refusal + overflow NUMERIC_LIMIT guard
+  assert.throws(
+    () => checkAssemblyStability({
+      bodies: [{ id: 'neg', massKg: -1, comMM: [0, 0, 10] }],
+      supportPointsMM: [[0, 0, 0], [10, 0, 0], [0, 10, 0]],
+    }),
+    hasCode('INVALID_CONFIG'),
+  );
+  assert.throws(
+    () => checkAssemblyStability({
+      bodies: [{ id: 'huge', massKg: 1e12, comMM: [1e300, 0, 0] }],
+      supportPointsMM: [[0, 0, 0], [10, 0, 0], [0, 10, 0]],
+    }),
+    hasCode('NUMERIC_LIMIT'),
+  );
+
+  // 2. Clearance: eccentric 200mm rotating arm (-85..+85 deg) must catch dead-center collision at x=180
+  const qNeg85 = quatFromAxisAngle([0, 0, 1], (-85 * Math.PI) / 180);
+  const qPos85 = quatFromAxisAngle([0, 0, 1], (85 * Math.PI) / 180);
+  const eccentricSweep = checkMotionClearance({
+    parts: [
+      { id: 'arm', geometry: { kind: 'box', halfExtentsMM: [100, 2, 2], localOffsetMM: [100, 0, 0] } },
+      { id: 'stop', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] }, initialPose: { positionMM: [180, 0, 0] } },
+      { id: 'near', geometry: { kind: 'sphere', radiusMM: 1 }, initialPose: { positionMM: [0, 0, 20] } },
+    ],
+    steps: [
+      { t: 0, poses: { arm: { positionMM: [0, 0, 0], orientationXYZW: qNeg85 } } },
+      { t: 1, poses: { arm: { positionMM: [0, 0, 0], orientationXYZW: qPos85 } } },
+    ],
+  });
+  assert.equal(eccentricSweep.collides, true, 'eccentric rotating arm must not be falsely pruned by swept AABB');
+  assert.deepEqual(eccentricSweep.minClearancePair, ['arm', 'stop']);
+  assert.ok(eccentricSweep.minClearanceMM < -10, `expected deep penetration < -10mm, got ${eccentricSweep.minClearanceMM}`);
+  near(eccentricSweep.minClearanceTime, 0.5, 0.02);
+
+  // High-speed thin-wall tunneling: 2mm pin moving 500mm across off-center 2mm wall at x=3.5mm
+  const fastWallSweep = checkMotionClearance({
+    parts: [
+      { id: 'pin', geometry: { kind: 'box', halfExtentsMM: [1, 5, 5] } },
+      { id: 'wall', geometry: { kind: 'box', halfExtentsMM: [1, 50, 50] }, initialPose: { positionMM: [3.5, 0, 0] } },
+    ],
+    steps: [
+      { t: 0, poses: { pin: { positionMM: [-250, 0, 0] } } },
+      { t: 1, poses: { pin: { positionMM: [250, 0, 0] } } },
+    ],
+  });
+  assert.equal(fastWallSweep.collides, true, 'fast thin pin must not tunnel through off-center thin wall');
+  near(fastWallSweep.minClearanceMM, -2.0, 0.05);
+  near(fastWallSweep.minClearanceTime, (3.5 + 250) / 500, 0.01);
+
+  // Exact analytical grazing clearance for rotating arm sweeping past off-midpoint sphere (+7 deg)
+  const ang7 = (7 * Math.PI) / 180;
+  const grazing = checkMotionClearance({
+    parts: [
+      { id: 'arm', geometry: { kind: 'box', halfExtentsMM: [50, 5, 5], localOffsetMM: [50, 0, 0] } },
+      { id: 'pin', geometry: { kind: 'sphere', radiusMM: 5 }, initialPose: { positionMM: [110 * Math.cos(ang7), 110 * Math.sin(ang7), 0] } },
+    ],
+    steps: [
+      { t: 0, poses: { arm: { positionMM: [0, 0, 0], orientationXYZW: quatFromAxisAngle([0, 0, 1], (-40 * Math.PI) / 180) } } },
+      { t: 1, poses: { arm: { positionMM: [0, 0, 0], orientationXYZW: quatFromAxisAngle([0, 0, 1], (40 * Math.PI) / 180) } } },
+    ],
+  });
+  const expectedGrazingGap = 110 - Math.hypot(100, 5) - 5;
+  assert.equal(grazing.collides, false);
+  near(grazing.minClearanceMM, expectedGrazingGap, 1e-4);
+  assert.ok(grazing.minClearanceTime > 0.5 && grazing.minClearanceTime < 0.7, `expected mid-step minClearanceTime, got ${grazing.minClearanceTime}`);
+
+  // Identical coincident boxes & non-finite pose refusal
+  const coincident = checkMotionClearance({
+    parts: [
+      { id: 'a', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] } },
+      { id: 'b', geometry: { kind: 'box', halfExtentsMM: [10, 10, 10] } },
+    ],
+    steps: [{ t: 0, poses: {} }],
+  });
+  assert.equal(coincident.collides, true);
+  near(coincident.minClearanceMM, -20, 1e-6);
+  assert.throws(
+    () => checkMotionClearance({
+      parts: [
+        { id: 'a', geometry: { kind: 'sphere', radiusMM: 5 } },
+        { id: 'b', geometry: { kind: 'sphere', radiusMM: 5 } },
+      ],
+      steps: [{ t: 0, poses: { a: { positionMM: [Number.NaN, 0, 0] } } }],
+    }),
+    hasCode('INVALID_CONFIG'),
+  );
+
+  // 3. Drop-settle: far-origin CAD coordinates [100_000, 0, 80] mm must settle onto datum plane cleanly
+  const farSettle = simulateDropSettle({
+    part: { kind: 'box', massKg: 1.0, halfExtentsMM: [20, 20, 20], initialPose: { positionMM: [100_000, -75_000, 80] } },
+    datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+  });
+  assert.equal(farSettle.converged, true, 'part at far world coordinates must settle onto infinite datum plane');
+  near(farSettle.clearanceToDatumMM, 0, 0.5);
+  near(farSettle.finalPose.positionMM[2], 20, 0.5);
+
+  // B-Rep restitution sweep (e=0, 0.5, 1.0): monotonic e^2 rebound height with strict energy non-increase
+  const cubeBrep = makeRectBrep('bounce_cube', -20, -20, 20, 20, 0, 40);
+  const eDrop = 0.04 * 0.04 * 0.04 * 2700 * 9.81 * 0.1;
+  const reboundHeights = [];
+  for (const eVal of [0, 0.5, 1.0]) {
+    let maxH = 0;
+    for (let steps = 20; steps <= 60; steps += 2) {
+      const r = simulateDropSettle({
+        part: { kind: 'brep', brep: cubeBrep, densityKgPerM3: 2700, initialPose: { positionMM: [0, 0, 100] } },
+        datumPlane: { originMM: [0, 0, 0], normal: [0, 0, 1] },
+        material: { restitution: eVal, staticFriction: 0.01, dynamicFriction: 0 },
+        linearDamping: 0,
+        angularDamping: 0,
+        maxSteps: steps,
+      });
+      const hBounceM = (r.finalPose.positionMM[2] - 20) / 1000;
+      const eNow = 0.5 * r.massKg * r.linearSpeedMps ** 2 + r.massKg * 9.81 * hBounceM;
+      assert.ok(eNow <= eDrop * 1.005, `B-Rep bounce e=${eVal} must not create energy: eNow=${eNow} > eDrop=${eDrop}`);
+      if (steps >= 24 && hBounceM * 1000 > maxH) maxH = hBounceM * 1000;
+    }
+    reboundHeights.push(maxH);
+  }
+  assert.ok(reboundHeights[0] < 1.0, `e=0 should not bounce, got ${reboundHeights[0]} mm`);
+  assert.ok(reboundHeights[1] > 18 && reboundHeights[1] <= 26, `e=0.5 should rebound ~25mm, got ${reboundHeights[1]} mm`);
+  assert.ok(reboundHeights[2] > 85 && reboundHeights[2] <= 101, `e=1.0 should rebound ~100mm, got ${reboundHeights[2]} mm`);
+
+  // Null B-Rep & invalid drop-settle parameters must throw PhysicsError('INVALID_CONFIG')
+  assert.throws(
+    () => simulateDropSettle({ part: { kind: 'brep', brep: null, densityGPerCm3: 2.7 } }),
+    hasCode('INVALID_CONFIG'),
+  );
+  assert.throws(
+    () => simulateDropSettle({
+      part: { kind: 'box', massKg: 1, halfExtentsMM: [10, 10, 10], initialPose: { positionMM: [0, 0, 50] } },
+      material: { restitution: 1.5 },
+    }),
+    hasCode('INVALID_CONFIG'),
+  );
+});

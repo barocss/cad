@@ -57,6 +57,7 @@ interface PreparedPart {
   readonly id: string;
   readonly geometry: PreparedGeometry;
   readonly initialPose: { positionMM: MutVec3; orientationXYZW: Quat };
+  readonly localPivotRadiusMM: number;
 }
 
 interface WorldBox {
@@ -160,9 +161,19 @@ function preparePart(raw: ClearancePartInput, index: number): PreparedPart {
     const localOrientationXYZW = g.localOrientationXYZW !== undefined
       ? assertNormalizedQuat(g.localOrientationXYZW, `${label}.geometry.localOrientationXYZW`)
       : [0, 0, 0, 1] as Quat;
+    let localPivotRadiusMM = 0;
+    for (const [sx, sy, sz] of BOX_CORNERS) {
+      const corner = add(
+        localOffsetMM,
+        rotate(localOrientationXYZW, [sx * halfExtentsMM[0], sy * halfExtentsMM[1], sz * halfExtentsMM[2]]),
+      );
+      const r = Math.hypot(corner[0], corner[1], corner[2]);
+      if (r > localPivotRadiusMM) localPivotRadiusMM = r;
+    }
     return {
       id: raw.id,
       initialPose,
+      localPivotRadiusMM,
       geometry: { kind: 'box', halfExtentsMM, localOffsetMM, localOrientationXYZW },
     };
   }
@@ -175,6 +186,7 @@ function preparePart(raw: ClearancePartInput, index: number): PreparedPart {
     return {
       id: raw.id,
       initialPose,
+      localPivotRadiusMM: Math.hypot(localOffsetMM[0], localOffsetMM[1], localOffsetMM[2]) + radiusMM,
       geometry: { kind: 'sphere', radiusMM, localOffsetMM },
     };
   }
@@ -190,11 +202,14 @@ function preparePart(raw: ClearancePartInput, index: number): PreparedPart {
     }
     const vertexCount = pos.length / 3;
     const vertices: MutVec3[] = [];
+    let localPivotRadiusMM = 0;
     for (let i = 0; i < pos.length; i += 3) {
       const x = assertFiniteNumber(pos[i], `${label}.positionsMM[${i}]`);
       const y = assertFiniteNumber(pos[i + 1], `${label}.positionsMM[${i + 1}]`);
       const z = assertFiniteNumber(pos[i + 2], `${label}.positionsMM[${i + 2}]`);
       vertices.push([x, y, z]);
+      const r = Math.hypot(x, y, z);
+      if (r > localPivotRadiusMM) localPivotRadiusMM = r;
     }
     const indices: number[] = [];
     for (let i = 0; i < idx.length; i++) {
@@ -207,6 +222,7 @@ function preparePart(raw: ClearancePartInput, index: number): PreparedPart {
     return {
       id: raw.id,
       initialPose,
+      localPivotRadiusMM,
       geometry: {
         kind: 'mesh',
         vertices,
@@ -222,8 +238,14 @@ function preparePart(raw: ClearancePartInput, index: number): PreparedPart {
       ? { segmentsPerQuarter: assertFiniteNumber(g.segmentsPerQuarter, `${label}.segmentsPerQuarter`, 1, 128) }
       : undefined);
     const vertices: MutVec3[] = [];
+    let localPivotRadiusMM = 0;
     for (let i = 0; i < mesh.positions.length; i += 3) {
-      vertices.push([mesh.positions[i], mesh.positions[i + 1], mesh.positions[i + 2]]);
+      const vx = mesh.positions[i];
+      const vy = mesh.positions[i + 1];
+      const vz = mesh.positions[i + 2];
+      vertices.push([vx, vy, vz]);
+      const r = Math.hypot(vx, vy, vz);
+      if (r > localPivotRadiusMM) localPivotRadiusMM = r;
     }
     const indices = Array.from(mesh.indices);
     if (vertices.length === 0 || indices.length === 0) {
@@ -237,6 +259,7 @@ function preparePart(raw: ClearancePartInput, index: number): PreparedPart {
     return {
       id: raw.id,
       initialPose,
+      localPivotRadiusMM,
       geometry: {
         kind: 'mesh',
         vertices,
@@ -705,8 +728,10 @@ function meshMeshDistance(a: WorldMeshView, b: WorldMeshView, aabbA: Aabb3, aabb
 
   // Handle strict containment (one solid mesh completely enclosed inside the other without boundary crossing).
   if (aabbOverlap3D(aabbA, aabbB, 1e-6)) {
-    if (pointInsideClosedMesh(a.vertices[0], b.vertices, b.indices) ||
-        pointInsideClosedMesh(b.vertices[0], a.vertices, a.indices)) {
+    const probeA = a.vertices[a.indices[0]];
+    const probeB = b.vertices[b.indices[0]];
+    if (pointInsideClosedMesh(probeA, b.vertices, b.indices) ||
+        pointInsideClosedMesh(probeB, a.vertices, a.indices)) {
       return {
         distanceMM: -Math.max(bestDist, 1e-6),
         contactPointMM: vec3Midpoint(bestPointA, bestPointB),
@@ -886,33 +911,46 @@ function interpolatePose(
   };
 }
 
-function sweptPartAabb(a0: Aabb3, a1: Aabb3, rotAngleRad: number): Aabb3 {
-  const halfDiag = 0.5 * Math.hypot(
-    a0.max[0] - a0.min[0],
-    a0.max[1] - a0.min[1],
-    a0.max[2] - a0.min[2],
-  );
-  const pad = rotAngleRad > 1e-9 ? halfDiag * Math.sin(Math.min(Math.PI / 2, 0.5 * rotAngleRad)) : 0;
+function sweptPartAabb(
+  p0: MutVec3,
+  p1: MutVec3,
+  a0: Aabb3,
+  a1: Aabb3,
+  pivotRadiusMM: number,
+  rotAngleRad: number,
+): Aabb3 {
+  if (rotAngleRad <= 1e-9) {
+    return {
+      min: [
+        Math.min(a0.min[0], a1.min[0]),
+        Math.min(a0.min[1], a1.min[1]),
+        Math.min(a0.min[2], a1.min[2]),
+      ],
+      max: [
+        Math.max(a0.max[0], a1.max[0]),
+        Math.max(a0.max[1], a1.max[1]),
+        Math.max(a0.max[2], a1.max[2]),
+      ],
+    };
+  }
+  // Exact conservative bound: intersection of swept pivot-radius sphere and endpoint union padded by max chord error.
+  const pad = 2 * pivotRadiusMM * Math.sin(Math.min(Math.PI, rotAngleRad) * 0.25);
   return {
     min: [
-      Math.min(a0.min[0], a1.min[0]) - pad,
-      Math.min(a0.min[1], a1.min[1]) - pad,
-      Math.min(a0.min[2], a1.min[2]) - pad,
+      Math.max(Math.min(p0[0], p1[0]) - pivotRadiusMM, Math.min(a0.min[0], a1.min[0]) - pad),
+      Math.max(Math.min(p0[1], p1[1]) - pivotRadiusMM, Math.min(a0.min[1], a1.min[1]) - pad),
+      Math.max(Math.min(p0[2], p1[2]) - pivotRadiusMM, Math.min(a0.min[2], a1.min[2]) - pad),
     ],
     max: [
-      Math.max(a0.max[0], a1.max[0]) + pad,
-      Math.max(a0.max[1], a1.max[1]) + pad,
-      Math.max(a0.max[2], a1.max[2]) + pad,
+      Math.min(Math.max(p0[0], p1[0]) + pivotRadiusMM, Math.max(a0.max[0], a1.max[0]) + pad),
+      Math.min(Math.max(p0[1], p1[1]) + pivotRadiusMM, Math.max(a0.max[1], a1.max[1]) + pad),
+      Math.min(Math.max(p0[2], p1[2]) + pivotRadiusMM, Math.max(a0.max[2], a1.max[2]) + pad),
     ],
   };
 }
 
 function aabbMinExtent(a: Aabb3): number {
   return Math.min(a.max[0] - a.min[0], a.max[1] - a.min[1], a.max[2] - a.min[2]);
-}
-
-function aabbHalfDiag(a: Aabb3): number {
-  return 0.5 * Math.hypot(a.max[0] - a.min[0], a.max[1] - a.min[1], a.max[2] - a.min[2]);
 }
 
   let prevPoses: Array<{ positionMM: MutVec3; orientationXYZW: Quat }> | null = null;
@@ -938,6 +976,7 @@ function aabbHalfDiag(a: Aabb3): number {
     const meshCache = new Map<string, WorldMeshView>();
 
     let stepMinClearanceMM = Infinity;
+    let stepMinTime = t;
     let stepClosestPair: readonly [string, string] | null = null;
     let stepContactPointMM: MutVec3 | null = null;
     let stepFaceAId: string | null = null;
@@ -966,6 +1005,7 @@ function aabbHalfDiag(a: Aabb3): number {
 
       if (res.distanceMM < stepMinClearanceMM) {
         stepMinClearanceMM = res.distanceMM;
+        stepMinTime = t;
         stepClosestPair = pair;
         stepContactPointMM = res.contactPointMM;
         stepFaceAId = res.faceAId;
@@ -993,8 +1033,15 @@ function aabbHalfDiag(a: Aabb3): number {
       const partRotAngles = preparedParts.map((_, idx) =>
         quatAngleRad(prevPoses![idx].orientationXYZW, stepPoses[idx].orientationXYZW),
       );
-      const sweptAabbs = preparedParts.map((_, idx) =>
-        sweptPartAabb(prevAabbs![idx], stepAabbs[idx], partRotAngles[idx]),
+      const sweptAabbs = preparedParts.map((part, idx) =>
+        sweptPartAabb(
+          prevPoses![idx].positionMM,
+          stepPoses[idx].positionMM,
+          prevAabbs![idx],
+          stepAabbs[idx],
+          part.localPivotRadiusMM,
+          partRotAngles[idx],
+        ),
       );
 
       for (const [i, j] of eligiblePairs) {
@@ -1002,8 +1049,8 @@ function aabbHalfDiag(a: Aabb3): number {
         const dPosJ = sub(stepPoses[j].positionMM, prevPoses[j].positionMM);
         const relTrans = Math.hypot(dPosI[0] - dPosJ[0], dPosI[1] - dPosJ[1], dPosI[2] - dPosJ[2]);
         const relRotDisp =
-          aabbHalfDiag(stepAabbs[i]) * partRotAngles[i] +
-          aabbHalfDiag(stepAabbs[j]) * partRotAngles[j];
+          preparedParts[i].localPivotRadiusMM * partRotAngles[i] +
+          preparedParts[j].localPivotRadiusMM * partRotAngles[j];
         const relDisp = relTrans + relRotDisp;
         if (relDisp <= 1e-9) continue;
 
@@ -1013,29 +1060,33 @@ function aabbHalfDiag(a: Aabb3): number {
         }
 
         const minChar = Math.max(1e-3, Math.min(aabbMinExtent(stepAabbs[i]), aabbMinExtent(stepAabbs[j])));
-        const subSteps = Math.max(4, Math.min(64, Math.ceil((2 * relDisp) / minChar)));
+        const subSteps = Math.max(4, Math.min(512, Math.ceil((2 * relDisp) / minChar)));
         const pair: readonly [string, string] = [preparedParts[i].id, preparedParts[j].id];
 
-        for (let k = 1; k < subSteps; k++) {
-          const u = k / subSteps;
-          const subPoseI = interpolatePose(prevPoses[i], stepPoses[i], u);
-          const subPoseJ = interpolatePose(prevPoses[j], stepPoses[j], u);
+        const evalAtU = (u: number): PairDistanceResult | null => {
+          broadPhasePairsTested++;
+          const subPoseI = interpolatePose(prevPoses![i], stepPoses[i], u);
+          const subPoseJ = interpolatePose(prevPoses![j], stepPoses[j], u);
           const subAabbI = worldPartAabb(preparedParts[i], subPoseI);
           const subAabbJ = worldPartAabb(preparedParts[j], subPoseJ);
           const subLb = aabbDistance3D(subAabbI, subAabbJ);
           if (subLb > collisionToleranceMM && subLb >= stepMinClearanceMM) {
-            continue;
+            return null;
           }
           narrowPhasePairsEvaluated++;
           const subMeshCache = new Map<string, WorldMeshView>();
-          const subRes = evaluatePairNarrowPhase(
+          return evaluatePairNarrowPhase(
             preparedParts[i], subPoseI, subAabbI,
             preparedParts[j], subPoseJ, subAabbJ,
             subMeshCache,
           );
+        };
+
+        const recordSubSample = (u: number, subRes: PairDistanceResult): void => {
           const subT = prevT + u * (t - prevT);
           if (subRes.distanceMM < stepMinClearanceMM) {
             stepMinClearanceMM = subRes.distanceMM;
+            stepMinTime = subT;
             stepClosestPair = pair;
             stepContactPointMM = subRes.contactPointMM;
             stepFaceAId = subRes.faceAId;
@@ -1055,6 +1106,69 @@ function aabbHalfDiag(a: Aabb3): number {
               };
             }
           }
+        };
+
+        let bestPairU = -1;
+        let bestPairDist = Infinity;
+        let prevSampleDist = Infinity;
+        let hasInteriorDip = false;
+        const endMinLb = Math.min(
+          aabbDistance3D(prevAabbs[i], prevAabbs[j]),
+          aabbDistance3D(stepAabbs[i], stepAabbs[j]),
+        );
+        for (let k = 1; k < subSteps; k++) {
+          const u = k / subSteps;
+          const subRes = evalAtU(u);
+          if (!subRes) {
+            prevSampleDist = Infinity;
+            continue;
+          }
+          recordSubSample(u, subRes);
+          if (subRes.distanceMM < bestPairDist) {
+            bestPairDist = subRes.distanceMM;
+            bestPairU = u;
+          }
+          if (subRes.distanceMM < endMinLb - 1e-6 || (prevSampleDist < Infinity && subRes.distanceMM > prevSampleDist + 1e-9)) {
+            hasInteriorDip = true;
+          }
+          prevSampleDist = subRes.distanceMM;
+        }
+
+        // Golden-section local refinement only when an interior local minimum exists (avoids redundant work on monotonic steps).
+        if (
+          bestPairU >= 0 &&
+          hasInteriorDip &&
+          (bestPairDist <= stepMinClearanceMM + 1e-6 || bestPairDist <= collisionToleranceMM)
+        ) {
+          const du = 1 / subSteps;
+          let lo = Math.max(0, bestPairU - du);
+          let hi = Math.min(1, bestPairU + du);
+          const phi = 0.6180339887498949;
+          let cU = hi - phi * (hi - lo);
+          let dU = lo + phi * (hi - lo);
+          let fC = evalAtU(cU);
+          let fD = evalAtU(dU);
+          if (fC) recordSubSample(cU, fC);
+          if (fD) recordSubSample(dU, fD);
+          for (let iter = 0; iter < 12; iter++) {
+            const vC = fC ? fC.distanceMM : Infinity;
+            const vD = fD ? fD.distanceMM : Infinity;
+            if (vC <= vD) {
+              hi = dU;
+              dU = cU;
+              fD = fC;
+              cU = hi - phi * (hi - lo);
+              fC = evalAtU(cU);
+              if (fC) recordSubSample(cU, fC);
+            } else {
+              lo = cU;
+              cU = dU;
+              fC = fD;
+              dU = lo + phi * (hi - lo);
+              fD = evalAtU(dU);
+              if (fD) recordSubSample(dU, fD);
+            }
+          }
         }
       }
     }
@@ -1066,7 +1180,7 @@ function aabbHalfDiag(a: Aabb3): number {
     if (stepMinClearanceMM < globalMinClearanceMM) {
       globalMinClearanceMM = stepMinClearanceMM;
       globalMinStepIndex = stepIndex;
-      globalMinTime = t;
+      globalMinTime = stepMinTime;
       globalMinPair = stepClosestPair;
       globalMinPointMM = stepContactPointMM;
       globalMinFaces = stepClosestPair ? [stepFaceAId, stepFaceBId] : null;
