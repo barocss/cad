@@ -4,9 +4,20 @@
 // self-contained printable HTML CNC setup sheet (ready for browser Print-to-PDF).
 
 import {
+  booleanPrismatic,
+  brepFromPrismatic,
+  brepMassProperties,
+  checkBrep,
+  exportStep,
+  prismaticFromProfile,
+  type Brep,
+  type ProfileSegmentInput,
+} from '@barocss/cad';
+import {
   synthesizeSoftJawPocket,
   type FixVec2,
   type FixVec3,
+  type SoftJawProfile,
   type SoftJawSynthesisResult,
 } from '../analysis/workholding-fixture.js';
 import {
@@ -23,6 +34,7 @@ import {
 import type { CamPostDialect } from './post-processor.js';
 
 export const SOFT_JAW_SETUP_SHEET_SCHEMA = 'barocss-cnc-setup-sheet-v1' as const;
+export const SOFT_JAW_BREP_SCHEMA = 'barocss-cam-soft-jaw-brep-v1' as const;
 
 export const STANDARD_6IN_VISE_BLANK = Object.freeze({
   widthMM: 152.4,
@@ -80,6 +92,8 @@ export interface SoftJawSetupInput {
   readonly stopPinDiameterMM?: number;
   readonly stopPinStickoutMM?: number;
   readonly tools?: readonly SetupSheetToolEntry[];
+  /** When true, also synthesize watertight 3D B-Rep soft-jaw solids (blank − cavity − dogbone cylinders) and export STEP AP242 text. */
+  readonly includeBrepStep?: boolean;
 }
 
 export interface CncSetupSheet {
@@ -115,10 +129,33 @@ export interface CncSetupSheet {
   readonly safetyNotes: readonly string[];
 }
 
+export interface SoftJawSolidArtifact {
+  readonly jawId: 'stationary-jaw' | 'movable-jaw';
+  readonly brep: Brep;
+  readonly valid: boolean;
+  readonly blankVolumeMM3: number;
+  readonly machinedVolumeMM3: number;
+  readonly removedVolumeMM3: number;
+  readonly faceCount: number;
+  readonly cylinderFaceCount: number;
+  readonly stepText: string;
+}
+
+export interface SoftJawBrepPackage {
+  readonly schema: typeof SOFT_JAW_BREP_SCHEMA;
+  readonly partName: string;
+  readonly stationaryJaw: SoftJawSolidArtifact;
+  readonly movableJaw: SoftJawSolidArtifact;
+  readonly combinedStepText: string;
+  readonly valid: boolean;
+  readonly dogboneReliefCount: number;
+}
+
 export interface SoftJawSetupPackage {
   readonly softJaws: SoftJawSynthesisResult;
   readonly setupSheet: CncSetupSheet;
   readonly setupSheetHtml: string;
+  readonly brepPackage?: SoftJawBrepPackage;
 }
 
 function escapeHtml(raw: string): string {
@@ -475,9 +512,278 @@ export function buildSoftJawSetupPackage(input: SoftJawSetupInput): SoftJawSetup
     ],
   };
 
-  return {
+  const basePkg: SoftJawSetupPackage = {
     softJaws,
     setupSheet,
     setupSheetHtml: renderCncSetupSheetHtml(setupSheet),
+  };
+
+  if (input.includeBrepStep === true) {
+    return {
+      ...basePkg,
+      brepPackage: buildSoftJawBrepSolids(basePkg),
+    };
+  }
+
+  return basePkg;
+}
+
+function sanitizeStepIdentifier(raw: string): string {
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '');
+  return cleaned || 'soft_jaw';
+}
+
+function cleanClosedPolygon2D(pts: readonly FixVec2[]): FixVec2[] {
+  const deduped: FixVec2[] = [];
+  for (const pt of pts) {
+    if (!Array.isArray(pt) || pt.length !== 2 || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+      throw new RangeError('SoftJawBrep: contour contains non-finite coordinates');
+    }
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) > 1e-6) {
+      deduped.push([pt[0], pt[1]]);
+    }
+  }
+  while (
+    deduped.length > 1
+    && Math.hypot(deduped[0][0] - deduped[deduped.length - 1][0], deduped[0][1] - deduped[deduped.length - 1][1]) <= 1e-6
+  ) {
+    deduped.pop();
+  }
+  if (deduped.length < 3) {
+    throw new RangeError('SoftJawBrep: contour must have at least 3 distinct vertices');
+  }
+  // Remove strictly collinear intermediate vertices so miter normals are well-conditioned.
+  const simplified: FixVec2[] = [];
+  for (let i = 0; i < deduped.length; i++) {
+    const prev = deduped[(i + deduped.length - 1) % deduped.length];
+    const curr = deduped[i];
+    const next = deduped[(i + 1) % deduped.length];
+    const ux = curr[0] - prev[0];
+    const uy = curr[1] - prev[1];
+    const vx = next[0] - curr[0];
+    const vy = next[1] - curr[1];
+    const lu = Math.hypot(ux, uy);
+    const lv = Math.hypot(vx, vy);
+    if (lu <= 1e-9 || lv <= 1e-9) continue;
+    const cross = ux * vy - uy * vx;
+    const dot = ux * vx + uy * vy;
+    if (Math.abs(cross) <= 1e-9 * lu * lv && dot > 0) continue;
+    simplified.push(curr);
+  }
+  if (simplified.length < 3) {
+    throw new RangeError('SoftJawBrep: contour is degenerate (collinear vertices)');
+  }
+  return simplified;
+}
+
+function normalizeCcwPolygon2D(pts: readonly FixVec2[]): FixVec2[] {
+  const cleaned = cleanClosedPolygon2D(pts);
+  let signedArea2 = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    const a = cleaned[i];
+    const b = cleaned[(i + 1) % cleaned.length];
+    signedArea2 += a[0] * b[1] - b[0] * a[1];
+  }
+  if (!Number.isFinite(signedArea2) || Math.abs(signedArea2) <= 1e-9) {
+    throw new RangeError('SoftJawBrep: workpiece contour has zero area');
+  }
+  return signedArea2 > 0 ? cleaned : [...cleaned].reverse();
+}
+
+function miterOffsetOutwardCcw(ccw: readonly FixVec2[], clearanceMM: number): FixVec2[] {
+  if (clearanceMM <= 1e-9) return [...ccw];
+  const n = ccw.length;
+  const normals: FixVec2[] = [];
+  for (let i = 0; i < n; i++) {
+    const a = ccw[i];
+    const b = ccw[(i + 1) % n];
+    const ex = b[0] - a[0];
+    const ey = b[1] - a[1];
+    const len = Math.hypot(ex, ey);
+    if (len <= 1e-9) {
+      throw new RangeError('SoftJawBrep: zero-length contour edge');
+    }
+    normals.push([ey / len, -ex / len]);
+  }
+  const offset = ccw.map((pt, i): FixVec2 => {
+    const nPrev = normals[(i + n - 1) % n];
+    const nCurr = normals[i];
+    const denom = 1 + nPrev[0] * nCurr[0] + nPrev[1] * nCurr[1];
+    const scale = denom > 0.25 ? clearanceMM / denom : clearanceMM / 0.25;
+    return [
+      pt[0] + (nPrev[0] + nCurr[0]) * scale,
+      pt[1] + (nPrev[1] + nCurr[1]) * scale,
+    ];
+  });
+  return normalizeCcwPolygon2D(offset);
+}
+
+function polygonToProfileLoop(poly: readonly FixVec2[]): readonly ProfileSegmentInput[] {
+  return poly.map(([x, y]): ProfileSegmentInput => ({ kind: 'line', start: [x, y] }));
+}
+
+function circleToProfileLoop(cx: number, cy: number, radius: number): readonly ProfileSegmentInput[] {
+  return [
+    { kind: 'arc', start: [cx + radius, cy], center: [cx, cy], direction: 'ccw' },
+    { kind: 'arc', start: [cx - radius, cy], center: [cx, cy], direction: 'ccw' },
+  ];
+}
+
+function buildSingleSoftJawSolid(
+  partId: string,
+  jaw: SoftJawProfile,
+  cavityContourCCW: readonly FixVec2[],
+  reliefs: readonly DogboneReliefCenter[],
+): SoftJawSolidArtifact {
+  const [x0, y0] = jaw.blankBoundsMM.minMM;
+  const [x1, y1] = jaw.blankBoundsMM.maxMM;
+  const heightMM = jaw.blankBoundsMM.heightMM;
+  const stepDepthMM = jaw.pocketStepDepthMM;
+
+  if (
+    !Number.isFinite(x0) || !Number.isFinite(y0)
+    || !Number.isFinite(x1) || !Number.isFinite(y1)
+    || !Number.isFinite(heightMM) || !Number.isFinite(stepDepthMM)
+  ) {
+    throw new RangeError(`SoftJawBrep(${jaw.jawId}): non-finite blank or pocket dimensions`);
+  }
+  if (!(x1 > x0) || !(y1 > y0) || !(heightMM > 0)) {
+    throw new RangeError(`SoftJawBrep(${jaw.jawId}): blank dimensions must be strictly positive`);
+  }
+  if (!(stepDepthMM > 0) || !(stepDepthMM < heightMM - 1e-6)) {
+    throw new RangeError(
+      `SoftJawBrep(${jaw.jawId}): pocketStepDepthMM (${stepDepthMM}) must be strictly positive and less than blank heightMM (${heightMM})`,
+    );
+  }
+
+  const zFloor = heightMM - stepDepthMM;
+  const blankRect: readonly FixVec2[] = [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ];
+  const blankSolid = prismaticFromProfile({
+    outer: polygonToProfileLoop(blankRect),
+    from: 0,
+    height: heightMM,
+    tag: `${jaw.jawId}.blank`,
+  });
+  const cavitySolid = prismaticFromProfile({
+    outer: polygonToProfileLoop(cavityContourCCW),
+    from: zFloor,
+    height: stepDepthMM,
+    tag: `${jaw.jawId}.cavity`,
+  });
+
+  let machinedSolid = booleanPrismatic(blankSolid, cavitySolid, 'difference');
+
+  for (let i = 0; i < reliefs.length; i++) {
+    const r = reliefs[i];
+    if (
+      !Number.isFinite(r.centerMM[0])
+      || !Number.isFinite(r.centerMM[1])
+      || !Number.isFinite(r.radiusMM)
+      || r.radiusMM <= 0
+    ) {
+      throw new RangeError(`SoftJawBrep(${jaw.jawId}): invalid dogbone relief #${i}`);
+    }
+    const reliefSolid = prismaticFromProfile({
+      outer: circleToProfileLoop(r.centerMM[0], r.centerMM[1], r.radiusMM),
+      from: zFloor,
+      height: stepDepthMM,
+      tag: `${jaw.jawId}.relief${i}`,
+    });
+    machinedSolid = booleanPrismatic(machinedSolid, reliefSolid, 'difference');
+  }
+
+  const solidId = `${partId}_${jaw.jawId.replace(/-/g, '_')}`;
+  const brep = brepFromPrismatic(machinedSolid, { id: solidId });
+  const check = checkBrep(brep, { strict: true });
+  if (!check.valid) {
+    throw new Error(
+      `SoftJawBrep(${jaw.jawId}): generated B-Rep failed strict validation: ${check.issues.join('; ')}`,
+    );
+  }
+
+  const blankVolumeMM3 = round3((x1 - x0) * (y1 - y0) * heightMM);
+  const massProps = brepMassProperties(brep, 1);
+  const machinedVolumeMM3 = round3(massProps.volume);
+  if (!(Number.isFinite(machinedVolumeMM3) && machinedVolumeMM3 > 0 && machinedVolumeMM3 < blankVolumeMM3 + 1e-3)) {
+    throw new Error(
+      `SoftJawBrep(${jaw.jawId}): invalid machined volume ${machinedVolumeMM3} mm^3 (blank ${blankVolumeMM3} mm^3)`,
+    );
+  }
+  const removedVolumeMM3 = round3(Math.max(0, blankVolumeMM3 - machinedVolumeMM3));
+  let cylinderFaceCount = 0;
+  for (const face of brep.faces) {
+    if (face.analytic?.kind === 'cylinder') cylinderFaceCount++;
+  }
+  const stepText = exportStep(brep, { schema: 'AP242', name: solidId });
+
+  return {
+    jawId: jaw.jawId,
+    brep,
+    valid: true,
+    blankVolumeMM3,
+    machinedVolumeMM3,
+    removedVolumeMM3,
+    faceCount: brep.faces.length,
+    cylinderFaceCount,
+    stepText,
+  };
+}
+
+function isSoftJawSetupPackage(value: SoftJawSetupPackage | SoftJawSetupInput): value is SoftJawSetupPackage {
+  return 'softJaws' in value && 'setupSheet' in value;
+}
+
+/**
+ * Synthesizes exact, watertight 3D B-Rep soft-jaw solids (prismatic jaw blank minus
+ * radially offset workpiece cavity and analytic circular dogbone corner relief cylinders)
+ * and exports valid ISO 10303-21 STEP AP242 text for both stationary and movable jaws.
+ */
+export function buildSoftJawBrepSolids(
+  pkgOrInput: SoftJawSetupPackage | SoftJawSetupInput,
+): SoftJawBrepPackage {
+  const pkg: SoftJawSetupPackage = isSoftJawSetupPackage(pkgOrInput)
+    ? pkgOrInput
+    : buildSoftJawSetupPackage({ ...pkgOrInput, includeBrepStep: false });
+
+  const partName = pkg.setupSheet.partName;
+  const partId = sanitizeStepIdentifier(partName);
+  const ccwContour = normalizeCcwPolygon2D(pkg.softJaws.workpieceContourMM);
+  const cavityContour = miterOffsetOutwardCcw(ccwContour, pkg.softJaws.radialClearanceMM);
+
+  const stationaryReliefs = pkg.setupSheet.dogboneReliefs.filter(r => r.jawId === 'stationary-jaw');
+  const movableReliefs = pkg.setupSheet.dogboneReliefs.filter(r => r.jawId === 'movable-jaw');
+
+  const stationaryJaw = buildSingleSoftJawSolid(
+    partId,
+    pkg.softJaws.stationaryJaw,
+    cavityContour,
+    stationaryReliefs,
+  );
+  const movableJaw = buildSingleSoftJawSolid(
+    partId,
+    pkg.softJaws.movableJaw,
+    cavityContour,
+    movableReliefs,
+  );
+
+  const combinedStepText = exportStep([stationaryJaw.brep, movableJaw.brep], {
+    schema: 'AP242',
+    name: `${partId}_soft_jaws`,
+  });
+
+  return {
+    schema: SOFT_JAW_BREP_SCHEMA,
+    partName,
+    stationaryJaw,
+    movableJaw,
+    combinedStepText,
+    valid: stationaryJaw.valid && movableJaw.valid,
+    dogboneReliefCount: pkg.setupSheet.dogboneReliefs.length,
   };
 }

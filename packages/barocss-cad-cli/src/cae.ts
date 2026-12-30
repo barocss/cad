@@ -1533,3 +1533,31 @@ export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeTo
     }),
   };
 }
+
+export {
+  CAM_BACKPLOT_SCHEMA,
+  CAM_EMIT_GCODE_SCHEMA,
+  CAM_PLAN_SCHEMA,
+  CAM_SIMULATE_STOCK_SCHEMA,
+  CAM_SOFT_JAW_SCHEMA,
+  resolveCamWorkpiece,
+  runCamBackplot,
+  runCamEmitGCodeForWorkpiece,
+  runCamPlanForWorkpiece,
+  runCamSimulateStockForWorkpiece,
+  runCamSoftJawForWorkpiece,
+  type BarocadCompileRuntime,
+  type CamBackplotInput,
+  type CamBackplotReport,
+  type CamEmitGCodeInput,
+  type CamEmitGCodeReport,
+  type CamPlanInput,
+  type CamPlanReport,
+  type CamReleaseTier,
+  type CamSimulateStockInput,
+  type CamSimulateStockReport,
+  type CamSoftJawInput,
+  type CamSoftJawReport,
+  type CamWorkpieceInput,
+  type ResolvedCamWorkpiece,
+} from './cam.ts';

@@ -10,7 +10,7 @@ import {
   type ToolRiskTier,
 } from '@barocss/cad-model/commands/autonomyPolicy';
 
-export type McpPolicyDomain = 'assembly' | 'robot' | 'optimization';
+export type McpPolicyDomain = 'assembly' | 'robot' | 'optimization' | 'manufacturing';
 
 export interface McpToolExposurePolicy {
   readonly name: string;
@@ -24,6 +24,7 @@ export const MCP_DOMAIN_DEFAULT_PROFILES: Readonly<Record<McpPolicyDomain, reado
   assembly: ['modeling', 'agent', 'full'],
   robot: ['agent', 'full'],
   optimization: ['verification', 'agent', 'full'],
+  manufacturing: ['agent', 'full'],
 };
 
 const OPTIMIZATION_TOOL_NAMES = [
@@ -209,6 +210,13 @@ export const MCP_UNIFIED_TOOL_POLICIES: readonly McpToolExposurePolicy[] = [
     name: 'export_mjcf',
     domain: 'robot',
     profiles: MCP_DOMAIN_DEFAULT_PROFILES.robot,
+    sideEffect: 'write_scoped_path',
+    remoteAllowed: true,
+  },
+  {
+    name: 'manufacturing_export',
+    domain: 'manufacturing',
+    profiles: MCP_DOMAIN_DEFAULT_PROFILES.manufacturing,
     sideEffect: 'write_scoped_path',
     remoteAllowed: true,
   },
