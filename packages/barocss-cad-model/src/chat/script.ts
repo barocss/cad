@@ -40,42 +40,70 @@ interface Token { kind: TokenKind; text: string; value?: number | string; line: 
 const PUNCT = ['===', '!==', '==', '!=', '<=', '>=', '&&', '||', '(', ')', '[', ']', '{', '}', ',', '.', ':', ';', '=', '+', '-', '*', '/', '%', '<', '>', '!', '?'];
 const KEYWORDS = new Set(['const', 'for', 'of', 'if', 'else', 'true', 'false', 'null', 'let', 'var', 'function', 'while', 'return']);
 
+interface LexCursor {
+  readonly source: string;
+  i: number;
+  line: number;
+  col: number;
+}
+
+function advanceLexCursor(cur: LexCursor, n: number): void {
+  for (let k = 0; k < n; k++) {
+    if (cur.source[cur.i] === '\n') { cur.line++; cur.col = 1; }
+    else cur.col++;
+    cur.i++;
+  }
+}
+
 export function lex(source: string): Token[] {
   if (source.length > SCRIPT_LIMITS.sourceChars) throw scriptError('LIMIT', `the script is ${source.length} characters (at most ${SCRIPT_LIMITS.sourceChars})`, 1, 1);
   const out: Token[] = [];
-  let i = 0, line = 1, col = 1;
-  const step = (n: number) => { for (let k = 0; k < n; k++) { if (source[i] === '\n') { line++; col = 1; } else col++; i++; } };
-  while (i < source.length) {
-    const c = source[i];
-    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { step(1); continue; }
-    if (c === '/' && source[i + 1] === '/') { while (i < source.length && source[i] !== '\n') step(1); continue; }
-    if (c === '/' && source[i + 1] === '*') { const at = { line, col }; step(2); while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) step(1); if (i >= source.length) throw scriptError('SYNTAX', 'a comment is not closed', at.line, at.col); step(2); continue; }
-    const at = { line, col };
-    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(source[i + 1] ?? ''))) {
-      const m = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(source.slice(i))!;
+  const cur: LexCursor = { source, i: 0, line: 1, col: 1 };
+  while (cur.i < source.length) {
+    const c = source[cur.i];
+    if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { advanceLexCursor(cur, 1); continue; }
+    if (c === '/' && source[cur.i + 1] === '/') { while (cur.i < source.length && source[cur.i] !== '\n') advanceLexCursor(cur, 1); continue; }
+    if (c === '/' && source[cur.i + 1] === '*') {
+      const at = { line: cur.line, col: cur.col };
+      advanceLexCursor(cur, 2);
+      while (cur.i < source.length && !(source[cur.i] === '*' && source[cur.i + 1] === '/')) advanceLexCursor(cur, 1);
+      if (cur.i >= source.length) throw scriptError('SYNTAX', 'a comment is not closed', at.line, at.col);
+      advanceLexCursor(cur, 2);
+      continue;
+    }
+    const at = { line: cur.line, col: cur.col };
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(source[cur.i + 1] ?? ''))) {
+      const m = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(source.slice(cur.i))!;
       const numVal = Number(m[0]);
       if (!Number.isFinite(numVal)) throw scriptError('TYPE', `numeric literal "${m[0]}" is not a finite number`, at.line, at.col);
-      out.push({ kind: 'num', text: m[0], value: numVal, ...at }); step(m[0].length); continue;
+      out.push({ kind: 'num', text: m[0], value: numVal, ...at });
+      advanceLexCursor(cur, m[0].length);
+      continue;
     }
     if (c === '"' || c === "'") {
-      let j = i + 1, s = '';
+      let j = cur.i + 1, s = '';
       while (j < source.length && source[j] !== c) {
         if (source[j] === '\n') throw scriptError('SYNTAX', 'a string is not closed on its line', at.line, at.col);
         if (source[j] === '\\') { const e = source[j + 1]; s += e === 'n' ? '\n' : e === 't' ? '\t' : e; j += 2; continue; }
         s += source[j]; j++;
       }
       if (j >= source.length) throw scriptError('SYNTAX', 'a string is not closed', at.line, at.col);
-      out.push({ kind: 'str', text: source.slice(i, j + 1), value: s, ...at }); step(j + 1 - i); continue;
+      out.push({ kind: 'str', text: source.slice(cur.i, j + 1), value: s, ...at });
+      advanceLexCursor(cur, j + 1 - cur.i);
+      continue;
     }
     if (/[A-Za-z_$]/.test(c)) {
-      const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(source.slice(i))!;
-      out.push({ kind: 'name', text: m[0], ...at }); step(m[0].length); continue;
+      const m = /^[A-Za-z_$][A-Za-z0-9_$]*/.exec(source.slice(cur.i))!;
+      out.push({ kind: 'name', text: m[0], ...at });
+      advanceLexCursor(cur, m[0].length);
+      continue;
     }
-    const p = PUNCT.find(q => source.startsWith(q, i));
+    const p = PUNCT.find(q => source.startsWith(q, cur.i));
     if (!p) throw scriptError('SYNTAX', `unexpected character "${c}"`, at.line, at.col);
-    out.push({ kind: 'punct', text: p, ...at }); step(p.length);
+    out.push({ kind: 'punct', text: p, ...at });
+    advanceLexCursor(cur, p.length);
   }
-  out.push({ kind: 'end', text: '', line, col });
+  out.push({ kind: 'end', text: '', line: cur.line, col: cur.col });
   return out;
 }
 
@@ -94,118 +122,229 @@ export type Stmt = Pos & (
 
 const BINARY: Record<string, number> = { '||': 1, '&&': 2, '==': 3, '!=': 3, '===': 3, '!==': 3, '<': 4, '>': 4, '<=': 4, '>=': 4, '+': 5, '-': 5, '*': 6, '/': 6, '%': 6 };
 
-export function parse(source: string): Stmt[] {
-  const tokens = lex(source);
-  let k = 0, depth = 0;
-  const peek = () => tokens[k], next = () => tokens[k++];
-  const is = (text: string) => (peek().kind === 'punct' || peek().kind === 'name') && peek().text === text;
-  const expect = (text: string, what = `"${text}"`) => { const t = next(); if (t.text !== text || (t.kind !== 'punct' && t.kind !== 'name')) throw scriptError('SYNTAX', `${what} expected, found ${t.kind === 'end' ? 'the end' : `"${t.text}"`}`, t.line, t.col); return t; };
-  const deeper = (t: Token) => { if (++depth > SCRIPT_LIMITS.depth) throw scriptError('LIMIT', `nested more than ${SCRIPT_LIMITS.depth} deep`, t.line, t.col); };
-  const nameToken = (what: string) => { const t = next(); if (t.kind !== 'name' || KEYWORDS.has(t.text)) throw scriptError('SYNTAX', `${what} expected, found ${t.kind === 'end' ? 'the end' : `"${t.text}"`}`, t.line, t.col); return t; };
+interface ParseState {
+  readonly tokens: Token[];
+  k: number;
+  depth: number;
+}
 
-  function block(): Stmt[] {
-    expect('{'); const out: Stmt[] = [];
-    while (!is('}')) { if (peek().kind === 'end') throw scriptError('SYNTAX', '"}" expected, found the end', peek().line, peek().col); out.push(statement()); }
-    next(); return out;
+function parsePeek(p: ParseState): Token { return p.tokens[p.k]; }
+function parseNext(p: ParseState): Token { return p.tokens[p.k++]; }
+function parseIs(p: ParseState, text: string): boolean {
+  const t = parsePeek(p);
+  return (t.kind === 'punct' || t.kind === 'name') && t.text === text;
+}
+function parseExpect(p: ParseState, text: string, what = `"${text}"`): Token {
+  const t = parseNext(p);
+  if (t.text !== text || (t.kind !== 'punct' && t.kind !== 'name')) {
+    throw scriptError('SYNTAX', `${what} expected, found ${t.kind === 'end' ? 'the end' : `"${t.text}"`}`, t.line, t.col);
   }
-  function statement(): Stmt {
-    const t = peek(); deeper(t);
-    try {
-      if (t.kind === 'name' && (t.text === 'let' || t.text === 'var')) throw scriptError('SYNTAX', `use const: names are set once (${t.text} is not part of the language)`, t.line, t.col);
-      if (t.kind === 'name' && (t.text === 'function' || t.text === 'while' || t.text === 'return')) throw scriptError('SYNTAX', `"${t.text}" is not part of the language: use for (const … of range(n)) and calls`, t.line, t.col);
-      if (t.kind === 'name' && t.text === 'const') {
-        // (`const a = 1, b = 2`: several names in one statement, set in order.)
-        next(); const decls: (Pos & { name: string; init: Expr })[] = [];
-        do { if (decls.length) next(); const n = nameToken('a name'); expect('='); decls.push({ name: n.text, init: expression(), line: n.line, col: n.col }); } while (is(','));
-        semi();
-        return decls.length === 1 ? { t: 'const', name: decls[0].name, init: decls[0].init, line: t.line, col: t.col } : { t: 'consts', decls, line: t.line, col: t.col };
-      }
-      if (t.kind === 'name' && t.text === 'for') {
-        next(); expect('('); expect('const'); const n = nameToken('a name'); expect('of'); const iter = expression(); expect(')');
-        return { t: 'for', name: n.text, iter, body: block(), line: t.line, col: t.col };
-      }
-      if (t.kind === 'name' && t.text === 'if') {
-        next(); expect('('); const test = expression(); expect(')'); const then = block();
-        let otherwise: Stmt[] = [];
-        if (is('else')) { next(); otherwise = is('if') ? [statement()] : block(); }
-        return { t: 'if', test, then, else: otherwise, line: t.line, col: t.col };
-      }
-      const expr = expression();
-      if (is('=')) {
-        const eq = peek();
-        const hint = expr.t === 'name'
-          ? `use "const ${expr.name} = ..." — model scripts bind names once with const (no reassignment)`
-          : 'assignment "=" is not supported; bind values with "const name = ..."';
-        throw scriptError('SYNTAX', hint, eq.line, eq.col);
-      }
-      semi();
-      return { t: 'expr', expr, line: t.line, col: t.col };
-    } finally { depth--; }
+  return t;
+}
+function parseDeeper(p: ParseState, t: Token): void {
+  if (++p.depth > SCRIPT_LIMITS.depth) throw scriptError('LIMIT', `nested more than ${SCRIPT_LIMITS.depth} deep`, t.line, t.col);
+}
+function parseNameToken(p: ParseState, what: string): Token {
+  const t = parseNext(p);
+  if (t.kind !== 'name' || KEYWORDS.has(t.text)) {
+    throw scriptError('SYNTAX', `${what} expected, found ${t.kind === 'end' ? 'the end' : `"${t.text}"`}`, t.line, t.col);
   }
-  function semi() { if (is(';')) next(); }
-  function expression(): Expr { const e = binary(0); if (is('?')) { const q = next(); const a = expression(); expect(':'); const b = expression(); return { t: 'cond', test: e, then: a, else: b, line: q.line, col: q.col }; } return e; }
-  function binary(min: number): Expr {
-    let left = unary();
-    for (;;) {
-      const t = peek(), prec = t.kind === 'punct' ? BINARY[t.text] : undefined;
-      if (prec === undefined || prec <= min) return left;
-      next(); const right = binary(prec);
-      left = { t: 'binary', op: t.text, left, right, line: t.line, col: t.col };
+  return t;
+}
+function parseSemi(p: ParseState): void {
+  if (parseIs(p, ';')) parseNext(p);
+}
+function parseBlock(p: ParseState): Stmt[] {
+  parseExpect(p, '{');
+  const out: Stmt[] = [];
+  while (!parseIs(p, '}')) {
+    if (parsePeek(p).kind === 'end') throw scriptError('SYNTAX', '"}" expected, found the end', parsePeek(p).line, parsePeek(p).col);
+    out.push(parseStatement(p));
+  }
+  parseNext(p);
+  return out;
+}
+function parseStatement(p: ParseState): Stmt {
+  const t = parsePeek(p);
+  parseDeeper(p, t);
+  try {
+    if (t.kind === 'name' && (t.text === 'let' || t.text === 'var')) {
+      throw scriptError('SYNTAX', `use const: names are set once (${t.text} is not part of the language)`, t.line, t.col);
     }
-  }
-  function unary(): Expr {
-    const t = peek();
-    if (t.kind === 'punct' && (t.text === '-' || t.text === '!' || t.text === '+')) { next(); deeper(t); try { return { t: 'unary', op: t.text, arg: unary(), line: t.line, col: t.col }; } finally { depth--; } }
-    return postfix(primary());
-  }
-  function postfix(e: Expr): Expr {
-    for (;;) {
-      const t = peek();
-      if (is('.')) { next(); const n = next(); if (n.kind !== 'name') throw scriptError('SYNTAX', 'a name expected after "."', n.line, n.col); e = { t: 'member', obj: e, prop: n.text, line: n.line, col: n.col }; continue; }
-      if (is('[')) { next(); const index = expression(); expect(']'); e = { t: 'index', obj: e, index, line: t.line, col: t.col }; continue; }
-      if (is('(')) {
-        next(); const args: Expr[] = [];
-        while (!is(')')) { args.push(expression()); if (!is(')')) expect(',', '"," or ")"'); }
-        next(); e = { t: 'call', callee: e, args, line: t.line, col: t.col }; continue;
+    if (t.kind === 'name' && (t.text === 'function' || t.text === 'while' || t.text === 'return')) {
+      throw scriptError('SYNTAX', `"${t.text}" is not part of the language: use for (const … of range(n)) and calls`, t.line, t.col);
+    }
+    if (t.kind === 'name' && t.text === 'const') {
+      // (`const a = 1, b = 2`: several names in one statement, set in order.)
+      parseNext(p);
+      const decls: (Pos & { name: string; init: Expr })[] = [];
+      do {
+        if (decls.length) parseNext(p);
+        const n = parseNameToken(p, 'a name');
+        parseExpect(p, '=');
+        decls.push({ name: n.text, init: parseExpression(p), line: n.line, col: n.col });
+      } while (parseIs(p, ','));
+      parseSemi(p);
+      return decls.length === 1
+        ? { t: 'const', name: decls[0].name, init: decls[0].init, line: t.line, col: t.col }
+        : { t: 'consts', decls, line: t.line, col: t.col };
+    }
+    if (t.kind === 'name' && t.text === 'for') {
+      parseNext(p);
+      parseExpect(p, '(');
+      parseExpect(p, 'const');
+      const n = parseNameToken(p, 'a name');
+      parseExpect(p, 'of');
+      const iter = parseExpression(p);
+      parseExpect(p, ')');
+      return { t: 'for', name: n.text, iter, body: parseBlock(p), line: t.line, col: t.col };
+    }
+    if (t.kind === 'name' && t.text === 'if') {
+      parseNext(p);
+      parseExpect(p, '(');
+      const test = parseExpression(p);
+      parseExpect(p, ')');
+      const then = parseBlock(p);
+      let otherwise: Stmt[] = [];
+      if (parseIs(p, 'else')) {
+        parseNext(p);
+        otherwise = parseIs(p, 'if') ? [parseStatement(p)] : parseBlock(p);
       }
+      return { t: 'if', test, then, else: otherwise, line: t.line, col: t.col };
+    }
+    const expr = parseExpression(p);
+    if (parseIs(p, '=')) {
+      const eq = parsePeek(p);
+      const hint = expr.t === 'name'
+        ? `use "const ${expr.name} = ..." — model scripts bind names once with const (no reassignment)`
+        : 'assignment "=" is not supported; bind values with "const name = ..."';
+      throw scriptError('SYNTAX', hint, eq.line, eq.col);
+    }
+    parseSemi(p);
+    return { t: 'expr', expr, line: t.line, col: t.col };
+  } finally {
+    p.depth--;
+  }
+}
+function parseExpression(p: ParseState): Expr {
+  const e = parseBinary(p, 0);
+  if (parseIs(p, '?')) {
+    const q = parseNext(p);
+    const a = parseExpression(p);
+    parseExpect(p, ':');
+    const b = parseExpression(p);
+    return { t: 'cond', test: e, then: a, else: b, line: q.line, col: q.col };
+  }
+  return e;
+}
+function parseBinary(p: ParseState, min: number): Expr {
+  let left = parseUnary(p);
+  for (;;) {
+    const t = parsePeek(p);
+    const prec = t.kind === 'punct' ? BINARY[t.text] : undefined;
+    if (prec === undefined || prec <= min) return left;
+    parseNext(p);
+    const right = parseBinary(p, prec);
+    left = { t: 'binary', op: t.text, left, right, line: t.line, col: t.col };
+  }
+}
+function parseUnary(p: ParseState): Expr {
+  const t = parsePeek(p);
+  if (t.kind === 'punct' && (t.text === '-' || t.text === '!' || t.text === '+')) {
+    parseNext(p);
+    parseDeeper(p, t);
+    try { return { t: 'unary', op: t.text, arg: parseUnary(p), line: t.line, col: t.col }; }
+    finally { p.depth--; }
+  }
+  return parsePostfix(p, parsePrimary(p));
+}
+function parsePostfix(p: ParseState, expr: Expr): Expr {
+  let e = expr;
+  for (;;) {
+    const t = parsePeek(p);
+    if (parseIs(p, '.')) {
+      parseNext(p);
+      const n = parseNext(p);
+      if (n.kind !== 'name') throw scriptError('SYNTAX', 'a name expected after "."', n.line, n.col);
+      e = { t: 'member', obj: e, prop: n.text, line: n.line, col: n.col };
+      continue;
+    }
+    if (parseIs(p, '[')) {
+      parseNext(p);
+      const index = parseExpression(p);
+      parseExpect(p, ']');
+      e = { t: 'index', obj: e, index, line: t.line, col: t.col };
+      continue;
+    }
+    if (parseIs(p, '(')) {
+      parseNext(p);
+      const args: Expr[] = [];
+      while (!parseIs(p, ')')) {
+        args.push(parseExpression(p));
+        if (!parseIs(p, ')')) parseExpect(p, ',', '"," or ")"');
+      }
+      parseNext(p);
+      e = { t: 'call', callee: e, args, line: t.line, col: t.col };
+      continue;
+    }
+    return e;
+  }
+}
+function parsePrimary(p: ParseState): Expr {
+  const t = parseNext(p);
+  parseDeeper(p, t);
+  try {
+    if (t.kind === 'num') return { t: 'num', v: t.value as number, line: t.line, col: t.col };
+    if (t.kind === 'str') return { t: 'str', v: t.value as string, line: t.line, col: t.col };
+    if (t.kind === 'name') {
+      if (t.text === 'true' || t.text === 'false') return { t: 'bool', v: t.text === 'true', line: t.line, col: t.col };
+      if (t.text === 'null') return { t: 'null', line: t.line, col: t.col };
+      if (KEYWORDS.has(t.text)) throw scriptError('SYNTAX', `"${t.text}" cannot start an expression`, t.line, t.col);
+      return { t: 'name', name: t.text, line: t.line, col: t.col };
+    }
+    if (t.text === '(') {
+      const e = parseExpression(p);
+      parseExpect(p, ')');
       return e;
     }
-  }
-  function primary(): Expr {
-    const t = next(); deeper(t);
-    try {
-      if (t.kind === 'num') return { t: 'num', v: t.value as number, line: t.line, col: t.col };
-      if (t.kind === 'str') return { t: 'str', v: t.value as string, line: t.line, col: t.col };
-      if (t.kind === 'name') {
-        if (t.text === 'true' || t.text === 'false') return { t: 'bool', v: t.text === 'true', line: t.line, col: t.col };
-        if (t.text === 'null') return { t: 'null', line: t.line, col: t.col };
-        if (KEYWORDS.has(t.text)) throw scriptError('SYNTAX', `"${t.text}" cannot start an expression`, t.line, t.col);
-        return { t: 'name', name: t.text, line: t.line, col: t.col };
+    if (t.text === '[') {
+      const items: Expr[] = [];
+      while (!parseIs(p, ']')) {
+        items.push(parseExpression(p));
+        if (!parseIs(p, ']')) parseExpect(p, ',', '"," or "]"');
       }
-      if (t.text === '(') { const e = expression(); expect(')'); return e; }
-      if (t.text === '[') {
-        const items: Expr[] = [];
-        while (!is(']')) { items.push(expression()); if (!is(']')) expect(',', '"," or "]"'); }
-        next(); return { t: 'array', items, line: t.line, col: t.col };
-      }
-      if (t.text === '{') {
-        const props: [string, Expr][] = [];
-        while (!is('}')) {
-          const key = next();
-          if (key.kind !== 'name' && key.kind !== 'str' && key.kind !== 'num') throw scriptError('SYNTAX', 'a property name expected', key.line, key.col);
-          const name = key.kind === 'str' ? String(key.value) : key.text;
-          // (A shorthand `{ w }` is `{ w: w }`.)
-          if (is(',') || is('}')) { if (key.kind !== 'name') throw scriptError('SYNTAX', '":" expected', key.line, key.col); props.push([name, { t: 'name', name, line: key.line, col: key.col }]); }
-          else { expect(':'); props.push([name, expression()]); }
-          if (!is('}')) expect(',', '"," or "}"');
+      parseNext(p);
+      return { t: 'array', items, line: t.line, col: t.col };
+    }
+    if (t.text === '{') {
+      const props: [string, Expr][] = [];
+      while (!parseIs(p, '}')) {
+        const key = parseNext(p);
+        if (key.kind !== 'name' && key.kind !== 'str' && key.kind !== 'num') throw scriptError('SYNTAX', 'a property name expected', key.line, key.col);
+        const name = key.kind === 'str' ? String(key.value) : key.text;
+        // (A shorthand `{ w }` is `{ w: w }`.)
+        if (parseIs(p, ',') || parseIs(p, '}')) {
+          if (key.kind !== 'name') throw scriptError('SYNTAX', '":" expected', key.line, key.col);
+          props.push([name, { t: 'name', name, line: key.line, col: key.col }]);
+        } else {
+          parseExpect(p, ':');
+          props.push([name, parseExpression(p)]);
         }
-        next(); return { t: 'object', props, line: t.line, col: t.col };
+        if (!parseIs(p, '}')) parseExpect(p, ',', '"," or "}"');
       }
-      throw scriptError('SYNTAX', t.kind === 'end' ? 'the script ends too early' : `unexpected "${t.text}"`, t.line, t.col);
-    } finally { depth--; }
+      parseNext(p);
+      return { t: 'object', props, line: t.line, col: t.col };
+    }
+    throw scriptError('SYNTAX', t.kind === 'end' ? 'the script ends too early' : `unexpected "${t.text}"`, t.line, t.col);
+  } finally {
+    p.depth--;
   }
+}
+
+export function parse(source: string): Stmt[] {
+  const p: ParseState = { tokens: lex(source), k: 0, depth: 0 };
   const out: Stmt[] = [];
-  while (peek().kind !== 'end') out.push(statement());
+  while (parsePeek(p).kind !== 'end') out.push(parseStatement(p));
   return out;
 }
 
@@ -221,6 +360,8 @@ const MADE = new WeakSet<object>();
 const made = <T extends Handle | Builtin>(v: T): T => { MADE.add(v); return v; };
 const isHandle = (v: unknown): v is Handle => typeof v === 'object' && v !== null && MADE.has(v) && 'h' in v;
 const isFn = (v: unknown): v is Builtin => typeof v === 'object' && v !== null && MADE.has(v) && 'fn' in v;
+const isPlainScriptObject = (v: Value): v is Record<string, Value> =>
+  Boolean(v && typeof v === 'object' && !Array.isArray(v) && !isHandle(v) && !isFn(v));
 
 /** Read-only geometry/analysis query builtins available inside `run_script` (#4792). */
 export const SCRIPT_QUERY_NAMES = [
@@ -289,351 +430,439 @@ const COMMON_MISTAKE_HINTS: Readonly<Record<string, string>> = {
   color: 'use set_material({bodies: [...], color: "#rrggbb"}) to color bodies',
 };
 
-/** Runs a parsed script against the host. Throws a refusal (scriptError: typed, with its line) on the first problem. */
-export async function runScript(program: Stmt[], host: ScriptHost): Promise<ScriptRun> {
-  const scopes: Map<string, Value>[] = [new Map()], run: ScriptRun = { calls: [], names: {}, queriesUsed: [] };
-  const seenQueries = new Set<ScriptQueryName>();
-  const commandOf = new Map(host.commands.map(c => [c.replace(/-/g, '_'), c]));
-  let iterations = 0;
-  let queryCalls = 0;
-  const fail = (code: ScriptErrorCode, msg: string, at: Pos): never => { throw scriptError(code, msg, at.line, at.col); };
-  const finite = (n: number, at: Pos, what: string): number => (Number.isFinite(n) ? n : fail('TYPE', `${what} is not a finite number`, at));
-  const checkFiniteValue = (v: Value, at: Pos, what: string): Value => {
-    if (typeof v === 'number') { if (!Number.isFinite(v)) fail('TYPE', `${what} produced a non-finite number`, at); return v; }
-    if (Array.isArray(v)) { for (const x of v) checkFiniteValue(x, at, what); return v; }
-    if (v && typeof v === 'object' && !isHandle(v) && !isFn(v)) { for (const x of Object.values(v)) checkFiniteValue(x, at, what); }
-    return v;
-  };
-  const lookup = (name: string, at: Pos): Value => {
-    for (let s = scopes.length - 1; s >= 0; s--) if (scopes[s].has(name)) return scopes[s].get(name)!;
-    if (name === 'PI') return Math.PI;
-    if (hasOwn(PURE, name) || SPECIAL.has(name) || commandOf.has(name)) return made({ fn: name });
-    if (hasOwn(COMMON_MISTAKE_HINTS, name)) return fail('UNKNOWN_NAME', `"${name}" is not defined (hint: ${COMMON_MISTAKE_HINTS[name]})`, at);
-    return fail('UNKNOWN_NAME', `"${name}" is not defined${similar(name, [...commandOf.keys(), ...SPECIAL, ...Object.keys(PURE)])}`, at);
-  };
-  const num = (v: Value, at: Pos, what: string): number => typeof v === 'number' && Number.isFinite(v) ? v : fail('TYPE', `${what} must be a number`, at);
+interface ScriptExecContext {
+  readonly host: ScriptHost;
+  readonly scopes: Map<string, Value>[];
+  readonly run: ScriptRun;
+  readonly seenQueries: Set<ScriptQueryName>;
+  readonly commandOf: Map<string, string>;
+  iterations: number;
+  queryCalls: number;
+}
 
-  async function exec(stmts: Stmt[]): Promise<void> {
-    for (const s of stmts) {
-      if (s.t === 'const') await declare(s.name, s.init, s);
-      else if (s.t === 'consts') for (const d of s.decls) await declare(d.name, d.init, d);
-      else if (s.t === 'expr') await evaluate(s.expr);
-      else if (s.t === 'if') { const c = await evaluate(s.test); scopes.push(new Map()); try { await exec(truthy(c) ? s.then : s.else); } finally { scopes.pop(); } }
-      else {
-        const items = await evaluate(s.iter);
-        if (!Array.isArray(items)) fail('TYPE', 'for … of takes a list (range(n) makes one)', s.iter);
-        for (const item of items as Value[]) {
-          if (++iterations > SCRIPT_LIMITS.iterations) fail('LIMIT', `more than ${SCRIPT_LIMITS.iterations} loop iterations`, s);
-          scopes.push(new Map([[s.name, item]])); try { await exec(s.body); } finally { scopes.pop(); }
-        }
+function scriptFail(code: ScriptErrorCode, msg: string, at: Pos): never {
+  throw scriptError(code, msg, at.line, at.col);
+}
+function scriptFinite(n: number, at: Pos, what: string): number {
+  return Number.isFinite(n) ? n : scriptFail('TYPE', `${what} is not a finite number`, at);
+}
+function scriptCheckFiniteValue(v: Value, at: Pos, what: string): Value {
+  if (typeof v === 'number') { if (!Number.isFinite(v)) scriptFail('TYPE', `${what} produced a non-finite number`, at); return v; }
+  if (Array.isArray(v)) { for (const x of v) scriptCheckFiniteValue(x, at, what); return v; }
+  if (v && typeof v === 'object' && !isHandle(v) && !isFn(v)) { for (const x of Object.values(v)) scriptCheckFiniteValue(x, at, what); }
+  return v;
+}
+function scriptLookup(ctx: ScriptExecContext, name: string, at: Pos): Value {
+  for (let s = ctx.scopes.length - 1; s >= 0; s--) if (ctx.scopes[s].has(name)) return ctx.scopes[s].get(name)!;
+  if (name === 'PI') return Math.PI;
+  if (hasOwn(PURE, name) || SPECIAL.has(name) || ctx.commandOf.has(name)) return made({ fn: name });
+  if (hasOwn(COMMON_MISTAKE_HINTS, name)) return scriptFail('UNKNOWN_NAME', `"${name}" is not defined (hint: ${COMMON_MISTAKE_HINTS[name]})`, at);
+  return scriptFail('UNKNOWN_NAME', `"${name}" is not defined${similar(name, [...ctx.commandOf.keys(), ...SPECIAL, ...Object.keys(PURE)])}`, at);
+}
+function scriptNum(v: Value, at: Pos, what: string): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : scriptFail('TYPE', `${what} must be a number`, at);
+}
+function scriptIndexOf(ctx: ScriptExecContext, id: string, at: Pos): number {
+  const i = ctx.host.indexOf(id);
+  return i >= 0 ? i : scriptFail('TYPE', `feature ${id} is no longer in the part`, at);
+}
+function scriptFaceSel(v: Value, at: Pos): unknown {
+  if (typeof v === 'string') return v;
+  if (isHandle(v) && v.h === 'face') return v.sel;
+  return scriptFail('TYPE', 'a face: a feature\'s role (plate.top), face({…}) or a name', at);
+}
+/** A value as tool JSON: handles in feature JSON become node indices; functions and prototype keys refused. */
+function scriptPlain(ctx: ScriptExecContext, v: Value, at: Pos): unknown {
+  if (Array.isArray(v)) return v.map(x => scriptPlain(ctx, x, at));
+  if (isFn(v) || typeof v === 'function') return scriptFail('TYPE', 'a function cannot be passed as a value', at);
+  if (isHandle(v)) { if (v.h === 'feature') return scriptIndexOf(ctx, v.id, at); if (v.h === 'body') return v.key; return v.sel; }
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v)) {
+      if (FORBIDDEN_PROPS.has(k)) return scriptFail('TYPE', `property "${k}" is not allowed`, at);
+      out[k] = scriptPlain(ctx, x, at);
+    }
+    return out;
+  }
+  if (typeof v === 'number' && !Number.isFinite(v)) return scriptFail('TYPE', 'a value is not a finite number', at);
+  return v;
+}
+function scriptEntitySel(v: Value, at: Pos): unknown {
+  if (typeof v === 'string') return v;
+  if (isHandle(v) && (v.h === 'face' || v.h === 'edge')) return v.sel;
+  return scriptFail('TYPE', 'an entity: a face (plate.top), edge(a, b), face({…}), or a name', at);
+}
+function scriptOptionalBodyTarget(ctx: ScriptExecContext, args: Value[], at: Expr & { t: 'call' }, fnName: string): string | null {
+  if (args.length === 0) return null;
+  if (args.length > 1) scriptFail('TYPE', `${fnName} takes at most one target (feature, body, or body key)`, at);
+  const t = args[0];
+  if (t === null) return null;
+  if (typeof t === 'string') return t;
+  if (isHandle(t) && t.h === 'body') return t.key;
+  if (isHandle(t) && t.h === 'feature') { scriptIndexOf(ctx, t.id, at.args[0]); return ctx.host.bodyOf(t.id); }
+  return scriptFail('TYPE', `${fnName} target must be a feature handle, body handle, or body key string`, at.args[0]);
+}
+
+async function scriptRunTool(ctx: ScriptExecContext, name: string, args: Record<string, unknown>, at: Pos): Promise<Value> {
+  if (ctx.run.calls.length + ctx.queryCalls >= SCRIPT_LIMITS.calls) scriptFail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and features in one script`, at);
+  const r = await ctx.host.call(name, args, { line: at.line, col: at.col });
+  if (!r.ok) return scriptFail('REFUSED', r.why, at);
+  ctx.run.calls.push({ line: at.line, tool: name, did: r.did, features: r.added });
+  if (typeof r.part === 'string' && r.part) return r.part;
+  return r.added.length ? made({ h: 'feature', id: r.added[r.added.length - 1] }) : true;
+}
+
+async function scriptRunQuery(ctx: ScriptExecContext, name: ScriptQueryName, args: Value[], at: Expr & { t: 'call' }): Promise<Value> {
+  if (ctx.run.calls.length + ctx.queryCalls >= SCRIPT_LIMITS.calls) {
+    scriptFail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and queries in one script`, at);
+  }
+  const queryFn = ctx.host.query;
+  if (!queryFn) {
+    return scriptFail('REFUSED', `read-only query "${name}" is not supported by this host`, at);
+  }
+  let queryArgs: unknown[];
+  switch (name) {
+    case 'measure_distance':
+    case 'measure_angle': {
+      if (args.length !== 2) scriptFail('TYPE', `${name} takes two faces or edges`, at);
+      queryArgs = [scriptEntitySel(args[0], at.args[0]), scriptEntitySel(args[1], at.args[1])];
+      break;
+    }
+    case 'volume':
+    case 'mass':
+    case 'bbox': {
+      queryArgs = [scriptOptionalBodyTarget(ctx, args, at, name)];
+      break;
+    }
+    case 'requirements_check': {
+      if (args.length > 1) scriptFail('TYPE', 'requirements_check takes 0 or 1 optional target argument', at);
+      queryArgs = [];
+      break;
+    }
+    case 'feature_props': {
+      if (args.length !== 1) scriptFail('TYPE', 'feature_props takes one feature handle, feature id, or node index', at);
+      const target = args[0];
+      if (isHandle(target) && target.h === 'feature') {
+        scriptIndexOf(ctx, target.id, at.args[0]);
+        queryArgs = [target.id];
+      } else if (typeof target === 'string') {
+        if (ctx.host.indexOf(target) < 0) scriptFail('REFUSED', `no feature "${target}" in the part`, at.args[0]);
+        queryArgs = [target];
+      } else if (typeof target === 'number' && Number.isInteger(target)) {
+        const id = ctx.host.idAt(target);
+        if (!id) scriptFail('REFUSED', `no feature at index ${target}`, at.args[0]);
+        queryArgs = [id];
+      } else {
+        scriptFail('TYPE', 'feature_props takes a feature handle, feature id ("n1"), or node index', at.args[0]);
+        queryArgs = [];
       }
+      break;
+    }
+    case 'face_props': {
+      if (args.length !== 1) scriptFail('TYPE', 'face_props takes one face handle or face name', at);
+      queryArgs = [scriptFaceSel(args[0], at.args[0])];
+      break;
     }
   }
-
-  async function declare(name: string, init: Expr, at: Pos): Promise<void> {
-    const scope = scopes[scopes.length - 1];
-    if (scope.has(name)) fail('TYPE', `"${name}" is already set`, at);
-    const v = await evaluate(init); scope.set(name, v);
-    if (scopes.length === 1 && isHandle(v) && v.h === 'feature') run.names[name] = v.id;
+  ctx.queryCalls++;
+  if (!ctx.seenQueries.has(name)) {
+    ctx.seenQueries.add(name);
+    ctx.run.queriesUsed.push(name);
   }
-  async function evaluate(e: Expr): Promise<Value> {
-    switch (e.t) {
-      case 'num': return e.v;
-      case 'str': return e.v;
-      case 'bool': return e.v;
-      case 'null': return null;
-      case 'name': return lookup(e.name, e);
-      case 'array': { const out: Value[] = []; for (const x of e.items) out.push(await evaluate(x)); if (out.length > SCRIPT_LIMITS.arrayItems) fail('LIMIT', `a list of more than ${SCRIPT_LIMITS.arrayItems}`, e); return out; }
-      case 'object': {
-        const out = Object.create(null) as Record<string, Value>;
-        for (const [k, x] of e.props) {
-          if (FORBIDDEN_PROPS.has(k)) fail('TYPE', `property "${k}" is not allowed`, x);
-          out[k] = await evaluate(x);
-        }
-        return out;
-      }
-      case 'unary': {
-        const v = await evaluate(e.arg);
-        if (e.op === '!') return !truthy(v);
-        const n = num(v, e.arg, `the operand of ${e.op}`); return e.op === '-' ? -n : n;
-      }
-      case 'binary': {
-        if (e.op === '&&') { const l = await evaluate(e.left); return truthy(l) ? evaluate(e.right) : l; }
-        if (e.op === '||') { const l = await evaluate(e.left); return truthy(l) ? l : evaluate(e.right); }
-        const l = await evaluate(e.left), r = await evaluate(e.right);
-        if (e.op === '==' || e.op === '===') return same(l, r);
-        if (e.op === '!=' || e.op === '!==') return !same(l, r);
-        if (e.op === '+' && (typeof l === 'string' || typeof r === 'string')) { if (isHandle(l) || isHandle(r) || typeof l === 'object' || typeof r === 'object' || typeof l === 'function' || typeof r === 'function') fail('TYPE', '+ joins numbers or strings', e); return `${l as string}${r as string}`; }
-        const a = num(l, e.left, `the left of ${e.op}`), b = num(r, e.right, `the right of ${e.op}`);
-        switch (e.op) {
-          case '+': return finite(a + b, e, 'the result of +'); case '-': return finite(a - b, e, 'the result of -'); case '*': return finite(a * b, e, 'the result of *');
-          case '/': return b === 0 ? fail('TYPE', 'division by zero', e) : finite(a / b, e, 'the result of /');
-          case '%': return b === 0 ? fail('TYPE', 'division by zero', e) : finite(a % b, e, 'the result of %');
-          case '<': return a < b; case '>': return a > b; case '<=': return a <= b; case '>=': return a >= b;
-        }
-        return fail('SYNTAX', `unknown operator ${e.op}`, e);
-      }
-      case 'cond': return truthy(await evaluate(e.test)) ? evaluate(e.then) : evaluate(e.else);
-      case 'index': {
-        const o = await evaluate(e.obj), i = await evaluate(e.index);
-        if (Array.isArray(o)) { const n = num(i, e.index, 'an index'); if (!Number.isInteger(n) || n < 0 || n >= o.length) fail('TYPE', `index ${n} is outside the list (0–${o.length - 1})`, e.index); return o[n]; }
-        if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && typeof i === 'string') {
-          if (FORBIDDEN_PROPS.has(i) || !hasOwn(o, i)) fail('TYPE', `no property "${i}"`, e);
-          return (o as Record<string, Value>)[i];
-        }
-        return fail('TYPE', 'only lists and objects can be indexed', e);
-      }
-      case 'member': {
-        const o = await evaluate(e.obj);
-        if (isHandle(o) && o.h === 'feature') {
-          if (e.prop === 'id') return o.id;
-          if (e.prop === 'body') return made({ h: 'body', key: host.bodyOf(o.id) });
-          if (e.prop === 'side' || e.prop === 'face') return made({ fn: e.prop, self: o });
-          return made({ h: 'face', sel: { feature: o.id, role: e.prop } });
-        }
-        if (Array.isArray(o) && e.prop === 'length') return o.length;
-        if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && !Array.isArray(o)) {
-          if (FORBIDDEN_PROPS.has(e.prop) || !hasOwn(o, e.prop)) fail('TYPE', `no property "${e.prop}"`, e);
-          return (o as Record<string, Value>)[e.prop];
-        }
-        return fail('TYPE', `"${e.prop}" of something that has none`, e);
-      }
-      case 'call': {
-        const callee = await evaluate(e.callee);
-        if (!isFn(callee)) return fail('TYPE', 'only commands and built-in functions can be called', e.callee);
-        const args: Value[] = []; for (const a of e.args) args.push(await evaluate(a));
-        return call(callee, args, e);
-      }
-    }
-  }
+  const res = await queryFn.call(ctx.host, name, queryArgs);
+  if (!res.ok) return scriptFail('REFUSED', res.why, at);
+  return scriptCheckFiniteValue(res.value, at, `${name}()`);
+}
 
-  async function call(f: Builtin, args: Value[], at: Expr & { t: 'call' }): Promise<Value> {
-    const name = f.fn;
-    if (f.self) {
-      // A feature's face by role: .side(k) (by position) or .side("e3") (by the sketch edge's id); .face(role).
-      const v = args[0];
-      if (name === 'side') { if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: `side${v}` } }); if (typeof v === 'string') return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: `side[${v}]` } }); return fail('TYPE', '.side takes a position (0, 1, …) or a sketch edge id ("e3")', at); }
-      if (typeof v !== 'string') return fail('TYPE', '.face takes a role ("top", "cut", "side2", …)', at);
-      return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: v } });
+async function scriptCall(ctx: ScriptExecContext, f: Builtin, initialArgs: Value[], at: Expr & { t: 'call' }): Promise<Value> {
+  let args = initialArgs;
+  const name = f.fn;
+  if (f.self) {
+    // A feature's face by role: .side(k) (by position) or .side("e3") (by the sketch edge's id); .face(role).
+    const v = args[0];
+    if (name === 'side') {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0) return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: `side${v}` } });
+      if (typeof v === 'string') return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: `side[${v}]` } });
+      return scriptFail('TYPE', '.side takes a position (0, 1, …) or a sketch edge id ("e3")', at);
     }
-    if (hasOwn(PURE, name)) {
-      if (!args.length) fail('TYPE', `${name} takes a number`, at);
-      return finite(PURE[name](args.map((a, i) => num(a, at.args[i], `${name}'s argument`))), at, `${name}()`);
-    }
-    if (SCRIPT_QUERY_SET.has(name)) {
-      return runQuery(name as ScriptQueryName, args, at);
-    }
-    switch (name) {
-      case 'range': {
-        const n = args.map((a, i) => num(a, at.args[i], 'range\'s arguments'));
-        const [a, b, s] = n.length === 1 ? [0, n[0], 1] : [n[0], n[1], n[2] ?? 1];
-        if (!n.length || n.length > 3 || s === 0) return fail('TYPE', 'range(n), range(a, b) or range(a, b, step) with a step not 0', at);
-        const out: number[] = [];
-        for (let x = a; s > 0 ? x < b - 1e-12 : x > b + 1e-12; x += s) { out.push(x); if (out.length > SCRIPT_LIMITS.arrayItems) fail('LIMIT', `a range of more than ${SCRIPT_LIMITS.arrayItems}`, at); }
-        return out;
-      }
-      case 'face': { const o = args[0]; if (!o || typeof o !== 'object' || Array.isArray(o) || isHandle(o)) return fail('TYPE', 'face takes {normal: [x, y, z], pick?: "max" | "min", on?: body key, all?: true}', at); return made({ h: 'face', sel: plain(o, at) }); }
-      case 'edge': { if (args.length !== 2) fail('TYPE', 'edge takes two faces (the edge between them)', at); return made({ h: 'edge', sel: { between: args.map((a, i) => faceSel(a, at.args[i])) } }); }
-      case 'body': { if (typeof args[0] !== 'string') fail('TYPE', 'body takes a body key ("b1")', at); return made({ h: 'body', key: args[0] as string }); }
-      case 'ref': { const h = args[0]; if (!isHandle(h) || h.h !== 'feature') fail('TYPE', 'ref takes a feature', at); const side = args[1] === undefined ? 'solid' : args[1]; if (typeof side !== 'string') fail('TYPE', 'ref\'s side is a string ("solid", "negative", …)', at); return { node: indexOf((h as { id: string }).id, at), side }; }
-      case 'node': {
-        const v = args[0];
-        if (typeof v === 'string') { if (host.indexOf(v) < 0) fail('TYPE', `no feature ${v} in the part`, at); return made({ h: 'feature', id: v }); }
-        if (typeof v === 'number' && Number.isInteger(v)) { const id = host.idAt(v); return id ? made({ h: 'feature', id }) : fail('TYPE', `no feature at index ${v}`, at); }
-        return fail('TYPE', 'node takes a feature id ("f3") or a node index', at);
-      }
-      case 'feature': {
-        if ((args.length !== 1 && args.length !== 2) || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
-          fail('TYPE', 'feature takes one feature node ({kind: …}, as add_features takes them)', at);
-        }
-        const toolArgs: Record<string, unknown> = { features: [plain(args[0], at)] };
-        if (args.length === 2) {
-          const opts = args[1];
-          if (!opts || typeof opts !== 'object' || Array.isArray(opts) || isHandle(opts)) fail('TYPE', 'feature options must be {part?}', at);
-          const p = (opts as Record<string, Value>).part;
-          if (p !== undefined) {
-            if (typeof p !== 'string' || !p) fail('TYPE', 'feature option part must be a non-empty string', at);
-            toolArgs.part = p;
-          }
-        }
-        return tool('add_features', toolArgs, at);
-      }
-      case 'set_parameters':
-      case 'add_part':
-      case 'place_part':
-      case 'add_mate':
-      case 'lock_part':
-      case 'pattern_part':
-      case 'cut_parts':
-      case 'add_assembly_step':
-      case 'set_material': {
-        if (host.allowAssembly === false && ASSEMBLY_SCRIPT_CALLS.has(name)) {
-          fail('REFUSED', `assembly scope commands ("${name}") are disabled for this run_script call`, at);
-        }
-        if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
-          fail('TYPE', `${name} takes an argument object ({…})`, at);
-        }
-        return tool(name, plain(args[0], at) as Record<string, unknown>, at);
-      }
-      case 'edit': {
-        const h = args[0]; if (!isHandle(h) || h.h !== 'feature') fail('TYPE', 'edit takes a feature and its new values', at);
-        const values = args[1]; if (!values || typeof values !== 'object' || Array.isArray(values) || isHandle(values)) fail('TYPE', 'edit takes {key: value} values', at);
-        await tool('edit_feature', { index: indexOf((h as { id: string }).id, at), values: plain(values, at) }, at); return h;
-      }
-      case 'requirements': {
-        // (The brief as checks, A5.4: set_requirements, so a script carries what it must meet and cad-cli --check runs it.)
-        if (args.length !== 1 || !Array.isArray(args[0])) fail('TYPE', 'requirements takes a list of {id, source, hard?, check}', at);
-        await tool('set_requirements', { requirements: plain(args[0], at) }, at); return true;
-      }
-      case 'brief': {
-        // (The intent, A6.1: set_brief, so a script carries its purpose, process and material with their basis.)
-        if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) fail('TYPE', 'brief takes {field: {value, basis, source?, why?}}', at);
-        await tool('set_brief', { fields: plain(args[0], at) }, at); return true;
-      }
-      case 'remove': { const h = args[0]; if (!isHandle(h) || h.h !== 'feature') fail('TYPE', 'remove takes a feature', at); await tool('delete_feature', { index: indexOf((h as { id: string }).id, at) }, at); return true; }
-    }
-    // A command: an optional selection (a face, edge or feature, or a list of them), optional values, and optional trailing {part}.
-    const command = commandOf.get(name)!;
-    let selection: Value | undefined, values: Value | undefined, partTarget: string | undefined;
-    const isPlainObj = (v: Value): v is Record<string, Value> => Boolean(v && typeof v === 'object' && !Array.isArray(v) && !isHandle(v) && !isFn(v));
-    if (args.length >= 2 && isPlainObj(args[args.length - 1]) && Object.keys(args[args.length - 1] as object).length === 1 && typeof (args[args.length - 1] as Record<string, Value>).part === 'string' && isPlainObj(args[args.length - 2])) {
-      partTarget = (args[args.length - 1] as Record<string, Value>).part as string;
-      args = args.slice(0, -1);
-    }
-    const booleanBodyCommand = command === 'union' || command === 'difference' || command === 'intersect';
-    const extraSelections: Value[] = [];
-    for (const [i, a] of args.entries()) {
-      if (isPlainObj(a) && values === undefined && i === args.length - 1) values = a;
-      else if (selection === undefined && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) selection = a;
-      else if (booleanBodyCommand && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) extraSelections.push(a);
-      else fail('TYPE', `${name} takes a selection (faces, edges or features) and then {values}`, at.args[i]);
-    }
-    const out: Record<string, unknown> = { command, ...(partTarget ? { part: partTarget } : {}) };
-    if (values) out.values = plain(values, at);
-    if (selection !== undefined) {
-      const faces: unknown[] = [], edges: unknown[] = [], bodies: string[] = [];
-      const flat = [selection, ...extraSelections].flatMap(item => Array.isArray(item) ? item : [item]);
-      for (const s of flat) {
-        if (typeof s === 'string') {
-          if (booleanBodyCommand && !s.includes('.') && !s.includes('|')) bodies.push(s);
-          else (s.includes('|') ? edges : faces).push(s);
-        }
-        else if (isHandle(s) && s.h === 'face') faces.push(s.sel);
-        else if (isHandle(s) && s.h === 'edge') edges.push(s.sel);
-        else if (isHandle(s) && s.h === 'body') bodies.push(s.key);
-        else if (isHandle(s) && s.h === 'feature') bodies.push(host.bodyOf(s.id));
-        else fail('TYPE', 'a selection holds faces, edges, bodies or features', at);
-      }
-      if (faces.length) out.faces = faces; if (edges.length) out.edges = edges; if (bodies.length) out.bodies = bodies;
-    }
-    return tool('run_command', out, at);
+    if (typeof v !== 'string') return scriptFail('TYPE', '.face takes a role ("top", "cut", "side2", …)', at);
+    return made({ h: 'face', sel: { feature: (f.self as { id: string }).id, role: v } });
   }
-
-  function indexOf(id: string, at: Pos): number { const i = host.indexOf(id); return i >= 0 ? i : fail('TYPE', `feature ${id} is no longer in the part`, at); }
-  function faceSel(v: Value, at: Pos): unknown { if (typeof v === 'string') return v; if (isHandle(v) && v.h === 'face') return v.sel; return fail('TYPE', 'a face: a feature\'s role (plate.top), face({…}) or a name', at); }
-  /** A value as tool JSON: handles in feature JSON become node indices; functions and prototype keys refused. */
-  function plain(v: Value, at: Pos): unknown {
-    if (Array.isArray(v)) return v.map(x => plain(x, at));
-    if (isFn(v) || typeof v === 'function') return fail('TYPE', 'a function cannot be passed as a value', at);
-    if (isHandle(v)) { if (v.h === 'feature') return indexOf(v.id, at); if (v.h === 'body') return v.key; return v.sel; }
-    if (v && typeof v === 'object') {
-      const out: Record<string, unknown> = {};
-      for (const [k, x] of Object.entries(v)) {
-        if (FORBIDDEN_PROPS.has(k)) return fail('TYPE', `property "${k}" is not allowed`, at);
-        out[k] = plain(x, at);
+  if (hasOwn(PURE, name)) {
+    if (!args.length) scriptFail('TYPE', `${name} takes a number`, at);
+    return scriptFinite(PURE[name](args.map((a, i) => scriptNum(a, at.args[i], `${name}'s argument`))), at, `${name}()`);
+  }
+  if (SCRIPT_QUERY_SET.has(name)) {
+    return scriptRunQuery(ctx, name as ScriptQueryName, args, at);
+  }
+  switch (name) {
+    case 'range': {
+      const n = args.map((a, i) => scriptNum(a, at.args[i], 'range\'s arguments'));
+      const [a, b, s] = n.length === 1 ? [0, n[0], 1] : [n[0], n[1], n[2] ?? 1];
+      if (!n.length || n.length > 3 || s === 0) return scriptFail('TYPE', 'range(n), range(a, b) or range(a, b, step) with a step not 0', at);
+      const out: number[] = [];
+      for (let x = a; s > 0 ? x < b - 1e-12 : x > b + 1e-12; x += s) {
+        out.push(x);
+        if (out.length > SCRIPT_LIMITS.arrayItems) scriptFail('LIMIT', `a range of more than ${SCRIPT_LIMITS.arrayItems}`, at);
       }
       return out;
     }
-    if (typeof v === 'number' && !Number.isFinite(v)) return fail('TYPE', 'a value is not a finite number', at);
-    return v;
-  }
-  function entitySel(v: Value, at: Pos): unknown {
-    if (typeof v === 'string') return v;
-    if (isHandle(v) && (v.h === 'face' || v.h === 'edge')) return v.sel;
-    return fail('TYPE', 'an entity: a face (plate.top), edge(a, b), face({…}), or a name', at);
-  }
-  function optionalBodyTarget(args: Value[], at: Expr & { t: 'call' }, fnName: string): string | null {
-    if (args.length === 0) return null;
-    if (args.length > 1) fail('TYPE', `${fnName} takes at most one target (feature, body, or body key)`, at);
-    const t = args[0];
-    if (t === null) return null;
-    if (typeof t === 'string') return t;
-    if (isHandle(t) && t.h === 'body') return t.key;
-    if (isHandle(t) && t.h === 'feature') { indexOf(t.id, at.args[0]); return host.bodyOf(t.id); }
-    return fail('TYPE', `${fnName} target must be a feature handle, body handle, or body key string`, at.args[0]);
-  }
-  async function runQuery(name: ScriptQueryName, args: Value[], at: Expr & { t: 'call' }): Promise<Value> {
-    if (run.calls.length + queryCalls >= SCRIPT_LIMITS.calls) {
-      fail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and queries in one script`, at);
+    case 'face': {
+      const o = args[0];
+      if (!o || typeof o !== 'object' || Array.isArray(o) || isHandle(o)) return scriptFail('TYPE', 'face takes {normal: [x, y, z], pick?: "max" | "min", on?: body key, all?: true}', at);
+      return made({ h: 'face', sel: scriptPlain(ctx, o, at) });
     }
-    const queryFn = host.query;
-    if (!queryFn) {
-      return fail('REFUSED', `read-only query "${name}" is not supported by this host`, at);
+    case 'edge': {
+      if (args.length !== 2) scriptFail('TYPE', 'edge takes two faces (the edge between them)', at);
+      return made({ h: 'edge', sel: { between: args.map((a, i) => scriptFaceSel(a, at.args[i])) } });
     }
-    let queryArgs: unknown[];
-    switch (name) {
-      case 'measure_distance':
-      case 'measure_angle': {
-        if (args.length !== 2) fail('TYPE', `${name} takes two faces or edges`, at);
-        queryArgs = [entitySel(args[0], at.args[0]), entitySel(args[1], at.args[1])];
-        break;
+    case 'body': {
+      if (typeof args[0] !== 'string') scriptFail('TYPE', 'body takes a body key ("b1")', at);
+      return made({ h: 'body', key: args[0] as string });
+    }
+    case 'ref': {
+      const h = args[0];
+      if (!isHandle(h) || h.h !== 'feature') scriptFail('TYPE', 'ref takes a feature', at);
+      const side = args[1] === undefined ? 'solid' : args[1];
+      if (typeof side !== 'string') scriptFail('TYPE', 'ref\'s side is a string ("solid", "negative", …)', at);
+      return { node: scriptIndexOf(ctx, (h as { id: string }).id, at), side };
+    }
+    case 'node': {
+      const v = args[0];
+      if (typeof v === 'string') { if (ctx.host.indexOf(v) < 0) scriptFail('TYPE', `no feature ${v} in the part`, at); return made({ h: 'feature', id: v }); }
+      if (typeof v === 'number' && Number.isInteger(v)) { const id = ctx.host.idAt(v); return id ? made({ h: 'feature', id }) : scriptFail('TYPE', `no feature at index ${v}`, at); }
+      return scriptFail('TYPE', 'node takes a feature id ("f3") or a node index', at);
+    }
+    case 'feature': {
+      if ((args.length !== 1 && args.length !== 2) || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
+        scriptFail('TYPE', 'feature takes one feature node ({kind: …}, as add_features takes them)', at);
       }
-      case 'volume':
-      case 'mass':
-      case 'bbox': {
-        queryArgs = [optionalBodyTarget(args, at, name)];
-        break;
-      }
-      case 'requirements_check': {
-        if (args.length > 1) fail('TYPE', 'requirements_check takes 0 or 1 optional target argument', at);
-        queryArgs = [];
-        break;
-      }
-      case 'feature_props': {
-        if (args.length !== 1) fail('TYPE', 'feature_props takes one feature handle, feature id, or node index', at);
-        const target = args[0];
-        if (isHandle(target) && target.h === 'feature') {
-          indexOf(target.id, at.args[0]);
-          queryArgs = [target.id];
-        } else if (typeof target === 'string') {
-          if (host.indexOf(target) < 0) fail('REFUSED', `no feature "${target}" in the part`, at.args[0]);
-          queryArgs = [target];
-        } else if (typeof target === 'number' && Number.isInteger(target)) {
-          const id = host.idAt(target);
-          if (!id) fail('REFUSED', `no feature at index ${target}`, at.args[0]);
-          queryArgs = [id];
-        } else {
-          fail('TYPE', 'feature_props takes a feature handle, feature id ("n1"), or node index', at.args[0]);
-          queryArgs = [];
+      const toolArgs: Record<string, unknown> = { features: [scriptPlain(ctx, args[0], at)] };
+      if (args.length === 2) {
+        const opts = args[1];
+        if (!opts || typeof opts !== 'object' || Array.isArray(opts) || isHandle(opts)) scriptFail('TYPE', 'feature options must be {part?}', at);
+        const p = (opts as Record<string, Value>).part;
+        if (p !== undefined) {
+          if (typeof p !== 'string' || !p) scriptFail('TYPE', 'feature option part must be a non-empty string', at);
+          toolArgs.part = p;
         }
-        break;
       }
-      case 'face_props': {
-        if (args.length !== 1) fail('TYPE', 'face_props takes one face handle or face name', at);
-        queryArgs = [faceSel(args[0], at.args[0])];
-        break;
+      return scriptRunTool(ctx, 'add_features', toolArgs, at);
+    }
+    case 'set_parameters':
+    case 'add_part':
+    case 'place_part':
+    case 'add_mate':
+    case 'lock_part':
+    case 'pattern_part':
+    case 'cut_parts':
+    case 'add_assembly_step':
+    case 'set_material': {
+      if (ctx.host.allowAssembly === false && ASSEMBLY_SCRIPT_CALLS.has(name)) {
+        scriptFail('REFUSED', `assembly scope commands ("${name}") are disabled for this run_script call`, at);
       }
+      if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) {
+        scriptFail('TYPE', `${name} takes an argument object ({…})`, at);
+      }
+      return scriptRunTool(ctx, name, scriptPlain(ctx, args[0], at) as Record<string, unknown>, at);
     }
-    queryCalls++;
-    if (!seenQueries.has(name)) {
-      seenQueries.add(name);
-      run.queriesUsed.push(name);
+    case 'edit': {
+      const h = args[0]; if (!isHandle(h) || h.h !== 'feature') scriptFail('TYPE', 'edit takes a feature and its new values', at);
+      const values = args[1]; if (!values || typeof values !== 'object' || Array.isArray(values) || isHandle(values)) scriptFail('TYPE', 'edit takes {key: value} values', at);
+      await scriptRunTool(ctx, 'edit_feature', { index: scriptIndexOf(ctx, (h as { id: string }).id, at), values: scriptPlain(ctx, values, at) }, at);
+      return h;
     }
-    const res = await queryFn.call(host, name, queryArgs);
-    if (!res.ok) return fail('REFUSED', res.why, at);
-    return checkFiniteValue(res.value, at, `${name}()`);
+    case 'requirements': {
+      // (The brief as checks, A5.4: set_requirements, so a script carries what it must meet and cad-cli --check runs it.)
+      if (args.length !== 1 || !Array.isArray(args[0])) scriptFail('TYPE', 'requirements takes a list of {id, source, hard?, check}', at);
+      await scriptRunTool(ctx, 'set_requirements', { requirements: scriptPlain(ctx, args[0], at) }, at);
+      return true;
+    }
+    case 'brief': {
+      // (The intent, A6.1: set_brief, so a script carries its purpose, process and material with their basis.)
+      if (args.length !== 1 || !args[0] || typeof args[0] !== 'object' || Array.isArray(args[0]) || isHandle(args[0])) scriptFail('TYPE', 'brief takes {field: {value, basis, source?, why?}}', at);
+      await scriptRunTool(ctx, 'set_brief', { fields: scriptPlain(ctx, args[0], at) }, at);
+      return true;
+    }
+    case 'remove': {
+      const h = args[0];
+      if (!isHandle(h) || h.h !== 'feature') scriptFail('TYPE', 'remove takes a feature', at);
+      await scriptRunTool(ctx, 'delete_feature', { index: scriptIndexOf(ctx, (h as { id: string }).id, at) }, at);
+      return true;
+    }
   }
-  async function tool(name: string, args: Record<string, unknown>, at: Pos): Promise<Value> {
-    if (run.calls.length + queryCalls >= SCRIPT_LIMITS.calls) fail('LIMIT', `more than ${SCRIPT_LIMITS.calls} commands and features in one script`, at);
-    const r = await host.call(name, args, { line: at.line, col: at.col });
-    if (!r.ok) return fail('REFUSED', r.why, at);
-    run.calls.push({ line: at.line, tool: name, did: r.did, features: r.added });
-    if (typeof r.part === 'string' && r.part) return r.part;
-    return r.added.length ? made({ h: 'feature', id: r.added[r.added.length - 1] }) : true;
+  // A command: an optional selection (a face, edge or feature, or a list of them), optional values, and optional trailing {part}.
+  const command = ctx.commandOf.get(name)!;
+  let selection: Value | undefined, values: Value | undefined, partTarget: string | undefined;
+  if (args.length >= 2 && isPlainScriptObject(args[args.length - 1]) && Object.keys(args[args.length - 1] as object).length === 1 && typeof (args[args.length - 1] as Record<string, Value>).part === 'string' && isPlainScriptObject(args[args.length - 2])) {
+    partTarget = (args[args.length - 1] as Record<string, Value>).part as string;
+    args = args.slice(0, -1);
   }
+  const booleanBodyCommand = command === 'union' || command === 'difference' || command === 'intersect';
+  const extraSelections: Value[] = [];
+  for (const [i, a] of args.entries()) {
+    if (isPlainScriptObject(a) && values === undefined && i === args.length - 1) values = a;
+    else if (selection === undefined && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) selection = a;
+    else if (booleanBodyCommand && (isHandle(a) || Array.isArray(a) || typeof a === 'string')) extraSelections.push(a);
+    else scriptFail('TYPE', `${name} takes a selection (faces, edges or features) and then {values}`, at.args[i]);
+  }
+  const out: Record<string, unknown> = { command, ...(partTarget ? { part: partTarget } : {}) };
+  if (values) out.values = scriptPlain(ctx, values, at);
+  if (selection !== undefined) {
+    const faces: unknown[] = [], edges: unknown[] = [], bodies: string[] = [];
+    const flat = [selection, ...extraSelections].flatMap(item => Array.isArray(item) ? item : [item]);
+    for (const s of flat) {
+      if (typeof s === 'string') {
+        if (booleanBodyCommand && !s.includes('.') && !s.includes('|')) bodies.push(s);
+        else (s.includes('|') ? edges : faces).push(s);
+      }
+      else if (isHandle(s) && s.h === 'face') faces.push(s.sel);
+      else if (isHandle(s) && s.h === 'edge') edges.push(s.sel);
+      else if (isHandle(s) && s.h === 'body') bodies.push(s.key);
+      else if (isHandle(s) && s.h === 'feature') bodies.push(ctx.host.bodyOf(s.id));
+      else scriptFail('TYPE', 'a selection holds faces, edges, bodies or features', at);
+    }
+    if (faces.length) out.faces = faces;
+    if (edges.length) out.edges = edges;
+    if (bodies.length) out.bodies = bodies;
+  }
+  return scriptRunTool(ctx, 'run_command', out, at);
+}
 
-  await exec(program);
-  return run;
+async function scriptEvaluate(ctx: ScriptExecContext, e: Expr): Promise<Value> {
+  switch (e.t) {
+    case 'num': return e.v;
+    case 'str': return e.v;
+    case 'bool': return e.v;
+    case 'null': return null;
+    case 'name': return scriptLookup(ctx, e.name, e);
+    case 'array': {
+      const out: Value[] = [];
+      for (const x of e.items) out.push(await scriptEvaluate(ctx, x));
+      if (out.length > SCRIPT_LIMITS.arrayItems) scriptFail('LIMIT', `a list of more than ${SCRIPT_LIMITS.arrayItems}`, e);
+      return out;
+    }
+    case 'object': {
+      const out = Object.create(null) as Record<string, Value>;
+      for (const [k, x] of e.props) {
+        if (FORBIDDEN_PROPS.has(k)) scriptFail('TYPE', `property "${k}" is not allowed`, x);
+        out[k] = await scriptEvaluate(ctx, x);
+      }
+      return out;
+    }
+    case 'unary': {
+      const v = await scriptEvaluate(ctx, e.arg);
+      if (e.op === '!') return !truthy(v);
+      const n = scriptNum(v, e.arg, `the operand of ${e.op}`);
+      return e.op === '-' ? -n : n;
+    }
+    case 'binary': {
+      if (e.op === '&&') { const l = await scriptEvaluate(ctx, e.left); return truthy(l) ? scriptEvaluate(ctx, e.right) : l; }
+      if (e.op === '||') { const l = await scriptEvaluate(ctx, e.left); return truthy(l) ? l : scriptEvaluate(ctx, e.right); }
+      const l = await scriptEvaluate(ctx, e.left), r = await scriptEvaluate(ctx, e.right);
+      if (e.op === '==' || e.op === '===') return same(l, r);
+      if (e.op === '!=' || e.op === '!==') return !same(l, r);
+      if (e.op === '+' && (typeof l === 'string' || typeof r === 'string')) {
+        if (isHandle(l) || isHandle(r) || typeof l === 'object' || typeof r === 'object' || typeof l === 'function' || typeof r === 'function') scriptFail('TYPE', '+ joins numbers or strings', e);
+        return `${l as string}${r as string}`;
+      }
+      const a = scriptNum(l, e.left, `the left of ${e.op}`), b = scriptNum(r, e.right, `the right of ${e.op}`);
+      switch (e.op) {
+        case '+': return scriptFinite(a + b, e, 'the result of +');
+        case '-': return scriptFinite(a - b, e, 'the result of -');
+        case '*': return scriptFinite(a * b, e, 'the result of *');
+        case '/': return b === 0 ? scriptFail('TYPE', 'division by zero', e) : scriptFinite(a / b, e, 'the result of /');
+        case '%': return b === 0 ? scriptFail('TYPE', 'division by zero', e) : scriptFinite(a % b, e, 'the result of %');
+        case '<': return a < b;
+        case '>': return a > b;
+        case '<=': return a <= b;
+        case '>=': return a >= b;
+      }
+      return scriptFail('SYNTAX', `unknown operator ${e.op}`, e);
+    }
+    case 'cond': return truthy(await scriptEvaluate(ctx, e.test)) ? scriptEvaluate(ctx, e.then) : scriptEvaluate(ctx, e.else);
+    case 'index': {
+      const o = await scriptEvaluate(ctx, e.obj), i = await scriptEvaluate(ctx, e.index);
+      if (Array.isArray(o)) {
+        const n = scriptNum(i, e.index, 'an index');
+        if (!Number.isInteger(n) || n < 0 || n >= o.length) scriptFail('TYPE', `index ${n} is outside the list (0–${o.length - 1})`, e.index);
+        return o[n];
+      }
+      if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && typeof i === 'string') {
+        if (FORBIDDEN_PROPS.has(i) || !hasOwn(o, i)) scriptFail('TYPE', `no property "${i}"`, e);
+        return (o as Record<string, Value>)[i];
+      }
+      return scriptFail('TYPE', 'only lists and objects can be indexed', e);
+    }
+    case 'member': {
+      const o = await scriptEvaluate(ctx, e.obj);
+      if (isHandle(o) && o.h === 'feature') {
+        if (e.prop === 'id') return o.id;
+        if (e.prop === 'body') return made({ h: 'body', key: ctx.host.bodyOf(o.id) });
+        if (e.prop === 'side' || e.prop === 'face') return made({ fn: e.prop, self: o });
+        return made({ h: 'face', sel: { feature: o.id, role: e.prop } });
+      }
+      if (Array.isArray(o) && e.prop === 'length') return o.length;
+      if (o && typeof o === 'object' && !isHandle(o) && !isFn(o) && !Array.isArray(o)) {
+        if (FORBIDDEN_PROPS.has(e.prop) || !hasOwn(o, e.prop)) scriptFail('TYPE', `no property "${e.prop}"`, e);
+        return (o as Record<string, Value>)[e.prop];
+      }
+      return scriptFail('TYPE', `"${e.prop}" of something that has none`, e);
+    }
+    case 'call': {
+      const callee = await scriptEvaluate(ctx, e.callee);
+      if (!isFn(callee)) return scriptFail('TYPE', 'only commands and built-in functions can be called', e.callee);
+      const args: Value[] = [];
+      for (const a of e.args) args.push(await scriptEvaluate(ctx, a));
+      return scriptCall(ctx, callee, args, e);
+    }
+  }
+}
+
+async function scriptDeclare(ctx: ScriptExecContext, name: string, init: Expr, at: Pos): Promise<void> {
+  const scope = ctx.scopes[ctx.scopes.length - 1];
+  if (scope.has(name)) scriptFail('TYPE', `"${name}" is already set`, at);
+  const v = await scriptEvaluate(ctx, init);
+  scope.set(name, v);
+  if (ctx.scopes.length === 1 && isHandle(v) && v.h === 'feature') ctx.run.names[name] = v.id;
+}
+
+async function scriptExec(ctx: ScriptExecContext, stmts: Stmt[]): Promise<void> {
+  for (const s of stmts) {
+    if (s.t === 'const') await scriptDeclare(ctx, s.name, s.init, s);
+    else if (s.t === 'consts') for (const d of s.decls) await scriptDeclare(ctx, d.name, d.init, d);
+    else if (s.t === 'expr') await scriptEvaluate(ctx, s.expr);
+    else if (s.t === 'if') {
+      const c = await scriptEvaluate(ctx, s.test);
+      ctx.scopes.push(new Map());
+      try { await scriptExec(ctx, truthy(c) ? s.then : s.else); }
+      finally { ctx.scopes.pop(); }
+    } else {
+      const items = await scriptEvaluate(ctx, s.iter);
+      if (!Array.isArray(items)) scriptFail('TYPE', 'for … of takes a list (range(n) makes one)', s.iter);
+      for (const item of items as Value[]) {
+        if (++ctx.iterations > SCRIPT_LIMITS.iterations) scriptFail('LIMIT', `more than ${SCRIPT_LIMITS.iterations} loop iterations`, s);
+        ctx.scopes.push(new Map([[s.name, item]]));
+        try { await scriptExec(ctx, s.body); }
+        finally { ctx.scopes.pop(); }
+      }
+    }
+  }
+}
+
+/** Runs a parsed script against the host. Throws a refusal (scriptError: typed, with its line) on the first problem. */
+export async function runScript(program: Stmt[], host: ScriptHost): Promise<ScriptRun> {
+  const ctx: ScriptExecContext = {
+    host,
+    scopes: [new Map()],
+    run: { calls: [], names: {}, queriesUsed: [] },
+    seenQueries: new Set<ScriptQueryName>(),
+    commandOf: new Map(host.commands.map(c => [c.replace(/-/g, '_'), c])),
+    iterations: 0,
+    queryCalls: 0,
+  };
+  await scriptExec(ctx, program);
+  return ctx.run;
 }
 
 const truthy = (v: Value) => v !== false && v !== 0 && v !== '' && v !== null;

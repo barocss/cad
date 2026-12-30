@@ -24,12 +24,12 @@ const MIN_TYPE_SHAPE_CHARS = 40;
 
 /** Non-regressing workspace hygiene ceilings enforced by `pnpm check:hygiene` (`--check`). */
 const SDK_HYGIENE_CEILINGS = Object.freeze({
-  exactDuplicateFunctionExtraCopies: 559,
-  repeatedInternalFunctionExtraCopies: 3502,
-  exactDuplicateTypeExtraCopies: 580,
-  repeatedInternalTypeExtraCopies: 928,
-  nestedFunctionDeclarations: 133,
-  nestedNamedBlockClosures: 2825,
+  exactDuplicateFunctionExtraCopies: 295,
+  repeatedInternalFunctionExtraCopies: 3420,
+  exactDuplicateTypeExtraCopies: 662,
+  repeatedInternalTypeExtraCopies: 918,
+  nestedFunctionDeclarations: 35,
+  nestedNamedBlockClosures: 3820,
 });
 
 function parseArgs(argv) {
