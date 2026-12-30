@@ -196,6 +196,7 @@ export function buildSweepCurvePathFromSketch(
   pathId: string,
   getProfileR: () => number,
   explicitSmooth: boolean,
+  getCornerBendExtent?: (pathPoints3D: readonly [number, number, number][]) => number,
 ): SweepCurvePath {
   const prof = pathSk.profileNode;
   const isOpenMixedLoopPath =
@@ -217,7 +218,9 @@ export function buildSweepCurvePathFromSketch(
       if (explicitSmooth) {
         throw new Error('sweep cannot combine smooth=true with a corner_r path');
       }
-      const profileR = getProfileR();
+      const profileR = getCornerBendExtent
+        ? getCornerBendExtent(pathSk.pathPoints3D)
+        : getProfileR();
       if (pathSk.pathCornerR <= profileR + 1e-3) {
         throw new Error(
           `corner_r (${pathSk.pathCornerR} mm) must exceed profile radius (${profileR.toFixed(2)} mm) to prevent elbow self-intersection`,

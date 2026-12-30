@@ -3374,3 +3374,64 @@ test('#6231 & #6232: tapered rounded-rect loft bottom fillet + shell converges w
     assert.ok(b6232.faces.length < 300, `expected compact offset cell count (< 300), got ${b6232.faces.length}`);
   }
 });
+
+test('chamfered split-hub unioned with spine/oblique box and rotated chamfered socket bolt preserve exact round-trip topology', () => {
+  // 1. Conical chamfer intersected by spine & ears + through-bore (previously 151 !== 150 display edges on RT)
+  const clampSrc = `
+cylinder cl_jaw_lo r=11.0 h=10.5 at=[48.0, 0.0, 146.5]
+fillet cl_jaw_lo r=0.8 edges=bottom
+chamfer cl_jaw_lo d=0.55 edges=top
+cylinder cl_jaw_hi r=11.0 h=10.5 at=[48.0, 0.0, 159.0]
+fillet cl_jaw_hi r=0.8 edges=top
+chamfer cl_jaw_hi d=0.55 edges=bottom
+box cl_rear_spine size=[10.0, 12.0, 23.0] at=[56.0, 0.0, 158.0]
+box cl_ear_a size=[14.0, 4.5, 22.0] at=[35.0, 4.2, 158.0]
+box cl_ear_b size=[14.0, 4.5, 22.0] at=[35.0, -4.2, 158.0]
+union cl_jaw_lo cl_jaw_hi
+union cl_jaw_lo cl_rear_spine
+union cl_jaw_lo cl_ear_a
+union cl_jaw_lo cl_ear_b
+cylinder cl_bore r=6.6 h=40.0 at=[48.0, 0.0, 138.0]
+subtract cl_jaw_lo cl_bore
+`;
+  const rtClamp = verifyBarocadScript(clampSrc, { checkRoundTrip: true });
+  assert.equal(rtClamp.ok, true, rtClamp.errors.join('; '));
+  assert.ok((rtClamp.roundTripVolRelErr ?? Infinity) < 1e-9);
+  const fpClamp = verifyBarocadRoundTripFixedPoint(clampSrc);
+  assert.equal(fpClamp.ok, true, fpClamp.errors.join('; '));
+  assert.equal(fpClamp.exactTextFixedPoint, true);
+
+  // 2. Conical chamfer directly crossed by an oblique rotated box
+  const obliqueSrc = `
+cylinder cl_jaw_lo r=11.0 h=10.5 at=[48.0, 0.0, 146.5]
+fillet cl_jaw_lo r=0.8 edges=bottom
+chamfer cl_jaw_lo d=0.55 edges=top
+cylinder cl_jaw_hi r=11.0 h=10.5 at=[48.0, 0.0, 159.0]
+fillet cl_jaw_hi r=0.8 edges=top
+chamfer cl_jaw_hi d=0.55 edges=bottom
+box cl_oblique size=[12.0, 8.0, 14.0] at=[55.0, 2.0, 157.0] rot=[15, -20, 25]
+union cl_jaw_lo cl_jaw_hi
+union cl_jaw_lo cl_oblique
+`;
+  const rtOblique = verifyBarocadScript(obliqueSrc, { checkRoundTrip: true });
+  assert.equal(rtOblique.ok, true, rtOblique.errors.join('; '));
+  assert.ok((rtOblique.roundTripVolRelErr ?? Infinity) < 1e-9);
+
+  // 3. Cylinder + chamfer + hex polygon subtraction placed under a rigid 3D transform
+  const socketBoltSrc = `
+part socket_head:
+  cylinder head r=8 h=10
+  chamfer head d=1.2 edges=top
+  sketch hex on xy at=[0, 0, 4]:
+    ngon sides=6 r=4
+  extrude pocket from hex h=8
+  subtract head pocket
+place socket_head as b1 at=[25, -15, 40] rot=[30, 45, 60]
+`;
+  const rtBolt = verifyBarocadScript(socketBoltSrc, { checkRoundTrip: true });
+  assert.equal(rtBolt.ok, true, rtBolt.errors.join('; '));
+  assert.ok((rtBolt.roundTripVolRelErr ?? Infinity) < 1e-8);
+  const fpBolt = verifyBarocadRoundTripFixedPoint(socketBoltSrc);
+  assert.equal(fpBolt.ok, true, fpBolt.errors.join('; '));
+  assert.equal(fpBolt.exactTextFixedPoint, true);
+});

@@ -2844,3 +2844,56 @@ test('#6213: decompile preserves single & multi-segment open circular arcs (90°
   assert.equal(vLegit.ok, true, vLegit.errors.join('; '));
   assert.ok((vLegit.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });
+
+test('decompiler preserves non-G1-tangent manual arc loops without snapping to rounded rect and keeps chamfer round-trip exact', () => {
+  // Manual move/line/arc loop with 3-decimal via-points has ~1.5e-5 rad tangency mismatch.
+  // Previously tryDetectRoundedPolygonLoop snapped it to `rect w=... r=...`, turning Stage 1's
+  // 62 chamfered faces into 16 analytic faces on Stage 2 (rtErr ~ 5.1e-6).
+  const manualLoopSrc = `
+sketch sk_wood on xy:
+  move [13.5, 0]
+  line [186.5, 0]
+  arc to=[200, 13.5] via=[196.046, 3.954]
+  line [200, 125.5]
+  arc to=[186.5, 139] via=[196.046, 135.046]
+  line [13.5, 139]
+  arc to=[0, 125.5] via=[3.954, 135.046]
+  line [0, 13.5]
+  arc to=[13.5, 0] via=[3.954, 3.954]
+  close
+extrude wood_plate from sk_wood h=18
+chamfer wood_plate d=1.55 edges=top
+cylinder h1 r=6 h=30 at=[40, 70, -5]
+cylinder h2 r=6 h=30 at=[160, 70, -5]
+subtract wood_plate h1
+subtract wood_plate h2
+`;
+  const cManual = compileBarocad(manualLoopSrc);
+  assert.equal(cManual.ok, true, cManual.ok ? '' : cManual.errors.join('; '));
+  if (!cManual.ok) return;
+  const decManual = decompileStudioDocToBarocad(cManual.doc);
+  assert.doesNotMatch(decManual, /\brect\s+w=/, `non-tangent manual arc loop must not snap to rect:\n${decManual}`);
+  assert.match(decManual, /\barc\s+to=/, `non-tangent manual arc loop should preserve move/line/arc:\n${decManual}`);
+  const rtManual = verifyBarocadScript(manualLoopSrc, { checkRoundTrip: true });
+  assert.equal(rtManual.ok, true, rtManual.errors.join('; '));
+  assert.ok((rtManual.roundTripVolRelErr ?? Infinity) < 1e-9);
+  const fpManual = verifyBarocadRoundTripFixedPoint(manualLoopSrc);
+  assert.equal(fpManual.ok, true, fpManual.errors.join('; '));
+  assert.equal(fpManual.exactTextFixedPoint, true);
+
+  // Positive control: exact G1-tangent rounded rect still decompiles cleanly to `rect ... r=13.5`
+  const exactRectSrc = `
+sketch sk_exact on xy:
+  rect w=200 h=139 r=13.5 cx=100 cy=69.5
+extrude wood_plate from sk_exact h=18
+chamfer wood_plate d=1.55 edges=top
+`;
+  const cExact = compileBarocad(exactRectSrc);
+  assert.equal(cExact.ok, true, cExact.ok ? '' : cExact.errors.join('; '));
+  if (!cExact.ok) return;
+  const decExact = decompileStudioDocToBarocad(cExact.doc);
+  assert.match(decExact, /\brect\s+w=200\s+h=139\s+r=13\.5/, `exact rounded rect should decompile to rect primitive:\n${decExact}`);
+  const rtExact = verifyBarocadScript(exactRectSrc, { checkRoundTrip: true });
+  assert.equal(rtExact.ok, true, rtExact.errors.join('; '));
+  assert.ok((rtExact.roundTripVolRelErr ?? Infinity) < 1e-9);
+});

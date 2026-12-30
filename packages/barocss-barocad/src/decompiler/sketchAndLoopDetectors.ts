@@ -534,9 +534,9 @@ export function tryDetectRoundedPolygonLoop(
       const r1y = ey - cy;
       const r = Math.hypot(r0x, r0y);
       const rEnd = Math.hypot(r1x, r1y);
-      if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
+      if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-6 * Math.max(1, r)) return null;
       if (inferredR === null) inferredR = r;
-      else if (Math.abs(r - inferredR) > 1e-5 * Math.max(1, inferredR)) return null;
+      else if (Math.abs(r - inferredR) > 1e-6 * Math.max(1, inferredR)) return null;
       const sgn = seg.direction === 'ccw' ? 1 : -1;
       const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
       const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
@@ -569,9 +569,10 @@ export function tryDetectRoundedPolygonLoop(
     const cur = infos[i];
     const nxt = infos[nextIdx];
     const dotTangents = cur.uOut[0] * nxt.uIn[0] + cur.uOut[1] * nxt.uIn[1];
-    if (segs[i].kind === 'arc' || segs[nextIdx].kind === 'arc') {
-      if (dotTangents < 1 - 1e-4) return null;
-    } else if (dotTangents < 1 - 1e-4) {
+    const crossTangents = cur.uOut[0] * nxt.uIn[1] - cur.uOut[1] * nxt.uIn[0];
+    // Require true G1 tangency (<= 1e-8 rad) so slightly rounded manual move/line/arc via-points
+    // are not snapped into analytic rect/polygon corner_r primitives that alter downstream chamfer topology.
+    if (dotTangents <= 0 || Math.abs(crossTangents) > 1e-8) {
       return null;
     }
     if (cur.cornerPt) {
@@ -639,9 +640,9 @@ export function tryDetectFilletedOpenPathLoop(
       const r1y = ey - cy;
       const r = Math.hypot(r0x, r0y);
       const rEnd = Math.hypot(r1x, r1y);
-      if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-3 * Math.max(1, r)) return null;
+      if (!(r > 1e-6) || Math.abs(r - rEnd) > 1e-6 * Math.max(1, r)) return null;
       if (inferredR === null) inferredR = r;
-      else if (Math.abs(r - inferredR) > 1e-5 * Math.max(1, inferredR)) return null;
+      else if (Math.abs(r - inferredR) > 1e-6 * Math.max(1, inferredR)) return null;
       const sgn = seg.direction === 'ccw' ? 1 : -1;
       const uIn: [number, number] = [(-sgn * r0y) / r, (sgn * r0x) / r];
       const uOut: [number, number] = [(-sgn * r1y) / r, (sgn * r1x) / r];
@@ -718,7 +719,7 @@ function tryDetectRoundedRectLoop(
   const maxY = Math.max(...ys);
   const w = maxX - minX;
   const h = maxY - minY;
-  const tol = 1e-4 * Math.max(1, w, h);
+  const tol = 1e-7 * Math.max(1, w, h);
   if (!(w > 1e-6 && h > 1e-6) || rp.cornerR <= 0 || rp.cornerR >= Math.min(w, h) / 2 - 1e-4) {
     return null;
   }
