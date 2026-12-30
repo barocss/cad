@@ -25,6 +25,12 @@ import {
 } from './textArcDecalHelper.js';
 import { type BodyRecord, type GeometryScopeSpec, type Mat3, type SliceEvaluatorContext } from './types.js';
 
+export interface PlanarInnerBoreSpec {
+  readonly radius: number;
+  readonly du: number;
+  readonly dv: number;
+}
+
 export interface PlanarHostSpec {
   readonly center: readonly [number, number, number];
   readonly normal: readonly [number, number, number];
@@ -32,6 +38,8 @@ export interface PlanarHostSpec {
   readonly vAxis: readonly [number, number, number];
   readonly maxRadius: number;
   readonly minRadius: number;
+  readonly boreCenterOffset?: readonly [number, number];
+  readonly innerBores?: readonly PlanarInnerBoreSpec[];
   readonly halfU: number;
   readonly halfV: number;
   readonly isCircular: boolean;
@@ -307,15 +315,17 @@ function tryFitArcCircleAndSamples(
   return { circle: fit, samples };
 }
 
-function findConcentricInnerRadius(
+function findConcentricInnerBore(
   circles: readonly { center: [number, number, number]; radius: number }[],
   uAxis: readonly [number, number, number],
   vAxis: readonly [number, number, number],
   centerU: number,
   centerV: number,
   maxRadius: number,
-): number {
+): PlanarInnerBoreSpec {
   let innerR = 0;
+  let du = 0;
+  let dv = 0;
   const centerTol = Math.max(0.5, maxRadius * 0.15);
   for (const c of circles) {
     if (!(c.radius > 0.05 && c.radius < maxRadius - 0.05)) continue;
@@ -323,9 +333,40 @@ function findConcentricInnerRadius(
     const cv = dot3Arr(c.center, vAxis);
     if (Math.hypot(cu - centerU, cv - centerV) <= centerTol && c.radius > innerR) {
       innerR = c.radius;
+      du = cu - centerU;
+      dv = cv - centerV;
     }
   }
-  return innerR;
+  return { radius: innerR, du, dv };
+}
+
+function collectInteriorBores(
+  circles: readonly { center: [number, number, number]; radius: number }[],
+  uAxis: readonly [number, number, number],
+  vAxis: readonly [number, number, number],
+  centerU: number,
+  centerV: number,
+  maxRadius: number,
+  bounds: { readonly isCircular: true } | { readonly isCircular: false; readonly minU: number; readonly maxU: number; readonly minV: number; readonly maxV: number },
+): PlanarInnerBoreSpec[] {
+  const bores: PlanarInnerBoreSpec[] = [];
+  for (const c of circles) {
+    if (!Number.isFinite(c.radius) || !(c.radius > 0.05 && c.radius < maxRadius - 0.05)) continue;
+    const cu = dot3Arr(c.center, uAxis);
+    const cv = dot3Arr(c.center, vAxis);
+    if (!Number.isFinite(cu) || !Number.isFinite(cv)) continue;
+    const du = cu - centerU;
+    const dv = cv - centerV;
+    const strictlyInside = bounds.isCircular
+      ? Math.hypot(du, dv) + c.radius < maxRadius - 1e-2
+      : cu - c.radius > bounds.minU + 1e-2 &&
+        cu + c.radius < bounds.maxU - 1e-2 &&
+        cv - c.radius > bounds.minV + 1e-2 &&
+        cv + c.radius < bounds.maxV - 1e-2;
+    if (!strictlyInside) continue;
+    bores.push({ radius: c.radius, du, dv });
+  }
+  return bores;
 }
 
 function collectCoplanarFacesExtentInfo(
@@ -334,7 +375,18 @@ function collectCoplanarFacesExtentInfo(
   normal: readonly [number, number, number],
   uAxis: readonly [number, number, number],
   vAxis: readonly [number, number, number],
-): { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number; halfU: number; halfV: number; isCircular: boolean } | null {
+): {
+  avgProj: number;
+  centerU: number;
+  centerV: number;
+  maxRadius: number;
+  minRadius: number;
+  boreCenterOffset: readonly [number, number];
+  innerBores: readonly PlanarInnerBoreSpec[];
+  halfU: number;
+  halfV: number;
+  isCircular: boolean;
+} | null {
   const loopById = new Map(brep.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
@@ -377,9 +429,11 @@ function collectCoplanarFacesExtentInfo(
     const cu = dot3Arr(c, uAxis);
     const cv = dot3Arr(c, vAxis);
     const maxR = fullCircles[0].radius;
+    const bore = findConcentricInnerBore(circles, uAxis, vAxis, cu, cv, maxR);
+    const innerBores = collectInteriorBores(circles, uAxis, vAxis, cu, cv, maxR, { isCircular: true });
     return {
       avgProj: dot3Arr(c, normal), centerU: cu, centerV: cv,
-      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      maxRadius: maxR, minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
       halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
@@ -425,24 +479,32 @@ function collectCoplanarFacesExtentInfo(
   if (bestCenteredCircle && bestCenteredCircle.radius >= polyMaxR - 1e-2) {
     const cu = dot3Arr(bestCenteredCircle.center, uAxis), cv = dot3Arr(bestCenteredCircle.center, vAxis);
     const maxR = bestCenteredCircle.radius;
+    const bore = findConcentricInnerBore(circles, uAxis, vAxis, cu, cv, maxR);
+    const innerBores = collectInteriorBores(circles, uAxis, vAxis, cu, cv, maxR, { isCircular: true });
     return {
       avgProj: dot3Arr(bestCenteredCircle.center, normal), centerU: cu, centerV: cv,
-      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      maxRadius: maxR, minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
       halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
   if (fullCircles.length > 0 && fullCircles[0].radius > polyMaxR + 1e-3) {
     const cu = dot3Arr(fullCircles[0].center, uAxis), cv = dot3Arr(fullCircles[0].center, vAxis);
     const maxR = fullCircles[0].radius;
+    const bore = findConcentricInnerBore(circles, uAxis, vAxis, cu, cv, maxR);
+    const innerBores = collectInteriorBores(circles, uAxis, vAxis, cu, cv, maxR, { isCircular: true });
     return {
       avgProj: dot3Arr(fullCircles[0].center, normal), centerU: cu, centerV: cv,
-      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      maxRadius: maxR, minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
       halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
+  const bore = findConcentricInnerBore(circles, uAxis, vAxis, centerU, centerV, polyMaxR);
+  const innerBores = collectInteriorBores(circles, uAxis, vAxis, centerU, centerV, polyMaxR, {
+    isCircular: false, minU, maxU, minV, maxV,
+  });
   return {
     avgProj, centerU, centerV, maxRadius: polyMaxR,
-    minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, centerU, centerV, polyMaxR),
+    minRadius: bore.radius, boreCenterOffset: [bore.du, bore.dv], innerBores,
     halfU, halfV, isCircular: false,
   };
 }
@@ -494,7 +556,18 @@ export function extractTargetPlanarHost(
   let bestNormal: [number, number, number] = [worldSideVec[0], worldSideVec[1], worldSideVec[2]];
   let bestUAxis: [number, number, number] = [1, 0, 0];
   let bestVAxis: [number, number, number] = [0, 1, 0];
-  let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number; halfU: number; halfV: number; isCircular: boolean } | null = null;
+  let bestInfo: {
+    avgProj: number;
+    centerU: number;
+    centerV: number;
+    maxRadius: number;
+    minRadius: number;
+    boreCenterOffset: readonly [number, number];
+    innerBores: readonly PlanarInnerBoreSpec[];
+    halfU: number;
+    halfV: number;
+    isCircular: boolean;
+  } | null = null;
 
   for (const sideVec of candidateSideVecs) {
     // Group coplanar faces sharing normal (align >= 0.98, mutual dot >= 0.9999) and plane offset (<= 1e-4 mm) (#6032).
@@ -563,7 +636,9 @@ export function extractTargetPlanarHost(
   const bodyThickness = Number.isFinite(maxAlong - minAlong) && maxAlong > minAlong ? maxAlong - minAlong : 1e6;
   return {
     center, normal: bestNormal, uAxis: bestUAxis, vAxis: bestVAxis,
-    maxRadius, minRadius: bestInfo.minRadius, halfU: bestInfo.halfU, halfV: bestInfo.halfV,
+    maxRadius, minRadius: bestInfo.minRadius, boreCenterOffset: bestInfo.boreCenterOffset,
+    innerBores: bestInfo.innerBores,
+    halfU: bestInfo.halfU, halfV: bestInfo.halfV,
     isCircular: bestInfo.isCircular, bodyThickness,
   };
 }

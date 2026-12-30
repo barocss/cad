@@ -5581,6 +5581,56 @@ test('scale_ticks face=planar at=[u,v] rejects invalid vectors, non-finite coord
     }
   }
 
+  // Coaxial off-center bore + scale_ticks at the same [u, v] offset must measure clearance
+  // against the actual bore center rather than assuming the bore is centered at [0, 0].
+  const offCenterCoaxialPass = compileBarocad([
+    'sketch sk on xy at=[0, 0, 0]:',
+    '  rect w=120 h=110 r=10',
+    'extrude chassis from sk depth=18',
+    'hole chassis d=60 depth=3 at=[-5, 0, 18] axis=z',
+    'scale_ticks chassis face=planar side=+z at=[-5, 0] r=35 h=3 count=36 start=315 span=270',
+  ].join('\n'));
+  assert.equal(offCenterCoaxialPass.ok, true, `expected coaxial off-center bore scale_ticks to pass, got: ${offCenterCoaxialPass.ok ? '' : offCenterCoaxialPass.errors.join('; ')}`);
+
+  const offCenterCoaxialIntrude = compileBarocad([
+    'box chassis size=[120, 110, 18] at=[0, 0, 9]',
+    'hole chassis d=60 depth=3 at=[-5, 0, 18] axis=z',
+    'scale_ticks chassis face=planar side=+z at=[-5, 0] r=32 h=4 count=36 start=315 span=270',
+  ].join('\n'));
+  assert.equal(offCenterCoaxialIntrude.ok, false, 'expected ticks extending into coaxial off-center bore to be refused');
+  if (!offCenterCoaxialIntrude.ok) {
+    assert.match(offCenterCoaxialIntrude.errors.join(' '), /annular bore/i);
+  }
+
+  // Far off-center coaxial bore (>15% face radius) must still accept external ticks and refuse intruding ticks.
+  const farOffCenterCoaxialPass = compileBarocad([
+    'box chassis size=[140, 110, 18] at=[0, 0, 9]',
+    'hole chassis d=40 depth=3 at=[-25, 5, 18] axis=z',
+    'scale_ticks chassis face=planar side=+z at=[-25, 5] r=26 h=4 count=24',
+  ].join('\n'));
+  assert.equal(farOffCenterCoaxialPass.ok, true, `expected far off-center coaxial bore scale_ticks to pass, got: ${farOffCenterCoaxialPass.ok ? '' : farOffCenterCoaxialPass.errors.join('; ')}`);
+
+  const farOffCenterCoaxialIntrude = compileBarocad([
+    'box chassis size=[140, 110, 18] at=[0, 0, 9]',
+    'hole chassis d=40 depth=3 at=[-25, 5, 18] axis=z',
+    'scale_ticks chassis face=planar side=+z at=[-25, 5] r=22 h=4 count=24',
+  ].join('\n'));
+  assert.equal(farOffCenterCoaxialIntrude.ok, false, 'expected ticks intruding into far off-center bore to be refused');
+  if (!farOffCenterCoaxialIntrude.ok) {
+    assert.match(farOffCenterCoaxialIntrude.errors.join(' '), /annular bore/i);
+  }
+
+  // Non-coaxial off-center scale_ticks overlapping an off-center bore must still be refused.
+  const nonCoaxialOffCenterOverlap = compileBarocad([
+    'box chassis size=[140, 110, 18] at=[0, 0, 9]',
+    'hole chassis d=40 depth=3 at=[-5, 0, 18] axis=z',
+    'scale_ticks chassis face=planar side=+z at=[15, 0] r=10 h=3 count=24',
+  ].join('\n'));
+  assert.equal(nonCoaxialOffCenterOverlap.ok, false, 'expected non-coaxial ticks overlapping off-center bore to be refused');
+  if (!nonCoaxialOffCenterOverlap.ok) {
+    assert.match(nonCoaxialOffCenterOverlap.errors.join(' '), /planar bore/i);
+  }
+
   // Prompt documents at=[u,v] on scale_ticks and remains strictly within budget
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [at=[u,v]]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 30400`);

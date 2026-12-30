@@ -420,6 +420,8 @@ export function buildCurvedCustomLabelIndices(
 export interface PlanarOffsetHostLike extends PlanarTextHostLike {
   readonly maxRadius: number;
   readonly minRadius: number;
+  readonly boreCenterOffset?: readonly [number, number];
+  readonly innerBores?: readonly { readonly radius: number; readonly du: number; readonly dv: number }[];
   readonly halfU: number;
   readonly halfV: number;
   readonly isCircular: boolean;
@@ -459,6 +461,9 @@ export function applyPlanarScaleTicksOffset<T extends PlanarOffsetHostLike>(
   targetId: string,
 ): { readonly host: T; readonly boreOffset: number; readonly boreRadius: number; readonly hasNonZeroAt: boolean } {
   const boreRadius = host.minRadius;
+  const rawBoreCenter = host.boreCenterOffset;
+  const boreDu = rawBoreCenter && Number.isFinite(rawBoreCenter[0]) ? rawBoreCenter[0] : 0;
+  const boreDv = rawBoreCenter && Number.isFinite(rawBoreCenter[1]) ? rawBoreCenter[1] : 0;
   if (!offset) return { host, boreOffset: 0, boreRadius, hasNonZeroAt: false };
   const [du, dv] = offset;
   const dist = Math.hypot(du, dv);
@@ -479,12 +484,32 @@ export function applyPlanarScaleTicksOffset<T extends PlanarOffsetHostLike>(
     host.center[1] + host.uAxis[1] * du + host.vAxis[1] * dv,
     host.center[2] + host.uAxis[2] * du + host.vAxis[2] * dv,
   ];
+  let coaxialBoreRadius = 0;
+  const boreDist = Math.hypot(du - boreDu, dv - boreDv);
+  if (boreRadius > 0 && boreDist <= 1e-3) {
+    coaxialBoreRadius = boreRadius;
+  }
+  if (host.innerBores && host.innerBores.length > 0) {
+    for (const b of host.innerBores) {
+      if (!Number.isFinite(b.radius) || b.radius <= 0 || !Number.isFinite(b.du) || !Number.isFinite(b.dv)) continue;
+      if (Math.hypot(du - b.du, dv - b.dv) <= 1e-3 && b.radius > coaxialBoreRadius) {
+        coaxialBoreRadius = b.radius;
+      }
+    }
+  }
+  const coaxialWithPrimaryBore = boreRadius > 0 && boreDist <= 1e-3;
   return {
     host: {
-      ...host, center: shiftedCenter, maxRadius: localMaxR, minRadius: 0,
-      halfU: Math.max(0, host.halfU - Math.abs(du)), halfV: Math.max(0, host.halfV - Math.abs(dv)),
+      ...host,
+      center: shiftedCenter,
+      maxRadius: localMaxR,
+      minRadius: coaxialBoreRadius,
+      halfU: Math.max(0, host.halfU - Math.abs(du)),
+      halfV: Math.max(0, host.halfV - Math.abs(dv)),
     },
-    boreOffset: dist, boreRadius, hasNonZeroAt: true,
+    boreOffset: coaxialWithPrimaryBore ? 0 : boreDist,
+    boreRadius,
+    hasNonZeroAt: true,
   };
 }
 
