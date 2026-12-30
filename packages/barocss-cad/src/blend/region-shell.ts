@@ -29,8 +29,9 @@ import { frameMat, grownRegion, joined, orthoBasis, parsePlanarRing2D, unifyArcR
 import { alignG1DerivativePair, chunksOf, curvePiece, edgeAngles, faceNormalNear, interpolateRationalCurve, isTrimmedPatchFace, offsetFace, regionSlab, retrimIsoBoxNurbsFaces, SMOOTH_EDGE, untrimNurbsRegion, type OffsetCavityReport } from './offset-cavity.js';
 import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
 import { tryStackedLoftShell } from './stacked-loft-shell.js';
-import { curveDomain, evaluateCurve, makeCurve, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, clone3, lineSeg2 } from '../core/vec3.js';
+import { curveDomain, evaluateCurve, evaluateSurface, makeCurve, makeSurface, surfaceDomain } from '../core/math.js';
+import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
+import { add, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, clamp, dir3, neg, clone3, lineSeg2 } from '../core/vec3.js';
 import { booleanCurveRegions, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { addToMapSet, indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
@@ -585,6 +586,21 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
   const topPlaneOrigin = addScaled(o, n, d);
 
   // Determine the exact extension top point for each boundary vertex from its incident adjacent faces.
+  const usedEdgeSet = new Set(usedEdges);
+  const hasStraightEdge = usedEdges.some(eid => {
+    const c = edges.get(eid)!.curve;
+    return c.degree === 1 && c.controlPoints.length === 2;
+  });
+  const sideEdgesOfVert = new Map<string, string[]>();
+  for (const edge of body.edges) {
+    if (usedEdgeSet.has(edge.id)) continue;
+    for (const vid of edge.vertices) {
+      if (!usedVerts.includes(vid)) continue;
+      const list = sideEdgesOfVert.get(vid) ?? [];
+      if (!list.includes(edge.id)) list.push(edge.id);
+      sideEdgesOfVert.set(vid, list);
+    }
+  }
   const incidentFaces = new Map<string, BrepFace[]>();
   for (const eid of usedEdges) {
     const adj = adjOfEdge.get(eid);
@@ -604,25 +620,104 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
       const N = faceNormalAtPoint(adj, p);
       if (N) normals.push(N);
     }
-    let shift: Point;
-    if (!normals.length) {
-      shift = scale(n, d);
-    } else if (normals.length === 1) {
-      shift = tangentShift(n, normals[0], d, faces[0].name ?? faces[0].id);
-    } else {
-      // Check if incident faces meet smoothly at this vertex; if so average their normals, otherwise intersect their tangent planes.
-      const n0 = normals[0], n1 = normals[1];
-      const cr = cross(n0, n1);
-      if (len(cr) < SMOOTH_EDGE && dot(n0, n1) > 0) {
-        shift = tangentShift(n, unit(add(n0, n1)), d, faces[0].name ?? faces[0].id);
+    let shift: Point | null = null;
+    // Prefer the exact tangent continuation of a single straight ruled side edge incident to `vid` when it stays
+    // tangent to all incident kept faces and exits cleanly along `+n` (preserves exact loft/cone rulings
+    // without pinching curved corner arcs into ellipses on tapered lofts, #6267).
+    const sideEdges = sideEdgesOfVert.get(vid);
+    if (sideEdges && sideEdges.length === 1 && normals.length >= 1) {
+      const se = edges.get(sideEdges[0])!;
+      if (se.vertices[0] !== se.vertices[1] && (hasStraightEdge || se.curve.degree === 1)) {
+        const [st0, st1] = curveDomain(se.curve);
+        const atEnd = se.vertices[1] === vid;
+        const rawT = atEnd ? evaluateCurveD1(se.curve, st1).derivative : neg(evaluateCurveD1(se.curve, st0).derivative);
+        const tLen = len(rawT);
+        if (tLen > 1e-9) {
+          const dirSe = scale(rawT, 1 / tLen);
+          const dn = dot(dirSe, n);
+          const nonGrazing = normals.every(N => 1 - dot(n, N) * dot(n, N) > 2e-3);
+          if (dn > 0.1 && nonGrazing && normals.every(N => Math.abs(dot(dirSe, N)) < 1e-2)) {
+            shift = scale(dirSe, d / dn);
+          }
+        }
+      }
+    }
+    if (!shift) {
+      if (!normals.length) {
+        shift = scale(n, d);
+      } else if (normals.length === 1) {
+        shift = tangentShift(n, normals[0], d, faces[0].name ?? faces[0].id);
       } else {
-        const denom = dot(cr, n);
-        if (Math.abs(denom) > 1e-6) shift = scale(cr, d / denom);
-        else shift = tangentShift(n, n0, d, faces[0].name ?? faces[0].id);
+        // Check if incident faces meet smoothly at this vertex; if so average their normals, otherwise intersect their tangent planes.
+        const n0 = normals[0], n1 = normals[1];
+        const cr = cross(n0, n1);
+        if (len(cr) < SMOOTH_EDGE && dot(n0, n1) > 0) {
+          shift = tangentShift(n, unit(add(n0, n1)), d, faces[0].name ?? faces[0].id);
+        } else {
+          const denom = dot(cr, n);
+          if (Math.abs(denom) > 1e-6) shift = scale(cr, d / denom);
+          else shift = tangentShift(n, n0, d, faces[0].name ?? faces[0].id);
+        }
       }
     }
     topVert.set(vid, snapToPlane(add(p, shift), topPlaneOrigin, n));
   }
+
+  // Build an exact cross-boundary ruling continuation evaluator when edge `C` runs along an iso-boundary
+  // of NURBS face `adj`, preventing tangential pinch on tapered loft corner arcs (#6267).
+  const buildIsoRulingShift = (C: Curve, adj: BrepFace): ((tau: number, pt: Point, N: Point | null) => Point | null) | null => {
+    if (adj.surface.kind !== 'surface') return null;
+    const S = adj.surface;
+    const dom = surfaceDomain(S);
+    const [ct0, ct1] = curveDomain(C);
+    const cSpan = ct1 - ct0;
+    if (!(cSpan > 1e-12)) return null;
+    const p0 = evaluateCurve(C, ct0), pMid = evaluateCurve(C, 0.5 * (ct0 + ct1)), p1 = evaluateCurve(C, ct1);
+    const tol = 1e-4 * Math.max(1, dist(p0, p1), len(p0));
+    type IsoMatch = { readonly varying: 'u' | 'v'; readonly fixedVal: number; readonly outSign: 1 | -1; readonly a: number; readonly b: number };
+    const candidates: IsoMatch[] = [
+      { varying: 'u', fixedVal: dom.v[1], outSign: 1, a: dom.u[0], b: dom.u[1] },
+      { varying: 'u', fixedVal: dom.v[1], outSign: 1, a: dom.u[1], b: dom.u[0] },
+      { varying: 'u', fixedVal: dom.v[0], outSign: -1, a: dom.u[0], b: dom.u[1] },
+      { varying: 'u', fixedVal: dom.v[0], outSign: -1, a: dom.u[1], b: dom.u[0] },
+      { varying: 'v', fixedVal: dom.u[1], outSign: 1, a: dom.v[0], b: dom.v[1] },
+      { varying: 'v', fixedVal: dom.u[1], outSign: 1, a: dom.v[1], b: dom.v[0] },
+      { varying: 'v', fixedVal: dom.u[0], outSign: -1, a: dom.v[0], b: dom.v[1] },
+      { varying: 'v', fixedVal: dom.u[0], outSign: -1, a: dom.v[1], b: dom.v[0] },
+    ];
+    let match: IsoMatch | null = null;
+    for (const cand of candidates) {
+      // Follow exact cross-boundary surface tangent on straight ruled faces (degree 1) and on
+      // line+arc mixed loops (e.g. 2- or 3-station corner_r lofts) so corner arcs extrapolate without
+      // elliptical pinching, while preserving tangentShift + G1 alignment for pure spline vases (#6210, #6267).
+      if (!hasStraightEdge && (cand.varying === 'u' ? S.degreeV : S.degreeU) !== 1) continue;
+      const sAt = (f01: number) => {
+        const w = cand.a + (cand.b - cand.a) * f01;
+        return cand.varying === 'u' ? evaluateSurface(S, w, cand.fixedVal) : evaluateSurface(S, cand.fixedVal, w);
+      };
+      if (dist(sAt(0), p0) <= tol && dist(sAt(1), p1) <= tol && dist(sAt(0.5), pMid) <= tol) {
+        match = cand;
+        break;
+      }
+    }
+    if (!match) return null;
+    const m = match;
+    return (tau: number, pt: Point, N: Point | null): Point | null => {
+      const f01 = clamp((tau - ct0) / cSpan, 0, 1);
+      const w = m.a + (m.b - m.a) * f01;
+      const d1 = m.varying === 'u' ? evaluateSurfaceD1(S, w, m.fixedVal) : evaluateSurfaceD1(S, m.fixedVal, w);
+      if (dist(d1.point, pt) > tol) return null;
+      const rawT = m.varying === 'u' ? d1.dv : d1.du;
+      const outT = m.outSign === 1 ? rawT : neg(rawT);
+      const tLen = len(outT);
+      if (!(tLen > 1e-9)) return null;
+      const dirT = scale(outT, 1 / tLen);
+      const dn = dot(dirT, n);
+      if (!(dn > 0.1)) return null;
+      if (N && (!(1 - dot(n, N) * dot(n, N) > 2e-3) || Math.abs(dot(dirT, N)) >= 1e-2)) return null;
+      return scale(dirT, d / dn);
+    };
+  };
 
   // Build each top curve Q(s) sharing the exact degree, knots, and weights of its (possibly knot-refined) base curve P(s).
   const baseCurveOf = new Map<string, Curve>();
@@ -639,9 +734,17 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
       const off = scale(n, d);
       qPoles = C.controlPoints.map((pt, idx) => idx === 0 ? q0 : idx === m - 1 ? q1 : snapToPlane(add(pt, off), topPlaneOrigin, n));
     } else {
+      const isoShift = buildIsoRulingShift(C, adj);
+      // Only subdivide 3-pole degree >= 2 curves when no exact iso-ruling continuation is available,
+      // so exact circular corner arcs extrapolate cleanly without distorting their 3-pole rational arc (#6267).
+      if (!isoShift && deg >= 2 && baseC.controlPoints.length < 4) {
+        const [t0, t1] = curveDomain(baseC);
+        baseC = insertCurveKnotCoefficientsTrusted(baseC, 0.5 * (t0 + t1), 1).candidate;
+      }
       const fitQ = (cur: Curve): Point[] => interpolateRationalCurve(cur, tau => {
         const pt = evaluateCurve(cur, tau), N = faceNormalAtPoint(adj, pt);
-        return snapToPlane(add(pt, N ? tangentShift(n, N, d, adj.name ?? adj.id) : scale(n, d)), topPlaneOrigin, n);
+        const shift = isoShift?.(tau, pt, N) ?? (N ? tangentShift(n, N, d, adj.name ?? adj.id) : scale(n, d));
+        return snapToPlane(add(pt, shift), topPlaneOrigin, n);
       }, q0, q1).map((pt, idx, arr) => idx === 0 ? q0 : idx === arr.length - 1 ? q1 : snapToPlane(pt, topPlaneOrigin, n));
       qPoles = fitQ(baseC);
       for (let round = 0; round < 3; round++) {
@@ -676,15 +779,38 @@ function prismOn(body: Brep, f: BrepFace, n: Point, o: Point, d: number, id: str
   };
   for (const lid of f.loops) {
     const ces = loops.get(lid)!.coedges.map(cid => coedges.get(cid)!), nCe = ces.length;
+    const upd = (Q: Curve, idx: number, pt: Point) => { const cp = Q.controlPoints.slice(); cp[idx] = snapToPlane(pt, topPlaneOrigin, n); return { ...Q, controlPoints: cp }; };
     for (let i = 0; i < nCe; i++) {
       const cA = ces[i], cB = ces[(i + 1) % nCe], bA = baseCurveOf.get(cA.edge)!, bB = baseCurveOf.get(cB.edge)!;
-      if (bA.controlPoints.length < 4 || bB.controlPoints.length < 4) continue;
+      const mA = bA.controlPoints.length, mB = bB.controlPoints.length;
+      if (mA < 4 && mB < 4) continue;
       const qA = topCurveOf.get(cA.edge)!, qB = topCurveOf.get(cB.edge)!, sA = endSlot(bA, isForward(cA)), sB = endSlot(bB, !isForward(cB));
-      const adj = alignG1DerivativePair(bA.controlPoints[sA.iN], bA.controlPoints[sA.iM], bB.controlPoints[sB.iN], qA.controlPoints[sA.iN], qA.controlPoints[sA.iM], qB.controlPoints[sB.iN], sA.k, sB.k, 0.1 * SMOOTH_EDGE);
-      if (!adj) continue;
-      const upd = (Q: Curve, idx: number, pt: Point) => { const cp = Q.controlPoints.slice(); cp[idx] = snapToPlane(pt, topPlaneOrigin, n); return { ...Q, controlPoints: cp }; };
-      topCurveOf.set(cA.edge, upd(qA, sA.iN, adj[0]));
-      topCurveOf.set(cB.edge, upd(qB, sB.iN, adj[1]));
+      if (mA >= 4 && mB >= 4) {
+        const adj = alignG1DerivativePair(bA.controlPoints[sA.iN], bA.controlPoints[sA.iM], bB.controlPoints[sB.iN], qA.controlPoints[sA.iN], qA.controlPoints[sA.iM], qB.controlPoints[sB.iN], sA.k, sB.k, 0.1 * SMOOTH_EDGE);
+        if (!adj) continue;
+        topCurveOf.set(cA.edge, upd(qA, sA.iN, adj[0]));
+        topCurveOf.set(cB.edge, upd(qB, sB.iN, adj[1]));
+      } else {
+        // Line-to-curve smooth junction (e.g. polygon corner_r loft): keep the straight line fixed and
+        // project the adjacent curve's interior tangent pole onto the exact top-line direction (#6267).
+        const pDA = sub(bA.controlPoints[sA.iM], bA.controlPoints[sA.iN]);
+        const pDB = sub(bB.controlPoints[sB.iN], bB.controlPoints[sB.iM]);
+        const lA = len(pDA), lB = len(pDB);
+        if (!(lA > 1e-9 && lB > 1e-9 && dot(pDA, pDB) / (lA * lB) >= 1 - 1e-5)) continue;
+        if (mA === 2 && mB >= 4) {
+          const lineVec = sub(qA.controlPoints[sA.iM], qA.controlPoints[sA.iN]);
+          if (len(lineVec) <= 1e-9) continue;
+          const dir = unit(lineVec);
+          const proj = dot(sub(qB.controlPoints[sB.iN], qB.controlPoints[sB.iM]), dir);
+          if (proj > 1e-9) topCurveOf.set(cB.edge, upd(qB, sB.iN, addScaled(qB.controlPoints[sB.iM], dir, proj)));
+        } else if (mB === 2 && mA >= 4) {
+          const lineVec = sub(qB.controlPoints[sB.iN], qB.controlPoints[sB.iM]);
+          if (len(lineVec) <= 1e-9) continue;
+          const dir = unit(lineVec);
+          const proj = dot(sub(qA.controlPoints[sA.iM], qA.controlPoints[sA.iN]), dir);
+          if (proj > 1e-9) topCurveOf.set(cA.edge, upd(qA, sA.iN, subScaled(qA.controlPoints[sA.iM], dir, proj)));
+        }
+      }
     }
   }
   for (const Q of topCurveOf.values()) for (const pt of Q.controlPoints) allTopPoles.push(pt);
