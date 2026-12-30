@@ -551,3 +551,86 @@ test('#6004: 3D non-parallel smooth loft clearance & exact Boolean intersection 
   assert.ok(paPair?.interfering && paPair.interferenceVolumeMm3 > 1000);
   assert.ok(asmMs < 3000, `expected 6-body smooth loft assembly clearance < 3000 ms, took ${asmMs.toFixed(1)} ms`);
 });
+
+test('#6222: measureMinClearance eliminates chordal sagitta under-reporting on coarse-tessellated concentric/eccentric/flush/axially-separated bores even with exactCurvedBoolean=false', () => {
+  // Build a holed 64-sided prismatic body (> 48 faces so default measureMinClearance downgrades segs=4 16-gon!)
+  const nSides = 64;
+  const outerR = 16;
+  const outerSegs = [];
+  for (let i = 0; i < nSides; i++) {
+    const a = (i / nSides) * Math.PI * 2;
+    outerSegs.push({ kind: 'line', start: [outerR * Math.cos(a), outerR * Math.sin(a)] });
+  }
+  const boreHole = [{ kind: 'arc', start: [5, 0], center: [0, 0], direction: 'cw' }];
+  const holedHub = brepFromPrismatic(
+    prismaticFromProfile({ outer: outerSegs, holes: [boreHole], height: 10, tag: 'hub' }),
+    { id: 'hub' },
+  );
+  assert.ok(holedHub.faces.length > 48, `expected > 48 faces, got ${holedHub.faces.length}`);
+
+  const makePin = (r, h, offset) => transformBrep(
+    brepFromPrismatic(prismaticFromProfile({
+      outer: [{ kind: 'arc', start: [r, 0], center: [0, 0], direction: 'ccw' }],
+      height: h,
+      tag: 'pin',
+    }), { id: 'pin' }),
+    { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset },
+  );
+
+  // 1. Concentric pin (r=4.85, z=[-3,13]) with exactCurvedBoolean=false -> exact 0.150000 mm (not 0.053926 mm)
+  const clrCoax = measureMinClearance(holedHub, makePin(4.85, 16, [0, 0, -3]), { exactCurvedBoolean: false });
+  assert.equal(clrCoax.interfering, false);
+  near(clrCoax.minClearanceMm, 0.15, 1e-6, 'concentric coarse bore clearance');
+
+  // 2. Flush-end coaxial pin (z=[0,10]) -> exact 0.150000 mm
+  const clrFlush = measureMinClearance(holedHub, makePin(4.85, 10, [0, 0, 0]), { exactCurvedBoolean: false });
+  assert.equal(clrFlush.interfering, false);
+  near(clrFlush.minClearanceMm, 0.15, 1e-6, 'flush-end bore clearance');
+
+  // 3. Eccentric pin (dx=0.05) -> exact 0.100000 mm
+  const clrEcc = measureMinClearance(holedHub, makePin(4.85, 16, [0.05, 0, -3]), { exactCurvedBoolean: false });
+  assert.equal(clrEcc.interfering, false);
+  near(clrEcc.minClearanceMm, 0.10, 1e-6, 'eccentric bore clearance');
+
+  // 4. Axially non-overlapping narrow pin (z=[12,22]) -> exact hypot(0.15, 2.0)
+  const clrAxial = measureMinClearance(holedHub, makePin(4.85, 10, [0, 0, 12]), { exactCurvedBoolean: false });
+  assert.equal(clrAxial.interfering, false);
+  near(clrAxial.minClearanceMm, Math.hypot(0.15, 2.0), 1e-5, 'axially separated bore clearance');
+
+  // 5. Distant pin (x=50) -> never false 0 from inner-outer bore formula
+  const clrDist = measureMinClearance(holedHub, makePin(4.85, 16, [50, 0, -3]), { exactCurvedBoolean: false });
+  assert.equal(clrDist.interfering, false);
+  assert.ok(clrDist.minClearanceMm > 29.0, `distant pin got ${clrDist.minClearanceMm}`);
+
+  // 6. Interfering pin (r=5.05) -> interfering=true, clearance=0, exact volume
+  const clrInter = measureMinClearance(holedHub, makePin(5.05, 16, [0, 0, -3]), { computeExactVolume: true });
+  assert.equal(clrInter.interfering, true);
+  assert.equal(clrInter.minClearanceMm, 0);
+  near(clrInter.exactIntersectionVolumeMm3, Math.PI * (5.05 * 5.05 - 25) * 10, 1e-2, 'interfering bore volume');
+
+  // 7. Coarse 128-sided D-bore hub (> 120 faces -> segs=2 8-gon, sagitta ~0.38 mm!):
+  //    R=5.0 bore with vertical flat D-wall at x=4.75 vs pin r=4.70 -> MUST report exact 0.050000 mm, NOT 0.300 mm!
+  const outer128 = [];
+  for (let i = 0; i < 128; i++) {
+    const a = (i / 128) * Math.PI * 2;
+    outer128.push({ kind: 'line', start: [outerR * Math.cos(a), outerR * Math.sin(a)] });
+  }
+  const dFlatX = 4.75;
+  const dFlatY = Math.sqrt(25 - dFlatX * dFlatX);
+  // CW hole winding: vertical flat from +Y to -Y at x=4.75, then 324° CW major arc back to +Y.
+  const dBoreHole = [
+    { kind: 'line', start: [dFlatX, dFlatY] },
+    { kind: 'arc', start: [dFlatX, -dFlatY], center: [0, 0], direction: 'cw' },
+  ];
+  const dBoreHub = brepFromPrismatic(
+    prismaticFromProfile({ outer: outer128, holes: [dBoreHole], height: 10, tag: 'dhub' }),
+    { id: 'dhub' },
+  );
+  assert.ok(dBoreHub.faces.length > 120, `expected > 120 faces for coarse segs=2 D-bore test, got ${dBoreHub.faces.length}`);
+  const clrDBore = measureMinClearance(dBoreHub, makePin(4.70, 16, [0, 0, -3]), { exactCurvedBoolean: false });
+  assert.equal(clrDBore.interfering, false);
+  near(clrDBore.minClearanceMm, 0.05, 1e-5, 'D-bore flat wall clearance (must NOT be masked to 0.300 mm)');
+  const clrDBoreExact = measureMinClearance(dBoreHub, makePin(4.70, 16, [0, 0, -3]), { exactCurvedBoolean: true });
+  assert.equal(clrDBoreExact.interfering, false);
+  near(clrDBoreExact.minClearanceMm, 0.05, 1e-5, 'D-bore flat wall clearance (exactCurvedBoolean=true)');
+});

@@ -2602,3 +2602,173 @@ test('#6215: compound 3-axis Euler rot + mirror=yz with panel_socket & knurled c
     }
   }
 });
+
+test('#6222: analyzeBarocadAssemblyClearance resolves exact analytic concentric/eccentric/tilted/saddle cylindrical clearance without chordal sagitta under-reporting', () => {
+  const runCase = (
+    label: string,
+    src: string,
+    opts?: Parameters<typeof analyzeBarocadAssemblyClearance>[1],
+  ) => {
+    const comp = compileBarocad(src);
+    assert.equal(comp.ok, true, `#6222 [${label}] compile failed: ${comp.ok ? '' : comp.errors.join('; ')}`);
+    if (!comp.ok) throw new Error('unreachable');
+    const rep = analyzeBarocadAssemblyClearance(comp, opts);
+    assert.equal(rep.pairs.length, 1, `#6222 [${label}] expected 1 pair, got ${rep.pairs.length}`);
+    return rep.pairs[0];
+  };
+
+  // 1. Exact #6222 minimal repro (z=16 gear bore R=5.0 vs pin r=4.85 -> true 0.150000 mm, previously 0.053926 mm)
+  const repro6222 = [
+    'param z = 16 [10..32]',
+    'param mod = 2 [1..4]',
+    'param h = 10 [6..20]',
+    'param bore_d = 10 [6..16]',
+    'gear g1 teeth=z module=mod h=h bore=bore_d at=[0, 0, h/2]',
+    'cylinder pin r=bore_d/2 - 0.15 h=h+6 axis=z anchor=center at=[0, 0, h/2]',
+    'mate m_rev revolute g1 pin axis=z at=[0, 0, h/2]',
+  ].join('\n');
+  for (const [label, opts] of [
+    ['z16_default', undefined],
+    ['z16_maxDist2', { maxDistanceMm: 2.0 }],
+  ] as const) {
+    const p = runCase(label, repro6222, opts);
+    assert.equal(p.status, 'tight', `${label}: ${JSON.stringify(p)}`);
+    assert.equal(p.interferenceVolumeMm3, 0);
+    assert.ok(Math.abs(p.minClearanceMm - 0.15) <= 1e-6, `${label}: got ${p.minClearanceMm}, expected 0.15`);
+  }
+
+  // 2. High-tooth gear z=24 (> 120 faces -> coarse segs=2 8-gon) at 0.15 mm and ultra-tight 0.02 mm clearance
+  const pZ24 = runCase('z24_0.15', repro6222.replace('param z = 16 [10..32]', 'param z = 24 [10..32]'));
+  assert.equal(pZ24.status, 'tight');
+  assert.ok(Math.abs(pZ24.minClearanceMm - 0.15) <= 1e-6, `z24 0.15 got ${pZ24.minClearanceMm}`);
+
+  const pZ24Tight = runCase(
+    'z24_0.02',
+    'gear g1 teeth=24 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.98 h=16 axis=z anchor=center at=[0, 0, 5]',
+  );
+  assert.equal(pZ24Tight.status, 'tight');
+  assert.equal(pZ24Tight.interferenceVolumeMm3, 0);
+  assert.ok(Math.abs(pZ24Tight.minClearanceMm - 0.02) <= 1e-6, `z24 0.02 got ${pZ24Tight.minClearanceMm}`);
+
+  // 3. Eccentric shaft (axis-aligned dx=0.05 and oblique (0.03, 0.04) -> radial gap 0.100000 mm)
+  for (const [label, at] of [
+    ['eccentric_x', '[0.05, 0, 5]'],
+    ['eccentric_oblique', '[0.03, 0.04, 5]'],
+  ] as const) {
+    const p = runCase(label, `gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.85 h=16 axis=z anchor=center at=${at}`);
+    assert.equal(p.status, 'tight');
+    assert.ok(Math.abs(p.minClearanceMm - 0.10) <= 1e-6, `${label}: got ${p.minClearanceMm}`);
+  }
+
+  // 4. Interfering shafts (concentric r=5.05 -> exact annular overlap volume; eccentric dx=0.20 -> interference)
+  const pInter = runCase(
+    'interfering_r5.05',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=5.05 h=16 axis=z anchor=center at=[0, 0, 5]',
+  );
+  assert.equal(pInter.status, 'interference');
+  assert.equal(pInter.minClearanceMm, 0);
+  const expectedInterVol = Math.PI * (5.05 * 5.05 - 5.0 * 5.0) * 10;
+  assert.ok(Math.abs(pInter.interferenceVolumeMm3 - expectedInterVol) / expectedInterVol <= 1e-3, `vol=${pInter.interferenceVolumeMm3} vs ${expectedInterVol}`);
+
+  const pEccInter = runCase(
+    'eccentric_interfering',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.85 h=16 axis=z anchor=center at=[0.20, 0, 5]',
+  );
+  assert.equal(pEccInter.status, 'interference');
+  assert.equal(pEccInter.minClearanceMm, 0);
+  assert.ok(pEccInter.interferenceVolumeMm3 > 1.0);
+
+  // 5. Flush-end coaxial pin (same Z=[0,10] as gear) -> exact 0.150000 mm (no flush end-cap chord sagitta)
+  const pFlush = runCase(
+    'flush_end_pin',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.85 h=10 axis=z anchor=center at=[0, 0, 5]',
+  );
+  assert.equal(pFlush.status, 'tight');
+  assert.ok(Math.abs(pFlush.minClearanceMm - 0.15) <= 1e-6, `flush got ${pFlush.minClearanceMm}`);
+
+  // 6. Axially non-overlapping shafts: narrow pin reports true 3D hypot(0.15, 2.0), wide pin reports planar cap dz=2.0
+  const pAxialNarrow = runCase(
+    'axial_sep_narrow',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.85 h=10 axis=z anchor=center at=[0, 0, 17]',
+  );
+  assert.equal(pAxialNarrow.status, 'clear');
+  assert.ok(Math.abs(pAxialNarrow.minClearanceMm - Math.hypot(0.15, 2.0)) <= 1e-5, `axial narrow got ${pAxialNarrow.minClearanceMm}`);
+
+  const pAxialWide = runCase(
+    'axial_sep_wide',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=8 h=10 axis=z anchor=center at=[0, 0, 17]',
+  );
+  assert.equal(pAxialWide.status, 'clear');
+  assert.ok(Math.abs(pAxialWide.minClearanceMm - 2.0) <= 1e-5, `axial wide got ${pAxialWide.minClearanceMm}`);
+
+  // 7. Tilted coaxial axis (exact 0.150000 mm) vs non-parallel tilted pin (must NOT take coaxial shortcut)
+  const pTiltedCoax = runCase(
+    'tilted_coaxial',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5] rot=[25, -15, 0]\ncylinder pin r=4.85 h=16 axis=z anchor=center at=[0, 0, 5] rot=[25, -15, 0]',
+  );
+  assert.equal(pTiltedCoax.status, 'tight');
+  assert.ok(Math.abs(pTiltedCoax.minClearanceMm - 0.15) <= 1e-6, `tilted coaxial got ${pTiltedCoax.minClearanceMm}`);
+
+  const pNonParallel = runCase(
+    'non_parallel_tilted_pin',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.0 h=10 axis=z anchor=center at=[0, 0, 5] rot=[5, 0, 0]',
+  );
+  assert.equal(pNonParallel.status, 'tight');
+  assert.ok(pNonParallel.minClearanceMm > 0.35 && pNonParallel.minClearanceMm < 0.65, `non-parallel got ${pNonParallel.minClearanceMm}`);
+
+  // 8. cylinder + arc_collar saddle controls (180° and rotated 90° at host_r=20, gap=0.18 -> exact 0.180000 mm)
+  const pCollar180 = runCase(
+    'arc_collar_180',
+    [
+      'cylinder host r=20 h=30 axis=z anchor=center at=[0, 0, 15]',
+      'sketch sk_collar on xy at=[0, 0, 10]:',
+      '  move [20.18, 0]',
+      '  arc to=[-20.18, 0] r=20.18 cw=false',
+      '  line [-25, 0]',
+      '  arc to=[25, 0] r=25 cw=true',
+      '  close',
+      'extrude collar from sk_collar depth=10',
+    ].join('\n'),
+  );
+  assert.equal(pCollar180.status, 'tight');
+  assert.ok(Math.abs(pCollar180.minClearanceMm - 0.18) <= 1e-6, `collar180 got ${pCollar180.minClearanceMm}`);
+
+  const pCollar90 = runCase(
+    'arc_collar_90_rot37',
+    [
+      'cylinder host r=20 h=30 axis=z anchor=center at=[0, 0, 15]',
+      'sketch sk_collar on xy at=[0, 0, 10] rot=[0, 0, 37]:',
+      '  move [20.18, 0]',
+      '  arc to=[0, 20.18] r=20.18 cw=false',
+      '  line [0, 25]',
+      '  arc to=[25, 0] r=25 cw=true',
+      '  close',
+      'extrude collar from sk_collar depth=10',
+    ].join('\n'),
+  );
+  assert.equal(pCollar90.status, 'tight');
+  assert.ok(Math.abs(pCollar90.minClearanceMm - 0.18) <= 1e-6, `collar90 got ${pCollar90.minClearanceMm}`);
+
+  // 9. Keyway tab protruding into bore (x=4.92 vs pin r=4.85 -> real 0.070 mm must win over 0.150 mm bore)
+  const pKeyway = runCase(
+    'bore_with_closer_keyway',
+    [
+      'cylinder hub r=12 h=10 axis=z anchor=center at=[0, 0, 5]',
+      'cylinder bore_c r=5 h=14 axis=z anchor=center at=[0, 0, 5]',
+      'subtract hub bore_c as sleeve',
+      'box tab size=[2, 2, 10] at=[5.92, 0, 5]',
+      'union sleeve tab as keyed_hub',
+      'cylinder pin r=4.85 h=16 axis=z anchor=center at=[0, 0, 5]',
+    ].join('\n'),
+  );
+  assert.equal(pKeyway.status, 'tight');
+  assert.ok(Math.abs(pKeyway.minClearanceMm - 0.07) <= 1e-4, `keyway got ${pKeyway.minClearanceMm}`);
+
+  // 10. Laterally separated gear + pin (at=[50,0,5]) must NEVER report false 0 from bore inner-outer formula
+  const pDistant = runCase(
+    'distant_pin_x50',
+    'gear g1 teeth=16 module=2 h=10 bore=10 at=[0, 0, 5]\ncylinder pin r=4.85 h=16 axis=z anchor=center at=[50, 0, 5]',
+  );
+  assert.equal(pDistant.status, 'clear');
+  assert.ok(Math.abs(pDistant.minClearanceMm - 27.15) <= 0.05, `distant got ${pDistant.minClearanceMm}`);
+});
