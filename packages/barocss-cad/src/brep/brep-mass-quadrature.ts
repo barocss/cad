@@ -355,7 +355,7 @@ export function brepQuadratureIntegrals(brep: Brep, segmentsPerQuarter: number, 
         const tri = domain[tIdx], a = tri[eIdx], b = tri[eIdx === 2 ? 0 : eIdx + 1];
         // (The segment's parameters in the direction a → b.)
         const pa = point(a), fromA = seg.from[0] === pa[0] && seg.from[1] === pa[1] && seg.from[2] === pa[2];
-        sink.ev = curveEvaluator(seg.curve); sink.d1 = safeCurveD1Evaluator(seg.curve);
+        sink.ev = curveEvaluator(seg.curve); sink.d1 = safeCurveD1Evaluator(seg.curve); sink.curveKnots = seg.curve.knots;
         // (Beside a pole the strips stay out, their chord error extrapolated; the ribbon to the edge is no step's error,
         // and goes in alone: the facet rims about an exact ball, D184. Only beside it: a chord farther from the pole than
         // a thousandth of the face's size is inverted as well as on any face, and takes its strip. Without them, a cone's
@@ -471,7 +471,7 @@ function curveMoment(curve: Curve, moments: Map<Curve, Point>): Point {
  * edge's evaluators `ev` (points) and `d1` (with derivatives).
  */
 const sink = { at: null as unknown as (u: number, v: number) => Point, atInto: null as ((u: number, v: number, out: Float64Array | number[]) => void) | null, d1Into: null as ((u: number, v: number, out: Float64Array | number[]) => boolean) | null, analytic: undefined as FaceParameters['analytic'], us: [] as readonly number[], vs: [] as readonly number[], spanSpec: null as CellSpanSpec | null, hu: 0, hv: 0, u0: 0, u1: 1, v0: 0, v1: 1, lu0: 0, lu1: 1, lv0: 0, lv1: 1, dropped: 0, sigma: 1, curved: [] as number[], vec: [0, 0, 0] as Point, area: 0, signed: 0,
-  ev: null as unknown as (t: number) => Point, d1: null as unknown as (t: number) => CurveD1Result };
+  ev: null as unknown as (t: number) => Point, d1: null as unknown as (t: number) => CurveD1Result, curveKnots: [] as readonly number[] };
 /**
  * Where a derivative's central difference about u is taken: u itself, else (u within a step of its domain's edge — a
  * trimmed face's mesh reaches it) a step inside, so the stencil stays on the surface. The shift moves the derivative
@@ -683,6 +683,32 @@ const stripE = new Float64Array(24), stripT = new Float64Array(24), ribbonN: Poi
  * put on the surface, or lands far off its chord (a seam), drops the strip, counted (`dropped`): the face's
  * vector-area check then holds it to 1e-9.
  */
+/** Distinct interior curve knots mapped to normalized chord parameter `t ∈ (0, 1)` so Gauss–Legendre never straddles C⁰/G¹ curve knots. */
+function stripSpanBreaks(knots: readonly number[], tp: number, tq: number): number[] {
+  const span = tq - tp;
+  if (!(Math.abs(span) > 0) || knots.length < 2) return [0, 1];
+  const fwd = span > 0, lo = fwd ? tp : tq, hi = fwd ? tq : tp;
+  const eps = 1e-12 * Math.max(1, Math.abs(lo), Math.abs(hi));
+  const breaks = [0];
+  let prev = NaN;
+  for (let i = fwd ? 0 : knots.length - 1; i >= 0 && i < knots.length; i += fwd ? 1 : -1) {
+    const k = knots[i];
+    if (!Number.isFinite(k) || (fwd ? k <= lo + eps : k >= hi - eps)) continue;
+    if (fwd ? k >= hi - eps : k <= lo + eps) break;
+    if (Math.abs(k - prev) <= eps) continue;
+    prev = k;
+    const u = (k - tp) / span;
+    if (u > breaks[breaks.length - 1] + 1e-14 && u < 1 - 1e-14) breaks.push(u);
+  }
+  breaks.push(1);
+  return breaks;
+}
+function addRibbon(s: typeof sink, P: Point, gx: number, gy: number, gz: number, tx: number, ty: number, tz: number, w: number): void {
+  ribbonN[0] = ty * gz - tz * gy; ribbonN[1] = tz * gx - tx * gz; ribbonN[2] = tx * gy - ty * gx;
+  ribbonM[0] = P[0] + gx / 2; ribbonM[1] = P[1] + gy / 2; ribbonM[2] = P[2] + gz / 2;
+  accumulate(stripI, ribbonM, ribbonN, w);
+  stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += len(ribbonN) * Math.abs(w);
+}
 function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnDrop = false, depth = 0): boolean {
   const fail = (): false => { if (!fallbackOnDrop) s.dropped++; return false; };
   const ex = q[0] - p[0], ey = q[1] - p[1], chord2 = ex * ex + ey * ey;
@@ -718,70 +744,74 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnD
     cellTriangles(s, p, midUV, q, s.us, s.vs, s.spanSpec);
     return true;
   };
+  const breaks = stripSpanBreaks(s.curveKnots, tp, tq);
   // An edge straight in (u, v) to rounding (a circle about a cylinder's axis, a ruling) leaves no strip. (Its
   // points only: the probes can fall on a circle's C0 knots, where it has no derivative.)
   // (Straight in (u, v) but off the surface — a facet mesh's chord against an exact wall — it still has its ribbon: the
   // strip is taken, its own part nil. D179.)
   let straight = true;
-  for (const t of PROBES) {
-    const l0 = p[0] + ex * t, l1 = p[1] + ey * t;
-    let c: XY | null, E: Point; try { E = s.ev(tp + (tq - tp) * t); c = nearUV(s, E, [l0, l1]); } catch { return fail(); }
-    if (!c) return fail();
-    const off = ex * (c[1] - l1) - ey * (c[0] - l0);
-    if (off * off > 1e-24 * chord2 * chord2) { straight = false; break; }
-    const P = s.at(c[0], c[1]), gap = dist(E, P);
-    if (gap > 1e-12 * (1 + Math.abs(E[0]) + Math.abs(E[1]) + Math.abs(E[2]))) { straight = false; break; }
+  for (let bi = 0; bi + 1 < breaks.length && straight; bi++) {
+    const ta = breaks[bi], dt = breaks[bi + 1] - ta;
+    for (let pi = bi > 0 ? -1 : 0; pi < PROBES.length; pi++) {
+      const t = pi < 0 ? ta : ta + dt * PROBES[pi], l0 = p[0] + ex * t, l1 = p[1] + ey * t;
+      let c: XY | null, E: Point; try { E = s.ev(tp + (tq - tp) * t); c = nearUV(s, E, [l0, l1]); } catch { return fail(); }
+      if (!c) return fail();
+      const off = ex * (c[1] - l1) - ey * (c[0] - l0);
+      if (off * off > 1e-24 * chord2 * chord2 || dist(E, s.at(c[0], c[1])) > 1e-12 * (1 + Math.abs(E[0]) + Math.abs(E[1]) + Math.abs(E[2]))) { straight = false; break; }
+    }
   }
   if (straight) return true;
-  for (let i = 0; i < 8; i++) {
-    const t = ST.x[i], l0 = p[0] + ex * t, l1 = p[1] + ey * t;
-    let c: XY | null, E: Point, dE: Point;
-    try { ({ point: E, derivative: dE } = s.d1(tp + (tq - tp) * t)); c = nearUV(s, E, [l0, l1]); } catch { return fail(); }
-    if (!c) return fail();
-    const off = ex * (c[1] - l1) - ey * (c[0] - l0);
-    if (off * off > 0.25 * chord2 * chord2) return trySubdivide() ? true : fail();
-    if (s.analytic) {
-      try {
-        const dc = s.analytic.projectDerivative(E, dE), [su, sv] = s.analytic.partials(c[0], c[1]), d0 = dc[0] * (tq - tp), d1 = dc[1] * (tq - tp);
-        stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
-        stripE[3 * i] = E[0]; stripE[3 * i + 1] = E[1]; stripE[3 * i + 2] = E[2];
-        stripT[3 * i] = su[0] * d0 + sv[0] * d1; stripT[3 * i + 1] = su[1] * d0 + sv[1] * d1; stripT[3 * i + 2] = su[2] * d0 + sv[2] * d1;
-      } catch { return fail(); }
-      continue;
-    }
-    // C′(t) from the surface's tangents there: dE/dt = Su du + Sv dv (least squares).
-    let Su: Point, Sv: Point;
-    try { const cu = stencilU(s, c[0]), cv = stencilV(s, c[1]), pu = s.at(cu + s.hu, c[1]), mu = s.at(cu - s.hu, c[1]), pv = s.at(c[0], cv + s.hv), mv = s.at(c[0], cv - s.hv); Su = sub(pu, mu); Sv = sub(pv, mv); } catch { return fail(); }
-    Su = [Su[0] / (2 * s.hu), Su[1] / (2 * s.hu), Su[2] / (2 * s.hu)]; Sv = [Sv[0] / (2 * s.hv), Sv[1] / (2 * s.hv), Sv[2] / (2 * s.hv)];
-    const g11 = lenSq(Su), g12 = dot(Su, Sv), g22 = lenSq(Sv), det = g11 * g22 - g12 * g12, r1 = dot(Su, dE) * (tq - tp), r2 = dot(Sv, dE) * (tq - tp);
-    if (!(Math.abs(det) > 0)) return fail();
-    const d0 = (r1 * g22 - r2 * g12) / det, d1 = (g11 * r2 - g12 * r1) / det;
-    stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
-    stripE[3 * i] = E[0]; stripE[3 * i + 1] = E[1]; stripE[3 * i + 2] = E[2];
-    stripT[3 * i] = Su[0] * d0 + Sv[0] * d1; stripT[3 * i + 1] = Su[1] * d0 + Sv[1] * d1; stripT[3 * i + 2] = Su[2] * d0 + Sv[2] * d1;
-  }
   stripI.fill(0); stripVec[0] = stripVec[1] = stripVec[2] = 0;
   const area = s.area, signed = s.signed;
-  try {
+  const rollbackFail = (): false => { s.area = area; s.signed = signed; return fail(); };
+  for (let bi = 0; bi + 1 < breaks.length; bi++) {
+    const ta = breaks[bi], dt = breaks[bi + 1] - ta;
+    if (!(dt > 1e-14)) continue;
     for (let i = 0; i < 8; i++) {
-      const t = ST.x[i], l0 = p[0] + ex * t, l1 = p[1] + ey * t, c0 = stripC[2 * i], c1 = stripC[2 * i + 1], d0 = stripD[2 * i], d1 = stripD[2 * i + 1];
-      for (let j = 0; j < 4; j++) {
-        // ∂Φ/∂t = L′ + s (C′ − L′), ∂Φ/∂s = C − L; the strip's area element is −det (chord left to right).
-        const f = SS.x[j], at0 = ex + f * (d0 - ex), at1 = ey + f * (d1 - ey), as0 = c0 - l0, as1 = c1 - l1;
-        surfacePoint(s, l0 + f * as0, l1 + f * as1, -(at0 * as1 - at1 * as0) * ST.w[i] * SS.w[j] * s.sigma, stripI, stripVec);
+      const t = ta + dt * ST.x[i], l0 = p[0] + ex * t, l1 = p[1] + ey * t;
+      let c: XY | null, E: Point, dE: Point;
+      try { ({ point: E, derivative: dE } = s.d1(tp + (tq - tp) * t)); c = nearUV(s, E, [l0, l1]); } catch { return rollbackFail(); }
+      if (!c) return rollbackFail();
+      const off = ex * (c[1] - l1) - ey * (c[0] - l0);
+      if (off * off > 0.25 * chord2 * chord2) { s.area = area; s.signed = signed; return trySubdivide() ? true : fail(); }
+      if (s.analytic) {
+        try {
+          const dc = s.analytic.projectDerivative(E, dE), [su, sv] = s.analytic.partials(c[0], c[1]), d0 = dc[0] * (tq - tp), d1 = dc[1] * (tq - tp);
+          stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
+          stripE[3 * i] = E[0]; stripE[3 * i + 1] = E[1]; stripE[3 * i + 2] = E[2];
+          stripT[3 * i] = su[0] * d0 + sv[0] * d1; stripT[3 * i + 1] = su[1] * d0 + sv[1] * d1; stripT[3 * i + 2] = su[2] * d0 + sv[2] * d1;
+        } catch { return rollbackFail(); }
+        continue;
       }
-      // The ribbon from the surface's point P = S(C) out to the edge's own point E: the edge lies off the surface by
-      // its fit (a plane's cut through a cylinder, 2e-8 mm), and the neighbouring face is integrated up to E. The
-      // strip continued, Y(t, s) = P + s (E − P), to first order in E − P: F(P + g/2)·(P′ × g), oriented as the strip.
-      // (Without it the body's surface has that gap and its volume the flux through it: the V notch's 1.4e-11, D177.)
-      const P = s.at(c0, c1), gx = stripE[3 * i] - P[0], gy = stripE[3 * i + 1] - P[1], gz = stripE[3 * i + 2] - P[2], tx = stripT[3 * i], ty = stripT[3 * i + 1], tz = stripT[3 * i + 2];
-      ribbonN[0] = ty * gz - tz * gy; ribbonN[1] = tz * gx - tx * gz; ribbonN[2] = tx * gy - ty * gx;
-      ribbonM[0] = P[0] + gx / 2; ribbonM[1] = P[1] + gy / 2; ribbonM[2] = P[2] + gz / 2;
-      const w = -ST.w[i] * s.sigma;
-      accumulate(stripI, ribbonM, ribbonN, w);
-      stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += len(ribbonN) * Math.abs(w);
+      // C′(t) from the surface's tangents there: dE/dt = Su du + Sv dv (least squares).
+      let Su: Point, Sv: Point;
+      try { const cu = stencilU(s, c[0]), cv = stencilV(s, c[1]), pu = s.at(cu + s.hu, c[1]), mu = s.at(cu - s.hu, c[1]), pv = s.at(c[0], cv + s.hv), mv = s.at(c[0], cv - s.hv); Su = sub(pu, mu); Sv = sub(pv, mv); } catch { return rollbackFail(); }
+      Su = [Su[0] / (2 * s.hu), Su[1] / (2 * s.hu), Su[2] / (2 * s.hu)]; Sv = [Sv[0] / (2 * s.hv), Sv[1] / (2 * s.hv), Sv[2] / (2 * s.hv)];
+      const g11 = lenSq(Su), g12 = dot(Su, Sv), g22 = lenSq(Sv), det = g11 * g22 - g12 * g12, r1 = dot(Su, dE) * (tq - tp), r2 = dot(Sv, dE) * (tq - tp);
+      if (!(Math.abs(det) > 0)) return rollbackFail();
+      const d0 = (r1 * g22 - r2 * g12) / det, d1 = (g11 * r2 - g12 * r1) / det;
+      stripC[2 * i] = c[0]; stripC[2 * i + 1] = c[1]; stripD[2 * i] = d0; stripD[2 * i + 1] = d1;
+      stripE[3 * i] = E[0]; stripE[3 * i + 1] = E[1]; stripE[3 * i + 2] = E[2];
+      stripT[3 * i] = Su[0] * d0 + Sv[0] * d1; stripT[3 * i + 1] = Su[1] * d0 + Sv[1] * d1; stripT[3 * i + 2] = Su[2] * d0 + Sv[2] * d1;
     }
-  } catch { s.area = area; s.signed = signed; return fail(); }
+    try {
+      for (let i = 0; i < 8; i++) {
+        const t = ta + dt * ST.x[i], l0 = p[0] + ex * t, l1 = p[1] + ey * t, c0 = stripC[2 * i], c1 = stripC[2 * i + 1], d0 = stripD[2 * i], d1 = stripD[2 * i + 1];
+        const wt = ST.w[i] * dt;
+        for (let j = 0; j < 4; j++) {
+          // ∂Φ/∂t = L′ + s (C′ − L′), ∂Φ/∂s = C − L; the strip's area element is −det (chord left to right).
+          const f = SS.x[j], at0 = ex + f * (d0 - ex), at1 = ey + f * (d1 - ey), as0 = c0 - l0, as1 = c1 - l1;
+          surfacePoint(s, l0 + f * as0, l1 + f * as1, -(at0 * as1 - at1 * as0) * wt * SS.w[j] * s.sigma, stripI, stripVec);
+        }
+        // The ribbon from the surface's point P = S(C) out to the edge's own point E: the edge lies off the surface by
+        // its fit (a plane's cut through a cylinder, 2e-8 mm), and the neighbouring face is integrated up to E. The
+        // strip continued, Y(t, s) = P + s (E − P), to first order in E − P: F(P + g/2)·(P′ × g), oriented as the strip.
+        // (Without it the body's surface has that gap and its volume the flux through it: the V notch's 1.4e-11, D177.)
+        const P = s.at(c0, c1);
+        addRibbon(s, P, stripE[3 * i] - P[0], stripE[3 * i + 1] - P[1], stripE[3 * i + 2] - P[2], stripT[3 * i], stripT[3 * i + 1], stripT[3 * i + 2], -wt * s.sigma);
+      }
+    } catch { return rollbackFail(); }
+  }
   for (let k = 0; k < 10; k++) s.curved[k] += stripI[k];
   s.vec[0] += stripVec[0]; s.vec[1] += stripVec[1]; s.vec[2] += stripVec[2];
   return true;
@@ -795,25 +825,27 @@ function strip(s: typeof sink, p: XY, q: XY, tp: number, tq: number, fallbackOnD
 function ribbonOnly(s: typeof sink, p: XY, q: XY, tp: number, tq: number): void {
   const ex = q[0] - p[0], ey = q[1] - p[1];
   if (!(ex * ex + ey * ey > 0)) return;
+  const breaks = stripSpanBreaks(s.curveKnots, tp, tq);
   stripI.fill(0); stripVec[0] = stripVec[1] = stripVec[2] = 0;
-  const area = s.area, h = 1e-4;
+  const area = s.area;
   let any = false;
   try {
-    for (let i = 0; i < 8; i++) {
-      const t = ST.x[i], E = s.ev(tp + (tq - tp) * t), c = nearUV(s, E, [p[0] + ex * t, p[1] + ey * t]);
-      if (!c) throw new Error('ribbon projection failed');
-      const P = s.at(c[0], c[1]), gx = E[0] - P[0], gy = E[1] - P[1], gz = E[2] - P[2];
-      if (Math.hypot(gx, gy, gz) <= 1e-12 * (1 + Math.abs(E[0]) + Math.abs(E[1]) + Math.abs(E[2]))) continue;
-      const Ea = s.ev(tp + (tq - tp) * (t - h)), Eb = s.ev(tp + (tq - tp) * (t + h));
-      const ca = nearUV(s, Ea, [p[0] + ex * (t - h), p[1] + ey * (t - h)]), cb = nearUV(s, Eb, [p[0] + ex * (t + h), p[1] + ey * (t + h)]);
-      if (!ca || !cb) throw new Error('ribbon projection failed');
-      const Pa = s.at(ca[0], ca[1]), Pb = s.at(cb[0], cb[1]), tx = (Pb[0] - Pa[0]) / (2 * h), ty = (Pb[1] - Pa[1]) / (2 * h), tz = (Pb[2] - Pa[2]) / (2 * h);
-      ribbonN[0] = ty * gz - tz * gy; ribbonN[1] = tz * gx - tx * gz; ribbonN[2] = tx * gy - ty * gx;
-      ribbonM[0] = P[0] + gx / 2; ribbonM[1] = P[1] + gy / 2; ribbonM[2] = P[2] + gz / 2;
-      const w = -ST.w[i] * s.sigma;
-      accumulate(stripI, ribbonM, ribbonN, w);
-      stripVec[0] += ribbonN[0] * w; stripVec[1] += ribbonN[1] * w; stripVec[2] += ribbonN[2] * w; s.area += len(ribbonN) * Math.abs(w);
-      any = true;
+    for (let bi = 0; bi + 1 < breaks.length; bi++) {
+      const ta = breaks[bi], dt = breaks[bi + 1] - ta;
+      if (!(dt > 1e-14)) continue;
+      const h = Math.min(1e-4, 0.25 * dt * ST.x[0]);
+      for (let i = 0; i < 8; i++) {
+        const t = ta + dt * ST.x[i], E = s.ev(tp + (tq - tp) * t), c = nearUV(s, E, [p[0] + ex * t, p[1] + ey * t]);
+        if (!c) throw new Error('ribbon projection failed');
+        const P = s.at(c[0], c[1]), gx = E[0] - P[0], gy = E[1] - P[1], gz = E[2] - P[2];
+        if (Math.hypot(gx, gy, gz) <= 1e-12 * (1 + Math.abs(E[0]) + Math.abs(E[1]) + Math.abs(E[2]))) continue;
+        const Ea = s.ev(tp + (tq - tp) * (t - h)), Eb = s.ev(tp + (tq - tp) * (t + h));
+        const ca = nearUV(s, Ea, [p[0] + ex * (t - h), p[1] + ey * (t - h)]), cb = nearUV(s, Eb, [p[0] + ex * (t + h), p[1] + ey * (t + h)]);
+        if (!ca || !cb) throw new Error('ribbon projection failed');
+        const Pa = s.at(ca[0], ca[1]), Pb = s.at(cb[0], cb[1]);
+        addRibbon(s, P, gx, gy, gz, (Pb[0] - Pa[0]) / (2 * h), (Pb[1] - Pa[1]) / (2 * h), (Pb[2] - Pa[2]) / (2 * h), -ST.w[i] * dt * s.sigma);
+        any = true;
+      }
     }
   } catch { s.area = area; return; }
   if (!any) return;
