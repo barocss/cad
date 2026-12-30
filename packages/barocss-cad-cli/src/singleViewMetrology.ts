@@ -864,6 +864,17 @@ export function solveUnconstrainedPinholeCamera(
         for (let b = 0; b < a; b++) jtj[a][b] = jtj[b][a];
       }
 
+      // Stationary gradient check for noisy non-zero-residual minima
+      let maxGrad = 0;
+      for (let a = 0; a < paramDim; a++) {
+        const gAbs = Math.abs(jtr[a]);
+        if (gAbs > maxGrad) maxGrad = gAbs;
+      }
+      if (maxGrad < 1e-4 && cur.validDepth) {
+        converged = true;
+        break;
+      }
+
       let accepted = false;
       for (let dampTry = 0; dampTry < 10; dampTry++) {
         const damped = jtj.map((row, a) =>
@@ -883,7 +894,7 @@ export function solveUnconstrainedPinholeCamera(
           cur = next;
           lambda = Math.max(1e-9, lambda * 0.3);
           accepted = true;
-          if (relImprove < 1e-12 && stepNorm < 1e-7) {
+          if (cur.validDepth && (relImprove < 1e-9 || stepNorm < 1e-7)) {
             converged = true;
           }
           break;
@@ -891,10 +902,15 @@ export function solveUnconstrainedPinholeCamera(
         lambda = Math.min(1e9, lambda * 5);
       }
 
-      if (converged || !accepted) break;
+      if (!accepted) {
+        // Unable to decrease cost further after damping -> reached stationary minimum
+        if (iter > 0 && cur.validDepth) converged = true;
+        break;
+      }
+      if (converged) break;
     }
 
-    return { p, cost: cur.cost, iters: iter, converged: converged || cur.cost < 1e-4 };
+    return { p, cost: cur.cost, iters: iter, converged: converged || (cur.cost < 1e-4 && cur.validDepth) };
   };
 
   // Multi-start over unconstrained FOV range (including telephoto macro) + azimuth seeds when no initial az given.

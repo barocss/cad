@@ -1177,6 +1177,41 @@ test('Handbook Tier 2 Item 5: Single-View Metrology (vignette fit, unconstrained
   assert.ok(Math.abs(camSolved.camera.azDeg - 37.5) < 0.1, `azDeg mismatch: ${camSolved.camera.azDeg}`);
   assert.ok(Math.abs(camSolved.camera.elDeg - 22.0) < 0.1, `elDeg mismatch: ${camSolved.camera.elDeg}`);
 
+  // 2b. Noisy telephoto photo regression (R2): fovY = 11.2 deg with +/-0.2 px pixel jitter -> MUST report converged: true and rmsPx < 0.5
+  const noisyGtCam: PinholeCameraParams = {
+    azDeg: 41.0,
+    elDeg: 19.5,
+    dist: 1080,
+    target: [10, -5, 45],
+    fovYDeg: 11.2,
+  };
+  const jitterOffsets: readonly (readonly [number, number])[] = [
+    [0.18, -0.15], [-0.19, 0.14], [0.12, 0.19], [-0.16, -0.17],
+    [-0.14, 0.18], [0.20, 0.11], [-0.17, -0.13], [0.15, -0.19],
+  ];
+  const noisyCorrs = worldPts.map((item, idx) => {
+    const proj = projectPinholePoint(noisyGtCam, W, H, item.p, item.rf ? { filletRadius: item.rf } : undefined);
+    const [ju, jv] = jitterOffsets[idx];
+    return {
+      id: item.id,
+      worldPoint: item.p,
+      pixel: [proj.u + ju, proj.v + jv] as [number, number],
+      ...(item.rf ? { filletRadius: item.rf } : {}),
+    };
+  });
+  const noisySolved = solveUnconstrainedPinholeCamera({
+    width: W,
+    height: H,
+    correspondences: noisyCorrs,
+    initial: { azDeg: 32, elDeg: 14, dist: 650, target: [0, 0, 40], fovYDeg: 22 },
+  });
+  assert.equal(noisySolved.converged, true, `expected converged=true on +/-0.2px noisy photo, got rmsPx=${noisySolved.rmsPx}`);
+  assert.ok(noisySolved.rmsPx < 0.5, `expected rmsPx < 0.5 on +/-0.2px jitter, got ${noisySolved.rmsPx}`);
+  assert.ok(
+    Math.abs(noisySolved.camera.fovYDeg - 11.2) < 0.3,
+    `expected noisy telephoto fovYDeg ~ 11.2, got ${noisySolved.camera.fovYDeg}`,
+  );
+
   // 3. Aperture ellipse (alpha, b/a) -> exact 3D unit axis within < 1e-6 rad for BOTH openSign = +1 and -1
   const camBasis = buildPinholeCameraBasis(gtCamera, H);
   for (const openSign of [1, -1] as const) {

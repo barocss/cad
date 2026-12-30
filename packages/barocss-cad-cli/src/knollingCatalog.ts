@@ -120,7 +120,21 @@ async function tryLoadKnollingBarocadRuntime(): Promise<KnollingBarocadRuntime |
   const candidates: string[] = ['@barocss/' + 'barocad'];
   const srcCandidates: string[] = [];
   const seen = new Set<string>();
-  const baseDirs: string[] = [process.cwd()];
+  const baseDirs: string[] = [];
+  const addBaseDir = (dir: string) => {
+    const abs = resolve(dir);
+    if (!baseDirs.includes(abs)) baseDirs.push(abs);
+  };
+  try {
+    addBaseDir(dirname(fileURLToPath(import.meta.url)));
+  } catch {
+    // Ignore non-file URLs
+  }
+  const cwd = process.cwd();
+  addBaseDir(cwd);
+  addBaseDir(resolve(cwd, '..'));
+  addBaseDir(resolve(cwd, '../..'));
+
   const addFile = (absPath: string, isSrc = false) => {
     if (seen.has(absPath)) return;
     seen.add(absPath);
@@ -129,28 +143,29 @@ async function tryLoadKnollingBarocadRuntime(): Promise<KnollingBarocadRuntime |
       else candidates.push(pathToFileURL(absPath).href);
     }
   };
-  try {
-    const hereDir = dirname(fileURLToPath(import.meta.url));
-    baseDirs.unshift(hereDir);
+
+  for (const baseDir of baseDirs) {
     for (const rel of [
+      'packages/barocss-barocad/dist/index.js',
+      '../barocss-barocad/dist/index.js',
       '../../barocss-barocad/dist/index.js',
       '../../../barocss-barocad/dist/index.js',
+      '../../packages/barocss-barocad/dist/index.js',
       '../../../packages/barocss-barocad/dist/index.js',
     ]) {
-      addFile(resolve(hereDir, rel), false);
+      addFile(resolve(baseDir, rel), false);
     }
     for (const rel of [
+      'packages/barocss-barocad/src/index.ts',
+      '../barocss-barocad/src/index.ts',
       '../../barocss-barocad/src/index.ts',
       '../../../barocss-barocad/src/index.ts',
+      '../../packages/barocss-barocad/src/index.ts',
       '../../../packages/barocss-barocad/src/index.ts',
     ]) {
-      addFile(resolve(hereDir, rel), true);
+      addFile(resolve(baseDir, rel), true);
     }
-  } catch {
-    // Fallback to process.cwd()
   }
-  addFile(resolve(process.cwd(), 'packages/barocss-barocad/dist/index.js'), false);
-  addFile(resolve(process.cwd(), 'packages/barocss-barocad/src/index.ts'), true);
 
   for (const spec of candidates) {
     try {
