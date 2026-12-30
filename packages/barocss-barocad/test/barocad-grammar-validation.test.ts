@@ -5748,3 +5748,248 @@ test('#6269: check assertions and expressions apply consistent IEEE-754 floating
     assert.equal((lt ? 1 : 0) + (eq ? 1 : 0) + (gt ? 1 : 0), 1, `trichotomy failed at (${a}, ${b}): lt=${lt}, eq=${eq}, gt=${gt}`);
   }
 });
+
+test('#6284: place supports trailing "as <alias>" cleanly across scopes/round-trip and classifies Invalid boolean without numeric hints', () => {
+  // 1. Exact minimal repro from #6284 + equivalence with leading `as <alias>`
+  const trailingSrc = [
+    'part bracket:',
+    '  box br size=[4, 16, 20] at=[-60, 0, 10]',
+    '',
+    'place bracket at=[0, 0, 0] mirror=yz mirror_keep=true as bracket_pair',
+  ].join('\n');
+  const leadingSrc = [
+    'part bracket:',
+    '  box br size=[4, 16, 20] at=[-60, 0, 10]',
+    '',
+    'place bracket as bracket_pair at=[0, 0, 0] mirror=yz mirror_keep=true',
+  ].join('\n');
+  const trailingRes = compileBarocad(trailingSrc);
+  const leadingRes = compileBarocad(leadingSrc);
+  assert.equal(trailingRes.ok, true, trailingRes.ok ? '' : trailingRes.errors.join('; '));
+  assert.equal(leadingRes.ok, true, leadingRes.ok ? '' : leadingRes.errors.join('; '));
+  if (trailingRes.ok && leadingRes.ok) {
+    assert.deepEqual(
+      trailingRes.instances.map((inst) => inst.instanceName),
+      ['bracket_pair', 'bracket_pair_mirror'],
+    );
+    assert.deepEqual(
+      trailingRes.instances.map((inst) => inst.instanceName),
+      leadingRes.instances.map((inst) => inst.instanceName),
+    );
+    const evTrail = evaluateDoc(trailingRes.doc);
+    const evLead = evaluateDoc(leadingRes.doc);
+    assert.equal(evTrail.ok, true);
+    assert.equal(evLead.ok, true);
+    if (evTrail.ok && evLead.ok) {
+      assert.equal(evTrail.bodies.length, 2);
+      assert.equal(evTrail.bodies.length, evLead.bodies.length);
+      assert.ok(Math.abs(evTrail.bodies[0].mesh.positions.length - evLead.bodies[0].mesh.positions.length) === 0);
+    }
+    const decompiled = decompileStudioDocToBarocad(trailingRes.doc);
+    assert.match(decompiled, /place bracket as bracket_pair\b/);
+    const rt = verifyBarocadRoundTripFixedPoint(trailingSrc);
+    assert.equal(rt.ok, true, rt.errors.join('; '));
+  }
+
+  // 2. Trailing `as <alias>` with rot, color, material, mirror_keep=false, linear/circular pattern, and case-insensitive AS
+  const richTrailingSrc = [
+    'material steel preset=stainless_brushed',
+    'part pin:',
+    '  box b size=[6, 6, 12] at=[10, 0, 6]',
+    '',
+    'place pin at=[0, 0, 0] rot=[0, 0, 90] color="#336699" material=steel as single_pin',
+    'place pin at=[0, 20, 0] mirror=yz mirror_keep=false AS mir_only',
+    'place pin at=[0, 40, 0] pattern=linear(count=2, step=[15, 0, 0]) as row_pin',
+    'place pin at=[20, 0, 0] pattern=circular(count=3, axis=z, span=360, center=[0, 0, 0]) as ring_pin',
+  ].join('\n');
+  const richRes = compileBarocad(richTrailingSrc);
+  assert.equal(richRes.ok, true, richRes.ok ? '' : richRes.errors.join('; '));
+  if (richRes.ok) {
+    assert.deepEqual(
+      richRes.instances.map((inst) => inst.instanceName),
+      ['single_pin', 'mir_only', 'row_pin_1', 'row_pin_2', 'ring_pin_1', 'ring_pin_2', 'ring_pin_3'],
+    );
+    const rtRich = verifyBarocadRoundTripFixedPoint(richTrailingSrc);
+    assert.equal(rtRich.ok, true, rtRich.errors.join('; '));
+  }
+
+  // 3. Trailing `as <alias>` inside subassembly and repeat blocks (top-level & nested inside subassembly)
+  const scopedTrailingSrc = [
+    'part lug:',
+    '  box b size=[6, 6, 6] at=[12, 0, 3]',
+    '',
+    'subassembly wing:',
+    '  place lug at=[0, 0, 0] mirror=yz mirror_keep=true as lug_pair',
+    '  repeat 2 linear step=[0, 15, 0]:',
+    '    place lug at=[0, 20, 0] as sub_rep',
+    '',
+    'place wing at=[0, 0, 0] as wing_main',
+    'repeat 2 linear step=[0, 0, 20]:',
+    '  place lug at=[0, 0, 10] as top_rep',
+  ].join('\n');
+  const scopedRes = compileBarocad(scopedTrailingSrc);
+  assert.equal(scopedRes.ok, true, scopedRes.ok ? '' : scopedRes.errors.join('; '));
+  if (scopedRes.ok) {
+    const ids = scopedRes.instances.map((inst) => inst.instanceName);
+    assert.ok(ids.includes('wing_main.lug_pair'), `missing wing_main.lug_pair in ${ids.join(', ')}`);
+    assert.ok(ids.includes('wing_main.lug_pair_mirror'), `missing wing_main.lug_pair_mirror in ${ids.join(', ')}`);
+    assert.ok(ids.includes('wing_main.sub_rep_1'), `missing wing_main.sub_rep_1 in ${ids.join(', ')}`);
+    assert.ok(ids.includes('wing_main.sub_rep_2'), `missing wing_main.sub_rep_2 in ${ids.join(', ')}`);
+    assert.ok(ids.includes('top_rep_1'), `missing top_rep_1 in ${ids.join(', ')}`);
+    assert.ok(ids.includes('top_rep_2'), `missing top_rep_2 in ${ids.join(', ')}`);
+    const rtScoped = verifyBarocadRoundTripFixedPoint(scopedTrailingSrc);
+    assert.equal(rtScoped.ok, true, rtScoped.errors.join('; '));
+  }
+
+  // 4. Quoted/bracketed `as` and `as=` / anchor named `as` must never be misparsed as trailing alias
+  const quotedAsRes = compileBarocad('part p:\n  box b size=[5,5,5]\nplace p material="foo as bar"');
+  assert.equal(quotedAsRes.ok, false);
+  if (!quotedAsRes.ok) {
+    assert.match(quotedAsRes.errors[0], /Invalid identifier/i);
+    assert.equal(quotedAsRes.diagnostic?.kind, 'syntax_error');
+  }
+  const kvAsRes = compileBarocad('part p:\n  box b size=[5,5,5]\nplace p at=[0,0,0] as=foo');
+  assert.equal(kvAsRes.ok, false);
+  if (!kvAsRes.ok) {
+    assert.match(kvAsRes.errors[0], /Unknown option "as" on place/i);
+    assert.equal(kvAsRes.diagnostic?.kind, 'unknown_parameter');
+  }
+  const anchorNamedAs = compileBarocad([
+    'part p:',
+    '  box b size=[5,5,5]',
+    'anchor as at=[10, 0, 0]',
+    'place p at=as',
+  ].join('\n'));
+  assert.equal(anchorNamedAs.ok, true, anchorNamedAs.ok ? '' : anchorNamedAs.errors.join('; '));
+
+  // 5. Duplicate `as` alias, invalid trailing/leading alias, missing alias, and mid-line `as` refusals
+  for (const [line, expectedErr] of [
+    ['place bracket as a at=[0, 0, 0] as b', /Duplicate "as" alias in place/i],
+    ['place bracket as a as b', /Duplicate "as" alias in place/i],
+    ['place bracket at=[0, 0, 0] as a as b', /Duplicate "as" alias in place/i],
+    ['place bracket as shell at=[0, 0, 0] as fillet', /Duplicate "as" alias in place/i],
+    ['place bracket at=[0, 0, 0] as 123bad', /Invalid identifier "123bad" in place/i],
+    ['place bracket at=[0, 0, 0] as -foo', /Invalid identifier "-foo" in place/i],
+    ['place bracket as 123bad at=[0, 0, 0]', /Invalid identifier "123bad" in place/i],
+    ['place bracket at=[0, 0, 0] as', /Missing alias identifier after "as" in place/i],
+    ['place bracket at=[0, 0, 0] as a rot=[0, 0, 90]', /Invalid place syntax/i],
+  ] as const) {
+    const src = `part bracket:\n  box br size=[4, 16, 20]\n${line}`;
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected failure for: ${line}`);
+    if (!res.ok) {
+      assert.match(res.errors[0], expectedErr, `line="${line}" got: ${res.errors[0]}`);
+      assert.equal(res.diagnostic?.kind, 'syntax_error', `line="${line}" diag: ${JSON.stringify(res.diagnostic)}`);
+      assert.equal(res.diagnostic?.remediation?.action, 'check_syntax');
+    }
+  }
+
+  // 6. `Invalid boolean` diagnostics: multi-token trailing syntax -> syntax_error; single-token -> boolean invalid_params (never numeric hint!)
+  const multiTokBool = classifyBarocadError(
+    'Line 4: Invalid boolean mirror_keep="true as bracket_pair" (expected true | false)',
+  );
+  assert.equal(multiTokBool.kind, 'syntax_error');
+  assert.equal(multiTokBool.remediation?.action, 'check_syntax');
+  assert.equal(multiTokBool.remediation?.parameter, 'mirror_keep');
+  assert.deepEqual(multiTokBool.remediation?.candidates, ['true', 'false']);
+  assert.match(multiTokBool.remediation?.hint ?? '', /"true" or "false"/i);
+  assert.doesNotMatch(multiTokBool.remediation?.hint ?? '', /numeric|positive\/finite/i);
+
+  const chamferMultiBool = classifyBarocadError(
+    'Line 3: Invalid boolean "true extra" for chamfer flip (expected true | false)',
+  );
+  assert.equal(chamferMultiBool.kind, 'syntax_error');
+  assert.equal(chamferMultiBool.remediation?.action, 'check_syntax');
+  assert.equal(chamferMultiBool.remediation?.parameter, 'flip');
+  assert.deepEqual(chamferMultiBool.remediation?.candidates, ['true', 'false']);
+
+  for (const [src, expectedParam, expectedSuggested] of [
+    ['part p:\n  box b size=[10,10,10]\nplace p at=[0,0,0] mirror=yz mirror_keep=maybe', 'mirror_keep', undefined],
+    ['part p:\n  box b size=[10,10,10]\nplace p at=[0,0,0] mirror=yz mirror_keep=tru', 'mirror_keep', 'true'],
+    ['part p:\n  box b size=[10,10,10]\nplace p at=[0,0,0] mirror=yz mirror_keep=flase', 'mirror_keep', 'false'],
+    ['render:\n  turntable maybe seconds=10\nbox b size=[10,10,10]', 'turntable', undefined],
+    ['box b size=[20,20,10]\nchamfer b d1=2 d2=4 edges=top flip=yes', 'flip', undefined],
+  ] as const) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected invalid boolean failure for: ${src}`);
+    if (!res.ok) {
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `${src}: ${JSON.stringify(res.diagnostic)}`);
+      assert.equal(res.diagnostic?.remediation?.action, 'adjust_value');
+      assert.equal(res.diagnostic?.remediation?.parameter, expectedParam);
+      assert.equal(res.diagnostic?.remediation?.suggestedParameter, expectedSuggested);
+      assert.deepEqual(res.diagnostic?.remediation?.candidates, ['true', 'false']);
+      assert.match(res.diagnostic?.remediation?.hint ?? '', /"true" or "false"/i);
+      assert.doesNotMatch(res.diagnostic?.remediation?.hint ?? '', /numeric|positive\/finite/i);
+    }
+  }
+});
+
+test('#6285: Invalid identifier and pure syntax errors in boolean/loft/place/anchor statements classify as syntax_error (never geometry_refused reduce_50)', () => {
+  // 1. Exact minimal repro from #6285
+  const subtractRepro = [
+    'part housing:',
+    '  box a size=[20, 20, 20]',
+    '  box b size=[10, 10, 30]',
+    '  subtract a - b as out',
+  ].join('\n');
+  const subRes = compileBarocad(subtractRepro);
+  assert.equal(subRes.ok, false);
+  if (!subRes.ok) {
+    assert.match(subRes.errors[0], /Invalid identifier "-" in subtract/);
+    assert.equal(subRes.diagnostic?.kind, 'syntax_error', JSON.stringify(subRes.diagnostic));
+    assert.equal(subRes.diagnostic?.remediation?.action, 'check_syntax');
+    assert.match(subRes.diagnostic?.remediation?.hint ?? '', /subtract <a> <b>/i);
+    assert.doesNotMatch(subRes.diagnostic?.remediation?.hint ?? '', /50%/);
+  }
+
+  // 2. union / intersect / subtract infix & invalid alias identifier syntax errors
+  for (const [stmt, expectedOp, expectedBad] of [
+    ['union a + b as out', 'union', '+'],
+    ['intersect a & b as out', 'intersect', '&'],
+    ['subtract a b as 1bad', 'subtract', '1bad'],
+    ['subtract a-b as out', 'subtract', 'a-b'],
+  ] as const) {
+    const src = `part p:\n  box a size=[20,20,20]\n  box b size=[10,10,30]\n  ${stmt}`;
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `expected syntax error for: ${stmt}`);
+    if (!res.ok) {
+      assert.ok(res.errors[0].includes(`Invalid identifier "${expectedBad}" in ${expectedOp}`), res.errors[0]);
+      assert.equal(res.diagnostic?.kind, 'syntax_error', `${stmt}: ${JSON.stringify(res.diagnostic)}`);
+      assert.equal(res.diagnostic?.remediation?.action, 'check_syntax');
+      assert.match(res.diagnostic?.remediation?.hint ?? '', new RegExp(`${expectedOp} <a> <b>`, 'i'));
+    }
+  }
+
+  // 3. Invalid identifier on loft, surface_loft, place, anchor, and NaN-containing token
+  const placeBadRes = compileBarocad('part p:\n  box b size=[10,10,10]\nplace 123bad at=[0,0,0]');
+  assert.equal(placeBadRes.ok, false);
+  if (!placeBadRes.ok) {
+    assert.equal(placeBadRes.diagnostic?.kind, 'syntax_error');
+    assert.equal(placeBadRes.diagnostic?.remediation?.action, 'check_syntax');
+    assert.match(placeBadRes.diagnostic?.remediation?.hint ?? '', /place <partOrSubasm>/i);
+  }
+
+  const anchorBadRes = compileBarocad('anchor 1bad at=[0,0,0]\nbox b size=[10,10,10]');
+  assert.equal(anchorBadRes.ok, false);
+  if (!anchorBadRes.ok) {
+    assert.equal(anchorBadRes.diagnostic?.kind, 'syntax_error');
+    assert.equal(anchorBadRes.diagnostic?.remediation?.action, 'check_syntax');
+    assert.match(anchorBadRes.diagnostic?.remediation?.hint ?? '', /anchor/i);
+  }
+
+  for (const [msg, hintRe] of [
+    ['Line 4: Invalid identifier "1bad" in loft (expected [A-Za-z_][A-Za-z0-9_]*)', /\bloft\b/i],
+    ['Line 4: Invalid identifier "1bad" in surface_loft (expected [A-Za-z_][A-Za-z0-9_]*)', /\bsurface_loft\b/i],
+    ['Line 4: Invalid identifier "-NaN" in subtract (expected [A-Za-z_][A-Za-z0-9_]*)', /subtract <a> <b>/i],
+    ['Line 4: Missing identifier in subtract statement', /subtract/i],
+    ['Line 3: Col 10: Syntax error: unterminated string literal in fillet="abc', /syntax|quotes/i],
+    ['Line 3: Unterminated "[" in offset=[1, 2', /arrays on a single line/i],
+    ['Line 3: Unexpected token "shell" (expected key=value)', /syntax/i],
+    ['Line 3: Invalid place syntax "place loft as"', /syntax/i],
+  ] as const) {
+    const diag = classifyBarocadError(msg);
+    assert.equal(diag.kind, 'syntax_error', `msg="${msg}" -> ${JSON.stringify(diag)}`);
+    assert.equal(diag.remediation?.action, 'check_syntax', `msg="${msg}" -> ${JSON.stringify(diag)}`);
+    assert.match(diag.remediation?.hint ?? '', hintRe, `msg="${msg}" hint="${diag.remediation?.hint}"`);
+  }
+});
