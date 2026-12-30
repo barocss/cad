@@ -319,16 +319,31 @@ export {
 
 export {
   SOFT_JAW_SETUP_SHEET_SCHEMA,
+  SOFT_JAW_BREP_SCHEMA,
   STANDARD_6IN_VISE_BLANK,
   renderCncSetupSheetHtml,
   buildSoftJawSetupPackage,
+  buildSoftJawBrepSolids,
   type SetupSheetToolEntry,
   type DogboneReliefCenter,
   type StockStopPinSpec,
   type SoftJawSetupInput,
   type CncSetupSheet,
+  type SoftJawSolidArtifact,
+  type SoftJawBrepPackage,
   type SoftJawSetupPackage,
 } from './cam/soft-jaw-setup-sheet.js';
+
+export {
+  listBuiltinCamMachines,
+  resolveCamMachine,
+  runCamGCodeWorkflow,
+  type CamWorkflowFailureStage,
+  type CamGCodeWorkflowOptions,
+  type CamGCodeWorkflowSuccess,
+  type CamGCodeWorkflowRefusal,
+  type CamGCodeWorkflowResult,
+} from './cam/gcode-workflow.js';
 
 export {
   CNC_SAFETY_CONTRACT_DOC,

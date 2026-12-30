@@ -15,10 +15,20 @@ import {
   analyzeFeaForDoc,
   analyzeThermalForDoc,
   analyzeToleranceStackUp,
+  runCamBackplot,
+  runCamEmitGCodeForWorkpiece,
+  runCamPlanForWorkpiece,
+  runCamSimulateStockForWorkpiece,
+  runCamSoftJawForWorkpiece,
   type AnalyzeDfmInput,
   type AnalyzeFeaInput,
   type AnalyzeThermalInput,
   type AnalyzeToleranceInput,
+  type CamBackplotInput,
+  type CamEmitGCodeInput,
+  type CamPlanInput,
+  type CamSimulateStockInput,
+  type CamSoftJawInput,
 } from '../cae.ts';
 import {
   comparePictureAgainstModel,
@@ -423,6 +433,85 @@ export async function handlePreviewCaeTool(
   case 'analyze_tolerance': {
     const report = analyzeToleranceStackUp(args as unknown as AnalyzeToleranceInput);
     return toolOk(report as unknown as Record<string, unknown>);
+  }
+
+  case 'manufacturing_export': {
+    const rawAction = typeof args.action === 'string' ? args.action.trim() : '';
+    const rawDocPath =
+      typeof args.docPath === 'string' && args.docPath.trim()
+        ? args.docPath.trim()
+        : typeof args.path === 'string' && args.path.trim()
+          ? args.path.trim()
+          : undefined;
+    const scopedDocPath = rawDocPath ? scopePath(session, rawDocPath) : undefined;
+    const hasInlineSource = typeof args.source === 'string' && args.source.trim().length > 0;
+    const baseWorkpiece = {
+      ...(hasInlineSource ? { source: args.source as string } : {}),
+      ...(scopedDocPath ? { docPath: scopedDocPath } : {}),
+      ...(!hasInlineSource && !scopedDocPath ? { doc: session.doc } : {}),
+      ...(typeof args.body === 'string' && args.body.trim() ? { body: args.body.trim() } : {}),
+      ...(typeof args.partName === 'string' && args.partName.trim() ? { partName: args.partName.trim() } : {}),
+    };
+
+    if (rawAction === 'cam_plan' || rawAction === 'plan') {
+      const report = await runCamPlanForWorkpiece({
+        ...baseWorkpiece,
+        ...(args as unknown as Omit<CamPlanInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName'>),
+      });
+      return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
+    }
+    if (rawAction === 'cam_soft_jaw' || rawAction === 'soft_jaw') {
+      const scopedStepOut =
+        typeof args.stepOut === 'string' && args.stepOut.trim()
+          ? scopePath(session, args.stepOut.trim())
+          : undefined;
+      const scopedHtmlOut =
+        typeof args.htmlOut === 'string' && args.htmlOut.trim()
+          ? scopePath(session, args.htmlOut.trim())
+          : undefined;
+      const report = await runCamSoftJawForWorkpiece({
+        ...baseWorkpiece,
+        ...(args as unknown as Omit<CamSoftJawInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'stepOut' | 'htmlOut'>),
+        ...(scopedStepOut ? { stepOut: scopedStepOut } : {}),
+        ...(scopedHtmlOut ? { htmlOut: scopedHtmlOut } : {}),
+      });
+      return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
+    }
+    if (rawAction === 'cam_simulate_stock' || rawAction === 'simulate_stock') {
+      const report = await runCamSimulateStockForWorkpiece({
+        ...baseWorkpiece,
+        ...(args as unknown as Omit<CamSimulateStockInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName'>),
+      });
+      return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
+    }
+    if (rawAction === 'cam_backplot' || rawAction === 'backplot') {
+      const scopedGcodePath =
+        typeof args.gcodePath === 'string' && args.gcodePath.trim()
+          ? scopePath(session, args.gcodePath.trim())
+          : undefined;
+      const report = await runCamBackplot({
+        ...baseWorkpiece,
+        ...(args as unknown as Omit<CamBackplotInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'gcodePath'>),
+        ...(scopedGcodePath ? { gcodePath: scopedGcodePath } : {}),
+      });
+      return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
+    }
+    if (rawAction === 'cam_emit_gcode' || rawAction === 'emit_gcode') {
+      const scopedOut =
+        typeof args.out === 'string' && args.out.trim()
+          ? scopePath(session, args.out.trim())
+          : undefined;
+      const report = await runCamEmitGCodeForWorkpiece({
+        ...baseWorkpiece,
+        ...(args as unknown as Omit<CamEmitGCodeInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'out'>),
+        ...(scopedOut ? { out: scopedOut } : {}),
+      });
+      return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
+    }
+    return toolRefusal({
+      code: 'UNKNOWN_ACTION',
+      message: `Unknown manufacturing_export action "${rawAction}". Supported actions: cam_plan (plan), cam_soft_jaw (soft_jaw), cam_simulate_stock (simulate_stock), cam_backplot (backplot), cam_emit_gcode (emit_gcode).`,
+    });
   }
     default:
       return null;

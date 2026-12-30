@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { checkBrep, importStep } from '@barocss/cad';
 import { rectanglePart, type StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { KicadPcbDocState } from '@barocss/cad-model/doc/kicadPcbTypes';
-import { analyzeThermalForDoc, createMcpDispatcher } from '../src/index.ts';
+import {
+  analyzeThermalForDoc,
+  CORE_MCP_TOOL_NAMES,
+  createMcpDispatcher,
+  runCli,
+} from '../src/index.ts';
 import { STRUCTURED_MCP_TOOLS } from '../src/schemas.ts';
 
 test('#3371 MCP exposes analyze_fea, analyze_thermal, analyze_dfm, and analyze_tolerance and executes full CAD -> CAE loop', async () => {
@@ -572,6 +578,308 @@ test('#4893 analyze_thermal auto-places PCB component heat sources, reports junc
     assert.equal(zeroPowerRes.pcbThermal?.summary.ok, false);
     assert.equal(zeroPowerRes.passed, false);
   } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('#4712/#3463/#3464 MCP & CLI end-to-end CAM pipeline (.barocad -> plan -> soft_jaw STEP -> simulate_stock -> backplot -> release-gated emit_gcode)', async () => {
+  // Core 10-tool budget MUST remain strictly 10
+  assert.equal(CORE_MCP_TOOL_NAMES.size, 10);
+  assert.equal(CORE_MCP_TOOL_NAMES.has('manufacturing_export'), false);
+  assert.ok(STRUCTURED_MCP_TOOLS.some(t => t.name === 'manufacturing_export'));
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'barocss-cam-cli-4712-'));
+  const barocadSource = [
+    'box plate size=[60, 40, 12] at=[0, 0, 0]',
+    'cylinder bore r=5 h=16 axis=z at=[0, 0, 0]',
+    'subtract plate bore',
+  ].join('\n');
+  const barocadPath = join(tmpDir, 'bracket.barocad');
+  writeFileSync(barocadPath, barocadSource, 'utf8');
+
+  const dispatcher = await createMcpDispatcher({
+    toolExposure: 'full',
+    workspaceDir: tmpDir,
+    loadEnvPlugins: false,
+    paramCheck: 'strict',
+  });
+
+  const callCam = async (id: number, args: Record<string, unknown>) => {
+    const res = await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'manufacturing_export', arguments: args },
+    });
+    assert.ok(res && !res.error, `unexpected RPC error: ${JSON.stringify(res?.error)}`);
+    const result = res.result as { isError?: boolean; structuredContent: Record<string, unknown> };
+    return { isError: result.isError === true, data: result.structuredContent };
+  };
+
+  try {
+    // 1. cam_plan from inline .barocad source (auto-extracts hole + outer profile)
+    const planRes = await callCam(101, {
+      action: 'cam_plan',
+      source: barocadSource,
+      partName: 'Bracket4712',
+      machine: 'haas-vf2-fanuc',
+    });
+    assert.equal(planRes.isError, false, JSON.stringify(planRes.data));
+    assert.equal(planRes.data.schema, 'barocss-cli-cam-plan');
+    assert.equal(planRes.data.sourceKind, 'barocad');
+    assert.equal(planRes.data.machineId, 'haas-vf2-fanuc');
+    assert.equal(planRes.data.dialect, 'fanuc');
+    assert.ok(Number(planRes.data.operationCount) >= 2, `expected hole + profile ops, got ${planRes.data.operationCount}`);
+    assert.equal((planRes.data.validation as { ok: boolean }).ok, true);
+
+    // 2. cam_soft_jaw from .barocad file path -> watertight B-Rep jaws + AP242 STEP file + HTML setup sheet
+    const stepOutPath = join(tmpDir, 'bracket-jaws.step');
+    const htmlOutPath = join(tmpDir, 'bracket-setup.html');
+    const jawRes = await callCam(102, {
+      action: 'cam_soft_jaw',
+      path: barocadPath,
+      partName: 'Bracket4712',
+      pocketStepDepthMM: 8,
+      radialClearanceMM: 0.05,
+      cornerReliefRadiusMM: 3.175,
+      stepOut: stepOutPath,
+      htmlOut: htmlOutPath,
+    });
+    assert.equal(jawRes.isError, false, JSON.stringify(jawRes.data));
+    assert.equal(jawRes.data.schema, 'barocss-cli-cam-soft-jaw');
+    const jawBrep = jawRes.data.brep as {
+      valid: boolean;
+      dogboneReliefCount: number;
+      stationaryJaw: { valid: boolean; cylinderFaceCount: number; removedVolumeMM3: number };
+      movableJaw: { valid: boolean; cylinderFaceCount: number; removedVolumeMM3: number };
+    };
+    assert.equal(jawBrep.valid, true);
+    assert.ok(jawBrep.dogboneReliefCount >= 4);
+    assert.ok(jawBrep.stationaryJaw.cylinderFaceCount >= 2);
+    assert.ok(jawBrep.movableJaw.cylinderFaceCount >= 2);
+    assert.ok(jawBrep.stationaryJaw.removedVolumeMM3 > 500);
+    assert.ok(existsSync(stepOutPath), 'expected combined AP242 STEP file written');
+    assert.ok(existsSync(htmlOutPath), 'expected printable HTML setup sheet written');
+    const writtenStep = readFileSync(stepOutPath, 'utf8');
+    assert.ok(writtenStep.includes('ISO-10303-21;'));
+    assert.ok(writtenStep.includes('MANIFOLD_SOLID_BREP'));
+    const reimportedJaws = importStep(writtenStep);
+    assert.equal(reimportedJaws.bodies.length, 2);
+    assert.equal(checkBrep(reimportedJaws, { strict: true }).valid, true);
+
+    // 3. cam_simulate_stock (tri-dexel IPW + Z-map gouge check)
+    const simRes = await callCam(103, {
+      action: 'cam_simulate_stock',
+      source: barocadSource,
+      partName: 'Bracket4712',
+      stockStepMM: 2,
+    });
+    assert.equal(simRes.isError, false, JSON.stringify(simRes.data));
+    assert.equal(simRes.data.schema, 'barocss-cli-cam-simulate-stock');
+    assert.equal(simRes.data.passed, true);
+    assert.ok(Number(simRes.data.removedVolumeMM3) > 0);
+    assert.ok(Number(simRes.data.remainingVolumeMM3) < Number(simRes.data.initialVolumeMM3));
+    const simZmap = simRes.data.zmap as { gougeCount: number; rapidCollisionCount: number; passed: boolean };
+    assert.equal(simZmap.passed, true);
+    assert.equal(simZmap.gougeCount, 0);
+    assert.equal(simZmap.rapidCollisionCount, 0);
+
+    // 4. cam_backplot on generated workpiece program + adversarial rapid-gouge detection
+    const bpClean = await callCam(104, {
+      action: 'cam_backplot',
+      source: barocadSource,
+      partName: 'Bracket4712',
+    });
+    assert.equal(bpClean.isError, false, JSON.stringify(bpClean.data));
+    assert.equal(bpClean.data.passed, true);
+    assert.ok(Number(bpClean.data.moveCount) > 4);
+    assert.equal(bpClean.data.rapidGougeCount, 0);
+
+    const bpGouge = await callCam(105, {
+      action: 'backplot',
+      gcode: 'G21 G90\nG0 X10 Y10 Z10\nG0 Z-4\nG1 X40 Y10 Z-4 F600\nM30\n',
+      stockTopZMM: 0,
+      stockBoundsXY: { minX: 0, maxX: 60, minY: 0, maxY: 40 },
+    });
+    assert.equal(bpGouge.isError, false, JSON.stringify(bpGouge.data));
+    assert.equal(bpGouge.data.passed, false);
+    assert.equal(bpGouge.data.rapidGougeCount, 1);
+
+    // 5. cam_emit_gcode release-gate enforcement:
+    // 5a. Preview mode succeeds with NOT FOR PRODUCTION watermark
+    const previewRes = await callCam(106, {
+      action: 'cam_emit_gcode',
+      source: barocadSource,
+      partName: 'Bracket4712',
+      releaseTier: 'preview',
+    });
+    assert.equal(previewRes.isError, false, JSON.stringify(previewRes.data));
+    assert.equal(previewRes.data.policyState, 'preview');
+    assert.equal(previewRes.data.notForProduction, true);
+    assert.equal(previewRes.data.bindingValid, true);
+    assert.ok(String(previewRes.data.gcode).includes('NOT FOR PRODUCTION'));
+
+    // 5b. Unverified releasable MUST BE REFUSED and NEVER write output file
+    const refusedNcPath = join(tmpDir, 'must-not-exist.nc');
+    const unverifiedRelease = await callCam(107, {
+      action: 'cam_emit_gcode',
+      source: barocadSource,
+      partName: 'Bracket4712',
+      releaseTier: 'releasable',
+      out: refusedNcPath,
+    });
+    assert.equal(unverifiedRelease.isError, true, 'unverified releasable G-code MUST be refused');
+    assert.equal((unverifiedRelease.data.refusal as { code: string }).code, 'CAM_GCODE_RELEASE_REFUSED');
+    assert.equal(existsSync(refusedNcPath), false, 'refused releasable emission must not write .nc file');
+
+    // 5c. Bypassed releasable MUST ALSO BE REFUSED (bypassed G-code is never releasable)
+    const bypassedRelease = await callCam(108, {
+      action: 'cam_emit_gcode',
+      source: barocadSource,
+      releaseTier: 'releasable',
+      bypass: { reason: 'trying to skip verification' },
+    });
+    assert.equal(bypassedRelease.isError, true);
+    assert.equal((bypassedRelease.data.refusal as { code: string }).code, 'CAM_GCODE_RELEASE_REFUSED');
+
+    // 5d. Verified tier with verify=false MUST BE REFUSED
+    const unverifiedVerified = await callCam(109, {
+      action: 'cam_emit_gcode',
+      source: barocadSource,
+      releaseTier: 'verified',
+      verify: false,
+    });
+    assert.equal(unverifiedVerified.isError, true);
+    assert.equal((unverifiedVerified.data.refusal as { code: string }).code, 'CAM_GCODE_VERIFICATION_REQUIRED');
+
+    // 5e. Releasable with requireDeclaredOffsets=true and undeclared offsets MUST BE REFUSED
+    const undeclaredOffRelease = await callCam(110, {
+      action: 'cam_emit_gcode',
+      source: barocadSource,
+      releaseTier: 'releasable',
+      verify: true,
+      requireDeclaredOffsets: true,
+    });
+    assert.equal(undeclaredOffRelease.isError, true);
+    assert.equal((undeclaredOffRelease.data.refusal as { code: string }).code, 'CAM_OFFSETS_UNDECLARED');
+
+    // 5f. Fully verified releasable WITH declared WCS + tool offsets SUCCEEDS and writes .nc file
+    const releasedNcPath = join(tmpDir, 'bracket-release.nc');
+    const verifiedRelease = await callCam(111, {
+      action: 'cam_emit_gcode',
+      source: barocadSource,
+      partName: 'Bracket4712',
+      machine: 'haas-vf2-fanuc',
+      releaseTier: 'releasable',
+      verify: true,
+      requireDeclaredOffsets: true,
+      offsets: {
+        activeWcs: 'G54',
+        workOffsets: [{ wcs: 'G54', originMM: [100, 50, 25], declared: true }],
+        toolOffsets: [
+          {
+            toolNumber: 1,
+            lengthOffsetRegister: 1,
+            diameterOffsetRegister: 1,
+            lengthDeclared: true,
+            lengthOffsetMM: 85.2,
+            diameterDeclared: true,
+            diameterOffsetMM: 6.0,
+          },
+        ],
+      },
+      out: releasedNcPath,
+    });
+    assert.equal(verifiedRelease.isError, false, JSON.stringify(verifiedRelease.data));
+    assert.equal(verifiedRelease.data.policyState, 'releasable');
+    assert.equal(verifiedRelease.data.notForProduction, false);
+    assert.equal(verifiedRelease.data.bindingValid, true);
+    assert.equal((verifiedRelease.data.verification as { allPassed: boolean }).allPassed, true);
+    assert.equal(existsSync(releasedNcPath), true);
+    assert.equal(readFileSync(releasedNcPath, 'utf8').includes('NOT FOR PRODUCTION'), false);
+
+    // 5g. Path traversal guard on MCP stepOut / out
+    const escapeRes = await callCam(112, {
+      action: 'cam_soft_jaw',
+      source: barocadSource,
+      stepOut: '../escape-jaws.step',
+    });
+    assert.equal(escapeRes.isError, true);
+
+    // 6. Active session StudioDoc works directly without source/path
+    assert.equal((await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id: 113,
+      method: 'tools/call',
+      params: { name: 'doc_create', arguments: {} },
+    }))?.error, undefined);
+    assert.equal((await dispatcher.handleMessage({
+      jsonrpc: '2.0',
+      id: 114,
+      method: 'tools/call',
+      params: {
+        name: 'feature_add',
+        arguments: {
+          features: [
+            { kind: 'sketch', profile: 'rectangle', min: [-25, -15], max: [25, 15] },
+            { kind: 'extrude', sketch: 0, height: 10 },
+          ],
+        },
+      },
+    }))?.error, undefined);
+    const sessionPlan = await callCam(115, { action: 'plan' });
+    assert.equal(sessionPlan.isError, false, JSON.stringify(sessionPlan.data));
+    assert.equal(sessionPlan.data.sourceKind, 'doc');
+    assert.equal((sessionPlan.data.validation as { ok: boolean }).ok, true);
+
+    // 7. CLI `barocss-cad cam ...` subcommands end-to-end (including unverified releasable exit 1 vs verified exit 0)
+    const runCamCli = async (argv: string[]) => {
+      const chunks: string[] = [];
+      const origWrite = process.stdout.write.bind(process.stdout);
+      process.stdout.write = ((chunk: string | Uint8Array) => {
+        chunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8'));
+        return true;
+      }) as typeof process.stdout.write;
+      try {
+        const code = await runCli(argv);
+        return { code, stdout: chunks.join('') };
+      } finally {
+        process.stdout.write = origWrite;
+      }
+    };
+
+    const cliPlan = await runCamCli(['cam', 'plan', barocadPath]);
+    assert.equal(cliPlan.code, 0, cliPlan.stdout);
+    const cliPlanJson = JSON.parse(cliPlan.stdout) as {
+      schema: string;
+      operationsSummary: Array<{ cutDistanceMM: number }>;
+    };
+    assert.equal(cliPlanJson.schema, 'barocss-cli-cam-plan');
+    assert.ok(cliPlanJson.operationsSummary.every(op => Number.isFinite(op.cutDistanceMM) && op.cutDistanceMM > 0));
+
+    const cliStepPath = join(tmpDir, 'cli-jaws.step');
+    const cliJaw = await runCamCli(['cam', 'soft-jaw', barocadPath, '--step-out', cliStepPath]);
+    assert.equal(cliJaw.code, 0, cliJaw.stdout);
+    assert.equal(JSON.parse(cliJaw.stdout).brep.valid, true);
+    assert.equal(existsSync(cliStepPath), true);
+
+    const cliSim = await runCamCli(['cam', 'simulate-stock', barocadPath, '--stock-step', '2']);
+    assert.equal(cliSim.code, 0, cliSim.stdout);
+    assert.equal(JSON.parse(cliSim.stdout).passed, true);
+
+    const cliBp = await runCamCli(['cam', 'backplot', barocadPath]);
+    assert.equal(cliBp.code, 0, cliBp.stdout);
+    assert.equal(JSON.parse(cliBp.stdout).passed, true);
+
+    const cliRefuse = await runCamCli(['cam', 'emit-gcode', barocadPath, '--tier', 'releasable']);
+    assert.equal(cliRefuse.code, 1, 'CLI cam emit-gcode --tier releasable without --verify must exit 1');
+    assert.equal(JSON.parse(cliRefuse.stdout).refusal.code, 'CAM_GCODE_RELEASE_REFUSED');
+
+    const cliVerify = await runCamCli(['cam', 'emit-gcode', barocadPath, '--tier', 'releasable', '--verify']);
+    assert.equal(cliVerify.code, 0, cliVerify.stdout);
+    assert.equal(JSON.parse(cliVerify.stdout).policyState, 'releasable');
+  } finally {
+    dispatcher.dispose();
     rmSync(tmpDir, { recursive: true, force: true });
   }
 });

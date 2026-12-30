@@ -47,6 +47,14 @@ import {
   type CropRoiSpec,
 } from './comparePicture.ts';
 import { inspectPart } from './inspectPart.ts';
+import {
+  runCamBackplot,
+  runCamEmitGCodeForWorkpiece,
+  runCamPlanForWorkpiece,
+  runCamSimulateStockForWorkpiece,
+  runCamSoftJawForWorkpiece,
+  type CamReleaseTier,
+} from './cam.ts';
 import { measureJoints, type JointPairSpec } from './measureJoints.ts';
 import {
   queryKernelLimits,
@@ -176,6 +184,9 @@ Usage:
 
   barocss-cad inspect-part <file.bcad|barocad> [--part <name>] [--body <id>] [--vol-rel-err-max <n>] [--out <report.json>]
       Evidence-based single-part inspector returning manifold topology, bbox, fillet/chamfer skipped-edge diagnostics, compile/decompile round-trip error, matched limits, and Gate G0/G2 verdicts (JSON).
+
+  barocss-cad cam <plan|soft-jaw|simulate-stock|backplot|emit-gcode> [file.barocad|file.bcad] [--machine <id>] [--dialect fanuc|grbl|linuxcnc] [--tier preview|verified|releasable] [--verify] [--step-out <jaws.step>] [--html-out <sheet.html>] [--gcode <file.nc>] [--stock-step <mm>] [--out <path>]
+      End-to-end CNC CAM pipeline accepting .barocad or .bcad workpieces: toolpath planning, watertight B-Rep soft-jaw AP242 STEP synthesis, multi-dexel stock simulation, G-code backplotting, and release-gated G-code emission (JSON).
 
   barocss-cad measure-joints <file.bcad> [--pairs <json|@file>] [--max-air-gap <mm>] [--max-overlap <mm3>] [--out <report.json>]
       Evidence-based joint air-gap & interference measurer returning airGapMm, overlapMm3, contactWorldPos, correctionDeltaMm, guidance, and Gate G1 verdict (JSON).
@@ -3359,6 +3370,137 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return report.ok ? 0 : 1;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE) });
+      return 1;
+    }
+  }
+
+  if (sub === 'cam') {
+    const camSub = rest[0]?.trim().toLowerCase() ?? '';
+    const camRest = rest.slice(1);
+    const camValueFlags = new Set([
+      '--machine', '--dialect', '--part', '--body', '--tier', '--release-tier',
+      '--step-out', '--html-out', '--gcode', '--stock-step', '--pocket-depth',
+      '--clearance', '--relief-radius', '--out', '-o', '--report-out',
+    ]);
+    const target = camRest.find((a, idx) => !a.startsWith('-') && (idx === 0 || !camValueFlags.has(camRest[idx - 1])));
+    const machine = getFlagValue(camRest, ['--machine']);
+    const dialect = getFlagValue(camRest, ['--dialect']) as 'fanuc' | 'grbl' | 'linuxcnc' | undefined;
+    const partName = getFlagValue(camRest, ['--part']);
+    const body = getFlagValue(camRest, ['--body']);
+    const outPath = getFlagValue(camRest, ['--out', '-o']);
+    const reportOut = getFlagValue(camRest, ['--report-out']);
+    const baseWorkpiece = {
+      ...(target ? { docPath: resolve(target) } : {}),
+      ...(partName ? { partName } : {}),
+      ...(body ? { body } : {}),
+    };
+
+    try {
+      if (camSub === 'plan' || camSub === 'cam_plan') {
+        if (!target) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'cam plan requires <file.barocad|file.bcad>.' } });
+          return 2;
+        }
+        const report = await runCamPlanForWorkpiece({
+          ...baseWorkpiece,
+          ...(machine ? { machine } : {}),
+          ...(dialect ? { dialect } : {}),
+        });
+        if (outPath) writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+        writeOut(report);
+        return report.validation.ok ? 0 : 1;
+      }
+      if (camSub === 'soft-jaw' || camSub === 'soft_jaw' || camSub === 'cam_soft_jaw') {
+        if (!target) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'cam soft-jaw requires <file.barocad|file.bcad>.' } });
+          return 2;
+        }
+        const stepOut = getFlagValue(camRest, ['--step-out']);
+        const htmlOut = getFlagValue(camRest, ['--html-out']);
+        const pocketDepthRaw = getFlagValue(camRest, ['--pocket-depth']);
+        const clearanceRaw = getFlagValue(camRest, ['--clearance']);
+        const reliefRaw = getFlagValue(camRest, ['--relief-radius']);
+        const report = await runCamSoftJawForWorkpiece({
+          ...baseWorkpiece,
+          ...(machine ? { machineId: machine } : {}),
+          ...(dialect ? { postDialect: dialect } : {}),
+          ...(pocketDepthRaw !== undefined ? { pocketStepDepthMM: Number(pocketDepthRaw) } : {}),
+          ...(clearanceRaw !== undefined ? { radialClearanceMM: Number(clearanceRaw) } : {}),
+          ...(reliefRaw !== undefined ? { cornerReliefRadiusMM: Number(reliefRaw) } : {}),
+          ...(stepOut ? { stepOut: resolve(stepOut) } : {}),
+          ...(htmlOut ? { htmlOut: resolve(htmlOut) } : {}),
+        });
+        if (reportOut || outPath) {
+          writeAtomicBytes(resolve((reportOut ?? outPath)!), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+        }
+        writeOut(report);
+        return report.brep.valid ? 0 : 1;
+      }
+      if (camSub === 'simulate-stock' || camSub === 'simulate_stock' || camSub === 'cam_simulate_stock') {
+        if (!target) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'cam simulate-stock requires <file.barocad|file.bcad>.' } });
+          return 2;
+        }
+        const stockStepRaw = getFlagValue(camRest, ['--stock-step']);
+        const report = await runCamSimulateStockForWorkpiece({
+          ...baseWorkpiece,
+          ...(machine ? { machine } : {}),
+          ...(dialect ? { dialect } : {}),
+          ...(stockStepRaw !== undefined ? { stockStepMM: Number(stockStepRaw) } : {}),
+        });
+        if (outPath) writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+        writeOut(report);
+        return report.passed ? 0 : 1;
+      }
+      if (camSub === 'backplot' || camSub === 'cam_backplot') {
+        const gcodePath = getFlagValue(camRest, ['--gcode']);
+        if (!target && !gcodePath) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'cam backplot requires <file.barocad|file.bcad> or --gcode <file.nc>.' } });
+          return 2;
+        }
+        const report = await runCamBackplot({
+          ...baseWorkpiece,
+          ...(gcodePath ? { gcodePath: resolve(gcodePath) } : {}),
+          ...(machine ? { machine } : {}),
+          ...(dialect ? { dialect } : {}),
+        });
+        if (outPath) writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+        writeOut(report);
+        return report.passed ? 0 : 1;
+      }
+      if (camSub === 'emit-gcode' || camSub === 'emit_gcode' || camSub === 'cam_emit_gcode') {
+        if (!target) {
+          writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'cam emit-gcode requires <file.barocad|file.bcad>.' } });
+          return 2;
+        }
+        const tierRaw = getFlagValue(camRest, ['--tier', '--release-tier']) as CamReleaseTier | undefined;
+        const verifyFlag = camRest.includes('--verify')
+          ? true
+          : camRest.includes('--no-verify')
+            ? false
+            : undefined;
+        const report = await runCamEmitGCodeForWorkpiece({
+          ...baseWorkpiece,
+          ...(machine ? { machine } : {}),
+          ...(dialect ? { dialect } : {}),
+          ...(tierRaw ? { releaseTier: tierRaw } : {}),
+          ...(verifyFlag !== undefined ? { verify: verifyFlag } : {}),
+          ...(outPath ? { out: resolve(outPath) } : {}),
+        });
+        if (reportOut) writeAtomicBytes(resolve(reportOut), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+        writeOut(report);
+        return 0;
+      }
+      writeOut({
+        ok: false,
+        refusal: {
+          code: 'INVALID_PARAMS',
+          message: `Unknown cam subcommand "${camSub}". Expected one of: plan, soft-jaw, simulate-stock, backplot, emit-gcode.`,
+        },
+      });
+      return 2;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'CAM_FAILED') });
       return 1;
     }
   }
