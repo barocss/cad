@@ -505,7 +505,7 @@ async function renderWithWebGpu(scenePayload, views, width, height, outDir, rend
 async function renderWithCpuFallback(core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask, viewSpecs = VIEW_SPECS, extras = {}) {
   return renderWithCpuMode({
     core, compiled, bodies, views, width, height, outDir, fallbackReason, cpuMode, cpuTheme, mask,
-    isolateTargets: extras.isolateTargets, ghostOpacity: extras.ghostOpacity,
+    isolateTargets: extras.isolateTargets, ghostOpacity: extras.ghostOpacity, sectionOutline: extras.sectionOutline,
     deps: { viewSpecs, defaultPalette: DEFAULT_PALETTE, hexToRgb, decodePngToRgba, computeNonBackgroundRatio },
   });
 }

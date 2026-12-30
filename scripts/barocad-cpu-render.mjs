@@ -433,10 +433,11 @@ export function viewSpecToStudioAngles(viewSpec) {
   };
 }
 
-function buildStudioSectionOption(compiled, hexToRgb) {
-  const sec = buildSectionClipPlane(compiled?.render, compiled?.doc);
+function buildStudioSectionOption(compiled, hexToRgb, sectionOutline) {
+  const sec = buildSectionClipPlane(compiled?.render, compiled?.doc, sectionOutline);
   if (!sec) return undefined;
   const rgb = hexToRgb(sec.cap ?? '#f5b938');
+  const outRgb = sec.outline ? hexToRgb(sec.outline) : null;
   return {
     normal: sec.normal,
     offset: sec.offset,
@@ -445,6 +446,16 @@ function buildStudioSectionOption(compiled, hexToRgb) {
       srgbToLinearChannel(rgb[1]),
       srgbToLinearChannel(rgb[2]),
     ],
+    ...(outRgb
+      ? {
+          outlineColor: [
+            srgbToLinearChannel(outRgb[0]),
+            srgbToLinearChannel(outRgb[1]),
+            srgbToLinearChannel(outRgb[2]),
+          ],
+          outlineWidth: sec.outlineWidth ?? 1.8,
+        }
+      : {}),
   };
 }
 
@@ -465,6 +476,7 @@ export async function renderWithCpuMode({
   mask = false,
   isolateTargets,
   ghostOpacity,
+  sectionOutline,
   deps,
 }) {
   const docBodies = compiled.doc?.bodies ?? {};
@@ -489,7 +501,7 @@ export async function renderWithCpuMode({
     }
   }
   if (cpuMode === 'studio') {
-    const section = buildStudioSectionOption(compiled, deps.hexToRgb);
+    const section = buildStudioSectionOption(compiled, deps.hexToRgb, sectionOutline);
     const meshes = buildStudioPreviewMeshes(compiled, bodies, deps.defaultPalette, deps.hexToRgb, isolate);
     const { theme, bgRgb } = resolveStudioPreviewTheme(compiled.render, cpuTheme);
     const viewReports = [];

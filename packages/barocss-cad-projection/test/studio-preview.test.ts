@@ -2744,3 +2744,158 @@ test('CPU studio #6185: walnut_oiled dark wood tames 4x+ zebra striping to 2.0-3
   const oP95 = oakLumas[Math.floor((oakLumas.length - 1) * 0.95)];
   assert.ok(oP5 > 100 && oP95 / Math.max(1, oP5) < 1.8, `expected oak_natural unchanged natural contrast (p5=${oP5.toFixed(1)}, p95=${oP95.toFixed(1)})`);
 });
+
+test('clipMeshWithSectionCap preserves caps across sub-tolerance micro-facets & micro-gaps and renders CPU studio section outline (#6268)', () => {
+  // 1. Reproduce the #6268 non-transitive greedy welding failure: a 160x100x40 mm solid (diag ~193 mm,
+  //    where legacy diag*1e-5 = 1.93e-3 mm) whose X=0 cut passes through a micro-notched strip with
+  //    closely spaced ~0.0019 mm steps (simulating a tilted r=0.01 mm revolved pinhole axis) emitted
+  //    in interleaved/shuffled triangle order.
+  const buildNotchedSolid = (shuffle: boolean) => {
+    // 2D cross-section in YZ extruded along X in [-80, +80]: rectangle Y in [-50, 50], Z in [0, 40]
+    // with a fine 10-step micro-notch along the top edge (step ~0.0019 mm near Y=2, Z=40).
+    const profile: [number, number][] = [
+      [-50, 0],
+      [50, 0],
+      [50, 40],
+      [2.02, 40],
+    ];
+    const steps = 10;
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const y = 2.02 - t * 0.02; // 0.002 mm spacing right at diag*1e-5!
+      const z = 40 - 0.01 * Math.sin(t * Math.PI);
+      profile.push([y, z]);
+    }
+    profile.push([1.999, 40], [-50, 40]);
+
+    const n = profile.length;
+    const pos: number[] = [];
+    const idx: number[] = [];
+    // Front cap (x = -80) and back cap (x = +80) vertices
+    for (let i = 0; i < n; i++) pos.push(-80, profile[i][0], profile[i][1]);
+    for (let i = 0; i < n; i++) pos.push(80, profile[i][0], profile[i][1]);
+    // Side quads split into two triangles crossing X=0
+    const triList: [number, number, number][] = [];
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const a0 = i, b0 = j, a1 = n + i, b1 = n + j;
+      triList.push([a0, b0, b1], [a0, b1, a1]);
+    }
+    // End caps (simple fan from center of box at (-80, 0, 20) and (+80, 0, 20))
+    const cNeg = pos.length / 3;
+    pos.push(-80, 0, 20);
+    const cPos = pos.length / 3;
+    pos.push(80, 0, 20);
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      triList.push([cNeg, j, i], [cPos, n + i, n + j]);
+    }
+    if (shuffle) {
+      // Deterministic interleaved order that previously caused greedy SpatialWelder2D to assign
+      // different IDs to identical coordinates across adjacent micro-facets.
+      const reordered: [number, number, number][] = [];
+      for (let stride = 0; stride < 5; stride++) {
+        for (let k = stride; k < triList.length; k += 5) reordered.push(triList[k]);
+      }
+      for (const t of reordered) idx.push(t[0], t[1], t[2]);
+    } else {
+      for (const t of triList) idx.push(t[0], t[1], t[2]);
+    }
+    return { positions: new Float32Array(pos), indices: new Uint32Array(idx) };
+  };
+
+  const capAreaYZ = (cap: ReturnType<typeof clipMeshWithSectionCap>['cap']) => {
+    let area = 0;
+    for (let t = 0; t + 2 < cap.indices.length; t += 3) {
+      const i0 = cap.indices[t] * 3, i1 = cap.indices[t + 1] * 3, i2 = cap.indices[t + 2] * 3;
+      const e1y = cap.positions[i1 + 1] - cap.positions[i0 + 1];
+      const e1z = cap.positions[i1 + 2] - cap.positions[i0 + 2];
+      const e2y = cap.positions[i2 + 1] - cap.positions[i0 + 1];
+      const e2z = cap.positions[i2 + 2] - cap.positions[i0 + 2];
+      area += Math.abs(e1y * e2z - e1z * e2y) * 0.5;
+    }
+    return area;
+  };
+
+  for (const shuffle of [false, true]) {
+    const mesh = buildNotchedSolid(shuffle);
+    for (const normal of [[-1, 0, 0], [1, 0, 0]] as const) {
+      const clipped = clipMeshWithSectionCap(mesh, { normal, offset: 0 });
+      assert.equal(clipped.cap.loopCount, 1, `expected 1 watertight loop (shuffle=${shuffle}, normal=${normal.join(',')}), got ${clipped.cap.loopCount}`);
+      assert.ok(clipped.cap.triangleCount >= 10, `expected valid triangulated cap, got ${clipped.cap.triangleCount}`);
+      const area = capAreaYZ(clipped.cap);
+      assert.ok(Math.abs(area - 4000) < 1.0, `expected cap area ~4000 mm^2, got ${area.toFixed(4)}`);
+    }
+  }
+
+  // 2. Micro-gap open-chain stitching fallback: a 40x30x20 mm box with one vertex perturbed by
+  //    0.004 mm on only one side of a shared edge still closes its section cap instead of vanishing.
+  const boxBrep = createBoxBrep(40, 30, 20, { origin: [-20, -15, 0] });
+  const [boxMesh] = studioPreviewMeshesFromBreps([boxBrep]);
+  const crackedPos = new Float32Array(boxMesh.positions);
+  // Shift the first vertex near (0, -15, 20) or any x<0 boundary vertex on one triangle by 0.004 mm in Y
+  // by duplicating one triangle's vertex so a genuine 0.004 mm crack opens on the X=0 cut.
+  const crackedIdx = new Uint32Array(boxMesh.indices);
+  const posArr = Array.from(crackedPos);
+  for (let t = 0; t + 2 < crackedIdx.length; t += 3) {
+    const i0 = crackedIdx[t], i1 = crackedIdx[t + 1], i2 = crackedIdx[t + 2];
+    const xs = [posArr[i0 * 3], posArr[i1 * 3], posArr[i2 * 3]];
+    if (Math.min(...xs) < -1 && Math.max(...xs) > 1) {
+      const newVi = posArr.length / 3;
+      posArr.push(posArr[i0 * 3], posArr[i0 * 3 + 1] + 0.004, posArr[i0 * 3 + 2]);
+      crackedIdx[t] = newVi;
+      break;
+    }
+  }
+  const crackedCut = clipMeshWithSectionCap(
+    { positions: new Float32Array(posArr), indices: crackedIdx },
+    { normal: [-1, 0, 0], offset: 0 },
+  );
+  assert.equal(crackedCut.cap.loopCount, 1, 'cracked mesh micro-gap should still close into 1 cap loop');
+  const crackedArea = capAreaYZ(crackedCut.cap);
+  assert.ok(Math.abs(crackedArea - 600) < 2.0, `expected cracked box X=0 cap area ~600 mm^2, got ${crackedArea.toFixed(4)}`);
+
+  // 3. CPU Studio section outline pass renders bold custom outlineColor pixels around the section cap.
+  const baseRender = renderStudioPreviewRgba([boxMesh], {
+    width: 240,
+    height: 180,
+    ssaa: 2,
+    theme: 'light',
+    azimuth: -Math.PI * 0.25,
+    elevation: 0.45,
+    section: { normal: [-1, 0, 0], offset: 0, capColor: [0.916, 0.493, 0.039] },
+  });
+  const outlinedRender = renderStudioPreviewRgba([boxMesh], {
+    width: 240,
+    height: 180,
+    ssaa: 2,
+    theme: 'light',
+    azimuth: -Math.PI * 0.25,
+    elevation: 0.45,
+    section: {
+      normal: [-1, 0, 0],
+      offset: 0,
+      capColor: [0.916, 0.493, 0.039],
+      outlineColor: [0.013, 0.022, 0.044],
+      outlineWidth: 2.2,
+    },
+  });
+  const countCapAndDark = (rgba: Uint8ClampedArray) => {
+    let capPx = 0;
+    let darkBorderPx = 0;
+    for (let i = 0; i < rgba.length; i += 4) {
+      const r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+      if (r > 150 && g > 110 && r - b > 70) capPx++;
+      else if (r < 60 && g < 70 && b < 90 && b >= r) darkBorderPx++;
+    }
+    return { capPx, darkBorderPx };
+  };
+  const baseStats = countCapAndDark(baseRender.rgba);
+  const outStats = countCapAndDark(outlinedRender.rgba);
+  assert.ok(outStats.capPx > 500, `expected solid amber section cap pixels > 500, got ${outStats.capPx}`);
+  assert.ok(
+    outStats.darkBorderPx > baseStats.darkBorderPx + 100,
+    `expected explicit section outlineColor to add >100 dark contour pixels (base=${baseStats.darkBorderPx}, outlined=${outStats.darkBorderPx})`,
+  );
+});
+
