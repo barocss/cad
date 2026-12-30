@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export type LatticeTopology =
   | 'gyroid'
   | 'schwarz-p'
@@ -25,12 +27,6 @@ export const GIBSON_ASHBY_MODELS: Readonly<Record<LatticeTopology, GibsonAshbyCo
   });
 
 const MM3_TO_M3 = 1e-9;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
 
 function assertRelativeDensity(relativeDensity: number): void {
   if (!Number.isFinite(relativeDensity) || relativeDensity <= 0 || relativeDensity > 1) {

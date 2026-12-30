@@ -7,6 +7,7 @@
  * — even if every individual command or edit succeeded.
  */
 import { meshClearance } from '@barocss/cad';
+import { r6 as round6 } from '../util/round';
 import { wallThickness } from '../analysis/analysis';
 import { evaluateDocStability } from '../analysis/engineeringPhysics';
 import { tablesFor } from '../assembly/faces';
@@ -256,11 +257,6 @@ const DOF_DELTA_KEYS = ['min', 'max', 'strictlyDecreased', 'instanceId'] as cons
 const VALID_VOLUME_SIGNS: readonly VolumeDeltaSign[] = ['positive', 'negative', 'unchanged'];
 const DEFAULT_VOL_ABS_TOL = 1e-3;
 const PREDICATE_EPS = 1e-9;
-
-function round6(x: number): number {
-  const r = Math.round(x * 1e6) / 1e6;
-  return Object.is(r, -0) ? 0 : r;
-}
 
 function isFiniteNum(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v);

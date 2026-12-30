@@ -1,8 +1,5 @@
 import { featureId, type ModelNode } from '@barocss/cad-model/doc';
-
-function isRec(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
+import { isPlainRecord as isRec } from './pathGuard.ts';
 
 function isVec3Num(v: unknown): v is [number, number, number] {
   return Array.isArray(v) && v.length === 3 && v.every(n => typeof n === 'number' && Number.isFinite(n));

@@ -10,7 +10,8 @@ import {
   watch,
   type FSWatcher,
 } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
+import { isInsideRoot } from './pathGuard.ts';
 import {
   isAllowedLoopbackHostHeader,
   isAllowedLoopbackOriginHeader,
@@ -87,11 +88,6 @@ const MIME_BY_EXT: Record<string, string> = {
 
 const MAX_BODY_BYTES = 64 * 1024 * 1024;
 export const MAX_STUDIO_BRIDGE_SSE_CLIENTS = 32;
-
-function isInsideRoot(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
 
 function escapeHtml(raw: string): string {
   return raw

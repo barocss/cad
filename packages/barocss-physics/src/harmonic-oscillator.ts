@@ -1,3 +1,5 @@
+import { assertFiniteNonNegative, assertFinitePositive } from './internal/validation.js';
+
 export type DampingRegime =
   | 'undamped'
   | 'underdamped'
@@ -29,18 +31,6 @@ export interface HarmonicOscillatorResult {
 }
 
 const CRITICAL_EPS = 1e-12;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
-
-function assertFiniteNonNegative(name: string, value: number): void {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`${name} must be a finite number >= 0, received ${value}`);
-  }
-}
 
 /**
  * Computes the critical viscous damping coefficient c_c = 2 * sqrt(k * m) in N·s/m.

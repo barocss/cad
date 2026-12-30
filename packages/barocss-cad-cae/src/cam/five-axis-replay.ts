@@ -9,6 +9,7 @@
  * - Fail-closed input validation on NaN/non-finite poses, zero-length axes, and invalid configs.
  */
 
+import { isPlainObjectRecord as isPlainObject } from '../internal/validation.js';
 import {
   add3,
   clamp,
@@ -316,10 +317,6 @@ const HARD_MAX_SUBSTEPS = 128;
 
 const r4 = (v: number): number => roundTo(v, 4);
 const r6 = (v: number): number => roundTo(v, 6);
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 function requireFiniteVec3(v: unknown, field: string, code: FiveAxisReplayErrorCode): Cam5Vec3 {
   if (!Array.isArray(v) || v.length !== 3) {

@@ -1,10 +1,10 @@
 import { CadNumericPolicy, type Brep, type BrepFace, type Curve } from '@barocss/cad';
+import { sameNumberArray as same } from '../util/math-helpers-internal';
 import { nativeCircleOf } from './nativeCircle';
 import { nativeStraightEdgeMatches } from './nativeStraightEdge';
 import { cross, dot, sub, type Vec3 } from './vec3';
 
 const axes = [0, 1, 2] as const;
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 const inRange = (p: Vec3) => p.length === 3 && p.every(v => Number.isFinite(v) && Math.abs(v) <= CadNumericPolicy.coordinateAbs);
 const key = ([u, v]: Vec3) => u + 2 * v;
 const corners: readonly Vec3[] = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]];

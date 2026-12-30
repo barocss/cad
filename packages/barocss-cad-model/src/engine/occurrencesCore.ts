@@ -7,131 +7,186 @@ import type { Brep } from "@barocss/cad";
 export { hostOf, occurrenceProblem, splitPart };
 export type FlattenPlanFn = (doc: StudioDoc) => { doc: StudioDoc; placed: { id: string; serial: number }[] };
 
+interface OccurrencesContext {
+  readonly flattenPlan: FlattenPlanFn;
+  readonly plans: WeakMap<StudioDoc, { doc: StudioDoc; placed: { id: string; serial: number }[] }>;
+  readonly tables: WeakMap<object, WeakMap<StudioDoc, Map<string, Record<string, unknown>>>>;
+}
+
+function occPlanOf(ctx: OccurrencesContext, doc: StudioDoc) {
+  let plan = ctx.plans.get(doc);
+  if (!plan) {
+    plan = ctx.flattenPlan(doc);
+    ctx.plans.set(doc, plan);
+  }
+  return plan;
+}
+
+function occMoveIds(name: string, by: number): string {
+  return renameFeatureIds(name, (id) =>
+    id.replace(/^n(\d+)/, (_, d: string) => `n${Math.max(0, Number(d) + by)}`),
+  );
+}
+
+function occFlatFaceOf(
+  ctx: OccurrencesContext,
+  doc: StudioDoc,
+  path: readonly string[],
+  face: string,
+): string | null {
+  if (!path.length) return face;
+  const inst = doc.instances?.find((i) => i.id === path[0]);
+  if (!inst || inst.hidden) return null;
+  const at = occPlanOf(ctx, doc).placed.find((p) => p.id === inst.id);
+  const inner = at ? occFlatFaceOf(ctx, inst.doc, path.slice(1), face) : null;
+  return inner === null || !at ? null : occMoveIds(inner, at.serial);
+}
+
+function occFaceOriginOf(
+  ctx: OccurrencesContext,
+  doc: StudioDoc,
+  flatName: string,
+): { path: string[]; face: string } {
+  const first = featureIdsOf(flatName)[0];
+  const m = first === undefined ? null : /^n(\d+)/.exec(first);
+  if (!m) return { path: [], face: flatName };
+  const x = Number(m[1]);
+  const placed = occPlanOf(ctx, doc).placed;
+  let owner: { id: string; serial: number } | undefined;
+  for (const p of placed) if (p.serial <= x) owner = p;
+  const inst = owner && doc.instances?.find((i) => i.id === owner!.id);
+  if (!owner || !inst) return { path: [], face: flatName };
+  const inner = occFaceOriginOf(ctx, inst.doc, occMoveIds(flatName, -owner.serial));
+  return { path: [owner.id, ...inner.path], face: inner.face };
+}
+
+function occRenameStable(
+  ctx: OccurrencesContext,
+  doc: StudioDoc,
+  name: string | undefined,
+): string | undefined {
+  if (name === undefined) return name;
+  const o = occFaceOriginOf(ctx, doc, name);
+  return o.path.length ? `${o.path.join('/')}/${o.face}` : name;
+}
+
+function occStableNames(ctx: OccurrencesContext, brep: Brep, doc: StudioDoc): Brep {
+  return {
+    ...brep,
+    faces: brep.faces.map((f) =>
+      f.name === undefined ? f : { ...f, name: occRenameStable(ctx, doc, f.name) },
+    ),
+    edges: brep.edges.map((e) =>
+      e.name === undefined ? e : { ...e, name: occRenameStable(ctx, doc, e.name) },
+    ),
+  };
+}
+
+function occNestedParts(
+  doc: StudioDoc,
+  under: readonly string[] = [],
+): { path: string; name: string; hidden?: true }[] {
+  return (doc.instances ?? []).flatMap((i) => [
+    { path: [...under, i.id].join('/'), name: i.name, ...(i.hidden ? { hidden: true as const } : {}) },
+    ...(i.hidden ? [] : occNestedParts(i.doc, [...under, i.id])),
+  ]);
+}
+
+function occBodyOriginOf(
+  ctx: OccurrencesContext,
+  doc: StudioDoc,
+  faceNames: readonly string[],
+): string[] | null {
+  let common: string[] | null = null;
+  for (const name of faceNames) {
+    if (!featureIdsOf(name).length) continue;
+    const path = occFaceOriginOf(ctx, doc, name).path;
+    if (!common) { common = path; continue; }
+    let k = 0;
+    while (k < common.length && k < path.length && common[k] === path[k]) k++;
+    common = common.slice(0, k);
+  }
+  return common;
+}
+
+function occSerialOriginOf(
+  ctx: OccurrencesContext,
+  doc: StudioDoc,
+  serial: number,
+): { path: string[]; serial: number } {
+  if (!doc.instances?.length) return { path: [], serial };
+  let owner: { id: string; serial: number } | undefined;
+  for (const p of occPlanOf(ctx, doc).placed) if (p.serial <= serial) owner = p;
+  const inst = owner && doc.instances.find((i) => i.id === owner!.id);
+  if (!owner || !inst) return { path: [], serial };
+  const inner = occSerialOriginOf(ctx, inst.doc, serial - owner.serial);
+  return { path: [owner.id, ...inner.path], serial: inner.serial };
+}
+
+function occPathWithin(origin: readonly string[], path: readonly string[]): boolean {
+  return path.length <= origin.length && path.every((id, k) => origin[k] === id);
+}
+
+function occBodiesWithin(
+  ctx: OccurrencesContext,
+  doc: StudioDoc,
+  bodies: readonly (readonly string[])[],
+  path: readonly string[],
+): number[] {
+  const out: number[] = [];
+  bodies.forEach((names, k) => {
+    const o = occBodyOriginOf(ctx, doc, names);
+    if (o && occPathWithin(o, path)) out.push(k);
+  });
+  return out;
+}
+
+function occPathTable<T>(
+  ctx: OccurrencesContext,
+  flat: Record<string, T>,
+  doc: StudioDoc,
+  path: readonly string[],
+): Record<string, T> {
+  const key = path.join('/');
+  let byDoc = ctx.tables.get(flat);
+  if (!byDoc) ctx.tables.set(flat, byDoc = new WeakMap());
+  let byPath = byDoc.get(doc);
+  if (!byPath) byDoc.set(doc, byPath = new Map());
+  const had = byPath.get(key);
+  if (had) return had as Record<string, T>;
+  const out: Record<string, T> = {};
+  byPath.set(key, out);
+  for (const [name, face] of Object.entries(flat)) {
+    const o = occFaceOriginOf(ctx, doc, name);
+    if (o.path.length === path.length && o.path.every((id, k) => id === path[k]) && !(path.length && name.startsWith('origin:'))) {
+      out[o.face] = face;
+    }
+  }
+  return out;
+}
+
+function occRoundTrips(ctx: OccurrencesContext, doc: StudioDoc, name: string): boolean {
+  const o = occFaceOriginOf(ctx, doc, name);
+  return occFlatFaceOf(ctx, doc, o.path, o.face) === name;
+}
+
 export function createOccurrencesCore(flattenPlan: FlattenPlanFn) {
-  const plans = new WeakMap<StudioDoc, { doc: StudioDoc; placed: { id: string; serial: number }[] }>();
-  function planOf(doc: StudioDoc) {
-    let plan = plans.get(doc);
-    if (!plan) { plan = flattenPlan(doc); plans.set(doc, plan); }
-    return plan;
-  }
-  /** The sub-assembly's document folded (flattenAssembly), kept per document object. */
-  const flatOf = (doc: StudioDoc): StudioDoc => doc.instances?.length ? planOf(doc).doc : doc;
-  
-  const moveIds = (name: string, by: number): string => renameFeatureIds(name, id => id.replace(/^n(\d+)/, (_, d: string) => `n${Math.max(0, Number(d) + by)}`));
-  
-  /**
-   * A face or edge named in nested part `path`'s own naming, as flattenAssembly(doc) names it; null when the path does not
-   * lead to a shown part. `path` empty: the sub-assembly's own features, named as they are.
-   */
-  function flatFaceOf(doc: StudioDoc, path: readonly string[], face: string): string | null {
-    if (!path.length) return face;
-    const inst = doc.instances?.find(i => i.id === path[0]);
-    if (!inst || inst.hidden) return null;
-    const at = planOf(doc).placed.find(p => p.id === inst.id);
-    const inner = at ? flatFaceOf(inst.doc, path.slice(1), face) : null;
-    return inner === null || !at ? null : moveIds(inner, at.serial);
-  }
-  
-  /**
-   * The inverse: a name in flattenAssembly(doc), as the nested part it belongs to names it. `path` is empty for the
-   * sub-assembly's own features (and for names with no feature, an origin plane). The first feature id in the name decides.
-   */
-  function faceOriginOf(doc: StudioDoc, flatName: string): { path: string[]; face: string } {
-    const first = featureIdsOf(flatName)[0], m = first === undefined ? null : /^n(\d+)/.exec(first);
-    if (!m) return { path: [], face: flatName };
-    const x = Number(m[1]), placed = planOf(doc).placed;
-    let owner: { id: string; serial: number } | undefined;
-    for (const p of placed) if (p.serial <= x) owner = p;
-    const inst = owner && doc.instances?.find(i => i.id === owner!.id);
-    if (!owner || !inst) return { path: [], face: flatName };
-    const inner = faceOriginOf(inst.doc, moveIds(flatName, -owner.serial));
-    return { path: [owner.id, ...inner.path], face: inner.face };
-  }
-  
-  /**
-   * A placed sub-assembly's B-rep with its face and edge names in the nested part's own ids, led by the part's path
-   * (`p2/n1.top`; an edge `p2/n1.side0|n1.top`): the drawing puts the instance's id before, `sub1/p2/n1.top`, which a
-   * sibling's edit does not change. A name of the sub-assembly's own features is left as it is.
-   */
-  function stableNames(brep: Brep, doc: StudioDoc): Brep {
-    const rename = (name: string | undefined): string | undefined => {
-      if (name === undefined) return name;
-      const o = faceOriginOf(doc, name);
-      return o.path.length ? `${o.path.join('/')}/${o.face}` : name;
-    };
-    return { ...brep, faces: brep.faces.map(f => f.name === undefined ? f : { ...f, name: rename(f.name) }), edges: brep.edges.map(e => e.name === undefined ? e : { ...e, name: rename(e.name) }) };
-  }
-  
-  /** The nested parts of a sub-assembly with their paths, depth first (hidden ones marked), for listing. */
-  function nestedParts(doc: StudioDoc, under: readonly string[] = []): { path: string; name: string; hidden?: true }[] {
-    return (doc.instances ?? []).flatMap(i => [{ path: [...under, i.id].join('/'), name: i.name, ...(i.hidden ? { hidden: true as const } : {}) }, ...(i.hidden ? [] : nestedParts(i.doc, [...under, i.id]))]);
-  }
-  
-  /**
-   * The nested part a body of the folded sub-assembly comes from, as its path relative to `doc` (`['p2']`, `['p2','q1']`
-   * deeper), `[]` for the sub-assembly's own features, null when no face name carries a feature. `faceNames` are the body's
-   * mesh face names as flattenAssembly(doc) names them (merged `a+b` names allowed). Not by body key: a placed body's key
-   * is the id of its last move (translate / rotate), a node after the part's own, so it can fall in the next part's ids.
-   * Faces of different parts share the path they have in common.
-   */
-  function bodyOriginOf(doc: StudioDoc, faceNames: readonly string[]): string[] | null {
-    let common: string[] | null = null;
-    for (const name of faceNames) {
-      if (!featureIdsOf(name).length) continue;
-      const path = faceOriginOf(doc, name).path;
-      if (!common) { common = path; continue; }
-      let k = 0; while (k < common.length && k < path.length && common[k] === path[k]) k++;
-      common = common.slice(0, k);
-    }
-    return common;
-  }
-  
-  /**
-   * Where a feature serial of the folded sub-assembly comes from: the nested part's path (empty: the sub-assembly's own
-   * feature) and its serial in that part's own ids (`n7` of the fold is `n1` of part `p2`). The inverse of the shift flattenPlan reports.
-   */
-  function serialOriginOf(doc: StudioDoc, serial: number): { path: string[]; serial: number } {
-    if (!doc.instances?.length) return { path: [], serial };
-    let owner: { id: string; serial: number } | undefined;
-    for (const p of planOf(doc).placed) if (p.serial <= serial) owner = p;
-    const inst = owner && doc.instances.find(i => i.id === owner!.id);
-    if (!owner || !inst) return { path: [], serial };
-    const inner = serialOriginOf(inst.doc, serial - owner.serial);
-    return { path: [owner.id, ...inner.path], serial: inner.serial };
-  }
-  
-  /** Whether an origin path is `path` itself or inside it (a sub-assembly's path covers every part within). */
-  const pathWithin = (origin: readonly string[], path: readonly string[]): boolean => path.length <= origin.length && path.every((id, k) => origin[k] === id);
-  
-  /** Which of a host's bodies (each by its mesh face names) come from nested part `path` or from inside it. */
-  function bodiesWithin(doc: StudioDoc, bodies: readonly (readonly string[])[], path: readonly string[]): number[] {
-    const out: number[] = [];
-    bodies.forEach((names, k) => { const o = bodyOriginOf(doc, names); if (o && pathWithin(o, path)) out.push(k); });
-    return out;
-  }
-  
-  // (Read again for every mate of every solve: kept per table and document object.)
-  const tables = new WeakMap<object, WeakMap<StudioDoc, Map<string, Record<string, unknown>>>>();
-  /**
-   * The faces of nested part `path` from the sub-assembly's folded face table (flatOf(doc) read as faces), each by the
-   * part's own name and in the sub-assembly's coordinates, where the part sits in it. A part's origin planes are not there.
-   */
-  function pathTable<T>(flat: Record<string, T>, doc: StudioDoc, path: readonly string[]): Record<string, T> {
-    const key = path.join('/');
-    let byDoc = tables.get(flat); if (!byDoc) tables.set(flat, byDoc = new WeakMap());
-    let byPath = byDoc.get(doc); if (!byPath) byDoc.set(doc, byPath = new Map());
-    const had = byPath.get(key); if (had) return had as Record<string, T>;
-    const out: Record<string, T> = {};
-    byPath.set(key, out);
-    for (const [name, face] of Object.entries(flat)) {
-      const o = faceOriginOf(doc, name);
-      if (o.path.length === path.length && o.path.every((id, k) => id === path[k]) && !(path.length && name.startsWith('origin:'))) out[o.face] = face;
-    }
-    return out;
-  }
-  
-  /** Whether `flatten` agrees: every name of the folded document's table (a test's check) comes back to the same name through the path. */
-  const roundTrips = (doc: StudioDoc, name: string): boolean => { const o = faceOriginOf(doc, name); return flatFaceOf(doc, o.path, o.face) === name; };
-  
-  return { flatOf, flatFaceOf, faceOriginOf, stableNames, nestedParts, bodyOriginOf, serialOriginOf, pathWithin, bodiesWithin, pathTable, roundTrips };
+  const ctx: OccurrencesContext = {
+    flattenPlan,
+    plans: new WeakMap(),
+    tables: new WeakMap(),
+  };
+  return {
+    flatOf: (doc: StudioDoc): StudioDoc => (doc.instances?.length ? occPlanOf(ctx, doc).doc : doc),
+    flatFaceOf: (doc: StudioDoc, path: readonly string[], face: string) => occFlatFaceOf(ctx, doc, path, face),
+    faceOriginOf: (doc: StudioDoc, flatName: string) => occFaceOriginOf(ctx, doc, flatName),
+    stableNames: (brep: Brep, doc: StudioDoc) => occStableNames(ctx, brep, doc),
+    nestedParts: occNestedParts,
+    bodyOriginOf: (doc: StudioDoc, faceNames: readonly string[]) => occBodyOriginOf(ctx, doc, faceNames),
+    serialOriginOf: (doc: StudioDoc, serial: number) => occSerialOriginOf(ctx, doc, serial),
+    pathWithin: occPathWithin,
+    bodiesWithin: (doc: StudioDoc, bodies: readonly (readonly string[])[], path: readonly string[]) => occBodiesWithin(ctx, doc, bodies, path),
+    pathTable: <T>(flat: Record<string, T>, doc: StudioDoc, path: readonly string[]) => occPathTable(ctx, flat, doc, path),
+    roundTrips: (doc: StudioDoc, name: string) => occRoundTrips(ctx, doc, name),
+  };
 }

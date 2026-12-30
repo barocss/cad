@@ -1,4 +1,4 @@
-import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
+import { requireValue, inspectGeometry as inspect, requireGeometrySegments as segments } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareTriangleGeometry } from './triangle-geometry.js';
 import type { PreparedTriangleGeometry } from './triangle-geometry.js';
@@ -22,14 +22,6 @@ export interface PreparedCylinderGeometry {
 }
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
   'radius', 'height', 'radialSegments', 'heightSegments'] as const;
-function segments(value: unknown, minimum: number, label: string): number {
-  requireValue(typeof value === 'number' && Number.isFinite(value), 'INPUT', label + ' requires a finite Number');
-  requireValue(value <= 128, 'BUDGET', label + ' cannot exceed 128');
-  requireValue(Number.isInteger(value) && value >= minimum,
-    'GEOMETRY', label + ' requires an integer from ' + minimum + ' to 128');
-  return value;
-}
-
 /** Prepare closed sides and split flat caps through the existing geometry admission. */
 export function prepareCylinderGeometry(input: unknown): PreparedCylinderGeometry {
   const data = inspect('Cylinder requires exact own plain parameter fields', () => ownRecord(input, FIELDS));

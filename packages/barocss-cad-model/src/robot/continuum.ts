@@ -6,6 +6,7 @@
 // - Bent-pose self-interference & environment-interference checking returning the rigid-body SweepResult + interference report shape.
 // - Honest external simulation export: native MJCF <tendon><spatial> + <actuator> export and explicit omitted-element diagnostics for URDF/SDF/USD.
 import { meshClearance } from '@barocss/cad';
+import { escXml as xmlEsc } from '../util/guards';
 import type {
   ContinuumMechanismSpec,
   ContinuumSectionSpec,
@@ -1769,8 +1770,6 @@ export function checkContinuumInterference(
 }
 
 // --- Honest External Simulation Export (MJCF native <tendon> + URDF/SDF/USD explicit omission diagnostics) ---
-
-const xmlEsc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /**
  * Audits what continuum/tendon/flexure elements can or cannot be represented in an external simulation format.

@@ -17,3 +17,15 @@ export function inspectGeometry<T>(label: string, read: () => T): T {
     throw new TriangleGeometryError('INPUT', label, cause);
   }
 }
+
+/** Validate an integer segment count in `[minimum, 128]`. */
+export function requireGeometrySegments(value: unknown, minimum: number, label: string): number {
+  requireValue(typeof value === 'number' && Number.isFinite(value), 'INPUT', label + ' requires a finite Number');
+  requireValue(value <= 128, 'BUDGET', label + ' cannot exceed 128');
+  requireValue(
+    Number.isInteger(value) && value >= minimum,
+    'GEOMETRY',
+    label + ' requires an integer from ' + minimum + ' to 128',
+  );
+  return value;
+}

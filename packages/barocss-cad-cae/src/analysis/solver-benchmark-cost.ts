@@ -10,6 +10,7 @@
  *   (`formatSolverBenchmarkReport`).
  */
 
+import { isPlainObjectRecord as isPlainObject } from '../internal/validation.js';
 import {
   FEA_MATERIALS,
   generateHexBoxFeaMesh,
@@ -419,10 +420,6 @@ function r6(v: number): number {
 function r8(v: number): number {
   const x = Math.round(v * 1e8) / 1e8;
   return Object.is(x, -0) ? 0 : x;
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function assertPlainObject(v: unknown, code: SolverBenchmarkErrorCode, message: string): void {

@@ -16,7 +16,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
+import { isInsideRoot } from './pathGuard.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PLUGIN_STATIC_SCAN_DISCLAIMER,
@@ -437,11 +438,6 @@ export function scanPluginSourceSecurity(
 const ALLOWED_PLUGIN_DEV_STUDIO_ORIGINS: ReadonlySet<string> = new Set([
   'https://cad.barocss.com',
 ]);
-
-function isInsideRoot(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
 
 function isAllowedPluginDevOrigin(originHeader: string | undefined): boolean {
   if (originHeader === undefined) return true;

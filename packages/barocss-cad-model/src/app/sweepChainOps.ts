@@ -7,6 +7,7 @@
  * `sweepBrep` Rodrigues frame evolution analytically.
  */
 import { STANDARD_PIPE_SPECS, type PipeSpec } from '@barocss/cad-cae';
+import { r6 as round6 } from '../util/round';
 import { dimNumber, type Dim } from '../doc/dim';
 import { withNode } from '../doc/graph';
 import { featureId } from '../doc/ids';
@@ -477,11 +478,6 @@ function buildStepFromInput(
 }
 
 // ── Exact 3D Rodrigues Kinematics (1:1 with @barocss/cad sweepBrep) ──
-
-function round6(x: number): number {
-  const r = Math.round(x * 1e6) / 1e6;
-  return Object.is(r, -0) ? 0 : r;
-}
 
 function rodrigues(v: Vec3, axis: Vec3, rad: number): Vec3 {
   const c = Math.cos(rad);

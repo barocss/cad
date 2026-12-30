@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export type BeamSupportCase =
   | 'cantilever-end-load'
   | 'simply-supported-center-load'
@@ -36,12 +38,6 @@ const SUPPORT_CASES = new Set<BeamSupportCase>([
   'simply-supported-uniform',
   'fixed-fixed-uniform',
 ]);
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
 
 /**
  * Computes closed-form Euler-Bernoulli maximum deflection, peak bending moment,

@@ -1,3 +1,4 @@
+import { isFiniteVec3 } from './internal-helpers.js';
 import type {
   AssemblyDslSpec,
   AssemblyInstanceSpec,
@@ -68,15 +69,6 @@ const IDENTITY_MAT3: Mat3 = {
   ],
 };
 
-function isFiniteVec3(v: unknown): v is AssemblyVec3 {
-  return (
-    Array.isArray(v) &&
-    v.length === 3 &&
-    Number.isFinite(v[0]) &&
-    Number.isFinite(v[1]) &&
-    Number.isFinite(v[2])
-  );
-}
 
 function assertValidRevision(revision: number, label: string): void {
   if (!Number.isInteger(revision) || revision < 0) {

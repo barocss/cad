@@ -7,6 +7,7 @@
  * `assembly` (2), and sibling `bom` (2) modules (zero upward edges, zero cycles).
  */
 import type { PartInstance, StudioDoc } from '../doc/types';
+import { isPlainRecord as isRecord } from '../util/guards';
 import { materialData } from '../doc/materials';
 import type { BodyResult, EvalResult } from '../engine/evaluate';
 import type { Evaluate } from '../engine/evalMemo';
@@ -321,10 +322,6 @@ export interface BomPrintMaterialQueryResult {
 
 function normalizeId(raw: string): string {
   return raw.trim().toLowerCase();
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function assertRecord(

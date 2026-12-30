@@ -1,6 +1,7 @@
 import { validateCoplanarFaceBooleanMesh } from '@barocss/cad';
 import type { CoplanarFaceBooleanMeshBoundaryPath, CoplanarFaceBooleanMeshResult,
   CoplanarFaceBooleanMeshTriangulation } from '@barocss/cad';
+import { float32PositionBounds as limits } from './internal/mesh-helpers.js';
 import { Color, Container3D, Mesh3D, MeshGeometry3D, StandardMaterial } from 'pixi3d/pixi7';
 
 export interface BaroCadBooleanPixi3DMeshOptions {
@@ -73,18 +74,6 @@ function float32Data(values: number[], scale: number, label: string): Float32Arr
     target[index] = value;
   }
   return target;
-}
-
-function limits(positions: Float32Array): { min: number[]; max: number[] } {
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let index = 0; index < positions.length; index += 3) {
-    for (let axis = 0; axis < 3; axis++) {
-      min[axis] = Math.min(min[axis], positions[index + axis]);
-      max[axis] = Math.max(max[axis], positions[index + axis]);
-    }
-  }
-  return { min, max };
 }
 
 function disposeMesh(mesh: Mesh3D): void {

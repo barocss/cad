@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export type MoldSurfaceFinish =
   | 'polished'
   | 'semi-gloss'
@@ -26,12 +28,6 @@ export const RECOMMENDED_MIN_DRAFT_DEG: Readonly<Record<MoldSurfaceFinish, numbe
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
 
 function assertFiniteNonNegative(name: string, value: number): void {
   if (!Number.isFinite(value) || value < 0) {

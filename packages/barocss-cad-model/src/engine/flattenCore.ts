@@ -21,8 +21,9 @@ import { assertRouteBundleDocument } from './routeBundle';
 import { curvePatternDocumentProblem } from './curveFeaturePattern';
 
 
-export function createFlattenCore(bodyDocOf: (inst: PartInstance) => StudioDoc) {
-  function assertInstanceIsolation(inst: PartInstance, parent?: StudioDoc): void {
+type BodyDocOfFn = (inst: PartInstance) => StudioDoc;
+
+function assertInstanceIsolationImpl(inst: PartInstance, parent?: StudioDoc): void {
   const siblingPartIds = parent?.instances?.length
     ? new Set<string>(['base', ...parent.instances.filter(other => other.id !== inst.id).map(other => other.id)])
     : undefined;
@@ -33,30 +34,32 @@ export function createFlattenCore(bodyDocOf: (inst: PartInstance) => StudioDoc) 
     isolation: inst.frameIsolation,
   });
   if (finding) throw refusal(finding.code, finding.reason);
+}
+
+function effectiveInstanceDocImpl(bodyDocOf: BodyDocOfFn, inst: PartInstance, parent?: StudioDoc): StudioDoc {
+  assertInstanceIsolationImpl(inst, parent);
+  if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) {
+    throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
   }
-  
-  /** An instance's resolved document without flattening its nested sub-assemblies. */
-    function effectiveInstanceDoc(inst: PartInstance, parent?: StudioDoc): StudioDoc {
-  assertInstanceIsolation(inst, parent);
-  if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
   const resolved = resolveShopTree(bodyDocOf(inst), parent, parent ? inst.id : undefined);
   return flattenShopView(resolved);
+}
+
+function placedBaseImpl(bodyDocOf: BodyDocOfFn, inst: PartInstance, parent?: StudioDoc): StudioDoc {
+  assertInstanceIsolationImpl(inst, parent);
+  if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) {
+    throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
   }
-  
-  /** An instance's part as placed at the origin (a sub-assembly's own instances folded in as features). */
-    function placedBase(inst: PartInstance, parent?: StudioDoc): StudioDoc {
-  assertInstanceIsolation(inst, parent);
-  if (inst.doc.nodes.some(n => n.kind === 'sketch' && n.association !== undefined)) throw refusal('BAD_REFERENCE', 'Associative sketch: placed part recipes are not supported.');
   const resolved = resolveShopTree(bodyDocOf(inst), parent, parent ? inst.id : undefined);
-  const flat = flattenAssembly(flattenShopView(resolved));
+  const flat = flattenPlanImpl(bodyDocOf, flattenShopView(resolved)).doc;
   const inheritedPub = parent ? collectAssemblyPublishedElements(parent) : [];
   const baseWithPub = inheritedPub.length ? { ...flat, publishedElements: inheritedPub } : flat;
   const base = prefixDoc(baseWithPub, baseWithPub.nodes.length), cuts = parent ? cutsOf(inst, parent) : [];
   return cuts.length ? cutBase(base, savedInstanceOf(inst), cuts, cuts.some(c => c.depth === 'through') ? partBoxOf(base, bodyDocOf(inst)) : null) : base;
-  }
-  
-    function placedDoc(inst: PartInstance, parent?: StudioDoc): StudioDoc {
-  const base = placedBase(inst, parent);
+}
+
+function placedDocImpl(bodyDocOf: BodyDocOfFn, inst: PartInstance, parent?: StudioDoc): StudioDoc {
+  const base = placedBaseImpl(bodyDocOf, inst, parent);
   let doc = base;
   for (const ref of Object.values(base.outputs)) {
     let at: BodyRef = ref;
@@ -69,15 +72,12 @@ export function createFlattenCore(bodyDocOf: (inst: PartInstance) => StudioDoc) 
     }
   }
   return prefixDoc(doc, doc.nodes.length);
-  }
-  /** The document with its instances folded in as features (nested sub-assemblies too). */
-    function flattenAssembly(doc: StudioDoc): StudioDoc { return flattenPlan(doc).doc; }
-  
-  /**
-   * The folded document, and where each shown instance's ids start in it: that instance's feature `n<d>` is
-   * `n<d + serial>` in the folded document (occurrences.ts reads names back through this, so it cannot drift).
-   */
-    function flattenPlan(doc: StudioDoc): { doc: StudioDoc; placed: { id: string; serial: number }[] } {
+}
+
+function flattenPlanImpl(
+  bodyDocOf: BodyDocOfFn,
+  doc: StudioDoc,
+): { doc: StudioDoc; placed: { id: string; serial: number }[] } {
   const faceEditProblem = directFaceDocumentProblem(doc);
   if (faceEditProblem) throw refusal('BAD_VALUE', faceEditProblem);
   assertPocketFloorBindings(doc);
@@ -98,17 +98,21 @@ export function createFlattenCore(bodyDocOf: (inst: PartInstance) => StudioDoc) 
   let nodes = withIds(own).nodes;
   const placedAt: { id: string; serial: number }[] = [];
   for (const inst of shown) {
-    // (placedDoc folds the instance's own instances first. Its features' ids move past every id so far, the
-    // document's handed-out ones too: with none deleted, by its node count, as its names always moved.)
-    // (Roadmap 10 ⑤: a sub-assembly's own cuts are taken from its parts as they are folded in.)
-    const placed = withIds(placedDoc(inst, cutsOf(inst, doc).length ? doc : undefined)), serial = nextSerial({ nodes, nextId: own.nextId });
+    const placed = withIds(placedDocImpl(bodyDocOf, inst, cutsOf(inst, doc).length ? doc : undefined)), serial = nextSerial({ nodes, nextId: own.nextId });
     nodes = [...nodes, ...placed.nodes.map(n => shiftNode(inlineParameters(n, placed.parameters), nodes.length, serial))];
     placedAt.push({ id: inst.id, serial });
   }
   return { doc: prefixDoc({ ...own, nodes, nextId: nextSerial({ nodes, nextId: own.nextId }) }, nodes.length), placed: placedAt };
-  }
-  
-  return { effectiveInstanceDoc, placedBase, placedDoc, flattenAssembly, flattenPlan };
+}
+
+export function createFlattenCore(bodyDocOf: BodyDocOfFn) {
+  return {
+    effectiveInstanceDoc: (inst: PartInstance, parent?: StudioDoc) => effectiveInstanceDocImpl(bodyDocOf, inst, parent),
+    placedBase: (inst: PartInstance, parent?: StudioDoc) => placedBaseImpl(bodyDocOf, inst, parent),
+    placedDoc: (inst: PartInstance, parent?: StudioDoc) => placedDocImpl(bodyDocOf, inst, parent),
+    flattenAssembly: (doc: StudioDoc) => flattenPlanImpl(bodyDocOf, doc).doc,
+    flattenPlan: (doc: StudioDoc) => flattenPlanImpl(bodyDocOf, doc),
+  };
 }
 
 function shiftBoundary<T>(spec: T, k: number): T {

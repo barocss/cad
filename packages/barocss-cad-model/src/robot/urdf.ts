@@ -1,4 +1,5 @@
 import { mulMat3 as mul, applyMat3 as ap, unitV3 as unit } from './mat3-internal.js';
+import { escXml as esc } from '../util/guards';
 // URDF export (RM4, O17): the joint tree (RM1) as a URDF robot, its links' inertia (RM3), meshes in each link's frame.
 // Conventions (the URDF spec; onshape-to-robot):
 //   - one <link> a link, the base link the root; a joint chain's dummy links between (a tiny mass and inertia, so
@@ -48,7 +49,7 @@ export function rpyOf(R: Mat3): V3 {
 /** URDF's numbers: shortest exact decimal (JavaScript's own), a rounding of zero as 0. */
 export const num = (v: number) => (Math.abs(v) < 1e-15 ? '0' : String(v));
 export const nums = (v: readonly number[]) => v.map(num).join(' ');
-export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+export { esc };
 /** The exports' namer (robot/frames.ts, where the frames' names are checked against it). */
 export { namer };
 

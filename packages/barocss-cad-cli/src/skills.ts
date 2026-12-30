@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
+import { isInsideRoot } from './pathGuard.ts';
 import { fileURLToPath } from 'node:url';
 import { readBundledSkillMarkdown } from './init.ts';
 import type { CliRefusal } from './refusal.ts';
@@ -127,11 +128,6 @@ function packageRootCandidates(): readonly string[] {
     // Ignore non-file URL schemes.
   }
   return candidates;
-}
-
-function isInsideRoot(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 /** Resolve a bundled skill markdown path relative to the `@barocss/cad-cli` package root (strictly contained). */

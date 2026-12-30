@@ -1,4 +1,4 @@
-import { requireValue, inspectGeometry as inspect } from './geometry-helpers.js';
+import { requireValue, inspectGeometry as inspect, requireGeometrySegments as segmentCount } from './geometry-helpers.js';
 import { ownRecord } from '../mesh/gpu-data.js';
 import { prepareTriangleGeometry } from './triangle-geometry.js';
 import type { PreparedTriangleGeometry } from './triangle-geometry.js';
@@ -21,14 +21,6 @@ export interface PreparedSphereGeometry {
 }
 const FIELDS = ['format', 'version', 'id', 'coordinateSystem', 'positionUnit',
   'radius', 'longitudeSegments', 'latitudeSegments'] as const;
-function segmentCount(value: unknown, minimum: number, label: string): number {
-  requireValue(typeof value === 'number' && Number.isFinite(value), 'INPUT', label + ' requires a finite Number');
-  requireValue(value <= 128, 'BUDGET', label + ' cannot exceed 128');
-  requireValue(Number.isInteger(value) && value >= minimum,
-    'GEOMETRY', label + ' requires an integer from ' + minimum + ' to 128');
-  return value;
-}
-
 /** Sample a bounded sphere mesh with copied longitude seams and sector pole UVs. */
 export function prepareSphereGeometry(input: unknown): PreparedSphereGeometry {
   const data = inspect('Sphere requires exact own plain parameter fields', () => ownRecord(input, FIELDS));

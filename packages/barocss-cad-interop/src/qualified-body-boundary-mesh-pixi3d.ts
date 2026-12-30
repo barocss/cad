@@ -1,14 +1,16 @@
 import { isRecord } from './internal/record-utils.js';
 import {
+  float32PositionBounds as bounds,
+  qualifiedBodyBoundaryMeshOptionsSnapshot as optionsSnapshot,
+} from './internal/mesh-helpers.js';
+import {
   parseBaroCadQualifiedBodyBoundaryMesh,
   readBaroCadQualifiedBodyBoundaryMesh,
-  BaroCadQualifiedBodyBoundaryMeshReadError,
 } from './qualified-body-boundary-mesh.js';
 import type {
   BaroCadQualifiedBodyBoundaryMeshOptions,
   BaroCadQualifiedBodyBoundaryMeshRead,
 } from './qualified-body-boundary-mesh.js';
-import { copyQualifiedBodyBoundaryMeshOwnData } from './qualified-body-boundary-mesh-json.js';
 import {
   Camera,
   LightingEnvironment,
@@ -62,19 +64,6 @@ interface CapturedContext {
 
 const CONTEXT_MESSAGE = 'Qualified Body Pixi3D context requires matching live Camera and LightingEnvironment on one WebGL2 renderer';
 
-/** Existing neutral option rules, without a native constructor admission. */
-function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {
-  if (!isRecord(input)) {
-    throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Explicit boundary mesh options must be a record');
-  }
-  const copied = copyQualifiedBodyBoundaryMeshOwnData(input).value;
-  if (!isRecord(copied) || Object.keys(copied).length !== 1 ||
-      !Object.hasOwn(copied, 'unitsPerMillimeter') || copied.unitsPerMillimeter !== 0.001) {
-    throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Boundary mesh options require only unitsPerMillimeter 0.001');
-  }
-  return { unitsPerMillimeter: 0.001 };
-}
-
 function requireLiveContext(context: CapturedContext): void {
   const { camera, lighting, renderer } = context;
   if (!(camera instanceof Camera) || camera.destroyed !== false ||
@@ -113,23 +102,47 @@ function contextSnapshot(input: BaroCadQualifiedBodyBoundaryMeshPixi3DContext): 
   return result;
 }
 
-function bounds(positions: Float32Array): { min: number[]; max: number[] } {
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let index = 0; index < positions.length; index += 3) {
-    for (let axis = 0; axis < 3; axis++) {
-      min[axis] = Math.min(min[axis], positions[index + axis]);
-      max[axis] = Math.max(max[axis], positions[index + axis]);
-    }
-  }
-  return { min, max };
-}
-
 /** Keep secondary cleanup evidence separate without replacing the original thrown value. */
 function recordCleanupErrors(errors: readonly unknown[]): void {
   if (errors.length === 0) return;
   try { console.error('Qualified Body Pixi3D secondary cleanup errors', errors); }
   catch { /* Diagnostic failure must not replace the primary error. */ }
+}
+
+function releasePixi3dResources(
+  capturedRoot: Container3D | undefined,
+  meshes: readonly Mesh3D[],
+  geometries: readonly MeshGeometry3D[],
+  materials: readonly StandardMaterial[],
+): { failed: boolean; firstError: unknown; errors: unknown[] } {
+  let failed = false;
+  let firstError: unknown;
+  const errors: unknown[] = [];
+  for (const mesh of meshes) {
+    try { mesh.parent?.removeChild(mesh); }
+    catch (error) { if (!failed) { failed = true; firstError = error; } errors.push(error); }
+  }
+  if (capturedRoot) {
+    try { capturedRoot.parent?.removeChild(capturedRoot); }
+    catch (error) { if (!failed) { failed = true; firstError = error; } errors.push(error); }
+  }
+  for (const mesh of meshes) {
+    try { mesh.destroy({ children: false, geometry: false, material: false }); }
+    catch (error) { if (!failed) { failed = true; firstError = error; } errors.push(error); }
+  }
+  for (const geometry of geometries) {
+    try { geometry.destroy(); }
+    catch (error) { if (!failed) { failed = true; firstError = error; } errors.push(error); }
+  }
+  for (const material of materials) {
+    try { material.destroy(); }
+    catch (error) { if (!failed) { failed = true; firstError = error; } errors.push(error); }
+  }
+  if (capturedRoot) {
+    try { capturedRoot.destroy({ children: false }); }
+    catch (error) { if (!failed) { failed = true; firstError = error; } errors.push(error); }
+  }
+  return { failed, firstError, errors };
 }
 
 function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, context: CapturedContext): BaroCadQualifiedBodyBoundaryMeshPixi3DResult {
@@ -138,27 +151,6 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, context: Captu
   const geometries: MeshGeometry3D[] = [];
   const materials: StandardMaterial[] = [];
   const bindings: BaroCadQualifiedBodyBoundaryMeshPixi3DFaceBinding[] = [];
-
-  function release(): { failed: boolean; firstError: unknown; errors: unknown[] } {
-    let failed = false;
-    let firstError: unknown;
-    const errors: unknown[] = [];
-    const attempt = (action: () => void): void => {
-      try { action(); } catch (error) {
-        if (!failed) { failed = true; firstError = error; }
-        errors.push(error);
-      }
-    };
-    // Captured objects, not creation-time method values: later instance observers still chain.
-    for (const mesh of meshes) attempt(() => mesh.parent?.removeChild(mesh));
-    const capturedRoot = root;
-    if (capturedRoot) attempt(() => capturedRoot.parent?.removeChild(capturedRoot));
-    for (const mesh of meshes) attempt(() => mesh.destroy({ children: false, geometry: false, material: false }));
-    for (const geometry of geometries) attempt(() => geometry.destroy());
-    for (const material of materials) attempt(() => material.destroy());
-    if (capturedRoot) attempt(() => capturedRoot.destroy({ children: false }));
-    return { failed, firstError, errors };
-  }
 
   try {
     root = new Container3D();
@@ -206,7 +198,7 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, context: Captu
       }));
     }
   } catch (primaryError) {
-    const cleanup = release();
+    const cleanup = releasePixi3dResources(root, meshes, geometries, materials);
     recordCleanupErrors(cleanup.errors);
     throw primaryError;
   }
@@ -220,7 +212,7 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, context: Captu
     dispose() {
       if (disposed) return;
       disposed = true;
-      const cleanup = release();
+      const cleanup = releasePixi3dResources(root, meshes, geometries, materials);
       if (cleanup.failed) {
         recordCleanupErrors(cleanup.errors.slice(1));
         throw cleanup.firstError;

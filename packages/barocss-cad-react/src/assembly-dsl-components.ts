@@ -1,3 +1,4 @@
+import { isFiniteVec3 } from './internal-helpers.js';
 import type {
   AssemblyDslSpec,
   AssemblyInstanceSpec,
@@ -109,16 +110,6 @@ export function Joint(props: JointProps): JointNode {
   return { kind: 'Joint', props };
 }
 
-function isFiniteVec3(v: unknown): v is AssemblyVec3 {
-  return (
-    Array.isArray(v) &&
-    v.length === 3 &&
-    Number.isFinite(v[0]) &&
-    Number.isFinite(v[1]) &&
-    Number.isFinite(v[2])
-  );
-}
-
 function assertNonEmptyId(seen: Set<string>, id: string, label: string): void {
   if (typeof id !== 'string' || id.trim().length === 0) {
     throw new Error(`${label} id must be a non-empty string`);
@@ -127,6 +118,95 @@ function assertNonEmptyId(seen: Set<string>, id: string, label: string): void {
     throw new Error(`Duplicate ${label} id: "${id}"`);
   }
   seen.add(id);
+}
+
+interface CompileTreeState {
+  readonly instances: AssemblyInstanceSpec[];
+  readonly connectors: AssemblyMateConnectorSpec[];
+  readonly instanceIds: Set<string>;
+  readonly connectorIds: Set<string>;
+}
+
+function visitAssemblyConnectorNode(
+  st: CompileTreeState,
+  node: MateConnectorNode,
+  inheritedInstanceId?: string,
+): void {
+  const { id, instanceId, origin, normal, label } = node.props;
+  assertNonEmptyId(st.connectorIds, id, 'connector');
+  const resolvedInstanceId = instanceId ?? inheritedInstanceId;
+  if (!resolvedInstanceId || resolvedInstanceId.trim().length === 0) {
+    throw new Error(`Connector "${id}" requires an instanceId or must be nested inside an Instance`);
+  }
+  if (!isFiniteVec3(origin) || !isFiniteVec3(normal)) {
+    throw new Error(`Connector "${id}" origin and normal must be finite vec3 values`);
+  }
+  st.connectors.push({
+    id,
+    instanceId: resolvedInstanceId,
+    origin,
+    normal,
+    ...(label !== undefined ? { label } : {}),
+  });
+}
+
+function visitAssemblyInstanceNode(
+  st: CompileTreeState,
+  node: InstanceNode,
+  inheritedParentId?: string,
+): void {
+  const { id, partId, name, parentId, transform, suppressed, children } = node.props;
+  assertNonEmptyId(st.instanceIds, id, 'instance');
+  if (typeof partId !== 'string' || partId.trim().length === 0) {
+    throw new Error(`Instance "${id}" partId must be a non-empty string`);
+  }
+  if (transform) {
+    if (!isFiniteVec3(transform.position) || !isFiniteVec3(transform.rotationDeg)) {
+      throw new Error(`Instance "${id}" transform must contain finite vec3 values`);
+    }
+  }
+  const resolvedParentId = parentId ?? inheritedParentId;
+  const spec: AssemblyInstanceSpec = {
+    id,
+    partId,
+    ...(name !== undefined ? { name } : {}),
+    ...(resolvedParentId !== undefined ? { parentId: resolvedParentId } : {}),
+    ...(transform !== undefined ? { transform } : {}),
+    ...(suppressed !== undefined ? { suppressed } : {}),
+  };
+  st.instances.push(spec);
+
+  for (const child of children ?? []) {
+    if (child.kind === 'Instance') {
+      visitAssemblyInstanceNode(st, child, id);
+    } else if (child.kind === 'MateConnector') {
+      visitAssemblyConnectorNode(st, child, id);
+    }
+  }
+}
+
+function buildDecompiledInstanceNode(
+  inst: AssemblyInstanceSpec,
+  childrenByParent: ReadonlyMap<string | undefined, AssemblyInstanceSpec[]>,
+  connectorsByInst: ReadonlyMap<string, MateConnectorNode[]>,
+): InstanceNode {
+  const childInstances = (childrenByParent.get(inst.id) ?? []).map((child) =>
+    buildDecompiledInstanceNode(child, childrenByParent, connectorsByInst),
+  );
+  const childConnectors = connectorsByInst.get(inst.id) ?? [];
+  const children: (InstanceNode | MateConnectorNode)[] = [
+    ...childConnectors,
+    ...childInstances,
+  ];
+  return Instance({
+    id: inst.id,
+    partId: inst.partId,
+    ...(inst.name !== undefined ? { name: inst.name } : {}),
+    ...(inst.parentId !== undefined ? { parentId: inst.parentId } : {}),
+    ...(inst.transform !== undefined ? { transform: inst.transform } : {}),
+    ...(inst.suppressed !== undefined ? { suppressed: inst.suppressed } : {}),
+    ...(children.length > 0 ? { children } : {}),
+  });
 }
 
 export function compileAssemblyTree(root: AssemblyNode): AssemblyDslSpec {
@@ -151,61 +231,18 @@ export function compileAssemblyTree(root: AssemblyNode): AssemblyDslSpec {
   const mateIds = new Set<string>();
   const jointIds = new Set<string>();
 
-  function visitInstance(node: InstanceNode, inheritedParentId?: string): void {
-    const { id, partId, name, parentId, transform, suppressed, children } = node.props;
-    assertNonEmptyId(instanceIds, id, 'instance');
-    if (typeof partId !== 'string' || partId.trim().length === 0) {
-      throw new Error(`Instance "${id}" partId must be a non-empty string`);
-    }
-    if (transform) {
-      if (!isFiniteVec3(transform.position) || !isFiniteVec3(transform.rotationDeg)) {
-        throw new Error(`Instance "${id}" transform must contain finite vec3 values`);
-      }
-    }
-    const resolvedParentId = parentId ?? inheritedParentId;
-    const spec: AssemblyInstanceSpec = {
-      id,
-      partId,
-      ...(name !== undefined ? { name } : {}),
-      ...(resolvedParentId !== undefined ? { parentId: resolvedParentId } : {}),
-      ...(transform !== undefined ? { transform } : {}),
-      ...(suppressed !== undefined ? { suppressed } : {}),
-    };
-    instances.push(spec);
-
-    for (const child of children ?? []) {
-      if (child.kind === 'Instance') {
-        visitInstance(child, id);
-      } else if (child.kind === 'MateConnector') {
-        visitConnector(child, id);
-      }
-    }
-  }
-
-  function visitConnector(node: MateConnectorNode, inheritedInstanceId?: string): void {
-    const { id, instanceId, origin, normal, label } = node.props;
-    assertNonEmptyId(connectorIds, id, 'connector');
-    const resolvedInstanceId = instanceId ?? inheritedInstanceId;
-    if (!resolvedInstanceId || resolvedInstanceId.trim().length === 0) {
-      throw new Error(`Connector "${id}" requires an instanceId or must be nested inside an Instance`);
-    }
-    if (!isFiniteVec3(origin) || !isFiniteVec3(normal)) {
-      throw new Error(`Connector "${id}" origin and normal must be finite vec3 values`);
-    }
-    connectors.push({
-      id,
-      instanceId: resolvedInstanceId,
-      origin,
-      normal,
-      ...(label !== undefined ? { label } : {}),
-    });
-  }
+  const treeState: CompileTreeState = {
+    instances,
+    connectors,
+    instanceIds,
+    connectorIds,
+  };
 
   for (const child of root.props.children ?? []) {
     if (child.kind === 'Instance') {
-      visitInstance(child);
+      visitAssemblyInstanceNode(treeState, child);
     } else if (child.kind === 'MateConnector') {
-      visitConnector(child);
+      visitAssemblyConnectorNode(treeState, child);
     } else if (child.kind === 'Mate') {
       assertNonEmptyId(mateIds, child.props.id, 'mate');
       mates.push({
@@ -289,25 +326,9 @@ export function decompileAssemblyToTree(spec: AssemblyDslSpec): AssemblyNode {
     childrenByParent.set(inst.parentId, list);
   }
 
-  function buildInstanceNode(inst: AssemblyInstanceSpec): InstanceNode {
-    const childInstances = (childrenByParent.get(inst.id) ?? []).map(buildInstanceNode);
-    const childConnectors = connectorsByInst.get(inst.id) ?? [];
-    const children: (InstanceNode | MateConnectorNode)[] = [
-      ...childConnectors,
-      ...childInstances,
-    ];
-    return Instance({
-      id: inst.id,
-      partId: inst.partId,
-      ...(inst.name !== undefined ? { name: inst.name } : {}),
-      ...(inst.parentId !== undefined ? { parentId: inst.parentId } : {}),
-      ...(inst.transform !== undefined ? { transform: inst.transform } : {}),
-      ...(inst.suppressed !== undefined ? { suppressed: inst.suppressed } : {}),
-      ...(children.length > 0 ? { children } : {}),
-    });
-  }
-
-  const rootInstances = (childrenByParent.get(undefined) ?? []).map(buildInstanceNode);
+  const rootInstances = (childrenByParent.get(undefined) ?? []).map((inst) =>
+    buildDecompiledInstanceNode(inst, childrenByParent, connectorsByInst),
+  );
   const mateNodes = spec.mates.map((m) =>
     Mate({
       id: m.id,

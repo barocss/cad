@@ -1,4 +1,5 @@
 import { CadNumericPolicy, checkBrep, faceGeometry, revolutionOf, type BrepFace, type CadPartOutput, type Curve } from '@barocss/cad';
+import { sameNumberArray as closedSame } from '../util/math-helpers-internal';
 import type { DisplayFace } from './mesh';
 import { add, cross, dot, len, scale, sub, unit, type Vec3 } from './vec3';
 
@@ -103,7 +104,6 @@ export function nativeFilletTorusPairOf(output: CadPartOutput): NativeFilletToru
 
 const closedHalfKnots = [0, 0, 0, .5, .5, 1, 1, 1], closedQuarterKnots = [0, 0, 0, 1, 1, 1];
 const closedHalfWeights = [1, Math.SQRT1_2, 1, Math.SQRT1_2, 1], closedQuarterWeights = [1, Math.SQRT1_2, 1];
-const closedSame = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
 const closedNear = (a: readonly number[], b: readonly number[], tolerance: number) => a.length === b.length &&
   a.every((value, i) => Number.isFinite(value) && Number.isFinite(b[i]) && Math.abs(value - b[i]) <= tolerance);
 

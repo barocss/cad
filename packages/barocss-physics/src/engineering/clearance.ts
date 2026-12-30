@@ -798,72 +798,6 @@ function evaluatePairNarrowPhase(
   return meshMeshDistance(getWorldMesh(partA, poseA), getWorldMesh(partB, poseB), aabbA, aabbB);
 }
 
-/**
- * Evaluate minimum clearance and collision events across sampled rigid/articulated motion steps.
- * Uses AABB broad-phase pruning followed by exact sphere/box/mesh/B-Rep narrow-phase distance verification.
- */
-export function checkMotionClearance(input: MotionClearanceInput): MotionClearanceResult {
-  if (!input || typeof input !== 'object') {
-    engineeringError('INVALID_CONFIG', 'checkMotionClearance input must be an object');
-  }
-  if (!Array.isArray(input.parts) || input.parts.length === 0) {
-    engineeringError('INVALID_CONFIG', 'parts must be a non-empty array');
-  }
-  if (!Array.isArray(input.steps) || input.steps.length === 0) {
-    engineeringError('INVALID_CONFIG', 'steps must be a non-empty array');
-  }
-
-  const collisionToleranceMM = input.collisionToleranceMM !== undefined
-    ? assertFiniteNumber(input.collisionToleranceMM, 'collisionToleranceMM', 0, 1e6)
-    : 1e-6;
-  const stopOnFirstCollision = input.stopOnFirstCollision ?? false;
-
-  const seenIds = new Set<string>();
-  const preparedParts = input.parts.map((p, idx) => {
-    const prepared = preparePart(p, idx);
-    if (seenIds.has(prepared.id)) {
-      engineeringError('INVALID_CONFIG', `duplicate part id: ${prepared.id}`);
-    }
-    seenIds.add(prepared.id);
-    return prepared;
-  });
-
-  const ignored = new Set<string>();
-  if (input.ignorePairs !== undefined) {
-    if (!Array.isArray(input.ignorePairs)) {
-      engineeringError('INVALID_CONFIG', 'ignorePairs must be an array');
-    }
-    for (const pair of input.ignorePairs) {
-      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
-        engineeringError('INVALID_CONFIG', 'ignorePairs entries must be [partAId, partBId] string tuples');
-      }
-      const key = pair[0] < pair[1] ? `${pair[0]}\u0000${pair[1]}` : `${pair[1]}\u0000${pair[0]}`;
-      ignored.add(key);
-    }
-  }
-
-  const eligiblePairs: Array<[number, number]> = [];
-  for (let i = 0; i < preparedParts.length; i++) {
-    for (let j = i + 1; j < preparedParts.length; j++) {
-      const idA = preparedParts[i].id;
-      const idB = preparedParts[j].id;
-      const key = idA < idB ? `${idA}\u0000${idB}` : `${idB}\u0000${idA}`;
-      if (!ignored.has(key)) eligiblePairs.push([i, j]);
-    }
-  }
-
-  let globalMinClearanceMM = Infinity;
-  let globalMinStepIndex: number | null = null;
-  let globalMinTime: number | null = null;
-  let globalMinPair: readonly [string, string] | null = null;
-  let globalMinPointMM: MutVec3 | null = null;
-  let globalMinFaces: readonly [string | null, string | null] | null = null;
-  let firstCollision: MotionCollisionDetail | null = null;
-
-  let broadPhasePairsTested = 0;
-  let narrowPhasePairsEvaluated = 0;
-  const stepSummaries: MotionClearanceStepSummary[] = [];
-
 function slerpQuat(q0: Quat, q1: Quat, u: number): Quat {
   let dotQ = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
   let x1 = q1[0], y1 = q1[1], z1 = q1[2], w1 = q1[3];
@@ -952,6 +886,72 @@ function sweptPartAabb(
 function aabbMinExtent(a: Aabb3): number {
   return Math.min(a.max[0] - a.min[0], a.max[1] - a.min[1], a.max[2] - a.min[2]);
 }
+
+/**
+ * Evaluate minimum clearance and collision events across sampled rigid/articulated motion steps.
+ * Uses AABB broad-phase pruning followed by exact sphere/box/mesh/B-Rep narrow-phase distance verification.
+ */
+export function checkMotionClearance(input: MotionClearanceInput): MotionClearanceResult {
+  if (!input || typeof input !== 'object') {
+    engineeringError('INVALID_CONFIG', 'checkMotionClearance input must be an object');
+  }
+  if (!Array.isArray(input.parts) || input.parts.length === 0) {
+    engineeringError('INVALID_CONFIG', 'parts must be a non-empty array');
+  }
+  if (!Array.isArray(input.steps) || input.steps.length === 0) {
+    engineeringError('INVALID_CONFIG', 'steps must be a non-empty array');
+  }
+
+  const collisionToleranceMM = input.collisionToleranceMM !== undefined
+    ? assertFiniteNumber(input.collisionToleranceMM, 'collisionToleranceMM', 0, 1e6)
+    : 1e-6;
+  const stopOnFirstCollision = input.stopOnFirstCollision ?? false;
+
+  const seenIds = new Set<string>();
+  const preparedParts = input.parts.map((p, idx) => {
+    const prepared = preparePart(p, idx);
+    if (seenIds.has(prepared.id)) {
+      engineeringError('INVALID_CONFIG', `duplicate part id: ${prepared.id}`);
+    }
+    seenIds.add(prepared.id);
+    return prepared;
+  });
+
+  const ignored = new Set<string>();
+  if (input.ignorePairs !== undefined) {
+    if (!Array.isArray(input.ignorePairs)) {
+      engineeringError('INVALID_CONFIG', 'ignorePairs must be an array');
+    }
+    for (const pair of input.ignorePairs) {
+      if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== 'string' || typeof pair[1] !== 'string') {
+        engineeringError('INVALID_CONFIG', 'ignorePairs entries must be [partAId, partBId] string tuples');
+      }
+      const key = pair[0] < pair[1] ? `${pair[0]}\u0000${pair[1]}` : `${pair[1]}\u0000${pair[0]}`;
+      ignored.add(key);
+    }
+  }
+
+  const eligiblePairs: Array<[number, number]> = [];
+  for (let i = 0; i < preparedParts.length; i++) {
+    for (let j = i + 1; j < preparedParts.length; j++) {
+      const idA = preparedParts[i].id;
+      const idB = preparedParts[j].id;
+      const key = idA < idB ? `${idA}\u0000${idB}` : `${idB}\u0000${idA}`;
+      if (!ignored.has(key)) eligiblePairs.push([i, j]);
+    }
+  }
+
+  let globalMinClearanceMM = Infinity;
+  let globalMinStepIndex: number | null = null;
+  let globalMinTime: number | null = null;
+  let globalMinPair: readonly [string, string] | null = null;
+  let globalMinPointMM: MutVec3 | null = null;
+  let globalMinFaces: readonly [string | null, string | null] | null = null;
+  let firstCollision: MotionCollisionDetail | null = null;
+
+  let broadPhasePairsTested = 0;
+  let narrowPhasePairsEvaluated = 0;
+  const stepSummaries: MotionClearanceStepSummary[] = [];
 
   let prevPoses: Array<{ positionMM: MutVec3; orientationXYZW: Quat }> | null = null;
   let prevAabbs: Aabb3[] | null = null;

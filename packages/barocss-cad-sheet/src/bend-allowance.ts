@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export interface BendAllowanceInput {
   /** Material thickness in millimetres (must be > 0). */
   thickness: number;
@@ -25,12 +27,6 @@ export interface DevelopedFlatLengthInput {
   flangeLengths: readonly number[];
   /** One bend specification per bend connecting adjacent flanges. */
   bends: readonly BendAllowanceInput[];
-}
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number greater than 0, received ${value}`);
-  }
 }
 
 function assertFiniteNonNegative(name: string, value: number): void {

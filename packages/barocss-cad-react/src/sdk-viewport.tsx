@@ -5,6 +5,7 @@
  * fallback when WebGPU is unavailable, and deterministic unmount cleanup.
  */
 import * as React from 'react';
+import { toError } from './internal-helpers.js';
 import { tessellateBrep, type Brep, type BrepTessellationOptions } from '@barocss/cad/brep';
 import type { CadPartSnapshot } from '@barocss/cad';
 import type { ViewId } from '@barocss/cad-projection';
@@ -262,9 +263,6 @@ export function snapshotToDisplayMeshes(
   };
 }
 
-function toError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
-}
 
 /**
  * Embeds `@barocss/viewer` in a React application with automatic host creation,

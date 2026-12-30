@@ -5,6 +5,7 @@
  * so main-thread React bundles stay well under the 480 KB gzip budget (#3362).
  */
 import * as React from 'react';
+import { toError } from './internal-helpers.js';
 import type {
   CadPartDocument,
   CadPartEvaluationOptions,
@@ -247,9 +248,6 @@ function resolveInitialDocument(initial?: CadPartDocument | (() => CadPartDocume
   return typeof initial === 'function' ? initial() : initial;
 }
 
-function toError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
-}
 
 function isAbortLikeError(cause: unknown): boolean {
   if (typeof cause !== 'object' || cause === null) return false;

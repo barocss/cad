@@ -1,4 +1,4 @@
-import { isRecord } from './internal/record-utils.js';
+import { qualifiedBodyBoundaryMeshOptionsSnapshot as optionsSnapshot } from './internal/mesh-helpers.js';
 import { Scene } from '@babylonjs/core/scene.js';
 import { Mesh } from '@babylonjs/core/Meshes/mesh.js';
 import type { Geometry } from '@babylonjs/core/Meshes/geometry.js';
@@ -7,7 +7,6 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial.js'
 import { Material } from '@babylonjs/core/Materials/material.js';
 import { Color3 } from '@babylonjs/core/Maths/math.color.js';
 import {
-  BaroCadQualifiedBodyBoundaryMeshReadError,
   parseBaroCadQualifiedBodyBoundaryMesh,
   readBaroCadQualifiedBodyBoundaryMesh,
 } from './qualified-body-boundary-mesh.js';
@@ -15,7 +14,6 @@ import type {
   BaroCadQualifiedBodyBoundaryMeshOptions,
   BaroCadQualifiedBodyBoundaryMeshRead,
 } from './qualified-body-boundary-mesh.js';
-import { copyQualifiedBodyBoundaryMeshOwnData } from './qualified-body-boundary-mesh-json.js';
 
 export {
   BaroCadQualifiedBodyBoundaryMeshReadError,
@@ -54,18 +52,6 @@ interface OwnedFace {
   material: StandardMaterial | null;
 }
 
-function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {
-  if (!isRecord(input)) {
-    throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Explicit boundary mesh options must be a record');
-  }
-  const copied = copyQualifiedBodyBoundaryMeshOwnData(input).value;
-  if (!isRecord(copied) || Object.keys(copied).length !== 1 ||
-      !Object.hasOwn(copied, 'unitsPerMillimeter') || copied.unitsPerMillimeter !== 0.001) {
-    throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Boundary mesh options require only unitsPerMillimeter 0.001');
-  }
-  return { unitsPerMillimeter: 0.001 };
-}
-
 function requireScene(scene: Scene): void {
   if (!(scene instanceof Scene)) throw new TypeError('A live Babylon Scene instance is required');
   if (scene.isDisposed) throw new RangeError('The Babylon Scene must not be disposed');
@@ -74,36 +60,39 @@ function requireScene(scene: Scene): void {
   }
 }
 
+function releaseBabylonOwnedFaces(owned: readonly OwnedFace[]): void {
+  let failed = false;
+  let firstError: unknown;
+  for (const row of owned) {
+    let safeToDispose = true;
+    try {
+      const current = row.mesh.geometry;
+      if (current !== null && current !== row.geometry) current.releaseForMesh(row.mesh, false);
+    } catch (error) {
+      safeToDispose = false;
+      if (!failed) { failed = true; firstError = error; }
+    }
+    if (safeToDispose) {
+      try { row.mesh.dispose(true, false); }
+      catch (error) { if (!failed) { failed = true; firstError = error; } }
+    }
+    try {
+      if (row.geometry !== null && !row.geometry.isDisposed()) row.geometry.dispose();
+    } catch (error) {
+      if (!failed) { failed = true; firstError = error; }
+    }
+    if (row.material !== null) {
+      try { row.material.dispose(false, false); }
+      catch (error) { if (!failed) { failed = true; firstError = error; } }
+    }
+  }
+  if (failed) throw firstError;
+}
+
 /** Allocate only after complete neutral admission; no shader or render operation occurs here. */
 function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, scene: Scene): BaroCadQualifiedBodyBoundaryMeshBabylonResult {
   const owned: OwnedFace[] = [];
   const bindings: BaroCadQualifiedBodyBoundaryMeshBabylonFaceBinding[] = [];
-
-  function release(): void {
-    let failed = false;
-    let firstError: unknown;
-    const attempt = (action: () => void): boolean => {
-      try { action(); return true; }
-      catch (error) {
-        if (!failed) { failed = true; firstError = error; }
-        return false;
-      }
-    };
-    for (const row of owned) {
-      // Mesh.dispose releases its current Geometry. Detach foreign pointers without deleting them.
-      const safeToDispose = attempt(() => {
-        const current = row.mesh.geometry;
-        if (current !== null && current !== row.geometry) current.releaseForMesh(row.mesh, false);
-      });
-      if (safeToDispose) attempt(() => row.mesh.dispose(true, false));
-      // Normal Mesh disposal already releases its original Geometry; replacements can orphan it.
-      attempt(() => {
-        if (row.geometry !== null && !row.geometry.isDisposed()) row.geometry.dispose();
-      });
-      if (row.material !== null) attempt(() => row.material!.dispose(false, false));
-    }
-    if (failed) throw firstError;
-  }
 
   try {
     for (const chunk of data.projection.chunks) {
@@ -142,7 +131,7 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, scene: Scene):
       }));
     }
   } catch (error) {
-    try { release(); } catch { /* Preserve the original construction failure after every cleanup attempt. */ }
+    try { releaseBabylonOwnedFaces(owned); } catch { /* Preserve the original construction failure after every cleanup attempt. */ }
     throw error;
   }
 
@@ -154,7 +143,7 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead, scene: Scene):
     dispose() {
       if (disposed) return;
       disposed = true;
-      release();
+      releaseBabylonOwnedFaces(owned);
     },
   };
 }

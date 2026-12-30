@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export interface SpringbackInput {
   /** Target inner bend radius R_i under load in millimetres (must be > 0). */
   innerRadiusMm: number;
@@ -20,12 +22,6 @@ export interface SpringbackResult {
   compensatedBendAngleDeg: number;
   /** Expected unloaded inner bend radius R_f in millimetres. */
   expectedFinalRadiusMm: number;
-}
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number greater than 0, received ${value}`);
-  }
 }
 
 /**

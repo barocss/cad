@@ -1,5 +1,7 @@
 // #2398 Wave 24 Item 4: Discrete Triangle-Mesh Curvature (Meyer et al. 2003) & Dijkstra Geodesic Field
 
+import { cross3 } from '../internal/validation.js';
+
 export type CurvatureMeshVec3 = readonly [number, number, number];
 
 export interface CurvatureTriangleMesh {
@@ -42,14 +44,6 @@ function sub3(a: CurvatureMeshVec3, b: CurvatureMeshVec3): [number, number, numb
 
 function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
 }
 
 function len3(v: readonly [number, number, number]): number {

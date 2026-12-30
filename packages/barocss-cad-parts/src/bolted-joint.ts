@@ -1,3 +1,5 @@
+import { assertFiniteGreaterThanZero as assertFinitePositive } from './internal/validation.js';
+
 export interface BoltedJointInput {
   /** Nominal major thread diameter in millimetres (must be > 0). */
   nominalDiameterMm: number;
@@ -27,12 +29,6 @@ export interface BoltedJointSpec {
 const ISO_STRESS_AREA_PITCH_FACTOR = 0.9382;
 const DEFAULT_UTILIZATION = 0.75;
 const DEFAULT_NUT_FACTOR = 0.20;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number greater than 0, received ${value}`);
-  }
-}
 
 /**
  * Computes the ISO 898-1 metric tensile stress area:

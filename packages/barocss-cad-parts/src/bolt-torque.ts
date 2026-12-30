@@ -1,6 +1,8 @@
 /**
  * Representative nut-factor (K) values for the torque-tension relation T = K * d * F.
  */
+import { assertFinitePositive } from './internal/validation.js';
+
 export const NUT_FACTORS = Object.freeze({
   lubricated: 0.15,
   drySteel: 0.2,
@@ -17,12 +19,6 @@ function assertSafeOptionsObject(obj: unknown, fnName: string): void {
     if (FORBIDDEN_OPTION_KEYS.has(key)) {
       throw new RangeError(`${fnName}: options contains forbidden property key "${key}"`);
     }
-  }
-}
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
   }
 }
 
