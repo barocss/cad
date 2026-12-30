@@ -13,7 +13,12 @@ import { emptyDoc } from '../src/engine/doc';
 import { evaluateDoc } from '../src/engine/evaluate';
 import { readStudioDoc } from '../src/engine/migrate';
 import { rotationMatrix } from '../src/engine/placement';
-import { buildBoundingCylinderMeshMm, buildLinkVisualAndCollision } from '../src/robot/collisionProxy';
+import {
+  buildBoundingCylinderMeshMm,
+  buildLinkVisualAndCollision,
+  decomposeMeshToMultiConvex,
+  isPointInsideConvexHull,
+} from '../src/robot/collisionProxy';
 import {
   clearBodyCollisionOverride,
   clearBodyPhysicalOverride,
@@ -687,4 +692,194 @@ test('#4028: buildBoundingCylinderMeshMm produces positive signed volume and out
     assert.equal(bottomCapCount, segments);
     assert.equal(topCapCount, segments);
   }
+});
+
+function makePolygonExtrudeDoc(points: readonly [number, number][], height: number, material = 'aluminium'): StudioDoc {
+  return {
+    ...emptyDoc(),
+    nodes: [
+      { id: 'n0', kind: 'sketch', profile: 'polygon', points: points.map(([x, y]) => [x, y]) },
+      { id: 'n1', kind: 'extrude', sketch: 0, height },
+    ],
+    outputs: { body: { node: 1, side: 'solid' } },
+    bodies: { b1: { material } },
+  };
+}
+
+test('#3459: multi_convex decomposes L-bracket, U-clevis, tilted off-origin concave links, and CW meshes with <= 5% volume over-estimation and empty cavities', () => {
+  const idFrame = { origin: [0, 0, 0] as [number, number, number], R: [1, 0, 0, 0, 1, 0, 0, 0, 1] as [number, number, number, number, number, number, number, number, number] };
+
+  // 1. L-bracket: 100x20 + 20x80 = 3600 mm^2 * 30 mm = 108,000 mm^3 (1.08e-4 m^3)
+  const lDoc = makePolygonExtrudeDoc(
+    [[0, 0], [100, 0], [100, 20], [20, 20], [20, 100], [0, 100]],
+    30,
+  );
+  const lEval = evaluateDoc(lDoc, 0);
+  assert.equal(lEval.ok, true);
+  if (!lEval.ok) return;
+  const lMesh = lEval.bodies[0].mesh;
+  const lDecomp = decomposeMeshToMultiConvex(lMesh.positions, lMesh.indices, { maxHulls: 8, concavityThreshold: 0.02 });
+  const lTrueVol = 3600 * 30;
+  const lSingleOver = (lDecomp.singleHullVolume - lTrueVol) / lTrueVol;
+  assert.ok(lSingleOver > 0.30, `single convex hull must over-estimate L-bracket by >30% (got ${(lSingleOver * 100).toFixed(1)}%)`);
+  assert.ok(lDecomp.hulls.length >= 2 && lDecomp.hulls.length <= 8, `expected 2..8 hulls, got ${lDecomp.hulls.length}`);
+  assert.ok(
+    lDecomp.volumeOverestimation <= 0.05,
+    `L-bracket multi_convex over-estimation must be <= 5% (got ${(lDecomp.volumeOverestimation * 100).toFixed(2)}%)`,
+  );
+  assert.ok(lDecomp.totalHullVolume < lDecomp.singleHullVolume * 0.75);
+  // Cavity point (60, 60, 15) must lie strictly outside ALL hulls
+  const lCavity: [number, number, number] = [60, 60, 15];
+  for (let i = 0; i < lDecomp.hulls.length; i++) {
+    assert.equal(
+      isPointInsideConvexHull(lCavity, lDecomp.hulls[i], 1e-4),
+      false,
+      `L-bracket cavity point (60,60,15) must lie outside hull #${i}`,
+    );
+  }
+  // Solid interior points in both legs must lie inside at least one hull
+  assert.ok(lDecomp.hulls.some(h => isPointInsideConvexHull([80, 10, 15], h, 1e-4)));
+  assert.ok(lDecomp.hulls.some(h => isPointInsideConvexHull([10, 80, 15], h, 1e-4)));
+
+  // 2. U-clevis: 80x20 base + two 20x60 arms = 4000 mm^2 * 25 mm = 100,000 mm^3 (single hull = 80x80x25 = 160,000 -> +60%)
+  const uDoc = makePolygonExtrudeDoc(
+    [[0, 0], [80, 0], [80, 80], [60, 80], [60, 20], [20, 20], [20, 80], [0, 80]],
+    25,
+  );
+  const uEval = evaluateDoc(uDoc, 0);
+  assert.equal(uEval.ok, true);
+  if (!uEval.ok) return;
+  const uMesh = uEval.bodies[0].mesh;
+  const uDecomp = decomposeMeshToMultiConvex(uMesh.positions, uMesh.indices, { maxHulls: 8, concavityThreshold: 0.02 });
+  const uTrueVol = 4000 * 25;
+  const uSingleOver = (uDecomp.singleHullVolume - uTrueVol) / uTrueVol;
+  assert.ok(uSingleOver > 0.50, `single convex hull must over-estimate U-clevis by >50% (got ${(uSingleOver * 100).toFixed(1)}%)`);
+  assert.ok(uDecomp.hulls.length >= 3 && uDecomp.hulls.length <= 8, `expected 3..8 hulls for U-clevis, got ${uDecomp.hulls.length}`);
+  assert.ok(
+    uDecomp.volumeOverestimation <= 0.05,
+    `U-clevis multi_convex over-estimation must be <= 5% (got ${(uDecomp.volumeOverestimation * 100).toFixed(2)}%)`,
+  );
+  // Central slot cavity point (40, 50, 12.5) must lie outside ALL hulls
+  const uCavity: [number, number, number] = [40, 50, 12.5];
+  for (let i = 0; i < uDecomp.hulls.length; i++) {
+    assert.equal(
+      isPointInsideConvexHull(uCavity, uDecomp.hulls[i], 1e-4),
+      false,
+      `U-clevis cavity point (40,50,12.5) must lie outside hull #${i}`,
+    );
+  }
+  assert.ok(uDecomp.hulls.some(h => isPointInsideConvexHull([40, 10, 12.5], h, 1e-4)));
+  assert.ok(uDecomp.hulls.some(h => isPointInsideConvexHull([10, 60, 12.5], h, 1e-4)));
+  assert.ok(uDecomp.hulls.some(h => isPointInsideConvexHull([70, 60, 12.5], h, 1e-4)));
+
+  // 3. Tilted & translated off-origin L-bracket (rotation-invariant reflex planes)
+  const R = rotationMatrix([37, -19, 23]);
+  const T: [number, number, number] = [55, -30, 18];
+  const tiltedPos = new Float64Array(lMesh.positions.length);
+  for (let i = 0; i < lMesh.positions.length; i += 3) {
+    const x = lMesh.positions[i], y = lMesh.positions[i + 1], z = lMesh.positions[i + 2];
+    tiltedPos[i] = R[0] * x + R[1] * y + R[2] * z + T[0];
+    tiltedPos[i + 1] = R[3] * x + R[4] * y + R[5] * z + T[1];
+    tiltedPos[i + 2] = R[6] * x + R[7] * y + R[8] * z + T[2];
+  }
+  const tiltedDecomp = decomposeMeshToMultiConvex(tiltedPos, lMesh.indices, { maxHulls: 8, concavityThreshold: 0.02 });
+  assert.ok(tiltedDecomp.hulls.length >= 2 && tiltedDecomp.volumeOverestimation <= 0.05);
+  const tiltedCavity: [number, number, number] = [
+    R[0] * 60 + R[1] * 60 + R[2] * 15 + T[0],
+    R[3] * 60 + R[4] * 60 + R[5] * 15 + T[1],
+    R[6] * 60 + R[7] * 60 + R[8] * 15 + T[2],
+  ];
+  assert.equal(tiltedDecomp.hulls.some(h => isPointInsideConvexHull(tiltedCavity, h, 1e-3)), false);
+
+  // 4. CW-reversed winding mesh produces identical tightness
+  const cwIdx = new Uint32Array(lMesh.indices.length);
+  for (let i = 0; i < lMesh.indices.length; i += 3) {
+    cwIdx[i] = lMesh.indices[i];
+    cwIdx[i + 1] = lMesh.indices[i + 2];
+    cwIdx[i + 2] = lMesh.indices[i + 1];
+  }
+  const cwDecomp = decomposeMeshToMultiConvex(lMesh.positions, cwIdx, { maxHulls: 8, concavityThreshold: 0.02 });
+  assert.equal(cwDecomp.hulls.length, lDecomp.hulls.length);
+  assert.ok(cwDecomp.volumeOverestimation <= 0.05);
+
+  // 5. Convex box fast path stays 1 hull
+  const boxDoc = makeBoxDoc(40, 20, 15);
+  const boxEval = evaluateDoc(boxDoc, 0);
+  assert.equal(boxEval.ok, true);
+  if (!boxEval.ok) return;
+  const boxDecomp = decomposeMeshToMultiConvex(boxEval.bodies[0].mesh.positions, boxEval.bodies[0].mesh.indices);
+  assert.equal(boxDecomp.hulls.length, 1);
+
+  // 6. Wire multi_convex into URDF, MJCF, USD, and SDF exporters + fail-closed admission guards
+  const built = buildLinkVisualAndCollision('l_bracket', lDoc, lEval.bodies, idFrame, undefined, {
+    collisionMode: 'multi_convex',
+    multiConvex: { maxHulls: 8, concavityThreshold: 0.02 },
+  });
+  assert.equal(built.ok, true);
+  if (!built.ok || !built.data) return;
+  assert.equal(built.data.collision.kind, 'multi_convex');
+  if (built.data.collision.kind !== 'multi_convex') return;
+  assert.ok(built.data.collision.hulls.length >= 2);
+  assert.ok(built.data.collision.volumeOverestimation <= 0.05);
+
+  const singleLinkTree = {
+    version: 1 as const,
+    base: 'l_link',
+    links: [{ id: 'l_link', part: 'l_link', name: 'l_link' }],
+    joints: [],
+    loops: [],
+    couplings: [],
+    problems: [],
+    notes: [],
+  };
+  const partMap = (p: string) => p === 'l_link'
+    ? { doc: lDoc, bodies: lEval.bodies, position: [0, 0, 0], rotation: [0, 0, 0] }
+    : null;
+
+  const urdfRes = exportUrdf(singleLinkTree, partMap, 'clevis_bot', { collisionMode: 'multi_convex' });
+  assert.equal(urdfRes.ok, true, urdfRes.ok ? '' : urdfRes.refusals.map(r => r.message).join('; '));
+  if (urdfRes.ok) {
+    const colMatches = urdfRes.urdf.match(/<collision name="l_link_collision_\d+">/g) ?? [];
+    assert.equal(colMatches.length, built.data.collision.hulls.length);
+    for (let hi = 0; hi < colMatches.length; hi++) {
+      assert.ok(urdfRes.files.some(f => f.path === `meshes/l_link_collision_${hi}.stl`));
+    }
+    const checked = readUrdf(urdfRes.urdf, new Set(urdfRes.files.map(f => f.path)));
+    assert.deepEqual(checked.issues, []);
+    assert.equal(checked.model.links.length, 1);
+  }
+
+  const mjcfRes = exportMjcf(singleLinkTree, partMap, 'clevis_bot', [], { collisionMode: 'multi_convex' });
+  assert.equal(mjcfRes.ok, true, mjcfRes.ok ? '' : mjcfRes.refusals.map(r => r.message).join('; '));
+  if (mjcfRes.ok) {
+    const geomMatches = mjcfRes.xml.match(/<geom name="l_link_collision_\d+" type="mesh" mesh="l_link_collision_\d+" group="3"\/>/g) ?? [];
+    assert.equal(geomMatches.length, built.data.collision.hulls.length);
+    const checkedMjcf = readMjcf(mjcfRes.xml, new Set(mjcfRes.files.map(f => f.path)));
+    assert.deepEqual(checkedMjcf.issues, []);
+    assert.equal(checkedMjcf.model.bodies.length, 1);
+  }
+
+  const usdRes = exportUsd(singleLinkTree, partMap, 'clevis_bot', [], { collisionMode: 'multi_convex' });
+  assert.equal(usdRes.ok, true, usdRes.ok ? '' : usdRes.refusals.map(r => r.message).join('; '));
+  if (usdRes.ok) {
+    const primMatches = usdRes.usda.match(/def Mesh "collision_\d+"/g) ?? [];
+    assert.equal(primMatches.length, built.data.collision.hulls.length);
+  }
+
+  const sdfRes = exportSdf(singleLinkTree, partMap, 'clevis_bot', [], { collisionMode: 'multi_convex' });
+  assert.equal(sdfRes.ok, true, sdfRes.ok ? '' : sdfRes.refusals.map(r => r.message).join('; '));
+  if (sdfRes.ok) {
+    const sdfMatches = sdfRes.sdf.match(/<collision name="collision_\d+">/g) ?? [];
+    assert.equal(sdfMatches.length, built.data.collision.hulls.length);
+  }
+
+  // Fail-closed admission guards
+  assert.throws(() => decomposeMeshToMultiConvex(new Float64Array([NaN, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), new Uint32Array([0, 1, 2, 0, 1, 3, 1, 2, 3, 2, 0, 3])));
+  assert.throws(() => decomposeMeshToMultiConvex(lMesh.positions, new Uint32Array([0, 1, 99999, 0, 1, 2, 1, 2, 3, 2, 0, 3])));
+  assert.throws(() => decomposeMeshToMultiConvex(lMesh.positions, lMesh.indices, { maxHulls: 0 }));
+  assert.throws(() => decomposeMeshToMultiConvex(lMesh.positions, lMesh.indices, { maxHulls: 1.5 }));
+  assert.throws(() => decomposeMeshToMultiConvex(lMesh.positions, lMesh.indices, { concavityThreshold: -0.01 }));
+  assert.throws(() => decomposeMeshToMultiConvex(lMesh.positions, lMesh.indices, { concavityThreshold: 1.0 }));
+  const badExport = exportUrdf(singleLinkTree, partMap, 'clevis_bot', { collisionMode: 'bogus' as never });
+  assert.equal(badExport.ok, false);
 });

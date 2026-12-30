@@ -1,3 +1,4 @@
+import { attachMatesAndRobotToDoc } from './robotMateLowering.js';
 import {
   bodyKey,
   type Hex,
@@ -308,7 +309,7 @@ export function parseRenderSpec(
   };
 }
 
-const VALID_MATE_KEYS: ReadonlySet<string> = new Set(['axis', 'at', 'limits', 'ratio']);
+const VALID_MATE_KEYS: ReadonlySet<string> = new Set(['axis', 'at', 'limits', 'ratio', 'effort', 'velocity', 'damping']);
 
 export function parseMateSpecs(
   rawMateLines: readonly ScopedMateLine[],
@@ -467,6 +468,39 @@ export function parseMateSpecs(
           `Line ${lineNo}: gear mate "${id}" has extreme ratio ${ratio} (expected magnitude within [0.001, 1000]).`,
         );
       }
+      let effort: number | undefined;
+      if (kv.effort !== undefined) {
+        if (kind === 'fastened' || kind === 'gear') {
+          throw new Error(`Option "effort" is not valid on "${kind}" mates`);
+        }
+        const eVal = evalScalarExpr(kv.effort, env, 'mate effort');
+        if (!Number.isFinite(eVal) || eVal <= 0) {
+          throw new Error(`Invalid mate effort "${kv.effort}" (expected positive finite number)`);
+        }
+        effort = eVal;
+      }
+      let velocity: number | undefined;
+      if (kv.velocity !== undefined) {
+        if (kind === 'fastened' || kind === 'gear') {
+          throw new Error(`Option "velocity" is not valid on "${kind}" mates`);
+        }
+        const vVal = evalScalarExpr(kv.velocity, env, 'mate velocity');
+        if (!Number.isFinite(vVal) || vVal <= 0) {
+          throw new Error(`Invalid mate velocity "${kv.velocity}" (expected positive finite number)`);
+        }
+        velocity = vVal;
+      }
+      let damping: number | undefined;
+      if (kv.damping !== undefined) {
+        if (kind === 'fastened' || kind === 'gear') {
+          throw new Error(`Option "damping" is not valid on "${kind}" mates`);
+        }
+        const dVal = evalScalarExpr(kv.damping, env, 'mate damping');
+        if (!Number.isFinite(dVal) || dVal < 0) {
+          throw new Error(`Invalid mate damping "${kv.damping}" (expected non-negative finite number)`);
+        }
+        damping = dVal;
+      }
       matesList.push({
         id,
         kind,
@@ -476,6 +510,9 @@ export function parseMateSpecs(
         ...(at ? { at } : {}),
         ...(limits ? { limits } : {}),
         ...(ratio !== undefined ? { ratio } : {}),
+        ...(effort !== undefined ? { effort } : {}),
+        ...(velocity !== undefined ? { velocity } : {}),
+        ...(damping !== undefined ? { damping } : {}),
       });
     } catch (err) {
       errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
@@ -877,50 +914,7 @@ export function attachBodiesRenderAndMatesToDoc(
     }
   }
 
-  if (matesList.length > 0) {
-    type DocMate = NonNullable<StudioDoc['mates']>[number];
-    const docMates: DocMate[] = matesList.map((m) => {
-      const mateKind: DocMate['kind'] = m.kind === 'fastened'
-        ? 'fastened'
-        : m.kind === 'cylindrical'
-          ? 'cylindrical'
-          : m.kind === 'gear'
-            ? 'gear'
-            : m.kind === 'revolute'
-              ? 'concentric'
-              : 'coincident';
-      const faceRef = m.axis ? `axis:${m.axis}` : 'origin';
-      const expressions: Record<string, string> = { barocadKind: m.kind };
-      if (m.limits && m.kind !== 'gear') {
-        expressions.limitsMin = String(m.limits[0]);
-        expressions.limitsMax = String(m.limits[1]);
-      }
-      if (m.kind === 'gear' && m.ratio !== undefined) {
-        expressions.ratio = String(m.ratio);
-      }
-      return {
-        id: m.id,
-        kind: mateKind,
-        a: {
-          part: m.partA,
-          face: faceRef,
-          ...(m.at ? { at: { offset: [m.at[0], m.at[1], m.at[2]] } } : {}),
-        },
-        b: {
-          part: m.partB,
-          face: faceRef,
-        },
-        ...(m.kind === 'gear'
-          ? {
-              ratio: Math.abs(m.ratio ?? 1),
-              ...(m.ratio !== undefined && m.ratio > 0 ? { reverse: true } : {}),
-            }
-          : {}),
-        expressions,
-      };
-    });
-    doc.mates = docMates;
-  }
+  attachMatesAndRobotToDoc(doc, matesList);
 
   return { expectedBodyCount, renderSpec };
 }

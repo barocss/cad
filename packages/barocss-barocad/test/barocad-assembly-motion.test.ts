@@ -2,12 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { brepMassProperties, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 import { bodyKey, emptyDoc, prefixDoc } from '@barocss/cad-model/doc';
+import { exportMjcf, exportUrdf, forwardKinematics, readRobot } from '@barocss/cad-model/robot';
+import { exportUsd } from '@barocss/cad-model/robot/usd';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { partBrepsBarocadDocCached } from '../src/compiler/sliceEvalCache.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
+  buildBarocadRobot,
   compileBarocad,
   decompileStudioDocToBarocad,
   verifyBarocadRoundTripFixedPoint,
@@ -2915,4 +2918,182 @@ mate m3 fastened rc hu
   assert.ok(housingPen, 'expected penetrating hu.shell_u <-> hl.shell_l pair');
   assert.equal(housingPen.status, 'interference');
   assert.ok(housingPen.interferenceVolumeMm3 > 100, `expected > 100 mm³ housing overlap, got ${housingPen.interferenceVolumeMm3}`);
+});
+
+test('#4419 #3459: .barocad 2-DOF articulated arm lowers mate -> doc.robot -> exportUrdf, exportMjcf, exportUsd (incl. multi_convex), forwardKinematics, and lossless round-trip', () => {
+  const armSrc = `
+material steel base="#94a3b8" metalness=0.85 roughness=0.25
+material alu base="#cbd5e1" metalness=0.80 roughness=0.30
+
+box base size=[60, 60, 20] at=[0, 0, 10] material=steel
+sketch l_prof on xy:
+  move [0, 0]
+  line [80, 0]
+  line [80, 16]
+  line [16, 16]
+  line [16, 64]
+  line [0, 64]
+  close
+extrude arm1 from l_prof h=16 at=[0, 0, 20] material=alu
+box arm2 size=[70, 14, 14] at=[110, 8, 28] material=alu
+
+mate shoulder revolute base arm1 axis=z at=[0, 0, 20] limits=[-90, 90] effort=35 velocity=120 damping=0.4
+mate elbow revolute arm1 arm2 axis=y at=[80, 8, 28] limits=[-120, 120] effort=18 velocity=150 damping=0.2
+`;
+
+  const compiled = compileBarocad(armSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+
+  // 1. Verify doc.robot populated cleanly alongside doc.mates and survives readRobot()
+  assert.ok(compiled.doc.robot, 'expected compiled.doc.robot to be populated');
+  const parsedRobot = readRobot(compiled.doc.robot);
+  assert.equal(parsedRobot.version, 1);
+  assert.equal(parsedRobot.base, 'base');
+  assert.deepEqual(parsedRobot.joints?.shoulder, {
+    lower: -90,
+    upper: 90,
+    effort: 35000,
+    velocity: 120,
+  });
+  assert.deepEqual(parsedRobot.joints?.elbow, {
+    lower: -120,
+    upper: 120,
+    effort: 18000,
+    velocity: 150,
+  });
+
+  // 2. Build export-ready robot tree and verify exact joints, axes, origins, and SI limits
+  const robot = buildBarocadRobot(compiled);
+  assert.equal(robot.tree.base, 'base');
+  assert.equal(robot.tree.links.length, 3);
+  assert.equal(robot.tree.joints.length, 2);
+  assert.equal(robot.tree.problems.length, 0);
+  const [jShoulder, jElbow] = robot.tree.joints;
+  assert.equal(jShoulder.key, 'shoulder');
+  assert.equal(jShoulder.type, 'revolute');
+  assert.equal(jShoulder.parent, 'base');
+  assert.equal(jShoulder.child, 'arm1');
+  assert.deepEqual(jShoulder.origin, [0, 0, 20]);
+  assert.deepEqual(jShoulder.axis, [0, 0, 1]);
+  assert.ok(Math.abs((jShoulder.limit?.lower ?? 0) - (-Math.PI / 2)) < 1e-12);
+  assert.ok(Math.abs((jShoulder.limit?.upper ?? 0) - (Math.PI / 2)) < 1e-12);
+  assert.ok(Math.abs((jShoulder.limit?.effort ?? 0) - 35) < 1e-12);
+
+  assert.equal(jElbow.key, 'elbow');
+  assert.equal(jElbow.type, 'revolute');
+  assert.equal(jElbow.parent, 'arm1');
+  assert.equal(jElbow.child, 'arm2');
+  assert.deepEqual(jElbow.origin, [80, 8, 28]);
+  assert.deepEqual(jElbow.axis, [0, 1, 0]);
+  assert.ok(Math.abs((jElbow.limit?.lower ?? 0) - (-2 * Math.PI / 3)) < 1e-12);
+  assert.ok(Math.abs((jElbow.limit?.upper ?? 0) - (2 * Math.PI / 3)) < 1e-12);
+
+  // 3. Forward kinematics: turn shoulder +90 deg about Z at (0,0,20) -> elbow origin (80,8,28) rotates to (-8, 80, 28)
+  const fk = forwardKinematics(robot.tree, { shoulder: Math.PI / 2, elbow: 0 });
+  assert.equal(fk.outOfLimits.length, 0);
+  assert.equal(fk.unknown.length, 0);
+  const mArm2 = fk.motions.get('arm2')!;
+  const elbowWorldAfter: [number, number, number] = [
+    mArm2.R[0] * 80 + mArm2.R[1] * 8 + mArm2.R[2] * 28 + mArm2.t[0],
+    mArm2.R[3] * 80 + mArm2.R[4] * 8 + mArm2.R[5] * 28 + mArm2.t[1],
+    mArm2.R[6] * 80 + mArm2.R[7] * 8 + mArm2.R[8] * 28 + mArm2.t[2],
+  ];
+  assert.ok(Math.abs(elbowWorldAfter[0] - (-8)) < 1e-9, `expected x=-8, got ${elbowWorldAfter[0]}`);
+  assert.ok(Math.abs(elbowWorldAfter[1] - 80) < 1e-9, `expected y=80, got ${elbowWorldAfter[1]}`);
+  assert.ok(Math.abs(elbowWorldAfter[2] - 28) < 1e-9, `expected z=28, got ${elbowWorldAfter[2]}`);
+
+  // 4. End-to-end URDF, MJCF, and USD export with multi_convex collision decomposition + damping
+  const urdfRes = exportUrdf(robot.tree, robot.partOf, 'two_dof_arm', {
+    ...robot.urdfOptions,
+    collisionMode: 'multi_convex',
+  });
+  assert.equal(urdfRes.ok, true, urdfRes.ok ? '' : urdfRes.refusals.map((r) => r.message).join('; '));
+  if (urdfRes.ok) {
+    assert.match(urdfRes.urdf, /<joint name="shoulder" type="revolute">/);
+    assert.match(urdfRes.urdf, /<joint name="elbow" type="revolute">/);
+    assert.match(urdfRes.urdf, /<dynamics damping="0.4"\/>/);
+    assert.match(urdfRes.urdf, /<dynamics damping="0.2"\/>/);
+    // Concave L-shaped arm1 decomposes into >= 2 collision STL meshes
+    const arm1Cols = urdfRes.urdf.match(/<collision name="arm1_collision_\d+">/g) ?? [];
+    assert.ok(arm1Cols.length >= 2, `expected >= 2 multi_convex collisions for concave arm1, got ${arm1Cols.length}`);
+  }
+
+  const mjcfRes = exportMjcf(robot.tree, robot.partOf, 'two_dof_arm', [], {
+    ...robot.mjcfOptions,
+    collisionMode: 'multi_convex',
+  });
+  assert.equal(mjcfRes.ok, true, mjcfRes.ok ? '' : mjcfRes.refusals.map((r) => r.message).join('; '));
+  if (mjcfRes.ok) {
+    assert.match(mjcfRes.xml, /<joint name="shoulder" type="hinge"/);
+    assert.match(mjcfRes.xml, /<joint name="elbow" type="hinge"/);
+    assert.match(mjcfRes.xml, /damping="0.4"/);
+    const arm1Geoms = mjcfRes.xml.match(/<geom name="arm1_collision_\d+" type="mesh" mesh="arm1_collision_\d+" group="3"\/>/g) ?? [];
+    assert.ok(arm1Geoms.length >= 2);
+  }
+
+  const usdRes = exportUsd(robot.tree, robot.partOf, 'two_dof_arm', [], { collisionMode: 'multi_convex' });
+  assert.equal(usdRes.ok, true, usdRes.ok ? '' : usdRes.refusals.map((r) => r.message).join('; '));
+  if (usdRes.ok) {
+    assert.match(usdRes.usda, /def PhysicsRevoluteJoint "shoulder"/);
+    assert.match(usdRes.usda, /def PhysicsRevoluteJoint "elbow"/);
+    assert.match(usdRes.usda, /def Mesh "collision_1"/);
+  }
+
+  // 5. Lossless BaroCAD round-trip fixed-point parity (including effort/velocity/damping!)
+  const rt = verifyBarocadRoundTripFixedPoint(armSrc, { requireExactTextFixedPoint: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.equal(rt.exactTextFixedPoint, true);
+  assert.ok(rt.volRelErr < 1e-6, `expected volRelErr < 1e-6, got ${rt.volRelErr}`);
+  assert.match(rt.decompiled1, /effort=35/);
+  assert.match(rt.decompiled1, /velocity=120/);
+  assert.match(rt.decompiled1, /damping=0.4/);
+});
+
+test('#4419 #3459: mate lowering handles slider, cylindrical, fastened, gear mimic, loop closures without cycles, and refuses invalid dynamics options', () => {
+  const mechSrc = `
+box frame size=[80, 40, 10] at=[0, 0, 5]
+box bracket size=[12, 12, 12] at=[30, 0, 16]
+box carriage size=[20, 20, 12] at=[0, 0, 20]
+box spindle size=[14, 14, 24] at=[0, 0, 40]
+box gear_drive size=[16, 16, 8] at=[-25, 0, 18]
+box gear_out size=[16, 16, 8] at=[-5, 0, 18]
+
+mate weld1 fastened frame bracket
+mate rail1 slider frame carriage axis=x at=[0, 0, 20] limits=[-25, 25] effort=120 velocity=200 damping=0.5
+mate cyl1 cylindrical carriage spindle axis=z at=[0, 0, 32] limits=[0, 30]
+mate drv_j revolute frame gear_drive axis=z at=[-25, 0, 18]
+mate out_j revolute frame gear_out axis=z at=[-5, 0, 18]
+mate mesh1 gear gear_drive gear_out ratio=-2
+mate loop1 fastened bracket carriage
+`;
+  const compiled = compileBarocad(mechSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+
+  const robot = buildBarocadRobot(compiled);
+  assert.equal(robot.tree.base, 'frame');
+  // 6 real links + 1 dummy link for cylindrical 2-DOF joint
+  assert.equal(robot.tree.links.length, 7);
+  // 6 tree joints (weld1 fixed, rail1 prismatic, cyl1#0 prismatic, cyl1#1 continuous, drv_j continuous, out_j continuous)
+  assert.equal(robot.tree.joints.length, 6);
+  // Closed loop mate kept in loops, zero cycles in tree!
+  assert.equal(robot.tree.loops.length, 1);
+  assert.equal(robot.tree.loops[0].mates[0], 'loop1');
+  const outJoint = robot.tree.joints.find((j) => j.key === 'out_j');
+  assert.ok(outJoint?.mimic);
+  assert.equal(outJoint.mimic.joint, 'drv_j');
+  assert.equal(outJoint.mimic.multiplier, -2);
+  // Forward kinematics propagates gear mimic coupling
+  const fk = forwardKinematics(robot.tree, { drv_j: 0.5, rail1: 10 });
+  assert.ok(Math.abs(fk.values.out_j - (-1.0)) < 1e-12);
+  assert.ok(Math.abs(fk.values.rail1 - 10) < 1e-12);
+
+  // Fail-closed validation on bad effort/velocity/damping
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 revolute a b effort=0').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 revolute a b effort=-10').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 revolute a b velocity=0').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 revolute a b damping=-0.5').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 fastened a b effort=10').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 gear a b ratio=-1 damping=0.1').ok, false);
 });

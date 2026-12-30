@@ -6,6 +6,73 @@ import {
   type CollisionOverride,
   type CollisionProxyMode,
 } from '../doc/physicalOverride';
+import {
+  decomposeMeshToMultiConvex,
+  isPointInsideConvexHull,
+  validateMultiConvexOptions,
+  type MultiConvexDecomposition,
+  type MultiConvexHull,
+  type MultiConvexOptions,
+} from './multiConvex';
+export {
+  decomposeMeshToMultiConvex,
+  isPointInsideConvexHull,
+  validateMultiConvexOptions,
+  type MultiConvexDecomposition,
+  type MultiConvexHull,
+  type MultiConvexOptions,
+};
+
+export type RobotCollisionMode = CollisionProxyMode | 'multi_convex';
+
+export const ROBOT_COLLISION_MODES: readonly RobotCollisionMode[] = Object.freeze([
+  'exact_mesh',
+  'convex_hull',
+  'multi_convex',
+  'box',
+  'cylinder',
+  'sphere',
+  'custom_body',
+]);
+
+const ROBOT_COLLISION_MODE_SET = new Set<string>(ROBOT_COLLISION_MODES);
+
+export interface RobotCollisionOverride extends Omit<CollisionOverride, 'mode'> {
+  readonly mode?: RobotCollisionMode;
+  readonly multiConvex?: MultiConvexOptions;
+}
+
+export interface LinkCollisionBuildOptions {
+  readonly collisionMode?: RobotCollisionMode;
+  readonly multiConvex?: MultiConvexOptions;
+}
+
+export function validateRobotCollisionMode(mode: unknown, label = 'collisionMode'): string | null {
+  if (mode === undefined) return null;
+  if (typeof mode !== 'string' || !ROBOT_COLLISION_MODE_SET.has(mode)) {
+    return `${label} must be one of ${ROBOT_COLLISION_MODES.join(', ')} (got ${String(mode)}).`;
+  }
+  return null;
+}
+
+function validateRobotCollisionOverride(
+  ov: RobotCollisionOverride,
+  prefix: string,
+): string | null {
+  if (ov.mode === 'multi_convex') {
+    const rest = { ...ov, mode: 'convex_hull' as const };
+    const issues = validateCollisionOverride(rest, prefix);
+    if (issues.length > 0) return issues[0].message;
+  } else {
+    const issues = validateCollisionOverride(ov, prefix);
+    if (issues.length > 0) return issues[0].message;
+  }
+  if (ov.multiConvex !== undefined) {
+    const mcErr = validateMultiConvexOptions(ov.multiConvex);
+    if (mcErr) return `${prefix}: ${mcErr}`;
+  }
+  return null;
+}
 import type { StudioDoc } from '../doc/types';
 import { bodyLookOf as lookOf, lookKey } from '../doc/lookKey';
 import type { BodyResult } from '../engine/evaluate';
@@ -14,12 +81,22 @@ import { applyMat3 as ap } from './mat3-internal.js';
 import type { Frame, V3 } from './inertia';
 
 export type LinkCollisionGeometry =
-  | { readonly kind: 'disabled'; readonly mode: CollisionProxyMode }
+  | { readonly kind: 'disabled'; readonly mode: RobotCollisionMode }
   | {
       readonly kind: 'mesh';
       readonly mode: 'exact_mesh' | 'convex_hull' | 'custom_body';
       readonly positions: Float64Array | Float32Array;
       readonly indices: Uint32Array;
+    }
+  | {
+      readonly kind: 'multi_convex';
+      readonly mode: 'multi_convex';
+      readonly hulls: readonly MultiConvexHull[];
+      readonly sourceVolume: number;
+      readonly singleHullVolume: number;
+      readonly totalHullVolume: number;
+      readonly volumeOverestimation: number;
+      readonly maxConcavity: number;
     }
   | {
       readonly kind: 'box';
@@ -102,8 +179,8 @@ function meshBounds(positions: ArrayLike<number>): { min: V3; max: V3 } {
 export function resolveLinkCollisionOverride(
   doc: StudioDoc | null,
   bodies: readonly BodyResult[],
-  instanceOverride?: CollisionOverride,
-): CollisionOverride | undefined {
+  instanceOverride?: RobotCollisionOverride,
+): RobotCollisionOverride | undefined {
   if (instanceOverride !== undefined) return instanceOverride;
   if (!doc || bodies.length === 0) return undefined;
   const bodyOverrides = bodies.map(b => lookOf(doc, b).collisionOverride);
@@ -118,37 +195,47 @@ export function resolveLinkCollisionOverride(
 
 /**
  * Builds the link's visual mesh (metres) and decoupled collision proxy geometry (metres),
- * supporting `enabled: false`, `exact_mesh`, `convex_hull`, `box`, `cylinder`, `sphere`, and `custom_body`.
+ * supporting `enabled: false`, `exact_mesh`, `convex_hull`, `multi_convex`, `box`, `cylinder`, `sphere`, and `custom_body`.
  */
 export function buildLinkVisualAndCollision(
   linkName: string,
   doc: StudioDoc | null,
   bodies: readonly BodyResult[],
   F: Frame,
-  instanceOverride?: CollisionOverride,
+  instanceOverride?: RobotCollisionOverride,
+  options?: LinkCollisionBuildOptions,
 ): { readonly ok: true; readonly data: LinkVisualAndCollision | null } | { readonly ok: false; readonly code: 'NO_HULL' | 'COLLISION_OVERRIDE_INVALID' | 'COLLISION_BODY_MISSING'; readonly message: string } {
   if (bodies.length === 0) return { ok: true, data: null };
 
+  const optModeErr = validateRobotCollisionMode(options?.collisionMode, `${linkName}.collisionMode`);
+  if (optModeErr) {
+    return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: optModeErr };
+  }
+  const optMcErr = validateMultiConvexOptions(options?.multiConvex);
+  if (optMcErr) {
+    return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: `${linkName}: ${optMcErr}` };
+  }
+
   if (instanceOverride === undefined && doc !== null) {
     for (const b of bodies) {
-      const bodyOv = lookOf(doc, b).collisionOverride;
+      const bodyOv = lookOf(doc, b).collisionOverride as RobotCollisionOverride | undefined;
       if (bodyOv !== undefined) {
-        const issues = validateCollisionOverride(bodyOv, `${linkName}:${b.key}.collisionOverride`);
-        if (issues.length > 0) {
-          return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: `${linkName}: ${issues[0].message}` };
+        const err = validateRobotCollisionOverride(bodyOv, `${linkName}:${b.key}.collisionOverride`);
+        if (err) {
+          return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: `${linkName}: ${err}` };
         }
       }
     }
   }
   const effectiveOverride = resolveLinkCollisionOverride(doc, bodies, instanceOverride);
   if (effectiveOverride !== undefined) {
-    const issues = validateCollisionOverride(effectiveOverride, `${linkName}.collisionOverride`);
-    if (issues.length > 0) {
-      return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: `${linkName}: ${issues[0].message}` };
+    const err = validateRobotCollisionOverride(effectiveOverride, `${linkName}.collisionOverride`);
+    if (err) {
+      return { ok: false, code: 'COLLISION_OVERRIDE_INVALID', message: `${linkName}: ${err}` };
     }
   }
 
-  const mode: CollisionProxyMode = effectiveOverride?.mode ?? 'convex_hull';
+  const mode: RobotCollisionMode = effectiveOverride?.mode ?? options?.collisionMode ?? 'convex_hull';
   const enabled = effectiveOverride ? effectiveOverride.enabled : true;
 
   // When `custom_body` designates a dedicated helper body in a multi-body part, omit that collider-only body from visual
@@ -332,6 +419,34 @@ export function buildLinkVisualAndCollision(
         collision: { kind: 'cylinder', mode: 'cylinder', centerM, rpy, quatWxyz, radiusM, lengthM, axis },
       },
     };
+  }
+
+  if (mode === 'multi_convex') {
+    const mcOpts = effectiveOverride?.multiConvex ?? options?.multiConvex;
+    try {
+      const decomp = decomposeMeshToMultiConvex(sourceMesh.positions, sourceMesh.indices, mcOpts);
+      return {
+        ok: true,
+        data: {
+          visual,
+          collision: {
+            kind: 'multi_convex',
+            mode: 'multi_convex',
+            hulls: decomp.hulls,
+            sourceVolume: decomp.sourceVolume,
+            singleHullVolume: decomp.singleHullVolume,
+            totalHullVolume: decomp.totalHullVolume,
+            volumeOverestimation: decomp.volumeOverestimation,
+            maxConcavity: decomp.maxConcavity,
+          },
+        },
+      };
+    } catch (e) {
+      if (e instanceof HullError) {
+        return { ok: false, code: 'NO_HULL', message: `${linkName}: ${e.message}` };
+      }
+      throw e;
+    }
   }
 
   // Default: convex_hull

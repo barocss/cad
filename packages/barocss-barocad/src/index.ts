@@ -97,6 +97,12 @@ export {
   type BarocadMaterialPreset,
   type BarocadMaterialPresetId,
 } from './compiler/materialPresets.js';
+export {
+  buildBarocadRobot,
+  lowerBarocadMatesToJointTree,
+  lowerBarocadMatesToRobotSettings,
+  type BarocadRobotAssembly,
+} from './compiler/robotMateLowering.js';
 export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';
 export {
   BAROCAD_DESIGN_CRAFT_PROMPT,

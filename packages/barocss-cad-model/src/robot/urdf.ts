@@ -12,14 +12,23 @@ import { escXml as esc } from '../util/guards';
 // What URDF cannot hold is refused, typed: an unsupported motion, bad or missing limits (a revolute or prismatic joint
 // needs lower, upper, effort and velocity), a link whose inertia fails its checks, a part with no hull.
 import { encodeBinaryStl } from '@barocss/cad';
-import type { CollisionOverride, PhysicalOverride } from '../doc/physicalOverride';
+import type { PhysicalOverride } from '../doc/physicalOverride';
 import type { StudioDoc } from '../doc/types';
 import type { BodyResult } from '../engine/evaluate';
 import { rotationMatrix } from '../engine/placement';
 import { mimicInSI, type Joint, type JointTree } from './joints';
 import { linkFrames, type LinkInertia, type Mat3, type V3 } from './inertia';
 import { nativeLinkInertia, type NativeInertiaBasis } from './nativeInertia';
-import { buildLinkVisualAndCollision, type LinkCollisionGeometry } from './collisionProxy';
+import {
+  buildLinkVisualAndCollision,
+  validateMultiConvexOptions,
+  validateRobotCollisionMode,
+  type LinkCollisionBuildOptions,
+  type LinkCollisionGeometry,
+  type MultiConvexOptions,
+  type RobotCollisionMode,
+  type RobotCollisionOverride,
+} from './collisionProxy';
 import { namer, type FrameCode } from './frames';
 import { auditContinuumExportHonesty } from './continuum';
 import { matTranspose as tr, cross as crossV } from '../engine/vec3';
@@ -34,7 +43,7 @@ export interface UrdfPart {
   position: readonly number[];
   rotation: readonly number[];
   physicalOverride?: PhysicalOverride;
-  collisionOverride?: CollisionOverride;
+  collisionOverride?: RobotCollisionOverride;
 }
 export interface UrdfFile { path: string; data: Uint8Array }
 export type UrdfResult =
@@ -80,7 +89,11 @@ export function withoutCams(tree: JointTree): { tree: JointTree; notes: string[]
   if (!cams.length) return { tree, notes: [] };
   return { tree: { ...tree, joints: tree.joints.map(j => (j.cam ? { ...j, mimic: undefined, cam: undefined } : j)) }, notes: cams.map(j => `${j.key} follows a cam (${j.cam!.mate}): left out — written as a free joint`) };
 }
-export function robotParts(tree: JointTree, partOf: (part: string) => UrdfPart | null): RobotParts | { refusals: { code: UrdfRefusal; message: string }[] } {
+export function robotParts(
+  tree: JointTree,
+  partOf: (part: string) => UrdfPart | null,
+  collisionOptions?: LinkCollisionBuildOptions,
+): RobotParts | { refusals: { code: UrdfRefusal; message: string }[] } {
   const refusals: { code: UrdfRefusal; message: string }[] = [], notes: string[] = tree.notes.map(note => note.message), nativeInertia: NativeInertiaBasis[] = [];
   for (const p of tree.problems) {
     if (p.code === 'MOTION_UNSUPPORTED') refusals.push({ code: 'MOTION_UNSUPPORTED', message: p.message });
@@ -116,8 +129,8 @@ export function robotParts(tree: JointTree, partOf: (part: string) => UrdfPart |
     for (const i of li.issues) if (i.code === 'NOT_SPD' || i.code === 'TRIANGLE' || i.code === 'NO_BODY' || i.code === 'INVALID_OVERRIDE') refusals.push({ code: 'INERTIA', message: `${l.name}: ${i.message}` });
       else if (i.code !== 'MATERIAL_ASSUMED') notes.push(`${l.name}: ${i.message}`);
     if (li.issues.some(i => i.code === 'MATERIAL_ASSUMED')) notes.push(`${l.name}: a body without a material, aluminium assumed for its mass.`);
-    // The part's bodies into the link frame, in metres: visual mesh and visual-separated collision proxy (#3877).
-    const builtMesh = buildLinkVisualAndCollision(l.name, part?.doc ?? null, part?.bodies ?? [], F, part?.collisionOverride);
+    // The part's bodies into the link frame, in metres: visual mesh and visual-separated collision proxy (#3877, #3459).
+    const builtMesh = buildLinkVisualAndCollision(l.name, part?.doc ?? null, part?.bodies ?? [], F, part?.collisionOverride, collisionOptions);
     if (!builtMesh.ok) {
       refusals.push({ code: builtMesh.code, message: builtMesh.message });
     } else if (builtMesh.data) {
@@ -148,6 +161,8 @@ export interface UrdfExportOptions {
   readonly defaultFriction?: number;
   readonly defaultActuatorKind?: RobotActuatorKind;
   readonly defaultMechanicalReduction?: number;
+  readonly collisionMode?: RobotCollisionMode;
+  readonly multiConvex?: MultiConvexOptions;
 }
 
 const VALID_ACTUATOR_KINDS = new Set<string>(['motor', 'position', 'velocity']);
@@ -174,6 +189,10 @@ function validateUrdfExportOptions(options?: UrdfExportOptions): { code: UrdfRef
   checkNonNeg('defaultFriction', options.defaultFriction);
   checkNonZero('defaultMechanicalReduction', options.defaultMechanicalReduction);
   checkKind('defaultActuatorKind', options.defaultActuatorKind);
+  const modeErr = validateRobotCollisionMode(options.collisionMode, 'collisionMode');
+  if (modeErr) refusals.push({ code: 'COLLISION_OVERRIDE_INVALID', message: modeErr });
+  const mcErr = validateMultiConvexOptions(options.multiConvex);
+  if (mcErr) refusals.push({ code: 'COLLISION_OVERRIDE_INVALID', message: mcErr });
   if (options.jointControls) {
     for (const [key, ctrl] of Object.entries(options.jointControls)) {
       if (!ctrl) continue;
@@ -206,7 +225,7 @@ export function exportUrdf(
 ): UrdfResult {
   const optRefusals = validateUrdfExportOptions(options);
   if (optRefusals.length) return { ok: false, refusals: optRefusals };
-  const parts = robotParts(tree, partOf);
+  const parts = robotParts(tree, partOf, options ? { collisionMode: options.collisionMode, multiConvex: options.multiConvex } : undefined);
   if ('refusals' in parts) return { ok: false, refusals: parts.refusals };
   const { world, inertias, meshes, notes } = parts;
   const linkName = namer(), jointName = namer(), names = { links: {} as Record<string, string>, joints: {} as Record<string, string> };
@@ -233,6 +252,13 @@ export function exportUrdf(
         const label = col.mode === 'convex_hull' ? 'convex hull' : col.mode;
         files.push({ path: `meshes/${n}_collision.stl`, data: encodeBinaryStl(col.positions, col.indices, `barocss ${n} ${label} (m)`) });
         out.push(`    <collision>`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <geometry><mesh filename="meshes/${n}_collision.stl"/></geometry>`, `    </collision>`);
+      } else if (col.kind === 'multi_convex') {
+        for (let hi = 0; hi < col.hulls.length; hi++) {
+          const hull = col.hulls[hi];
+          const path = `meshes/${n}_collision_${hi}.stl`;
+          files.push({ path, data: encodeBinaryStl(hull.positions, hull.indices, `barocss ${n} multi_convex ${hi} (m)`) });
+          out.push(`    <collision name="${n}_collision_${hi}">`, `      <origin xyz="0 0 0" rpy="0 0 0"/>`, `      <geometry><mesh filename="${path}"/></geometry>`, `    </collision>`);
+        }
       } else if (col.kind === 'box') {
         out.push(`    <collision>`, `      <origin xyz="${nums(col.centerM)}" rpy="0 0 0"/>`, `      <geometry><box size="${nums(col.sizeM)}"/></geometry>`, `    </collision>`);
       } else if (col.kind === 'cylinder') {
