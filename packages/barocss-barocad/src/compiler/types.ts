@@ -541,6 +541,8 @@ export interface BodyRecord {
   decalTargetNodeIdx?: number;
   decalScaleTicks?: DecalScaleTicksMeta;
   decalText?: DecalTextMeta;
+  emittedRot?: readonly [number, number, number];
+  emittedMirror?: 'xy' | 'xz' | 'yz';
 }
 
 export interface PlaneRecord {
@@ -614,6 +616,12 @@ export type SliceResult =
   | { readonly ok: true; readonly body: SliceBody }
   | { readonly ok: false; readonly errorMessage: string };
 
+export interface ScopeTransformFrame {
+  readonly instanceAt: [number, number, number];
+  readonly instanceRot: [number, number, number];
+  readonly instanceMirror?: 'xy' | 'xz' | 'yz';
+}
+
 export interface GeometryScopeSpec {
   readonly prefix?: string;
   readonly isPartScope?: boolean;
@@ -622,6 +630,8 @@ export interface GeometryScopeSpec {
   readonly instanceAt: [number, number, number];
   readonly instanceRot: [number, number, number];
   readonly instanceMirror?: 'xy' | 'xz' | 'yz';
+  /** Base placement frame used by cross-part `project` on derived mirror/pattern copies so template sketch stays invariant. */
+  readonly projectFrame?: ScopeTransformFrame;
   readonly anchors?: ReadonlyMap<string, BarocadAnchorSpec>;
   readonly localAnchors?: ReadonlyMap<string, BarocadAnchorSpec>;
 }

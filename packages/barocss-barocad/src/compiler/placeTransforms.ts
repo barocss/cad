@@ -11,7 +11,7 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { BodyRecord, GeometryScopeSpec, Mat3, PlacePatternSpec, PlaceStatement, SliceEvaluatorContext } from './types.js';
+import type { BodyRecord, GeometryScopeSpec, Mat3, PlacePatternSpec, PlaceStatement, ScopeTransformFrame, SliceEvaluatorContext } from './types.js';
 
 export type MirrorPlane = 'xy' | 'xz' | 'yz';
 
@@ -170,8 +170,51 @@ export interface ExpandedPlacePose {
   readonly at: [number, number, number];
   readonly rot: [number, number, number];
   readonly mirror?: MirrorPlane;
+  readonly projectBase?: ScopeTransformFrame;
   readonly color?: string;
   readonly materialName?: string;
+}
+
+export function composeScopeProjectFrame(
+  parentFrame: ScopeTransformFrame | undefined,
+  childRot: readonly [number, number, number],
+  childAt: readonly [number, number, number],
+  childMirror?: MirrorPlane,
+): ScopeTransformFrame | undefined {
+  if (!parentFrame) return undefined;
+  const c = composeReflectedAffine(
+    parentFrame.instanceRot ?? [0, 0, 0],
+    parentFrame.instanceAt ?? [0, 0, 0],
+    parentFrame.instanceMirror,
+    childRot,
+    childAt,
+    childMirror,
+  );
+  return {
+    instanceAt: c.at,
+    instanceRot: c.rot,
+    ...(c.mirror ? { instanceMirror: c.mirror } : {}),
+  };
+}
+
+export function resolveChildProjectFrame(
+  parentSubProj: ScopeTransformFrame | undefined,
+  composedSub: { rot: [number, number, number]; at: [number, number, number]; mirror?: MirrorPlane },
+  child: { rot: [number, number, number]; at: [number, number, number]; mirror?: MirrorPlane; projectBase?: ScopeTransformFrame },
+): ScopeTransformFrame | undefined {
+  if (!parentSubProj && !child.projectBase) return undefined;
+  const p = parentSubProj ?? {
+    instanceAt: composedSub.at,
+    instanceRot: composedSub.rot,
+    ...(composedSub.mirror ? { instanceMirror: composedSub.mirror } : {}),
+  };
+  const cb = child.projectBase;
+  return composeScopeProjectFrame(
+    p,
+    cb?.instanceRot ?? child.rot,
+    cb?.instanceAt ?? child.at,
+    cb ? cb.instanceMirror : child.mirror,
+  );
 }
 
 /**
@@ -291,6 +334,14 @@ export function expandPlaceStatement(
       throw new Error(`Duplicate placement instance ID "${id}"`);
     }
     usedInstanceIds.add(id);
+    const primary = out[0];
+    const projectBase: ScopeTransformFrame | undefined = primary
+      ? {
+          instanceAt: primary.at,
+          instanceRot: primary.rot,
+          ...(primary.mirror ? { instanceMirror: primary.mirror } : {}),
+        }
+      : undefined;
     out.push({
       lineNo: pl.lineNo,
       partName: pl.partName,
@@ -298,6 +349,7 @@ export function expandPlaceStatement(
       at,
       rot,
       ...(mirror ? { mirror } : {}),
+      ...(projectBase ? { projectBase } : {}),
       color: pl.color,
       materialName: pl.materialName,
     });
@@ -338,6 +390,9 @@ export function emitScopedBodyWithMirror(
   sliceCtx: SliceEvaluatorContext,
   emittedBodies: Map<string, BodyRecord>,
 ): void {
+  const hasInstRot = Boolean(
+    scope.instanceRot && (Math.abs(scope.instanceRot[0]) > 1e-9 || Math.abs(scope.instanceRot[1]) > 1e-9 || Math.abs(scope.instanceRot[2]) > 1e-9),
+  );
   if (scope.instanceMirror && rec.partCount && rec.partCount > 1 && !rec.instanceTransformed) {
     for (let k = 0; k < rec.partCount; k++) {
       const mIdx = sliceCtx.pushNode({
@@ -353,6 +408,8 @@ export function emitScopedBodyWithMirror(
         side: 'solid',
         color: rec.color,
         material: rec.material,
+        ...(hasInstRot && scope.instanceRot ? { emittedRot: scope.instanceRot } : {}),
+        emittedMirror: scope.instanceMirror,
       });
     }
     return;
@@ -370,9 +427,6 @@ export function emitScopedBodyWithMirror(
     ? srcIdx
     : sliceCtx.applyTransforms(srcIdx, scope.instanceRot, scope.instanceAt, srcSide);
   const emittedSide = finalIdx !== rec.nodeIdx ? 'solid' : rec.side;
-  const hasInstRot = Boolean(
-    scope.instanceRot && (Math.abs(scope.instanceRot[0]) > 1e-9 || Math.abs(scope.instanceRot[1]) > 1e-9 || Math.abs(scope.instanceRot[2]) > 1e-9),
-  );
   const remappedDecalOf = rec.decalOf
     ? (scope.prefix && !rec.decalOf.startsWith(`${scope.prefix}.`)
         ? `${scope.prefix}.${rec.decalOf.includes('.') ? rec.decalOf.slice(rec.decalOf.lastIndexOf('.') + 1) : rec.decalOf}`
@@ -401,5 +455,7 @@ export function emitScopedBodyWithMirror(
     ...(decalTargetNodeIdx !== undefined ? { decalTargetNodeIdx } : {}),
     ...(decalScaleTicks ? { decalScaleTicks } : {}),
     ...(decalText ? { decalText } : {}),
+    ...(hasInstRot && scope.instanceRot ? { emittedRot: scope.instanceRot } : {}),
+    ...(scope.instanceMirror ? { emittedMirror: scope.instanceMirror } : {}),
   });
 }

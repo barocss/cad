@@ -62,12 +62,13 @@ function worldPointToScopeLocal(
   pt: readonly [number, number, number],
   scope: GeometryScopeSpec | undefined,
 ): [number, number, number] {
-  if (!scope) return [pt[0], pt[1], pt[2]];
-  const at = scope.instanceAt;
+  const frame = scope?.projectFrame ?? scope;
+  if (!frame) return [pt[0], pt[1], pt[2]];
+  const at = frame.instanceAt;
   const dx = pt[0] - at[0];
   const dy = pt[1] - at[1];
   const dz = pt[2] - at[2];
-  const rot = scope.instanceRot;
+  const rot = frame.instanceRot;
   const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
   let lx = dx;
   let ly = dy;
@@ -77,8 +78,8 @@ function worldPointToScopeLocal(
     // Transpose of orthonormal rotation matrix is its exact inverse.
     [lx, ly, lz] = mulMat3Vec3(transposeMat3(rMat), [dx, dy, dz]);
   }
-  if (scope.instanceMirror) {
-    return reflectVec3([lx, ly, lz], scope.instanceMirror);
+  if (frame.instanceMirror) {
+    return reflectVec3([lx, ly, lz], frame.instanceMirror);
   }
   return [lx, ly, lz];
 }
@@ -87,8 +88,9 @@ function worldDirToScopeLocal(
   dir: readonly [number, number, number],
   scope: GeometryScopeSpec | undefined,
 ): [number, number, number] {
-  if (!scope) return [dir[0], dir[1], dir[2]];
-  const rot = scope.instanceRot;
+  const frame = scope?.projectFrame ?? scope;
+  if (!frame) return [dir[0], dir[1], dir[2]];
+  const rot = frame.instanceRot;
   const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
   let lx = dir[0];
   let ly = dir[1];
@@ -97,10 +99,28 @@ function worldDirToScopeLocal(
     const rMat = eulerXYZToMat3(rot);
     [lx, ly, lz] = mulMat3Vec3(transposeMat3(rMat), [dir[0], dir[1], dir[2]]);
   }
-  if (scope.instanceMirror) {
-    return reflectVec3([lx, ly, lz], scope.instanceMirror);
+  if (frame.instanceMirror) {
+    return reflectVec3([lx, ly, lz], frame.instanceMirror);
   }
   return [lx, ly, lz];
+}
+
+function localDirToWorld(
+  dir: readonly [number, number, number],
+  rot: readonly [number, number, number] | undefined,
+  mirror: 'xy' | 'xz' | 'yz' | undefined,
+): [number, number, number] {
+  let vx = dir[0];
+  let vy = dir[1];
+  let vz = dir[2];
+  if (mirror) {
+    [vx, vy, vz] = reflectVec3([vx, vy, vz], mirror);
+  }
+  if (rot && (Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9)) {
+    [vx, vy, vz] = mulMat3Vec3(eulerXYZToMat3(rot), [vx, vy, vz]);
+  }
+  const len = Math.hypot(vx, vy, vz) || 1;
+  return [vx / len, vy / len, vz / len];
 }
 
 function loadBodyBrep(
@@ -587,7 +607,7 @@ export function buildCrossPartProjectedSketch(
   // Planar face resolution (both `project face=<target>.<sel>` and positional `project <target>.<faceSel>`).
   let face = brep.faces.find((f) => f.name === sel);
   if (!face && PLANAR_DIR_MAP[lowerSel]) {
-    const targetDir = PLANAR_DIR_MAP[lowerSel];
+    const targetDir = localDirToWorld(PLANAR_DIR_MAP[lowerSel], resolved.rec.emittedRot, resolved.rec.emittedMirror);
     let bestScore = -Infinity;
     for (const f of brep.faces) {
       if (f.analytic?.kind !== 'plane') continue;
@@ -600,6 +620,25 @@ export function buildCrossPartProjectedSketch(
       if (score > bestScore) {
         bestScore = score;
         face = f;
+      }
+    }
+    if (!face) {
+      // Fallback for inline-rotated bodies without placed emittedRot: match semantic `.top`/`.bottom`/etc. suffix first,
+      // then highest positive planar alignment (> 0.5).
+      const suffix = `.${lowerSel}`;
+      face = brep.faces.find((f) => f.analytic?.kind === 'plane' && f.name?.toLowerCase().endsWith(suffix));
+      if (!face) {
+        let bestAlign = 0.5;
+        for (const f of brep.faces) {
+          if (f.analytic?.kind !== 'plane') continue;
+          const s = f.sense === 'reversed' ? -1 : 1;
+          const fn = [f.analytic.normal[0] * s, f.analytic.normal[1] * s, f.analytic.normal[2] * s];
+          const align = fn[0] * targetDir[0] + fn[1] * targetDir[1] + fn[2] * targetDir[2];
+          if (align > bestAlign) {
+            bestAlign = align;
+            face = f;
+          }
+        }
       }
     }
   }

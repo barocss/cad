@@ -3243,3 +3243,123 @@ test('structured sketch loop diagnostics: open endpoints, self-intersections, ze
   assert.match(BAROCAD_SYSTEM_PROMPT, /anisotropic rect\/strap & open move\+line smooth=true/);
   assert.match(BAROCAD_SYSTEM_PROMPT, /polygon corner_r= sections \+ shell supported/);
 });
+
+test('cross-part project R2 regressions: 3D-rotated sibling cardinal faces (30/20/-15 & 90 deg) and mirror/pattern derived copies round-trip', () => {
+  // 1a. 3D-rotated sibling `rot=[30, 20, -15]` + `project f1.top` -> selects rotated local top face & passes fixed-point RT
+  const rot3dSrc = [
+    'part flange:',
+    '  box plate size=[40, 24, 10] at=[0, 0, 5]',
+    'part projection_pad:',
+    '  sketch s on xy:',
+    '    project f1.top',
+    '  extrude pad from s depth=4',
+    'place flange as f1 at=[40, 20, 10] rot=[30, 20, -15]',
+    'place projection_pad as p1 at=[0, 0, 0]',
+  ].join('\n');
+  const rot3dComp = compileBarocad(rot3dSrc);
+  assert.equal(rot3dComp.ok, true, rot3dComp.ok ? '' : rot3dComp.errors.join('; '));
+  if (rot3dComp.ok) {
+    const ev = evaluateDoc(rot3dComp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // Top face (40x24 = 960 mm^2) rotated by Euler XYZ [30, 20, -15] has n_z = cos(30°)*cos(20°) ≈ 0.8137977
+      const expectedPadVol = 40 * 24 * Math.cos((30 * Math.PI) / 180) * Math.cos((20 * Math.PI) / 180) * 4;
+      const padVol = ev.bodies[1].volume;
+      assert.ok(
+        Math.abs(padVol - expectedPadVol) / expectedPadVol < 1e-4,
+        `expected tilted top projection vol=${expectedPadVol.toFixed(3)}, got ${padVol.toFixed(3)}`,
+      );
+    }
+  }
+  const rot3dRt = verifyBarocadRoundTripFixedPoint(rot3dSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(rot3dRt.ok, true, rot3dRt.errors.join('; '));
+  assert.equal(rot3dRt.exactTextFixedPoint, true);
+  assert.ok(rot3dRt.volRelErr < 1e-6, `rot3dRt.volRelErr=${rot3dRt.volRelErr}`);
+
+  // 1b. 90-degree rotated sibling `rot=[90, 0, 0]` + `project f1.top` on `xz` -> selects true 40x24 local top face (NOT 40x10 side)
+  const rot90Src = [
+    'part flange:',
+    '  box plate size=[40, 24, 10] at=[0, 0, 5]',
+    'part mating_wall:',
+    '  sketch g on xz:',
+    '    project f1.top',
+    '  extrude cap from g depth=5',
+    'place flange as f1 at=[40, 20, 10] rot=[90, 0, 0]',
+    'place mating_wall as w1 at=[0, 0, 0]',
+  ].join('\n');
+  const rot90Comp = compileBarocad(rot90Src);
+  assert.equal(rot90Comp.ok, true, rot90Comp.ok ? '' : rot90Comp.errors.join('; '));
+  if (rot90Comp.ok) {
+    const ev = evaluateDoc(rot90Comp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // Local top face is 40x24 = 960 mm^2 -> depth 5 gives 4800 mm^3 (side face would have been 40x10*5 = 2000 mm^3)
+      const capVol = ev.bodies[1].volume;
+      assert.ok(Math.abs(capVol - 40 * 24 * 5) < 1e-2, `expected true local top vol=4800, got ${capVol}`);
+    }
+  }
+  const rot90Rt = verifyBarocadRoundTripFixedPoint(rot90Src, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(rot90Rt.ok, true, rot90Rt.errors.join('; '));
+  assert.equal(rot90Rt.exactTextFixedPoint, true);
+  assert.ok(rot90Rt.volRelErr < 1e-6, `rot90Rt.volRelErr=${rot90Rt.volRelErr}`);
+
+  // 2a. `place mating as m1 at=[10, -5, 10] rot=[0, 0, 45] mirror=xz` with cross-part `project` -> distinct mirrored copies & RT ok
+  const mirCopySrc = [
+    'part anchor_block:',
+    '  box base size=[16, 10, 10] at=[0, 0, 5]',
+    'part mating:',
+    '  sketch s on xy:',
+    '    project a1.top',
+    '  extrude cap from s depth=4',
+    'place anchor_block as a1 at=[10, 18, 0]',
+    'place mating as m1 at=[10, -5, 10] rot=[0, 0, 45] mirror=xz',
+  ].join('\n');
+  const mirCopyComp = compileBarocad(mirCopySrc);
+  assert.equal(mirCopyComp.ok, true, mirCopyComp.ok ? '' : mirCopyComp.errors.join('; '));
+  if (mirCopyComp.ok) {
+    const ev = evaluateDoc(mirCopyComp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 3, 'expected anchor_block + m1 + m1_mirror');
+      const m1Cy = 0.5 * (ev.bodies[1].mesh.bounds.min[1] + ev.bodies[1].mesh.bounds.max[1]);
+      const m1MirCy = 0.5 * (ev.bodies[2].mesh.bounds.min[1] + ev.bodies[2].mesh.bounds.max[1]);
+      assert.ok(Math.abs(m1Cy - 18) < 1e-3, `m1.cap expected Y center 18, got ${m1Cy}`);
+      assert.ok(Math.abs(m1MirCy - -18) < 1e-3, `m1_mirror.cap expected Y center -18, got ${m1MirCy}`);
+      assert.ok(ev.bodies[1].mesh.bounds.min[1] > ev.bodies[2].mesh.bounds.max[1] + 20, 'mirror copies must be distinct and non-overlapping');
+    }
+  }
+  const mirCopyRt = verifyBarocadRoundTripFixedPoint(mirCopySrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(mirCopyRt.ok, true, mirCopyRt.errors.join('; '));
+  assert.equal(mirCopyRt.exactTextFixedPoint, true);
+  assert.ok(mirCopyRt.volRelErr < 1e-6, `mirCopyRt.volRelErr=${mirCopyRt.volRelErr}`);
+
+  // 2b. `place mating as m1 at=[0, 0, 10] pattern=linear(count=2, step=[20, 0, 0])` with cross-part `project` -> 2 distinct copies 20mm apart & RT ok
+  const patCopySrc = [
+    'part anchor_block:',
+    '  box base size=[12, 10, 10] at=[0, 0, 5]',
+    'part mating:',
+    '  sketch s on xy:',
+    '    project a1.top',
+    '  extrude cap from s depth=4',
+    'place anchor_block as a1 at=[0, 0, 0]',
+    'place mating as m1 at=[0, 0, 10] pattern=linear(count=2, step=[20, 0, 0])',
+  ].join('\n');
+  const patCopyComp = compileBarocad(patCopySrc);
+  assert.equal(patCopyComp.ok, true, patCopyComp.ok ? '' : patCopyComp.errors.join('; '));
+  if (patCopyComp.ok) {
+    const ev = evaluateDoc(patCopyComp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 3, 'expected anchor_block + m1_1 + m1_2');
+      const m1Cx = 0.5 * (ev.bodies[1].mesh.bounds.min[0] + ev.bodies[1].mesh.bounds.max[0]);
+      const m2Cx = 0.5 * (ev.bodies[2].mesh.bounds.min[0] + ev.bodies[2].mesh.bounds.max[0]);
+      assert.ok(Math.abs(m1Cx - 0) < 1e-3, `m1_1.cap expected X center 0, got ${m1Cx}`);
+      assert.ok(Math.abs(m2Cx - 20) < 1e-3, `m1_2.cap expected X center 20, got ${m2Cx}`);
+      assert.ok(ev.bodies[2].mesh.bounds.min[0] > ev.bodies[1].mesh.bounds.max[0] + 5, 'pattern copies must be distinct and non-overlapping');
+    }
+  }
+  const patCopyRt = verifyBarocadRoundTripFixedPoint(patCopySrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(patCopyRt.ok, true, patCopyRt.errors.join('; '));
+  assert.equal(patCopyRt.exactTextFixedPoint, true);
+  assert.ok(patCopyRt.volRelErr < 1e-6, `patCopyRt.volRelErr=${patCopyRt.volRelErr}`);
+});
