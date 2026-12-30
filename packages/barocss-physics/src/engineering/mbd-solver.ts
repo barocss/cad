@@ -175,6 +175,37 @@ function assertPositiveInteger(value: number, name: string): number {
   return value;
 }
 
+/** Exact complex amplification magnitude |1 + z + z^2/2 + z^3/6 + z^4/24| for classical RK4. */
+function rk4AmplificationFactor(zRe: number, zIm: number): number {
+  const z2Re = zRe * zRe - zIm * zIm;
+  const z2Im = 2 * zRe * zIm;
+  const z3Re = z2Re * zRe - z2Im * zIm;
+  const z3Im = z2Re * zIm + z2Im * zRe;
+  const z4Re = z3Re * zRe - z3Im * zIm;
+  const z4Im = z3Re * zIm + z3Im * zRe;
+  const rRe = 1 + zRe + z2Re * 0.5 + z3Re / 6 + z4Re / 24;
+  const rIm = zIm + z2Im * 0.5 + z3Im / 6 + z4Im / 24;
+  return Math.hypot(rRe, rIm);
+}
+
+/**
+ * Exact maximum stable |lambda|*dt along the ray of damping ratio `zeta >= 0` for classical RK4.
+ * Accounts for the underdamped stability indentation around zeta ~ 0.5 (r_max ~ 2.622 < 2.785).
+ */
+function rk4MaxStableRadius(zeta: number): number {
+  if (!Number.isFinite(zeta) || zeta < 0) return 0;
+  if (zeta >= 1) return 2.78529;
+  const sinTheta = Math.sqrt(Math.max(0, 1 - zeta * zeta));
+  let lo = 0;
+  let hi = 3.2;
+  for (let i = 0; i < 40; i++) {
+    const mid = 0.5 * (lo + hi);
+    if (rk4AmplificationFactor(-mid * zeta, mid * sinTheta) <= 1) lo = mid;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * Evaluates normalized cam motion law `[f(u), f'(u), f''(u)]` for `u ∈ [0, 1]`.
  */
@@ -373,14 +404,25 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   const steps = Math.max(1, Math.ceil(rawSteps));
   const h = durationS / steps;
 
-  // Enforce explicit RK4 linear stability region (|lambda|*h <= 2*sqrt(2) on imaginary axis, <= 2.785 on negative real axis, #4510).
+  // Enforce exact classical RK4 complex stability region |R(h*lambda)| <= 1 across all damping ratios,
+  // including the underdamped indentation around zeta~0.5 (r_max~2.622) and critically damped Jordan transient (#4510).
   const omegaN = Math.sqrt(k / m);
   const zeta = c / (2 * Math.sqrt(k * m));
   const spectralRadius = zeta <= 1 ? omegaN : omegaN * (zeta + Math.sqrt(zeta * zeta - 1));
-  const maxStableLambdaH = zeta <= 1 ? 2 * Math.SQRT2 : 2.785;
-  if (!Number.isFinite(spectralRadius) || spectralRadius * h > maxStableLambdaH * 0.99) {
+  const rawMaxStable = rk4MaxStableRadius(zeta);
+  // Guard critically-damped Jordan block transient amplification near zeta ~ 1.
+  const maxStableLambdaH = zeta > 0.85 && zeta < 1.15 ? Math.min(rawMaxStable, 2.55) : rawMaxStable;
+  const zRe = zeta <= 1 ? -zeta * omegaN * h : -spectralRadius * h;
+  const zIm = zeta <= 1 ? Math.sqrt(Math.max(0, 1 - zeta * zeta)) * omegaN * h : 0;
+  const amp = rk4AmplificationFactor(zRe, zIm);
+  if (
+    !Number.isFinite(spectralRadius) ||
+    !Number.isFinite(amp) ||
+    spectralRadius * h > maxStableLambdaH * 0.99 ||
+    (c > 0 && amp >= 1 - 1e-4)
+  ) {
     throw new RangeError(
-      `simulateHarmonicOscillatorRk4: step size dtS=${dt} exceeds RK4 stability limit (|lambda|*dt=${(spectralRadius * h).toPrecision(4)} > ${maxStableLambdaH.toFixed(3)}) for massKg=${m}, stiffnessNPerM=${k}, dampingNsPerM=${c}`,
+      `simulateHarmonicOscillatorRk4: step size dtS=${dt} exceeds RK4 stability limit (|lambda|*dt=${(spectralRadius * h).toPrecision(4)} > ${maxStableLambdaH.toFixed(3)}, |R(z)|=${amp.toPrecision(4)}) for massKg=${m}, stiffnessNPerM=${k}, dampingNsPerM=${c}`,
     );
   }
 
@@ -514,7 +556,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   const omegaN = Math.sqrt(kEff / m);
   const zeta = kEff > 0 ? cEff / (2 * Math.sqrt(kEff * m)) : 0;
   const spectralRadius = zeta <= 1 ? omegaN : omegaN * (zeta + Math.sqrt(zeta * zeta - 1));
-  const maxStableLambdaDt = zeta <= 1 ? 2 * Math.SQRT2 : 2.785;
+  const maxStableLambdaDt = rk4MaxStableRadius(zeta);
   let effectiveSubsteps = substeps;
   if (!Number.isFinite(spectralRadius)) {
     throw new RangeError(
@@ -585,12 +627,6 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       springForceN,
       jumpM: delta < 0 ? -delta : 0,
     };
-  }
-
-  function accelAt(theta: number, posY: number, velY: number): number {
-    const c = evalContact(theta, posY, velY);
-    const netVertical = c.contactVerticalN - c.springForceN - cGuide * velY - m * g;
-    return netVertical / m;
   }
 
   const samples: MbdCamSample[] = [];
@@ -704,39 +740,53 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       sqRefSum += analyticalNormalN * analyticalNormalN;
     }
 
-    // Advance substeps using RK4
+    // Advance substeps using RK4 with consistent 4-stage work/dissipation quadrature
     for (let s = 0; s < effectiveSubsteps; s++) {
       const th0 = omega * t;
       const thMid = omega * (t + 0.5 * dt);
       const th1 = omega * (t + dt);
 
+      const c1 = evalContact(th0, y, v);
       const k1y = v;
-      const k1v = accelAt(th0, y, v);
+      const k1v = (c1.contactVerticalN - c1.springForceN - cGuide * v - m * g) / m;
 
       const y2 = y + 0.5 * dt * k1y;
       const v2 = v + 0.5 * dt * k1v;
+      const c2 = evalContact(thMid, y2, v2);
       const k2y = v2;
-      const k2v = accelAt(thMid, y2, v2);
+      const k2v = (c2.contactVerticalN - c2.springForceN - cGuide * v2 - m * g) / m;
 
       const y3 = y + 0.5 * dt * k2y;
       const v3 = v + 0.5 * dt * k2v;
+      const c3 = evalContact(thMid, y3, v3);
       const k3y = v3;
-      const k3v = accelAt(thMid, y3, v3);
+      const k3v = (c3.contactVerticalN - c3.springForceN - cGuide * v3 - m * g) / m;
 
       const y4 = y + dt * k3y;
       const v4 = v + dt * k3v;
+      const c4 = evalContact(th1, y4, v4);
       const k4y = v4;
-      const k4v = accelAt(th1, y4, v4);
+      const k4v = (c4.contactVerticalN - c4.springForceN - cGuide * v4 - m * g) / m;
 
       if (recording) {
-        const cMid = evalContact(thMid, y2, v2);
-        const dyStep = (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);
-        camInputWorkJ += cMid.contactVerticalN * cMid.camVelMPerS * dt;
-        guideDissipatedJ += cGuide * v2 * dyStep;
-        const relVel = cMid.camVelMPerS - v2;
-        if (cMid.contactVerticalN > 0 && cMid.jumpM === 0) {
-          contactDissipatedJ += Math.max(0, cContact * relVel * relVel) * dt;
-        }
+        const w1 = c1.contactVerticalN * c1.camVelMPerS;
+        const w2 = c2.contactVerticalN * c2.camVelMPerS;
+        const w3 = c3.contactVerticalN * c3.camVelMPerS;
+        const w4 = c4.contactVerticalN * c4.camVelMPerS;
+        camInputWorkJ += ((w1 + 2 * w2 + 2 * w3 + w4) / 6) * dt;
+
+        guideDissipatedJ += ((cGuide * (v * v + 2 * v2 * v2 + 2 * v3 * v3 + v4 * v4)) / 6) * dt;
+
+        const stageDiss = (cSt: typeof c1, vel: number): number => {
+          if (cSt.contactVerticalN <= 0 || cSt.jumpM > 0) return 0;
+          const rv = cSt.camVelMPerS - vel;
+          return Math.max(0, cContact * rv * rv);
+        };
+        const d1 = stageDiss(c1, v);
+        const d2 = stageDiss(c2, v2);
+        const d3 = stageDiss(c3, v3);
+        const d4 = stageDiss(c4, v4);
+        contactDissipatedJ += ((d1 + 2 * d2 + 2 * d3 + d4) / 6) * dt;
       }
 
       y += (dt / 6) * (k1y + 2 * k2y + 2 * k3y + k4y);

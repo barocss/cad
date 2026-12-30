@@ -6,6 +6,7 @@ import { MAX_ANGULAR_IMPULSE_NMS, MAX_IMPULSE_NS, MAX_STEPS } from '../limits.js
 import { add, cross, dot, inverse, multiplyQuaternion, rotate, scale, sub } from '../math.js';
 import {
   assertFiniteNumber,
+  assertNormalizedQuat,
   assertVec3,
   clamp,
   engineeringError,
@@ -222,14 +223,15 @@ function resolveDropPart(part: DropSettlePartInput): ResolvedDropPart {
 
   if (part.kind === 'cad-proxy') {
     const proxy = part.proxy;
-    if (!proxy || typeof proxy !== 'object' || proxy.body.kind !== 'dynamic') {
+    if (!proxy || typeof proxy !== 'object' || !proxy.body || proxy.body.kind !== 'dynamic' || !proxy.collider) {
       engineeringError('INVALID_CONFIG', 'cad-proxy drop part must be a dynamic CadSurfaceProxy');
     }
     const geom = proxy.collider.geometry;
     if (geom.kind !== 'box' && geom.kind !== 'sphere' && geom.kind !== 'capsule') {
       engineeringError('INVALID_CONFIG', 'unsupported CadSurfaceProxy collider geometry');
     }
-    const localCenterMM: MutVec3 = [proxy.sourceCenterMM[0], proxy.sourceCenterMM[1], proxy.sourceCenterMM[2]];
+    const massKg = assertFiniteNumber(proxy.body.massKg, 'cad-proxy.body.massKg', 1e-6, 1e6);
+    const localCenterMM = assertVec3(proxy.sourceCenterMM, 'cad-proxy.sourceCenterMM');
     let initialCenterMM: MutVec3;
     let initialOrientation: Quat;
     if (part.initialPose !== undefined) {
@@ -237,20 +239,15 @@ function resolveDropPart(part: DropSettlePartInput): ResolvedDropPart {
       initialCenterMM = transformPoint(pose, localCenterMM);
       initialOrientation = pose.orientationXYZW;
     } else {
-      initialCenterMM = [
-        proxy.body.initial.positionM[0] * 1000,
-        proxy.body.initial.positionM[1] * 1000,
-        proxy.body.initial.positionM[2] * 1000,
-      ];
-      initialOrientation = [
-        proxy.body.initial.orientationXYZW[0],
-        proxy.body.initial.orientationXYZW[1],
-        proxy.body.initial.orientationXYZW[2],
-        proxy.body.initial.orientationXYZW[3],
-      ];
+      const initPosM = assertVec3(proxy.body.initial?.positionM, 'cad-proxy.body.initial.positionM');
+      initialCenterMM = [initPosM[0] * 1000, initPosM[1] * 1000, initPosM[2] * 1000];
+      initialOrientation = assertNormalizedQuat(
+        proxy.body.initial?.orientationXYZW,
+        'cad-proxy.body.initial.orientationXYZW',
+      );
     }
     return {
-      massKg: proxy.body.massKg,
+      massKg,
       geometry: geom,
       localCenterMM,
       initialCenterMM,
@@ -259,6 +256,9 @@ function resolveDropPart(part: DropSettlePartInput): ResolvedDropPart {
   }
 
   if (part.kind === 'brep') {
+    if (!part.brep || typeof part.brep !== 'object') {
+      engineeringError('INVALID_CONFIG', 'part.brep must be a valid B-Rep object');
+    }
     const hasDensity = part.densityGPerCm3 !== undefined || part.densityKgPerM3 !== undefined;
     const densityGPerCm3 = hasDensity ? resolveBrepDensityGPerCm3(part) : 1;
     const props = brepMassProperties(part.brep, densityGPerCm3, part.massPropertiesOptions);
@@ -281,7 +281,7 @@ function resolveDropPart(part: DropSettlePartInput): ResolvedDropPart {
         if (v > max[axis]) max[axis] = v;
       }
     }
-    const localCenterMM: MutVec3 = [props.centroid[0], props.centroid[1], props.centroid[2]];
+    const localCenterMM = assertVec3([props.centroid[0], props.centroid[1], props.centroid[2]], 'brep.centroid');
     const halfExtentsM: MutVec3 = [
       assertFiniteNumber(Math.max((max[0] - min[0]) / 2000, 0.0001), 'brep halfExtentsM[0]', 0.0001, 1000),
       assertFiniteNumber(Math.max((max[1] - min[1]) / 2000, 0.0001), 'brep halfExtentsM[1]', 0.0001, 1000),
@@ -451,6 +451,30 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
 
     // Exact rigid-body vertex-against-datum-plane PGS contact solver about true B-Rep CoM and inertia.
     const invMass = 1 / resolved.massKg;
+    const inertiaLocalExact = invertSymmetricMat3(invInertiaLocal, 1e-6);
+    const kineticEnergyJ = (v: MutVec3, w: MutVec3, q: Quat): number => {
+      const linKe = 0.5 * resolved.massKg * (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+      const wLocal = rotate(inverse(q), w);
+      const iwLocal = mulMat3Vec3(inertiaLocalExact, wLocal);
+      const rotKe = 0.5 * dot(wLocal, iwLocal);
+      return linKe + Math.max(0, rotKe);
+    };
+    const integrateOrientation = (dtStep: number): void => {
+      const omegaMag = Math.hypot(omegaRadps[0], omegaRadps[1], omegaRadps[2]);
+      if (omegaMag > 1e-12) {
+        const halfAngle = 0.5 * omegaMag * dtStep;
+        const s = Math.sin(halfAngle) / omegaMag;
+        const dq: Quat = [omegaRadps[0] * s, omegaRadps[1] * s, omegaRadps[2] * s, Math.cos(halfAngle)];
+        const rawQ = multiplyQuaternion(dq, quat);
+        const qNorm = Math.hypot(rawQ[0], rawQ[1], rawQ[2], rawQ[3]) || 1;
+        quat = [rawQ[0] / qNorm, rawQ[1] / qNorm, rawQ[2] / qNorm, rawQ[3] / qNorm];
+      }
+    };
+    const integratePose = (dtStep: number): void => {
+      posM = add(posM, scale(velMps, dtStep));
+      integrateOrientation(dtStep);
+    };
+    const aNormal = dot(gravityMps2, planeNormal);
     let posM: MutVec3 = [...initialCenterM];
     let quat: Quat = [...resolved.initialOrientation];
     let velMps: MutVec3 = [0, 0, 0];
@@ -468,10 +492,47 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
       let stepContact = false;
 
       for (let subIdx = 0; subIdx < substeps; subIdx++) {
-        // 1. Apply gravity
-        velMps = add(velMps, scale(gravityMps2, dtSub));
+        // 1. For elastic free-flight impact (restitution > 0), advance cleanly to exact quadratic TOI when crossing datum.
+        let dtRem = dtSub;
+        let elasticToiSplit = false;
+        if (restitution > 1e-6) {
+          let minToi = Infinity;
+          let alreadyTouching = false;
+          for (let i = 0; i < localVerticesM.length; i++) {
+            const rW = rotate(quat, localVerticesM[i]);
+            const wPos = add(posM, rW);
+            const dist = dot(sub(wPos, planeOriginM), planeNormal);
+            if (dist <= contactTolM) {
+              alreadyTouching = true;
+              break;
+            }
+            const vc = add(velMps, cross(omegaRadps, rW));
+            const vn0 = dot(vc, planeNormal);
+            const dEnd = dist + vn0 * dtSub + 0.5 * aNormal * dtSub * dtSub;
+            if (dEnd <= contactTolM) {
+              const disc = vn0 * vn0 - 2 * aNormal * dist;
+              if (disc >= 0 && aNormal < -1e-12) {
+                const toi = (-vn0 - Math.sqrt(disc)) / aNormal;
+                if (toi >= 0 && toi < minToi) minToi = toi;
+              }
+            }
+          }
+          if (!alreadyTouching && Number.isFinite(minToi) && minToi > 0 && minToi < dtSub) {
+            // Exact constant-acceleration advance to datum contact (dist === 0)
+            posM = add(posM, add(scale(velMps, minToi), scale(gravityMps2, 0.5 * minToi * minToi)));
+            integrateOrientation(minToi);
+            velMps = add(velMps, scale(gravityMps2, minToi));
+            dtRem = dtSub - minToi;
+            elasticToiSplit = true;
+          }
+        }
 
-        // 2. Detect active contact vertices at current pose (or predicted penetration) against datum plane
+        // 2. Apply gravity prior to contact solve (unless elastic TOI split applied exact gravity up to impact)
+        if (!elasticToiSplit) {
+          velMps = add(velMps, scale(gravityMps2, dtSub));
+        }
+
+        // 3. Detect active contact vertices at current pose (or predicted penetration) against datum plane
         const invIWorld = worldInvInertia(quat, invInertiaLocal);
         const contacts: { rW: MutVec3; dist: number; preVn: number; jnAcc: number; jfAcc: MutVec3 }[] = [];
         for (let i = 0; i < localVerticesM.length; i++) {
@@ -480,8 +541,7 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
           const dist = dot(sub(wPos, planeOriginM), planeNormal);
           const vc = add(velMps, cross(omegaRadps, rW));
           const vn = dot(vc, planeNormal);
-          // Include vertices already touching or about to cross the datum plane within this substep.
-          if (dist <= contactTolM || dist + vn * dtSub <= 0) {
+          if (dist <= contactTolM || (!elasticToiSplit && dist + vn * dtRem <= 0)) {
             contacts.push({ rW, dist, preVn: vn, jnAcc: 0, jfAcc: [0, 0, 0] });
           }
         }
@@ -489,7 +549,8 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
         const inContactSub = contacts.length > 0;
         if (inContactSub) {
           stepContact = true;
-          // 3. Split-impulse sequential impulse (PGS) normal + accumulated Coulomb friction disk
+          const keBeforeContact = kineticEnergyJ(velMps, omegaRadps, quat);
+          // 4. Split-impulse sequential impulse (PGS) normal + accumulated Coulomb friction disk
           for (let iter = 0; iter < 8; iter++) {
             for (let c = 0; c < contacts.length; c++) {
               const ct = contacts[c];
@@ -500,8 +561,8 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
               const kn = invMass + dot(rn, invIRn);
               if (kn <= 1e-18) continue;
 
-              const gapBias = ct.dist > 0 ? ct.dist / dtSub : 0;
-              const restBias = ct.preVn < -0.05 ? -restitution * ct.preVn : 0;
+              const restBias = ct.dist <= contactTolM * 2 && ct.preVn < -0.05 ? -restitution * ct.preVn : 0;
+              const gapBias = restBias > 0 ? 0 : (ct.dist > 0 ? ct.dist / dtRem : 0);
               const rawJn = (-vn - gapBias + restBias) / kn;
               const nextJnAcc = Math.max(0, ct.jnAcc + rawJn);
               const dJn = nextJnAcc - ct.jnAcc;
@@ -541,9 +602,16 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
               }
             }
           }
+          // Enforce passive unilateral contact energy non-increase (E_post <= E_pre).
+          const keAfterContact = kineticEnergyJ(velMps, omegaRadps, quat);
+          if (keAfterContact > keBeforeContact + 1e-12 && keAfterContact > 1e-12) {
+            const energyScale = Math.sqrt(Math.max(0, keBeforeContact) / keAfterContact);
+            velMps = scale(velMps, energyScale);
+            omegaRadps = scale(omegaRadps, energyScale);
+          }
         }
 
-        // 4. Bounded exponential viscous damping
+        // 5. Bounded exponential viscous damping
         if (linearDamping > 0 && inContactSub) {
           velMps = scale(velMps, Math.exp(-linearDamping * dtSub));
         }
@@ -552,16 +620,13 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
           omegaRadps = scale(omegaRadps, Math.exp(-effAng * dtSub));
         }
 
-        // 5. Integrate pose and apply pure positional projection for any residual plane penetration
-        posM = add(posM, scale(velMps, dtSub));
-        const omegaMag = Math.hypot(omegaRadps[0], omegaRadps[1], omegaRadps[2]);
-        if (omegaMag > 1e-12) {
-          const halfAngle = 0.5 * omegaMag * dtSub;
-          const s = Math.sin(halfAngle) / omegaMag;
-          const dq: Quat = [omegaRadps[0] * s, omegaRadps[1] * s, omegaRadps[2] * s, Math.cos(halfAngle)];
-          const rawQ = multiplyQuaternion(dq, quat);
-          const qNorm = Math.hypot(rawQ[0], rawQ[1], rawQ[2], rawQ[3]) || 1;
-          quat = [rawQ[0] / qNorm, rawQ[1] / qNorm, rawQ[2] / qNorm, rawQ[3] / qNorm];
+        // 6. Integrate pose over remaining substep (exact constant-accel post-impact step on elastic TOI split)
+        if (elasticToiSplit) {
+          posM = add(posM, add(scale(velMps, dtRem), scale(gravityMps2, 0.5 * dtRem * dtRem)));
+          integrateOrientation(dtRem);
+          velMps = add(velMps, scale(gravityMps2, dtRem));
+        } else {
+          integratePose(dtRem);
         }
 
         const postClear = minVertexClearanceM(posM, quat);
@@ -640,11 +705,14 @@ export function simulateDropSettle(input: DropSettleInput): DropSettleResult {
     engineeringError('INITIAL_OVERLAP', `part starts ${(Math.abs(initialClearanceM) * 1000).toFixed(3)} mm below the datum plane`);
   }
 
-  // Construct static datum floor box whose local +Z face sits exactly on datumPlane.
+  // Construct static datum floor box centered directly beneath initialCenterM on datumPlane
+  // so arbitrary world-offset CAD coordinates (e.g. 100 m from origin) never fall off the datum.
   const floorHalfSpanM = 50;
   const floorHalfThicknessM = 0.5;
   const floorOrientation = quaternionFromZToAxis(planeNormal);
-  const floorCenterM = sub(planeOriginM, scale(planeNormal, floorHalfThicknessM));
+  const initElevM = dot(sub(initialCenterM, planeOriginM), planeNormal);
+  const floorAnchorM = sub(initialCenterM, scale(planeNormal, initElevM));
+  const floorCenterM = sub(floorAnchorM, scale(planeNormal, floorHalfThicknessM));
 
   const bodyId = 'part:drop';
   const floorId = 'fixture:datum';

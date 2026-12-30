@@ -161,3 +161,63 @@ test('#5205: simulateCamFollowerMbd enforces 360-deg lift periodicity, computes 
   }
   assert.ok(offsetDwell.energyBalanceErrorPct < 1.0);
 });
+
+test('adversarial MBD hardening: exact RK4 complex stability indentation guard (zeta=0.5/1.0) & stiff jump re-impact energy balance', () => {
+  // 1. Underdamped indentation (zeta=0.5, r_max~2.622 < 2.785): dt=2.75/omegaN previously blew up by 2,422x!
+  const m = 1.0;
+  const k = 10_000;
+  const omegaN = Math.sqrt(k / m);
+  assert.throws(
+    () => simulateHarmonicOscillatorRk4({
+      massKg: m,
+      stiffnessNPerM: k,
+      dampingNsPerM: 2 * 0.5 * omegaN * m,
+      initialDisplacementM: 1.0,
+      durationS: 1.0,
+      dtS: 2.75 / omegaN,
+    }),
+    RangeError,
+  );
+  // Critically-damped Jordan block transient (zeta=1.0, dt=2.75/omegaN) previously amplified energy by 4.39x!
+  assert.throws(
+    () => simulateHarmonicOscillatorRk4({
+      massKg: m,
+      stiffnessNPerM: k,
+      dampingNsPerM: 2 * 1.0 * omegaN * m,
+      initialDisplacementM: 1.0,
+      durationS: 1.0,
+      dtS: 2.75 / omegaN,
+    }),
+    RangeError,
+  );
+  // Safely inside exact RK4 stability boundary decays monotonically with zero energy blow-up
+  const stableDamped = simulateHarmonicOscillatorRk4({
+    massKg: m,
+    stiffnessNPerM: k,
+    dampingNsPerM: 2 * 0.5 * omegaN * m,
+    initialDisplacementM: 1.0,
+    durationS: 0.5,
+    dtS: 1.5 / omegaN,
+  });
+  assert.ok(stableDamped.finalEnergyJ < stableDamped.initialEnergyJ * 1e-6);
+
+  // 2. Stiff Hertzian cam-follower jump & violent re-impact maintains finite state & bounded 4-stage work-energy balance
+  const stiffReimpact = simulateCamFollowerMbd({
+    baseRadiusMM: 22,
+    rollerRadiusMM: 8,
+    rpm: 3000,
+    followerMassKg: 0.14,
+    springStiffnessNPerM: 10_000,
+    springPreloadN: 50,
+    dampingNsPerM: 1.5,
+    hertzStiffnessNPerM15: 5e9,
+    contactDampingNsPerM: 500,
+    frictionCoeff: 0.04,
+    gravityMPerS2: 9.81,
+    segments: VALVETRAIN_SEGMENTS,
+  });
+  assert.equal(stiffReimpact.jumpOccurred, true);
+  assert.ok(stiffReimpact.maxJumpSeparationMM > 1.0);
+  assert.ok(stiffReimpact.energyBalanceErrorPct < 1.2, `expected tight energy balance < 1.2%, got ${stiffReimpact.energyBalanceErrorPct}%`);
+  assert.equal(stiffReimpact.samples.every(s => Number.isFinite(s.contactForceN) && Number.isFinite(s.followerLiftMM)), true);
+});

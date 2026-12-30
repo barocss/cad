@@ -142,12 +142,23 @@ export function vec3Midpoint(a: Vec3, b: Vec3): MutVec3 {
 /** Counter-clockwise 2D convex hull via Andrew's monotone chain. Removes duplicate and collinear interior vertices. */
 export function convexHull2D(points: readonly Vec2[], eps = 1e-9): Vec2[] {
   if (points.length === 0) return [];
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const p of points) {
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+  }
+  const span = Math.hypot(maxX - minX, maxY - minY);
+  const distEps = Math.max(eps, span * 1e-12);
+  const areaEps = Math.max(eps, span * span * 1e-12);
+
   const sorted = [...points].sort((a, b) => (a[0] !== b[0] ? a[0] - b[0] : a[1] - b[1]));
   const unique: Vec2[] = [sorted[0]];
   for (let i = 1; i < sorted.length; i++) {
     const prev = unique[unique.length - 1];
     const curr = sorted[i];
-    if (Math.hypot(curr[0] - prev[0], curr[1] - prev[1]) > eps) {
+    if (Math.hypot(curr[0] - prev[0], curr[1] - prev[1]) > distEps) {
       unique.push(curr);
     }
   }
@@ -158,7 +169,7 @@ export function convexHull2D(points: readonly Vec2[], eps = 1e-9): Vec2[] {
 
   const lower: Vec2[] = [];
   for (const p of unique) {
-    while (lower.length >= 2 && cross2(lower[lower.length - 2], lower[lower.length - 1], p) <= eps) {
+    while (lower.length >= 2 && cross2(lower[lower.length - 2], lower[lower.length - 1], p) <= areaEps) {
       lower.pop();
     }
     lower.push(p);
@@ -166,7 +177,7 @@ export function convexHull2D(points: readonly Vec2[], eps = 1e-9): Vec2[] {
   const upper: Vec2[] = [];
   for (let i = unique.length - 1; i >= 0; i--) {
     const p = unique[i];
-    while (upper.length >= 2 && cross2(upper[upper.length - 2], upper[upper.length - 1], p) <= eps) {
+    while (upper.length >= 2 && cross2(upper[upper.length - 2], upper[upper.length - 1], p) <= areaEps) {
       upper.pop();
     }
     upper.push(p);
@@ -175,7 +186,7 @@ export function convexHull2D(points: readonly Vec2[], eps = 1e-9): Vec2[] {
   upper.pop();
   const hull = lower.concat(upper);
   if (hull.length === 0) return [unique[0]];
-  if (hull.length === 2 && Math.hypot(hull[1][0] - hull[0][0], hull[1][1] - hull[0][1]) <= eps) {
+  if (hull.length === 2 && Math.hypot(hull[1][0] - hull[0][0], hull[1][1] - hull[0][1]) <= distEps) {
     return [hull[0]];
   }
   return hull;
@@ -490,37 +501,46 @@ export function closestPointsTriangleTriangle3D(
   return { distance: Math.sqrt(bestDistSq), pointA: bestA, pointB: bestB, intersecting: false };
 }
 
-/** Ray-triangle parity test for checking whether a point lies inside a closed triangle mesh. */
+/** 3-ray majority-vote parity test for checking whether a point lies inside a closed triangle mesh. */
 export function pointInsideClosedMesh(
   point: Vec3,
   vertices: readonly MutVec3[],
   indices: readonly number[] | Uint32Array | Uint16Array,
 ): boolean {
-  // Use an irrational-slope ray direction to avoid hitting vertices/edges on axis-aligned CAD boxes.
-  const dir: MutVec3 = [0.873145921, 0.341928371, 0.347492184];
-  let hits = 0;
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = vertices[indices[i]];
-    const b = vertices[indices[i + 1]];
-    const c = vertices[indices[i + 2]];
-    const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
-    const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
-    const px = dir[1] * e2z - dir[2] * e2y;
-    const py = dir[2] * e2x - dir[0] * e2z;
-    const pz = dir[0] * e2y - dir[1] * e2x;
-    const det = e1x * px + e1y * py + e1z * pz;
-    if (Math.abs(det) < 1e-12) continue;
-    const invDet = 1 / det;
-    const tx = point[0] - a[0], ty = point[1] - a[1], tz = point[2] - a[2];
-    const u = (tx * px + ty * py + tz * pz) * invDet;
-    if (u < 0 || u > 1) continue;
-    const qx = ty * e1z - tz * e1y;
-    const qy = tz * e1x - tx * e1z;
-    const qz = tx * e1y - ty * e1x;
-    const v = (dir[0] * qx + dir[1] * qy + dir[2] * qz) * invDet;
-    if (v < 0 || u + v > 1) continue;
-    const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-    if (t > 1e-9) hits++;
+  // Three mutually non-coplanar irrational-slope ray directions eliminate single-ray edge-grazing parity flakes.
+  const dirs: readonly MutVec3[] = [
+    [0.873145921, 0.341928371, 0.347492184],
+    [-0.291847362, 0.893712451, 0.340749182],
+    [0.371928461, -0.419283746, 0.828172934],
+  ];
+  let insideVotes = 0;
+  for (let dIdx = 0; dIdx < dirs.length; dIdx++) {
+    const dir = dirs[dIdx];
+    let hits = 0;
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = vertices[indices[i]];
+      const b = vertices[indices[i + 1]];
+      const c = vertices[indices[i + 2]];
+      const e1x = b[0] - a[0], e1y = b[1] - a[1], e1z = b[2] - a[2];
+      const e2x = c[0] - a[0], e2y = c[1] - a[1], e2z = c[2] - a[2];
+      const px = dir[1] * e2z - dir[2] * e2y;
+      const py = dir[2] * e2x - dir[0] * e2z;
+      const pz = dir[0] * e2y - dir[1] * e2x;
+      const det = e1x * px + e1y * py + e1z * pz;
+      if (Math.abs(det) < 1e-12) continue;
+      const invDet = 1 / det;
+      const tx = point[0] - a[0], ty = point[1] - a[1], tz = point[2] - a[2];
+      const u = (tx * px + ty * py + tz * pz) * invDet;
+      if (u < 0 || u > 1) continue;
+      const qx = ty * e1z - tz * e1y;
+      const qy = tz * e1x - tx * e1z;
+      const qz = tx * e1y - ty * e1x;
+      const v = (dir[0] * qx + dir[1] * qy + dir[2] * qz) * invDet;
+      if (v < 0 || u + v > 1) continue;
+      const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+      if (t > 1e-9) hits++;
+    }
+    if ((hits & 1) === 1) insideVotes++;
   }
-  return (hits & 1) === 1;
+  return insideVotes >= 2;
 }
