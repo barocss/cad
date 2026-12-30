@@ -4,6 +4,25 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.148] - 2026-12-30
+
+### Added (`@barocss/cad`, `@barocss/cad-interop`, `@barocss/barocad`, `@barocss/cad-cli`)
+- **Rolling-Ball NURBS `loft -> fillet -> shell` Chaining & Track 3 Curved STEP Corpus (#6239, closes #4942)**: Enabled rolling-ball NURBS `loft -> fillet -> shell` chaining for `t < r` (STEP round-trip `<= 1.54e-16`, fail-closed `[OFFSET_FOLDS]` refusal when `t >= r`) and expanded the Track 3 curved NURBS STEP golden corpus.
+- **Planar `scale_ticks at=[u,v]` Dial Offsets (#6234)**: Added 2D face-local `at=[u,v]` offset placement on `scale_ticks face=planar` dials across all 6 faces, dual dials, and rotated bodies with lossless decompile round-trip.
+- **`kernelLimits` MCP Registry Sync (#6240)**: Updated `query_limits` capability entries to reflect `#6234`, `#6238`, and `#6239` support status.
+
+### Changed (`@barocss/cad`, `@barocss/cad-cli`)
+- **Modularized CLI MCP & Schema Modules (#6227)**: Split monolithic `mcp.ts` (`6,304 -> 492` lines) and `schemas.ts` (`4,445 -> 27` lines) into 18 cohesive domain modules with bit-identical JSON schemas and zero import cycles.
+- **Bundle Headroom Reclamation on `@barocss/cad/api#part` (#6236)**: Reclaimed `-40.8 KB` gzip headroom (`1384.8 -> 1344.0 KB`) via leaf imports and `cylindricalWrapFeature` proof harness decoupling.
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`, `@barocss/gpu`, `@barocss/physics`)
+- **Piecewise Knot-Span Strip Quadrature (#6241, closes #1202)**: Split curved boundary strip quadrature at interior edge curve knots in `brep-mass-quadrature.ts`, delivering `167x–727,000x` volume accuracy improvements on oblique SubD splits and nested ellipse lofts.
+- **Tilted-Front Glass PT Milky Veil & RT Nested Double-Transmission Liquid (#6238)**: Eliminated tilted-front planar display glass PT milky veil (`|RT-PT| 61.4 -> 2.4`) via grazing-released anti-glare soft-knee compression and restored RT nested double-transmission liquid saturation and meniscus parity (`computeTransmissiveNestRoles`, Beer-Lambert `0.002` floor, analytic ellipsoid chord length).
+- **Physics Engineering Solvers Hardening (#6235)**: Hardened `@barocss/physics/engineering` across `stability` (collinear slivers), `clearance` (eccentric arms & thin-wall tunneling), `drop-settle` (far-origin & elastic rebound), `mbd-solver` (RK4 stability/Jordan guard), and `multi-dof-contact` (tangential Jacobian sign & rigid-stop energy accounting).
+- **Mixed-Point Closed-Spline Loft Fillet Performance (#6230, closes #6221)**: Eliminated 4,096-station fillet stalls on mixed-point closed-spline lofts via guarded `C^infinity` Hermite interior stations.
+- **Coaxial & Parallel Cylindrical Bore Clearance Accuracy (#6229, closes #6222)**: Eliminated 64% chordal sagitta under-reporting on coaxial/parallel cylindrical bore clearance (`0.0539 -> 0.1500 mm`) while preserving 128-sided D-bore accuracy.
+- **BaroCAD `boss face=floor` & 3D `rib` Round-Trip Preservation (#6228, closes #6223)**: Preserved `boss face=floor` and oriented 3D `rib` features on BaroCAD decompile round-trip (`volRelErr = 0`).
+
 ## [0.5.147] - 2026-12-30
 
 ### Added (`@barocss/cad-cli`, `@barocss/barocad`, `@barocss/gpu`)
