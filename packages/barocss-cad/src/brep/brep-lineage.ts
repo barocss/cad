@@ -36,7 +36,7 @@ export interface BrepLineageTable {
   readonly entries: readonly BrepLineageEntry[];
 }
 
-const VALID_RELATIONS = new Set<string>(['retained', 'modified', 'split', 'merged', 'generated', 'deleted']);
+const VALID_RELATIONS = /*#__PURE__*/ new Set<string>(['retained', 'modified', 'split', 'merged', 'generated', 'deleted']);
 
 const entityIdOf = (entity: { readonly id: string; readonly name?: string }): string => entity.name ?? entity.id;
 
@@ -2156,7 +2156,7 @@ export function resolveEntityAcrossLineage(
 }
 
 /** Feature kinds in CadPartDocument that record operation-level topology lineage. */
-export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
+export const LINEAGE_PART_FEATURE_KINDS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   'extrude', 'revolve', 'sweep', 'loft', 'draft', 'mirror', 'delete-face', 'move-face', 'defeature',
   'union', 'difference', 'intersect', 'hole', 'blind-drill-hole',
   'split', 'split-face', 'split-line',
@@ -2201,7 +2201,7 @@ export function attachSketchSegmentLineage(
   return appendLineage(output, entries, output.lineage);
 }
 
-export const PATTERN_PART_FEATURE_KINDS: ReadonlySet<string> = new Set([
+export const PATTERN_PART_FEATURE_KINDS: ReadonlySet<string> = /*#__PURE__*/ new Set([
   'linear-pattern', 'circular-pattern', 'linear-feature-pattern', 'circular-feature-pattern', 'rectangular-feature-pattern', 'fill-feature-pattern', 'curve-feature-pattern', 'curve-body-pattern',
 ]);
 

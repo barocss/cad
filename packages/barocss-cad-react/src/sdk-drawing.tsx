@@ -123,7 +123,7 @@ export interface CadDrawingProps extends CadDrawingRenderInput {
   readonly onFaceHover?: (hit: CadDrawingFaceHit | null, event: React.MouseEvent<HTMLDivElement>) => void;
 }
 
-const VALID_EDGE_KINDS = new Set<string>(['line', 'circle', 'curve', 'silhouette', 'tangent', 'face-guide', 'break-line']);
+const VALID_EDGE_KINDS = /*#__PURE__*/ new Set<string>(['line', 'circle', 'curve', 'silhouette', 'tangent', 'face-guide', 'break-line']);
 
 function splitCsv(value: string | null): string[] {
   if (!value) return [];

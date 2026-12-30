@@ -113,7 +113,7 @@ export type DrawingDxfLayerName =
   | 'SECTION_HATCH'
   | 'BORDER';
 
-export const DRAWING_DXF_LAYER_NAMES: readonly DrawingDxfLayerName[] = Object.freeze([
+export const DRAWING_DXF_LAYER_NAMES: readonly DrawingDxfLayerName[] = /*#__PURE__*/ Object.freeze([
   'VISIBLE',
   'HIDDEN',
   'CENTER',
@@ -123,18 +123,18 @@ export const DRAWING_DXF_LAYER_NAMES: readonly DrawingDxfLayerName[] = Object.fr
 ]);
 
 /** Standard CAD linetypes registered in every exported 2D drawing DXF. */
-export const DRAWING_DXF_LINETYPES: readonly DxfLinetype[] = Object.freeze([
-  Object.freeze({ name: 'DASHED', description: 'Dashed __ __ __', pattern: Object.freeze([4, -3]) }),
-  Object.freeze({ name: 'CENTER', description: 'Center ____ _ ____ _', pattern: Object.freeze([10, -2, 2, -2]) }),
+export const DRAWING_DXF_LINETYPES: readonly DxfLinetype[] = /*#__PURE__*/ Object.freeze([
+  /*#__PURE__*/ Object.freeze({ name: 'DASHED', description: 'Dashed __ __ __', pattern: /*#__PURE__*/ Object.freeze([4, -3]) }),
+  /*#__PURE__*/ Object.freeze({ name: 'CENTER', description: 'Center ____ _ ____ _', pattern: /*#__PURE__*/ Object.freeze([10, -2, 2, -2]) }),
 ]);
 
 /** ISO 128 chain-double-dashed PHANTOM linetype & layer (declared when phantom overlays or trails are exported, #3890). */
-export const DRAWING_DXF_PHANTOM_LINETYPE: DxfLinetype = Object.freeze({
+export const DRAWING_DXF_PHANTOM_LINETYPE: DxfLinetype = /*#__PURE__*/ Object.freeze({
   name: 'PHANTOM',
   description: 'Phantom ____ _ _ ____ (ISO 128)',
-  pattern: Object.freeze([10, -1.5, 1.5, -1.5, 1.5, -1.5]),
+  pattern: /*#__PURE__*/ Object.freeze([10, -1.5, 1.5, -1.5, 1.5, -1.5]),
 });
-export const DRAWING_DXF_PHANTOM_LAYER: DxfLayer = Object.freeze({
+export const DRAWING_DXF_PHANTOM_LAYER: DxfLayer = /*#__PURE__*/ Object.freeze({
   name: 'PHANTOM',
   color: 5,
   linetype: 'PHANTOM',
@@ -142,18 +142,18 @@ export const DRAWING_DXF_PHANTOM_LAYER: DxfLayer = Object.freeze({
 });
 
 /** Standard CAD drawing layers with ISO lineweights (1/100 mm) and AutoCAD Color Index (ACI). */
-export const DRAWING_DXF_LAYERS: readonly DxfLayer[] = Object.freeze([
-  Object.freeze({ name: 'VISIBLE', color: 7, linetype: 'Continuous', lineweight: 35 }),
-  Object.freeze({ name: 'HIDDEN', color: 8, linetype: 'DASHED', lineweight: 18 }),
-  Object.freeze({ name: 'CENTER', color: 1, linetype: 'CENTER', lineweight: 18 }),
-  Object.freeze({ name: 'DIM', color: 3, linetype: 'Continuous', lineweight: 18 }),
-  Object.freeze({ name: 'SECTION_HATCH', color: 9, linetype: 'Continuous', lineweight: 15 }),
-  Object.freeze({ name: 'BORDER', color: 7, linetype: 'Continuous', lineweight: 50 }),
+export const DRAWING_DXF_LAYERS: readonly DxfLayer[] = /*#__PURE__*/ Object.freeze([
+  /*#__PURE__*/ Object.freeze({ name: 'VISIBLE', color: 7, linetype: 'Continuous', lineweight: 35 }),
+  /*#__PURE__*/ Object.freeze({ name: 'HIDDEN', color: 8, linetype: 'DASHED', lineweight: 18 }),
+  /*#__PURE__*/ Object.freeze({ name: 'CENTER', color: 1, linetype: 'CENTER', lineweight: 18 }),
+  /*#__PURE__*/ Object.freeze({ name: 'DIM', color: 3, linetype: 'Continuous', lineweight: 18 }),
+  /*#__PURE__*/ Object.freeze({ name: 'SECTION_HATCH', color: 9, linetype: 'Continuous', lineweight: 15 }),
+  /*#__PURE__*/ Object.freeze({ name: 'BORDER', color: 7, linetype: 'Continuous', lineweight: 50 }),
 ]);
 
-const BOM_COLUMN_RATIOS: readonly number[] = Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
-const BOM_HEADERS_MM: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
-const BOM_HEADERS_IN: readonly string[] = Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
+const BOM_COLUMN_RATIOS: readonly number[] = /*#__PURE__*/ Object.freeze([0.09, 0.22, 0.34, 0.15, 0.09, 0.11]);
+const BOM_HEADERS_MM: readonly string[] = /*#__PURE__*/ Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (g)']);
+const BOM_HEADERS_IN: readonly string[] = /*#__PURE__*/ Object.freeze(['ITEM', 'PART NO.', 'DESCRIPTION', 'MATERIAL', 'QTY', 'MASS (lb)']);
 const DEFAULT_R12_CHORD_TOLERANCE = 0.05;
 
 export type DxfDrawingMode = 'sheet' | 'model';

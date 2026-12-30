@@ -1,7 +1,9 @@
 // Internal shared STEP Part 21 writer helpers used by both single-part exportStep and assembly exportStepAssembly.
 import { assertBoundaryBindings } from '../brep/brep-boundary-binding-internal.js';
 import { facetedCopy } from '../mesh/facet-copy-internal.js';
-import { type Brep, isLineCurve, brepInput, brepGeometry, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { type Brep, isLineCurve, brepInput, brepGeometry, isForward, brepEdgeMaps } from '../brep/brep-core.js';
+import { checkBrepTopology } from '../brep/brep-check-topology.js';
+import { measureMaximumEdgeSurfaceGap } from '../brep/brep-edge-surface-gap.js';
 import { readFaceGeometry as faceGeometry } from '../brep/analytic-surface.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { stepValidationBounds } from '../brep/brep-bounds.js';
@@ -190,8 +192,9 @@ export function prepareStepBreps(
   for (const brep of originals) {
     assertBoundaryBindings(brep);
     if (brep.source.family !== 'sew') continue;
-    const measured = checkBrepStrict(brep);
-    const gap = Math.max(measured.maximumVertexGap, measured.maximumEdgeSurfaceGap);
+    const measured = checkBrepTopology(brep);
+    const edgeGap = measureMaximumEdgeSurfaceGap(brep, brepEdgeMaps(brep));
+    const gap = Math.max(measured.maximumVertexGap, edgeGap);
     if (gap > STEP_BASE_ACCURACY_MM)
       brepGeometry(`STEP: Sewn boundary gap is about ${+gap.toPrecision(6)} mm. STEP needs a gap of ${STEP_BASE_ACCURACY_MM} mm or less. Align the surface edges before exporting STEP.`);
   }

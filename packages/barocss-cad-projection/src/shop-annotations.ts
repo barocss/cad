@@ -251,13 +251,13 @@ export interface CompiledShopAnnotations {
 }
 
 const SA_DEG2RAD = Math.PI / 180;
-const SA_HEADER_FILL: readonly [number, number, number] = Object.freeze([0.93, 0.95, 0.97]);
-const SA_WHITE_FILL: readonly [number, number, number] = Object.freeze([1, 1, 1]);
+const SA_HEADER_FILL: readonly [number, number, number] = /*#__PURE__*/ Object.freeze([0.93, 0.95, 0.97]);
+const SA_WHITE_FILL: readonly [number, number, number] = /*#__PURE__*/ Object.freeze([1, 1, 1]);
 const MAX_BOLT_CIRCLE_HOLES = 1024;
 const MAX_CLOUD_SCALLOPS_PER_SEG = 1024;
 const MAX_CLOUD_SCALLOPS = 4096;
-const VALID_BEND_DIRECTIONS: ReadonlySet<DrawingBendDirection> = new Set(['UP', 'DOWN']);
-const VALID_ORDINATE_AXES: ReadonlySet<'x' | 'y'> = new Set(['x', 'y']);
+const VALID_BEND_DIRECTIONS: ReadonlySet<DrawingBendDirection> = /*#__PURE__*/ new Set(['UP', 'DOWN']);
+const VALID_ORDINATE_AXES: ReadonlySet<'x' | 'y'> = /*#__PURE__*/ new Set(['x', 'y']);
 
 function assertFiniteNumber(v: number, name: string): void {
   if (!Number.isFinite(v)) {

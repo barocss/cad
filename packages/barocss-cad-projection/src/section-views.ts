@@ -217,7 +217,7 @@ export interface BrokenOutSectionViewResult {
   readonly cutPlaneDepth: number;
 }
 
-const SV_DEFAULT_TOP_VIEW: HiddenLineView = Object.freeze({
+const SV_DEFAULT_TOP_VIEW: HiddenLineView = /*#__PURE__*/ Object.freeze({
   up: [0, 1, 0] as Point,
   toward: [0, 0, 1] as Point,
 });

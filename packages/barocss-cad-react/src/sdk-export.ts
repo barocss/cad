@@ -19,16 +19,18 @@ import {
   type BreakViewOptions,
 } from '@barocss/cad-projection/break-view';
 import {
-  projectGeometry,
-  projectGeometryFourViews,
-  renderSvg,
+  projectGeometryFourViewsWireframe,
+  projectGeometryWireframe,
   type GeometryProjectionDocument,
   type ProjectionItem,
-  type RenderOptions,
   type ViewId,
 } from '@barocss/cad-projection';
 import {
-  renderPdfBytes,
+  renderSvgWireframe,
+  type RenderOptions,
+} from '@barocss/cad-projection/render';
+import {
+  renderPdfBytesWireframe,
   type DrawingBomRow,
   type DrawingDimension,
   type DrawingProjectionAngle,
@@ -223,8 +225,8 @@ function buildProjectionDoc(
     throw new Error('Cannot export 2D drawing: no geometry (snapshot, brep, breps, or items) provided.');
   }
   const base = fourViews
-    ? projectGeometryFourViews(items)
-    : projectGeometry(items, { view });
+    ? projectGeometryFourViewsWireframe(items)
+    : projectGeometryWireframe(items, { view });
   if (!breakView || base.views.length === 0) return base;
   const targetId = breakView.viewId
     ?? (base.views.find(v => v.id === 'front')?.id ?? base.views[0].id);
@@ -381,7 +383,7 @@ export function buildCadExportArtifact(
 
   if (format === 'svg') {
     const doc = buildProjectionDoc(input, options.fourViews ?? false, view, options.breakView);
-    const svg = renderSvg(doc, {
+    const svg = renderSvgWireframe(doc, {
       hiddenLines: options.hiddenLines ?? true,
       ...(options.dimensions !== undefined ? { dimensions: options.dimensions } : {}),
       ...(options.dimensionTextHeightMm !== undefined ? { dimensionTextHeightMm: options.dimensionTextHeightMm } : {}),
@@ -399,7 +401,7 @@ export function buildCadExportArtifact(
 
   if (format === 'pdf') {
     const doc = buildProjectionDoc(input, options.fourViews ?? true, view, options.breakView);
-    const bytes = renderPdfBytes(doc, {
+    const bytes = renderPdfBytesWireframe(doc, {
       ...mergeSheetOptions(options),
       ...options.pdfOptions,
     });
