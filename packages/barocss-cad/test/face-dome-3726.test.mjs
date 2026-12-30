@@ -16,8 +16,10 @@ import {
   exportStep,
   extractPlanarFaceLoop2D,
   importStep,
+  isFacetFace,
   prismaticFromProfile,
   revolveProfile,
+  smoothOffsetBody,
   surfaceDomain,
 } from '../dist/index.js';
 import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
@@ -1063,4 +1065,83 @@ test('face-dome (#6177): zero-bezel G1 wall-tangent domes on tapered frustums/co
   const tunDelta = tunVolBefore - brepMassProperties(tunDome, 1).volume;
   // Unclipped concave dome would subtract ~2133 mm³; intersecting the hollow tunnel [z=8..13] subtracts strictly less!
   assert.ok(tunDelta > 1100 && tunDelta < 1950, `concave tunnel dome must fall back to Boolean difference (got removed=${tunDelta.toFixed(2)} mm³)`);
+});
+
+test('#6210: face-dome continuous=true on tapered closed-spline loft shells cleanly as smooth NURBS (no faceted mesh fallback)', () => {
+  const closedSplineLoop = (pts) => {
+    const n = pts.length, segs = [];
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n], cur = pts[i], next = pts[(i + 1) % n];
+      const p0 = [(prev[0] + cur[0]) / 2, (prev[1] + cur[1]) / 2];
+      const p2 = [(cur[0] + next[0]) / 2, (cur[1] + next[1]) / 2];
+      segs.push({ kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, cur, p2], weights: [1, 1, 1] });
+    }
+    return segs;
+  };
+  const s0 = [[25, 0], [18, 18], [0, 25], [-18, 18], [-25, 0], [-18, -18], [0, -25], [18, -18]];
+  const s1 = [[28, 0], [20, 20], [0, 28], [-20, 20], [-28, 0], [-20, -20], [0, -28], [20, -20]];
+  const s2 = [[20, 0], [14, 14], [0, 20], [-14, 14], [-20, 0], [-14, -14], [0, -20], [14, -14]];
+  const p6 = [[20, 0], [10, 17], [-10, 17], [-20, 0], [-10, -17], [10, -17]];
+  const p12 = [[28, 0], [24, 14], [14, 24], [0, 28], [-14, 24], [-24, 14], [-28, 0], [-24, -14], [-14, -24], [0, -28], [14, -24], [24, -14]];
+  const doc = (features) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features });
+
+  // 1. 3-section tapered 8->8->8 spline loft + elliptical dome h=14: smoothOffsetBody === true, open & closed shells stay smooth NURBS
+  const base3 = [
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(s0) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(s1) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(s2) },
+    { id: 'l', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 35 }, { sketch: 's2', z: 65 }] },
+    { id: 'dm', kind: 'face-dome', target: 'l', face: 'l.top', height: 14, shape: 'elliptical', direction: 'convex', continuous: true },
+  ];
+  const domed = evaluateCadPart(doc(base3)).outputs.at(-1).brep;
+  assert.equal(smoothOffsetBody(domed, new Set(['l.bottom'])), true, 'G1 continuous dome must satisfy smoothOffsetBody');
+  const domedVol = brepMassProperties(domed, 1).volume;
+
+  for (const [label, open, expShells] of [['open-bottom', ['l.bottom'], 1], ['closed', [], 2]]) {
+    const sh = evaluateCadPart(doc([...base3, { id: 'sh', kind: 'shell', target: 'dm', thickness: 3, open }])).outputs.at(-1).brep;
+    assert.equal(sh.source.family, 'shell', `${label}: expected smooth NURBS shell, got ${sh.source.family}`);
+    assert.equal(sh.faces.filter(isFacetFace).length, 0);
+    assert.ok(sh.faces.length <= 400, `${label}: expected <= 400 NURBS faces, got ${sh.faces.length}`);
+    assert.equal(sh.shells.length, expShells);
+    assert.equal(checkBrep(sh, { strict: true }).valid, true);
+    const vol = brepMassProperties(sh, 1).volume;
+    assert.ok(vol > 0.15 * domedVol && vol < 0.75 * domedVol, `${label}: vol=${vol} vs domed=${domedVol}`);
+    const rtVol = brepMassProperties(importStep(exportStep(sh, { name: `dome_sh_${label}` })), 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6);
+  }
+
+  // 2. Spherical convex dome (h=5, t=2.5) and tight elliptical dome (h=5: t=1.0 succeeds, t=2.5 refuses OFFSET_FOLDS)
+  const base2 = (shape) => [
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(s0) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(s2) },
+    { id: 'l', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 40 }] },
+    { id: 'dm', kind: 'face-dome', target: 'l', face: 'l.top', height: 5, shape, direction: 'convex', continuous: true },
+  ];
+  const sphShell = evaluateCadPart(doc([...base2('spherical'), { id: 'sh', kind: 'shell', target: 'dm', thickness: 2.5, open: ['l.bottom'] }])).outputs.at(-1).brep;
+  assert.equal(sphShell.source.family, 'shell');
+  assert.ok(sphShell.faces.length <= 200);
+  assert.equal(checkBrep(sphShell, { strict: true }).valid, true);
+
+  const ellThin = evaluateCadPart(doc([...base2('elliptical'), { id: 'sh', kind: 'shell', target: 'dm', thickness: 1.0, open: ['l.bottom'] }])).outputs.at(-1).brep;
+  assert.equal(ellThin.source.family, 'shell');
+  assert.ok(ellThin.faces.length <= 200);
+  assert.equal(checkBrep(ellThin, { strict: true }).valid, true);
+
+  assert.throws(
+    () => evaluateCadPart(doc([...base2('elliptical'), { id: 'sh', kind: 'shell', target: 'dm', thickness: 2.5, open: ['l.bottom'] }])),
+    err => /OFFSET_FOLDS/i.test(String(err?.code) + ' ' + String(err?.message)),
+  );
+
+  // 3. Mixed-count closed-spline loft (6->12->8) + continuous face-dome + shell
+  const mixedDomeShell = evaluateCadPart(doc([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p6) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p12) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(s2) },
+    { id: 'l', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 35 }, { sketch: 's2', z: 65 }] },
+    { id: 'dm', kind: 'face-dome', target: 'l', face: 'l.top', height: 14, shape: 'elliptical', direction: 'convex', continuous: true },
+    { id: 'sh', kind: 'shell', target: 'dm', thickness: 2.5, open: ['l.bottom'] },
+  ])).outputs.at(-1).brep;
+  assert.equal(mixedDomeShell.source.family, 'shell');
+  assert.ok(mixedDomeShell.faces.length <= 400);
+  assert.equal(checkBrep(mixedDomeShell, { strict: true }).valid, true);
 });

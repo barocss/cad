@@ -6,6 +6,8 @@ import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, makeCurve, makeSurface, surfaceDomain } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { splitCurveAtParameterGeometry } from '../nurbs/curves/curve-parameter-split.js';
+import { insertCurveKnotCoefficientsTrusted } from '../nurbs/curves/curve-knot-insertion.js';
+import { alignG1DerivativePair, interpolateRationalCurve } from '../blend/offset-cavity.js';
 import { cross, cross2, dot, len, scale, sub, unit, dist, dist2, clamp, dot2, lerp2, lineSeg2, pointInPolygon2D, aabb3OfPoints } from '../core/vec3.js';
 import { linearToleranceMM } from '../numeric-policy.js';
 import {
@@ -239,6 +241,7 @@ interface MergeableNurbsRun {
   readonly weights: readonly number[];
   readonly slopes2?: readonly Vec2[];
   readonly edgeUses?: readonly { readonly edge: string; readonly sense: 'forward' | 'reversed' }[];
+  readonly spanMeta?: readonly { readonly k: number; readonly u0: number; readonly u1: number }[];
   readonly startVertex?: string;
 }
 
@@ -265,10 +268,12 @@ function mergeSmoothNurbsRimRuns<T extends MergeableNurbsRun>(segs: readonly T[]
     const pts2: Vec2[] = [[run[0].pts2[0][0], run[0].pts2[0][1]]];
     const slopes2: Vec2[] | undefined = run[0].slopes2 ? [[run[0].slopes2[0][0], run[0].slopes2[0][1]]] : undefined;
     const edgeUses: { readonly edge: string; readonly sense: 'forward' | 'reversed' }[] | undefined = run[0].edgeUses ? [] : undefined;
+    const spanMeta: { readonly k: number; readonly u0: number; readonly u1: number }[] | undefined = run[0].spanMeta ? [] : undefined;
     const weights = [run[0].weights[0]], knots = new Array<number>(deg + 1).fill(0);
     for (let i = 0; i < m; i++) {
       const s = run[i], wScale = weights[weights.length - 1] / (s.weights[0] || 1);
       if (edgeUses && s.edgeUses) edgeUses.push(...s.edgeUses);
+      if (spanMeta && s.spanMeta) spanMeta.push(...s.spanMeta);
       for (let j = 1; j < s.pts2.length; j++) {
         pts2.push([s.pts2[j][0], s.pts2[j][1]]);
         if (slopes2 && s.slopes2) slopes2.push([s.slopes2[j][0], s.slopes2[j][1]]);
@@ -279,7 +284,7 @@ function mergeSmoothNurbsRimRuns<T extends MergeableNurbsRun>(segs: readonly T[]
       if (i < m - 1) for (let r = 0; r < deg; r++) knots.push((i + 1) / m);
     }
     for (let r = 0; r <= deg; r++) knots.push(1);
-    return { ...run[0], degree: deg, knots, pts2, weights, ...(slopes2 ? { slopes2 } : {}), ...(edgeUses ? { edgeUses } : {}) };
+    return { ...run[0], degree: deg, knots, pts2, weights, ...(slopes2 ? { slopes2 } : {}), ...(edgeUses ? { edgeUses } : {}), ...(spanMeta ? { spanMeta } : {}) };
   };
 
   const allSmooth = segs.every((s, i) => canJoin(s, segs[(i + 1) % n]));
@@ -728,7 +733,13 @@ export function replacePlanarCapWithG1Dome(opts: {
     const slopes2: Vec2[] = isVertical
       ? pts2.map(() => [0, 0] as Vec2)
       : pts2.map((_, i) => i === 0 ? sStart : i === pts2.length - 1 ? sEnd : edgeSample(k, i / (pts2.length - 1)).slope);
-    return { degree: deg, knots, pts2, slopes2, weights, edgeUses: [brepUse(ce.edge, ce.sense)], startVertex: coedgeStartVertex(ce, ed) };
+    const spanMeta = deg === 2 && pts2.length >= 3 && (pts2.length - 1) % 2 === 0
+      ? (() => {
+        const S = (pts2.length - 1) / 2, sk = [0, ...Array.from({ length: S - 1 }, (_, s) => knots[2 * s + 3]), 1];
+        return Array.from({ length: S }, (_, s) => ({ k, u0: sk[s], u1: sk[s + 1] }));
+      })()
+      : [{ k, u0: 0, u1: 1 }];
+    return { degree: deg, knots, pts2, slopes2, weights, edgeUses: [brepUse(ce.edge, ce.sense)], spanMeta, startVertex: coedgeStartVertex(ce, ed) };
   });
 
   const rRef = sampledRim.reduce((acc, p) => acc + dist2(p, capStar), 0) / sampledRim.length;
@@ -755,35 +766,6 @@ export function replacePlanarCapWithG1Dome(opts: {
     for (let it = 0; it < 18; it++) { const mid = 0.5 * (lo + hi); if (evalMid(mid)) lo = mid; else hi = mid; }
     if (!(lo > 1e-2) || !(apex2 = evalMid(effH = lo * 0.85))) return null;
   }
-  if (!isVertical) {
-    const qOf = (p2: Vec2, s2: Vec2): Vec2 => [p2[0] + effH * s2[0], p2[1] + effH * s2[1]];
-    const tDirOf = (a: Vec2, b: Vec2): Vec2 | null => { const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy); return l > 1e-9 ? [dx / l, dy / l] : null; };
-    const qAt = (k: number, f: number) => { const s = edgeSample(k, f); return qOf(s.p2, s.slope); };
-    const tVert = ordered.map((_, k) => {
-      const prev = (k - 1 + M) % M;
-      return dot(endS[prev].nWall, startS[k].nWall) >= 1 - 1e-3 ? tDirOf(qAt(prev, 1 - 1e-3), qAt(k, 1e-3)) : null;
-    });
-    for (let k = 0; k < M; k++) {
-      const r = edgeRims[k];
-      if (r.degree !== 2 || r.pts2.length < 3 || (r.pts2.length - 1) % 2 !== 0) continue;
-      const S = (r.pts2.length - 1) / 2, sk = [0, ...Array.from({ length: S - 1 }, (_, s) => r.knots[2 * s + 3]), 1];
-      for (let s = 1; s < S; s++) r.slopes2[2 * s] = edgeSample(k, sk[s]).slope;
-      for (let s = 0; s < S; s++) {
-        const u0 = sk[s], u1 = sk[s + 1], du = (u1 - u0) * 1e-3;
-        const t0 = s === 0 ? (tVert[k] ?? tDirOf(qAt(k, u0), qAt(k, u0 + du))) : tDirOf(qAt(k, u0 - du), qAt(k, u0 + du));
-        const t1 = s === S - 1 ? (tVert[(k + 1) % M] ?? tDirOf(qAt(k, u1 - du), qAt(k, u1))) : tDirOf(qAt(k, u1 - du), qAt(k, u1 + du));
-        if (!t0 || !t1) continue;
-        const q0 = qOf(r.pts2[2 * s] as Vec2, r.slopes2[2 * s]), q2 = qOf(r.pts2[2 * s + 2] as Vec2, r.slopes2[2 * s + 2]);
-        const den = cross2(t0, t1), ch = dist2(q0, q2), d: Vec2 = [q2[0] - q0[0], q2[1] - q0[1]];
-        if (Math.abs(den) > 1e-4) {
-          const a = cross2(d, t1) / den, b = cross2(t0, d) / den;
-          if (a > 0 && b > 0 && a < 3 * ch && b < 3 * ch) {
-            r.slopes2[2 * s + 1] = [(q0[0] + a * t0[0] - r.pts2[2 * s + 1][0]) / effH, (q0[1] + a * t0[1] - r.pts2[2 * s + 1][1]) / effH];
-          }
-        }
-      }
-    }
-  }
   const patches = mergeSmoothNurbsRimRuns(edgeRims);
   if (patches.length < 2) return null;
   const zApex = sgn * effH, pApex = lift3(apex2[0], apex2[1], zApex);
@@ -800,9 +782,86 @@ export function replacePlanarCapWithG1Dome(opts: {
     curve: makeCurve(`${pfx}_em${p}`, 2, K2, [lift3(patch.pts2[0][0], patch.pts2[0][1], 0), midPt3(patch.pts2[0], patch.slopes2[0]), pApex], [1, wMerid, 1]),
     vertices: [patch.startVertex, vApexId] as [string, string],
   }));
+  const buildDomeSurface = (patch: (typeof patches)[number], p: number) => {
+    const sid = `${pfx}_sd${p}`, pts2 = patch.pts2, S = (pts2.length - 1) / 2;
+    const isQuad = patch.degree === 2 && Number.isInteger(S) && S >= 1 && patch.spanMeta?.length === S;
+    let pC: ReturnType<typeof makeCurve> | null = null, spanU: number[] | null = null, refineRat = false;
+    if (isQuad && patch.weights.every(w => Math.abs(w - 1) <= 1e-9)) {
+      const dt = [1];
+      let c1Ok = true;
+      for (let s = 1; s < S; s++) {
+        const pL = pts2[2 * s - 1], pM = pts2[2 * s], pR = pts2[2 * s + 1];
+        const lx = pM[0] - pL[0], ly = pM[1] - pL[1], rx = pR[0] - pM[0], ry = pR[1] - pM[1], lL = Math.hypot(lx, ly), lR = Math.hypot(rx, ry);
+        if (!(lL > 1e-9 && lR > 1e-9 && (lx * rx + ly * ry) / (lL * lR) >= 1 - 1e-5)) { c1Ok = false; break; }
+        dt.push(dt[s - 1] * (lR / lL));
+      }
+      if (c1Ok) {
+        const tot = dt.reduce((a, b) => a + b, 0), U = [0];
+        for (let s = 0, acc = 0; s < S; s++) U.push((acc += dt[s]) / tot);
+        U[S] = 1;
+        spanU = U;
+        const P3: Point[] = [lift3(pts2[0][0], pts2[0][1], 0)];
+        for (let s = 0; s < S; s++) {
+          const a = pts2[2 * s], b = pts2[2 * s + 1], c = pts2[2 * s + 2];
+          P3.push(lift3((a[0] + 2 * b[0]) / 3, (a[1] + 2 * b[1]) / 3, 0), lift3((c[0] + 2 * b[0]) / 3, (c[1] + 2 * b[1]) / 3, 0));
+        }
+        P3.push(lift3(pts2[2 * S][0], pts2[2 * S][1], 0));
+        pC = makeCurve(`${sid}_p`, 3, [0, 0, 0, 0, ...U.slice(1, -1).flatMap(u => [u, u]), 1, 1, 1, 1], P3, P3.map(() => 1));
+        if (!isVertical) {
+          const subs = 5 * S + 2 <= 64 ? 4 : 3 * S + 2 <= 64 ? 2 : 1;
+          for (let s = 0; s < S; s++) for (let j = 1; j < subs; j++) pC = insertCurveKnotCoefficientsTrusted(pC, U[s] + (j / subs) * (U[s + 1] - U[s]), 1).candidate;
+        }
+      }
+    }
+    if (!pC) {
+      pC = makeCurve(`${sid}_pr`, patch.degree, [...patch.knots], pts2.map(q2 => lift3(q2[0], q2[1], 0)), [...patch.weights]);
+      refineRat = !isVertical && isQuad && S >= 2 && 3 * S + 1 <= 64;
+      if (refineRat) for (let s = 0; s < S; s++) pC = insertCurveKnotCoefficientsTrusted(pC, (s + 0.5) / S, 1).candidate;
+    }
+    const midQ = isVertical || !patch.spanMeta?.length
+      ? (spanU ? pC.controlPoints.map(pt => midPt3(project2(pt), [0, 0])) : pts2.map((q2, i) => midPt3(q2, patch.slopes2[i])))
+      : interpolateRationalCurve(pC, u => {
+        let s = 0, f01 = 0;
+        if (spanU) {
+          while (s + 1 < S && u > spanU[s + 1]) s++;
+          f01 = clamp((u - spanU[s]) / Math.max(1e-12, spanU[s + 1] - spanU[s]), 0, 1);
+        } else {
+          const mS = patch.spanMeta!.length;
+          s = Math.min(mS - 1, Math.max(0, Math.floor(u * mS)));
+          f01 = clamp(u * mS - s, 0, 1);
+        }
+        const meta = patch.spanMeta![s], sm = edgeSample(meta.k, meta.u0 + f01 * (meta.u1 - meta.u0));
+        return midPt3(sm.p2, sm.slope);
+      }, midPt3(pts2[0], patch.slopes2[0]), midPt3(pts2[pts2.length - 1], patch.slopes2[pts2.length - 1]));
+    if (refineRat) {
+      for (let s = 1; s < S; s++) {
+        const i = 3 * s, wM = pC.weights[i] || 1;
+        const adj = alignG1DerivativePair(pC.controlPoints[i - 1], pC.controlPoints[i], pC.controlPoints[i + 1], midQ[i - 1], midQ[i], midQ[i + 1], pC.weights[i - 1] / wM, pC.weights[i + 1] / wM);
+        if (adj) { midQ[i - 1] = adj[0]; midQ[i + 1] = adj[1]; }
+      }
+    }
+    return makeSurface(sid, pC.degree, 2, [...pC.knots], K2, pC.controlPoints.map((pt, i) => [pt, midQ[i], pApex]), pC.weights.map(wu => [wu, wu * wMerid, wu]));
+  };
+  const domeSurfaces = patches.map((patch, p) => buildDomeSurface(patch, p));
+  // Enforce exact G1 seam continuity Q'_next(0) = lambda * Q'_prev(1) across smooth dome-to-dome meridians (#6210).
+  if (!isVertical && P >= 2) {
+    for (let p = 0; p < P; p++) {
+      const sA = domeSurfaces[(p - 1 + P) % P], sB = domeSurfaces[p];
+      if (sA.degreeU < 2 || sB.degreeU < 2 || sA.controlPoints.length < 4 || sB.controlPoints.length < 4) continue;
+      const nA = sA.controlPoints.length;
+      const kA = (sA.degreeU * (sA.weights[nA - 2][0] / (sA.weights[nA - 1][0] || 1))) / Math.max(1e-12, sA.knotsU[nA] - sA.knotsU[nA - 1]);
+      const kB = (sB.degreeU * (sB.weights[1][0] / (sB.weights[0][0] || 1))) / Math.max(1e-12, sB.knotsU[sB.degreeU + 1] - sB.knotsU[0]);
+      const adj = alignG1DerivativePair(sA.controlPoints[nA - 2][0], sA.controlPoints[nA - 1][0], sB.controlPoints[1][0], sA.controlPoints[nA - 2][1], sA.controlPoints[nA - 1][1], sB.controlPoints[1][1], kA, kB);
+      if (!adj) continue;
+      const cA = sA.controlPoints.map(r => r.slice()), cB = sB.controlPoints.map(r => r.slice());
+      cA[nA - 2][1] = adj[0]; cB[1][1] = adj[1];
+      domeSurfaces[(p - 1 + P) % P] = makeSurface(sA.id, sA.degreeU, sA.degreeV, [...sA.knotsU], [...sA.knotsV], cA, sA.weights.map(w => [...w]));
+      domeSurfaces[p] = makeSurface(sB.id, sB.degreeU, sB.degreeV, [...sB.knotsU], [...sB.knotsV], cB, sB.weights.map(w => [...w]));
+    }
+  }
   const newFaces: BrepFaceInput[] = patches.map((patch, p) => ({
     id: `${pfx}.dome_${p}`, name: `${id}.dome_${p}`,
-    surface: makeSurface(`${pfx}_sd${p}`, patch.degree, 2, [...patch.knots], K2, patch.pts2.map((q2, i) => [lift3(q2[0], q2[1], 0), midPt3(q2, patch.slopes2[i]), pApex]), patch.weights.map(wu => [wu, wu * wMerid, wu])),
+    surface: domeSurfaces[p],
     sense: 'forward',
     loops: [brepOuterLoop([...patch.edgeUses, brepUse(`${pfx}_em${(p + 1) % P}`, 'forward'), brepUse(`${pfx}_em${p}`, 'reversed')])],
   }));

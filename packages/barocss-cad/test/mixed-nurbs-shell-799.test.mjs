@@ -4,6 +4,9 @@ import {
   brepMassProperties,
   checkBrep,
   evaluateCadPart,
+  exportStep,
+  importStep,
+  isFacetFace,
   loadCadPart,
   massPropertiesOf,
   rayHit,
@@ -14,6 +17,8 @@ import {
   tessellateBrep,
   triangleBvh,
 } from '../dist/index.js';
+import { makeNonFiniteValues } from './helpers/adversarial-fixtures.mjs';
+import { alignG1DerivativePair } from '../dist/blend/offset-cavity.js';
 
 const BOTTLE_FEATURES = [
   { id: 's1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 22 },
@@ -513,4 +518,149 @@ test('#5870: filleted elliptical extrusion shells via exact iso-box UV sub-patch
     ]),
     err => err?.code === 'OFFSET_FOLDS' || err?.code === 'WALL_TOO_THIN' || err?.code === 'SHELL_NO_HOLLOW' || /WALL_TOO_THIN|OFFSET_FOLDS|no hollow/i.test(String(err?.message)),
   );
+});
+
+test('#6210: mixed-count closed-spline loft smooth=true + shell preserves smooth NURBS B-Rep across open/closed/non-convex/holed/SE(3) regimes', () => {
+  const closedSplineLoop = (pts) => {
+    const n = pts.length, segs = [];
+    for (let i = 0; i < n; i++) {
+      const prev = pts[(i - 1 + n) % n], cur = pts[i], next = pts[(i + 1) % n];
+      const p0 = [(prev[0] + cur[0]) / 2, (prev[1] + cur[1]) / 2];
+      const p2 = [(cur[0] + next[0]) / 2, (cur[1] + next[1]) / 2];
+      segs.push({ kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, cur, p2], weights: [1, 1, 1] });
+    }
+    return segs;
+  };
+  const faceSignedNormal = (face) => {
+    const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(face.surface);
+    const ev = surfaceEvaluator(face.surface);
+    const um = 0.5 * (u0 + u1), vm = 0.5 * (v0 + v1), du = 1e-4 * (u1 - u0), dv = 1e-4 * (v1 - v0);
+    const p = ev(um, vm), pu = ev(um + du, vm), pv = ev(um, vm + dv);
+    const su = [pu[0] - p[0], pu[1] - p[1], pu[2] - p[2]], sv = [pv[0] - p[0], pv[1] - p[1], pv[2] - p[2]];
+    const cx = su[1] * sv[2] - su[2] * sv[1], cy = su[2] * sv[0] - su[0] * sv[2], cz = su[0] * sv[1] - su[1] * sv[0];
+    const l = Math.hypot(cx, cy, cz), sgn = face.sense === 'reversed' ? -1 : 1;
+    return [(cx / l) * sgn, (cy / l) * sgn, (cz / l) * sgn];
+  };
+  // 6 -> 12 -> 8 mixed-count closed splines
+  const p6 = [[20, 0], [10, 17], [-10, 17], [-20, 0], [-10, -17], [10, -17]];
+  const p12 = [[28, 0], [24, 14], [14, 24], [0, 28], [-14, 24], [-24, 14], [-28, 0], [-24, -14], [-14, -24], [0, -28], [14, -24], [24, -14]];
+  const p8 = [[18, 0], [13, 13], [0, 18], [-13, 13], [-18, 0], [-13, -13], [0, -18], [13, -13]];
+  const mixedLoftBase = () => [
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p6) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p12) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p8) },
+    { id: 'v', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 40 }, { sketch: 's2', z: 80 }] },
+  ];
+  const solidVol = brepMassProperties(evaluatePart(mixedLoftBase()).outputs[0].brep, 1).volume;
+
+  // 1. Open top, open bottom, open both, and closed cavity all remain smooth NURBS (zero mesh/facet fallback!)
+  const vols = {};
+  for (const [label, open, maxFaces, expShells] of [
+    ['open-top', ['v.top'], 80, 1],
+    ['open-bottom', ['v.bottom'], 80, 1],
+    ['open-both', ['v.top', 'v.bottom'], 260, 1],
+    ['closed', [], 80, 2],
+  ]) {
+    const out = evaluatePart([
+      ...mixedLoftBase(),
+      { id: 'sh', kind: 'shell', target: 'v', thickness: 3, open },
+    ]).outputs[0].brep;
+    assert.equal(out.source.family, 'shell', `${label}: expected family=shell, got ${out.source.family}`);
+    assert.equal(out.faces.filter(isFacetFace).length, 0, `${label}: zero facet faces`);
+    assert.ok(out.faces.length <= maxFaces, `${label}: expected <= ${maxFaces} smooth NURBS faces, got ${out.faces.length}`);
+    assert.equal(out.shells.length, expShells, `${label}: shell count`);
+    assert.equal(checkBrep(out, { strict: true }).valid, true, `${label}: strict B-Rep`);
+    const vol = brepMassProperties(out, 1).volume;
+    assert.ok(vol > 0.15 * solidVol && vol < 0.75 * solidVol, `${label}: vol=${vol} vs solid=${solidVol}`);
+    vols[label] = vol;
+    // Signed outward normals on kept outer caps
+    if (!open.includes('v.bottom')) {
+      const bot = out.faces.find(f => f.name === 'v.bottom');
+      assert.ok(bot && faceSignedNormal(bot)[2] < -1 + 1e-6, `${label}: bottom normal must point -Z`);
+    }
+    if (!open.includes('v.top')) {
+      const top = out.faces.find(f => f.name === 'v.top');
+      assert.ok(top && faceSignedNormal(top)[2] > 1 - 1e-6, `${label}: top normal must point +Z`);
+    }
+    const rt = importStep(exportStep(out, { name: `mixed_${label}` }));
+    const rtVol = brepMassProperties(rt, 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6, `${label}: STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+  }
+  assert.ok(vols['closed'] > vols['open-top'] && vols['open-top'] > vols['open-both'], 'closed > open-top > open-both volume ordering');
+
+  // 2. Non-convex mixed-count closed spline (indented waist 6 -> 12 -> 8) + shell
+  const p12Star = p12.map(([x, y], i) => (i % 2 === 1 ? [x * 0.78, y * 0.78] : [x, y]));
+  const nonConvex = evaluatePart([
+    { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p6) },
+    { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p12Star) },
+    { id: 's2', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(p8) },
+    { id: 'v', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 40 }, { sketch: 's2', z: 80 }] },
+    { id: 'sh', kind: 'shell', target: 'v', thickness: 2.5, open: ['v.top'] },
+  ]).outputs[0].brep;
+  assert.equal(nonConvex.source.family, 'shell');
+  assert.ok(nonConvex.faces.length <= 80);
+  assert.equal(checkBrep(nonConvex, { strict: true }).valid, true);
+
+  // 3. SE(3) tilted + translated invariance (off-origin tilted loft)
+  const nTilt = [0, -0.4694715628, 0.8829475929];
+  const tilted = evaluatePart([
+    { id: 's0', kind: 'sketch', profile: 'loop', plane: { origin: [30, -20, 15], normal: nTilt, xAxis: [1, 0, 0] }, segments: closedSplineLoop(p6) },
+    { id: 's1', kind: 'sketch', profile: 'loop', plane: { origin: [30, -20 + 40 * nTilt[1], 15 + 40 * nTilt[2]], normal: nTilt, xAxis: [1, 0, 0] }, segments: closedSplineLoop(p12) },
+    { id: 's2', kind: 'sketch', profile: 'loop', plane: { origin: [30, -20 + 80 * nTilt[1], 15 + 80 * nTilt[2]], normal: nTilt, xAxis: [1, 0, 0] }, segments: closedSplineLoop(p8) },
+    { id: 'v', kind: 'loft', smooth: true, sections: [{ sketch: 's0' }, { sketch: 's1' }, { sketch: 's2' }] },
+    { id: 'sh', kind: 'shell', target: 'v', thickness: 3, open: ['v.cap1'] },
+  ]).outputs[0].brep;
+  assert.equal(tilted.source.family, 'shell');
+  assert.equal(tilted.faces.filter(isFacetFace).length, 0);
+  assert.equal(checkBrep(tilted, { strict: true }).valid, true);
+
+  // 4. Non-finite, zero, negative, and over-thick wall thickness refusals
+  for (const badT of [0, -3, ...makeNonFiniteValues()]) {
+    assert.throws(
+      () => evaluatePart([...mixedLoftBase(), { id: 'sh', kind: 'shell', target: 'v', thickness: badT, open: ['v.top'] }]),
+      err => /PARAMETER|INPUT|positive|finite/i.test(String(err?.code) + ' ' + String(err?.message)),
+    );
+  }
+  assert.throws(
+    () => evaluatePart([...mixedLoftBase(), { id: 'sh', kind: 'shell', target: 'v', thickness: 25, open: ['v.top'] }]),
+    err => /WALL_TOO_THIN|OFFSET_FOLDS|SHELL_NO_HOLLOW/i.test(String(err?.code) + ' ' + String(err?.message)),
+  );
+
+  // 5. Low-segment-count mixed-count smooth lofts (6->8->6 M=8, 4->6->4 M=6) rescue cleanly to smooth NURBS (no mesh fallback)
+  const regPoly = (n, r) => Array.from({ length: n }, (_, i) => [r * Math.cos((2 * Math.PI * i) / n), r * Math.sin((2 * Math.PI * i) / n)]);
+  for (const [label, counts, open] of [
+    ['6->8->6 open-top', [6, 8, 6], ['v.top']],
+    ['6->8->6 open-bottom', [6, 8, 6], ['v.bottom']],
+    ['6->8->6 closed', [6, 8, 6], []],
+    ['4->6->4 open-top', [4, 6, 4], ['v.top']],
+  ]) {
+    const out = evaluatePart([
+      { id: 's0', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(regPoly(counts[0], 20)) },
+      { id: 's1', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(regPoly(counts[1], 26)) },
+      { id: 's2', kind: 'sketch', profile: 'loop', segments: closedSplineLoop(regPoly(counts[2], 18)) },
+      { id: 'v', kind: 'loft', smooth: true, sections: [{ sketch: 's0', z: 0 }, { sketch: 's1', z: 40 }, { sketch: 's2', z: 80 }] },
+      { id: 'sh', kind: 'shell', target: 'v', thickness: 3, open },
+    ]).outputs[0].brep;
+    assert.equal(out.source.family, 'shell', `${label}: expected family=shell, got ${out.source.family}`);
+    assert.equal(out.faces.filter(isFacetFace).length, 0, `${label}: zero facet faces`);
+    assert.ok(out.faces.length <= 60, `${label}: expected <= 60 smooth NURBS faces, got ${out.faces.length}`);
+    assert.equal(checkBrep(out, { strict: true }).valid, true, `${label}: strict B-Rep`);
+    const vol = brepMassProperties(out, 1).volume;
+    const rtVol = brepMassProperties(importStep(exportStep(out, { name: label.replace(/\W+/g, '_') })), 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6, `${label}: STEP RT relErr=${Math.abs(rtVol - vol) / vol}`);
+  }
+
+  // 6. alignG1DerivativePair refuses non-finite coordinates and non-positive / non-finite derivative scales
+  const pA = [0, 0, 0], pM = [1, 0, 0], pB = [2, 0, 0], qA = [0, 1, 0], qM = [1, 1, 0], qB = [2, 1.1, 0];
+  const aligned = alignG1DerivativePair(pA, pM, pB, qA, qM, qB, 1, 1);
+  assert.ok(aligned && aligned[0].every(Number.isFinite) && aligned[1].every(Number.isFinite));
+  for (const bad of [0, -1, ...makeNonFiniteValues()]) {
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, qB, bad, 1), null, `kA=${bad} must return null`);
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, qB, 1, bad), null, `kB=${bad} must return null`);
+  }
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.equal(alignG1DerivativePair(pA, pM, pB, [bad, 1, 0], qM, qB, 1, 1), null, `qA=${bad} must return null`);
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, [1, bad, 0], qB, 1, 1), null, `qM=${bad} must return null`);
+    assert.equal(alignG1DerivativePair(pA, pM, pB, qA, qM, [2, bad, 0], 1, 1), null, `qB=${bad} must return null`);
+  }
 });

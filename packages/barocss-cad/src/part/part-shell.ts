@@ -20,7 +20,7 @@ import { revolveProfile, revolveMassProperties, type RevolveInput } from '../fea
 import { transformBrep } from '../brep/brep-transform.js';
 import { unsupportedSIInertia } from '../brep/mass-si.js';
 import { withCavities } from '../brep/brep-glue.js';
-import { generalShell } from '../blend/general-shell.js';
+import { generalShell, parsePlanarRing2D } from '../blend/general-shell.js';
 import { closedLShellWallLimit } from '../features/closed-l-shell-profile.js';
 import { closedBoxShellWithWalls, threeOrFourOpeningBoxShellWithWalls, twoOpeningBoxShellWithWalls, boxShellWallLimit, boxShellWithWalls } from './part-box-shell.js';
 import { originalCylinderCaps, closedCylinderCaps, topOpenCylinderFloor, bottomOpenCylinderCeiling } from './part-cylinder-shell-caps.js';
@@ -37,7 +37,7 @@ import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
 import { thickenSheetExact } from '../features/offset-surface-sheet.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
-import { curveDomain, evaluateCurve, evaluateSurface, validateSurface, makeSurface } from '../core/math.js';
+import { evaluateSurface, validateSurface, makeSurface } from '../core/math.js';
 import type { CadPartDim, Solid, CadPartFeature, Result, Tools, PartHelpers, Part, Finish, SweepStep } from './part-model.js';
 import { CadPartError, CadPartLimits, affine, boolean, brepOf, facetTriangles, movedMass, profiling, sweepBrep } from './part-runtime.js';
 import { finishEdges } from './part-finish.js';
@@ -128,52 +128,32 @@ function extractOpenSheetComponents(body: Brep, openSet: ReadonlySet<string>, id
       }
     }
 
-    const usedLoopIds = new Set<string>();
-    const usedCoedgeIds = new Set<string>();
-    const usedEdgeIds = new Set<string>();
-    const usedVertexIds = new Set<string>();
+    const usedLoops = new Set<string>(), usedCoedges = new Set<string>(), usedEdges = new Set<string>(), usedVerts = new Set<string>();
     const edgeUseCount = new Map<string, number>();
-
-    for (const f of compFaces) {
-      for (const lid of f.loops) {
-        usedLoopIds.add(lid);
-        const lp = loops.get(lid);
-        if (!lp) continue;
-        for (const cid of lp.coedges) {
-          usedCoedgeIds.add(cid);
-          const ce = coedges.get(cid);
-          if (!ce) continue;
-          usedEdgeIds.add(ce.edge);
-          edgeUseCount.set(ce.edge, (edgeUseCount.get(ce.edge) ?? 0) + 1);
-          const e = edges.get(ce.edge);
-          if (e) {
-            usedVertexIds.add(e.vertices[0]);
-            usedVertexIds.add(e.vertices[1]);
-          }
-        }
+    for (const f of compFaces) for (const lid of f.loops) {
+      usedLoops.add(lid);
+      for (const cid of loops.get(lid)?.coedges ?? []) {
+        usedCoedges.add(cid);
+        const ce = coedges.get(cid);
+        if (!ce) continue;
+        usedEdges.add(ce.edge);
+        edgeUseCount.set(ce.edge, (edgeUseCount.get(ce.edge) ?? 0) + 1);
+        const e = edges.get(ce.edge);
+        if (e) { usedVerts.add(e.vertices[0]); usedVerts.add(e.vertices[1]); }
       }
     }
-
-    const closed = [...usedEdgeIds].every(eid => (edgeUseCount.get(eid) ?? 0) === 2);
-    const shellId = `${id}_open_sh${components.length}`;
-    const bodyId = `${id}_open_bd${components.length}`;
-    const compBrep: Brep = {
-      format: 'barocss-brep',
-      version: body.version,
-      lengthUnit: body.lengthUnit,
-      source: { family: 'shell', id: shellId },
+    const closed = [...usedEdges].every(eid => edgeUseCount.get(eid) === 2);
+    const shellId = `${id}_open_sh${components.length}`, bodyId = `${id}_open_bd${components.length}`;
+    components.push({
+      format: 'barocss-brep', version: body.version, lengthUnit: body.lengthUnit, source: { family: 'shell', id: shellId },
       bodies: [{ id: bodyId, kind: 'sheet', shells: [shellId] }],
       shells: [{ id: shellId, body: bodyId, faces: compFaces.map(f => f.id), closed }],
       faces: compFaces.map(f => ({ ...f, shell: shellId })),
-      loops: [...usedLoopIds].map(lid => loops.get(lid)!),
-      coedges: [...usedCoedgeIds].map(cid => {
-        const ce = coedges.get(cid)!;
-        return ce.twin && !usedCoedgeIds.has(ce.twin) ? { ...ce, twin: null } : ce;
-      }),
-      edges: [...usedEdgeIds].map(eid => edges.get(eid)!),
-      vertices: [...usedVertexIds].map(vid => vertexById.get(vid)!),
-    };
-    components.push(compBrep);
+      loops: [...usedLoops].map(lid => loops.get(lid)!),
+      coedges: [...usedCoedges].map(cid => { const ce = coedges.get(cid)!; return ce.twin && !usedCoedges.has(ce.twin) ? { ...ce, twin: null } : ce; }),
+      edges: [...usedEdges].map(eid => edges.get(eid)!),
+      vertices: [...usedVerts].map(vid => vertexById.get(vid)!),
+    });
   }
   return components;
 }
@@ -208,13 +188,14 @@ function shellOpenDoubleCurvedSheet(
       fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(body, 'face', n, { featureKind: 'shell' }));
     }
   }
+  const offsetFoldFail = (detail: string): never =>
+    fail('GEOMETRY', `[OFFSET_FOLDS] ${detail}`, makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'));
+  const noHollowFail = (detail: string, hint: string, limit?: number): never =>
+    fail('PARAMETER', `[SHELL_NO_HOLLOW] ${detail}`, makeDiagnostic('SHELL_NO_HOLLOW', [...open], hint, t, limit, 'mm'));
   const components = extractOpenSheetComponents(body, expandedOpen, at);
   if (!components.length) {
-    fail(
-      'PARAMETER',
-      '[SHELL_NO_HOLLOW] opening every face leaves no wall to shell; keep at least one face closed',
-      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Keep at least one face closed to form the shell wall.', open.length, Math.max(0, body.faces.length - 1), 'count'),
-    );
+    fail('PARAMETER', '[SHELL_NO_HOLLOW] opening every face leaves no wall to shell; keep at least one face closed',
+      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Keep at least one face closed to form the shell wall.', open.length, Math.max(0, body.faces.length - 1), 'count'));
   }
 
   const origBounds = brepControlBounds(body);
@@ -241,11 +222,7 @@ function shellOpenDoubleCurvedSheet(
       });
       const span = hi - lo;
       if (Number.isFinite(span) && span > 1e-6 && t >= span - 1e-6) {
-        fail(
-          'PARAMETER',
-          `[SHELL_NO_HOLLOW] a wall of ${t} mm leaves no hollow inside this body (available depth ${span.toFixed(3)} mm)`,
-          makeDiagnostic('SHELL_NO_HOLLOW', [...open], `Enter Wall less than ${span.toFixed(3)} mm.`, t, span, 'mm'),
-        );
+        noHollowFail(`a wall of ${t} mm leaves no hollow inside this body (available depth ${span.toFixed(3)} mm)`, `Enter Wall less than ${span.toFixed(3)} mm.`, span);
       }
     }
   }
@@ -258,27 +235,16 @@ function shellOpenDoubleCurvedSheet(
       const rep = checkBrepStrict(piece);
       if (!rep.valid) {
         if (onInvalidWall) onInvalidWall();
-        fail(
-          'GEOMETRY',
-          `[OFFSET_FOLDS] shell produced an invalid wall: ${rep.issues[0] ?? 'topology check failed'}`,
-          makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'),
-        );
+        offsetFoldFail(`shell produced an invalid wall: ${rep.issues[0] ?? 'topology check failed'}`);
       }
       thickened.push(piece);
     } catch (cause) {
       if (cause instanceof CadPartError) throw cause;
       const msg = cause instanceof Error ? cause.message : String(cause);
       if (/\[OFFSET_FOLDS\]|folds|inverts|non-positive volume|curvature|radius/i.test(msg)) {
-        const clean = msg.replace(/^B-rep:\s*(?:CAPABILITY:\s*(?:thicken|shell):\s*)?/, '').replace(/^\[OFFSET_FOLDS\]\s*/, '');
-        fail(
-          'GEOMETRY',
-          `[OFFSET_FOLDS] ${clean}`,
-          makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'),
-        );
+        offsetFoldFail(msg.replace(/^B-rep:\s*(?:CAPABILITY:\s*(?:thicken|shell):\s*)?/, '').replace(/^\[OFFSET_FOLDS\]\s*/, ''));
       }
-      if (cause instanceof RangeError || isMeshBrepError(cause)) {
-        fail('GEOMETRY', `[OFFSET_FOLDS] ${msg}`, makeDiagnostic('OFFSET_FOLDS', [...open], 'Reduce Wall thickness below the tightest inward curvature radius.', t, undefined, 'mm'));
-      }
+      if (cause instanceof RangeError || isMeshBrepError(cause)) offsetFoldFail(msg);
       throw cause;
     }
   }
@@ -286,24 +252,12 @@ function shellOpenDoubleCurvedSheet(
   const out = thickened.length === 1 ? thickened[0] : mergeBreps(thickened, { family: 'shell', id: at });
   const outBounds = brepControlBounds(out);
   const pad = Math.max(0.25, 0.05 * origBounds.scale);
-  if (
-    outBounds.min[0] < origBounds.min[0] - pad || outBounds.max[0] > origBounds.max[0] + pad
-    || outBounds.min[1] < origBounds.min[1] - pad || outBounds.max[1] > origBounds.max[1] + pad
-    || outBounds.min[2] < origBounds.min[2] - pad || outBounds.max[2] > origBounds.max[2] + pad
-  ) {
-    fail(
-      'PARAMETER',
-      `[SHELL_NO_HOLLOW] a wall of ${t} mm extends outside this body`,
-      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Reduce Wall thickness so the shell stays inside the body.', t, undefined, 'mm'),
-    );
+  if ([0, 1, 2].some(c => outBounds.min[c] < origBounds.min[c] - pad || outBounds.max[c] > origBounds.max[c] + pad)) {
+    noHollowFail(`a wall of ${t} mm extends outside this body`, 'Reduce Wall thickness so the shell stays inside the body.');
   }
   const outVol = brepMassVolumeSafe(out);
   if (!(outVol > 1e-9) || (origVol > 1e-9 && outVol >= origVol * 1.005)) {
-    fail(
-      'PARAMETER',
-      `[SHELL_NO_HOLLOW] a wall of ${t} mm leaves no valid hollow inside this body`,
-      makeDiagnostic('SHELL_NO_HOLLOW', [...open], 'Reduce Wall thickness below the body thickness.', t, undefined, 'mm'),
-    );
+    noHollowFail(`a wall of ${t} mm leaves no valid hollow inside this body`, 'Reduce Wall thickness below the body thickness.');
   }
   return out;
 }
@@ -374,12 +328,11 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const names = open as string[], part = target[0], expect = expectOf(f, fail);
       const join = f.join;
       if (join !== undefined && join !== 'sharp' && join !== 'arc') fail('INPUT', 'Shell join must be sharp or arc.');
-      const floorThickness = f.floorThickness;
-      if (floorThickness !== undefined && (typeof floorThickness !== 'number' || !Number.isFinite(floorThickness) || floorThickness < ExtrudedProfileLimits.minimumLengthMM))
-        fail('PARAMETER', `Shell floor thickness must be at least ${ExtrudedProfileLimits.minimumLengthMM} mm.`);
-      const ceilingThickness = f.ceilingThickness;
-      if (ceilingThickness !== undefined && (typeof ceilingThickness !== 'number' || !Number.isFinite(ceilingThickness) || ceilingThickness < ExtrudedProfileLimits.minimumLengthMM))
-        fail('PARAMETER', `Shell ceiling thickness must be at least ${ExtrudedProfileLimits.minimumLengthMM} mm.`);
+      const floorThickness = f.floorThickness, ceilingThickness = f.ceilingThickness;
+      for (const [val, lbl] of [[floorThickness, 'floor'], [ceilingThickness, 'ceiling']] as const) {
+        if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val) || val < ExtrudedProfileLimits.minimumLengthMM))
+          fail('PARAMETER', `Shell ${lbl} thickness must be at least ${ExtrudedProfileLimits.minimumLengthMM} mm.`);
+      }
       const pairedCaps = floorThickness !== undefined && ceilingThickness !== undefined;
       if (pairedCaps && names.length)
         fail('INPUT', 'Independent Shell floor and ceiling thicknesses need a closed body with no openings.');
@@ -393,10 +346,8 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const openingSign = names[0] === `${targetId}.bottom` ? -1 : 1;
       if (pairedCaps && limit === undefined && cylinder === undefined)
         fail('CAPABILITY', 'Independent closed Shell caps need one original zero-draft upright orthogonal L extrusion.');
-      if (!pairedCaps && floorThickness !== undefined && (limit === undefined && cylinder === undefined || names.length !== 1 || names[0] !== `${targetId}.top`))
-        fail('CAPABILITY', 'Independent Shell floor needs one original zero-draft upright orthogonal L or literal unplaced XY solid-circle extrusion with only its exact top cap opened.');
-      if (!pairedCaps && ceilingThickness !== undefined && (limit === undefined && cylinder === undefined || names.length !== 1 || names[0] !== `${targetId}.bottom`))
-        fail('CAPABILITY', 'Independent Shell ceiling needs one original zero-draft upright orthogonal L or literal unplaced XY solid-circle extrusion with only its exact bottom cap opened.');
+      if (!pairedCaps && capThickness !== undefined && (limit === undefined && cylinder === undefined || names.length !== 1 || names[0] !== `${targetId}.${floorThickness !== undefined ? 'top' : 'bottom'}`))
+        fail('CAPABILITY', `Independent Shell ${capLabel} needs one original zero-draft upright orthogonal L or literal unplaced XY solid-circle extrusion with only its exact ${floorThickness !== undefined ? 'top' : 'bottom'} cap opened.`);
       if (join !== undefined && (names.length > 0 && !capOpening || limit === undefined))
         fail('CAPABILITY', 'Explicit Shell join needs one original closed zero-draft upright orthogonal L extrusion, or its single exact original top cap or bottom cap.');
       if (capThickness !== undefined && limit !== undefined
@@ -416,12 +367,13 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
           }
           if (expect) checkExpected(brep, expect, false, 'shell', fail);
         }
+        const isStrictOriginalL = (orig: Brep) =>
+          checkBrepStrict(orig).valid && isSingleClosedSolid(orig) && orig.faces.length === 8 && new Set(orig.faces.map(face => face.name)).size === 8;
         if (floorThickness !== undefined && ceilingThickness !== undefined) {
           if (cylinder) return { kind: 'solid', parts: [closedCylinderCaps(part, cylinder, thickness, floorThickness, ceilingThickness, at, fail)] };
-          const original = brepOf(part, f.target), input = checkBrepStrict(original);
+          const original = brepOf(part, f.target);
           const stock = part.solid.kind === 'upright' ? part.solid.solid : fail('CAPABILITY', 'Independent closed Shell caps need original upright stock.');
-          if (!input.valid || !isSingleClosedSolid(original) || original.faces.length !== 8 || new Set(original.faces.map(face => face.name)).size !== 8)
-            fail('REFERENCE', 'Independent closed Shell caps need one strict original L prism.');
+          if (!isStrictOriginalL(original)) fail('REFERENCE', 'Independent closed Shell caps need one strict original L prism.');
           const slab = stock.slabs[0], height = slab.z1 - slab.z0, z0 = slab.z0 + floorThickness, z1 = slab.z1 - ceilingThickness;
           if (!(height - floorThickness - ceilingThickness >= ExtrudedProfileLimits.minimumLengthMM
             && z1 - z0 >= ExtrudedProfileLimits.minimumLengthMM && z0 > slab.z0 && z1 < slab.z1))
@@ -438,16 +390,17 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
             fail('GEOMETRY', '[SHELL_NOT_CLOSED] independent closed L caps could not retain one strict cavity and the original outer supports.');
           return { kind: 'solid', parts: [{ ...result, brep }] };
         }
+        const checkOriginalCap = (orig: Brep) => {
+          const cs = orig.faces.filter(face => face.name === names[0]), sp = cs[0] && faceGeometry(cs[0]);
+          const st = (openingSign === 1 ? Math.max : Math.min)(...orig.vertices.map(v => v.point[2]));
+          return cs.length === 1 && cs[0].loops.length === 1 && sp?.kind === 'plane' && sp.n[2] === openingSign && sp.o[2] === st;
+        };
         if (capThickness !== undefined) {
           if (cylinder) return { kind: 'solid', parts: [floorThickness !== undefined
             ? topOpenCylinderFloor(part, cylinder, thickness, floorThickness, names[0], at, fail)
             : bottomOpenCylinderCeiling(part, cylinder, thickness, capThickness, names[0], at, fail)] };
-          const original = brepOf(part, f.target), input = checkBrepStrict(original);
-          const caps = original.faces.filter(face => face.name === names[0]), support = caps[0] && faceGeometry(caps[0]);
-          const capName = openingSign === 1 ? 'top' : 'bottom', station = (openingSign === 1 ? Math.max : Math.min)(...original.vertices.map(vertex => vertex.point[2]));
-          if (!input.valid || original.bodies.length !== 1 || original.shells.length !== 1 || original.faces.length !== 8
-            || new Set(original.faces.map(face => face.name)).size !== 8 || caps.length !== 1 || caps[0].loops.length !== 1
-            || support?.kind !== 'plane' || support.n[2] !== openingSign || support.o[2] !== station)
+          const original = brepOf(part, f.target), capName = openingSign === 1 ? 'top' : 'bottom';
+          if (!isStrictOriginalL(original) || !checkOriginalCap(original))
             fail('REFERENCE', `Independent Shell ${capLabel} needs one strict original L prism and its unambiguous exact ${capName} cap.`);
           const stock = part.solid.kind === 'upright' ? part.solid.solid : fail('CAPABILITY', `Independent Shell ${capLabel} needs original upright stock.`);
           const slab = stock.slabs[0], height = slab.z1 - slab.z0;
@@ -463,25 +416,16 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
             || report.counts.loops !== (sharp ? 16 : 17) || report.counts.edges !== (sharp ? 36 : 39) || report.counts.vertices !== (sharp ? 24 : 26)
             || !brep.coedges.every(use => !!use.pcurve) || !singleLCapOpening(brep, original, names[0], capThickness, openingSign)
             || !lWallSupports(brep, original, stock, thickness, at, sharp)
-            || !original.faces.every(face => {
-              const matches = brep.faces.filter(candidate => candidate.name === face.name), old = faceGeometry(face);
-              const current = matches[0] && faceGeometry(matches[0]);
-              return matches.length === 1 && old.kind === 'plane' && current?.kind === 'plane'
-                && old.n.every((value, axis) => value === current.n[axis]) && dot(old.n, sub(current.o, old.o)) === 0;
-            }))
+            || !matchesOriginalPlanes(brep.faces, original.faces, false))
             fail('GEOMETRY', `[SHELL_NOT_CLOSED] independent L ${capLabel} could not retain one strict ${sharp ? 'Sharp' : 'Round'} ${capName} opening and its original outer supports.`);
           return { kind: 'solid', parts: [{ ...result, brep }] };
         }
         if (join !== undefined) {
-          const original = brepOf(part, f.target), input = checkBrepStrict(original);
-          if (!input.valid || original.bodies.length !== 1 || original.shells.length !== 1 || original.faces.length !== 8)
+          const original = brepOf(part, f.target);
+          if (!checkBrepStrict(original).valid || original.bodies.length !== 1 || original.shells.length !== 1 || original.faces.length !== 8)
             fail('CAPABILITY', 'Explicit Shell join needs one strict original L prism.');
-          if (capOpening) {
-            const caps = original.faces.filter(face => face.name === names[0]), cap = caps[0], support = cap && faceGeometry(cap);
-            const station = (openingSign === 1 ? Math.max : Math.min)(...original.vertices.map(vertex => vertex.point[2]));
-            if (caps.length !== 1 || cap.loops.length !== 1 || support?.kind !== 'plane' || support.n[2] !== openingSign || support.o[2] !== station)
-              fail('REFERENCE', `Explicit Shell join needs one unambiguous original ${openingSign === 1 ? 'top' : 'bottom'} cap.`);
-          }
+          if (capOpening && !checkOriginalCap(original))
+            fail('REFERENCE', `Explicit Shell join needs one unambiguous original ${openingSign === 1 ? 'top' : 'bottom'} cap.`);
           try {
             const brep = generalShell(original, thickness, new Set(names), at, join), report = checkBrepStrict(brep);
             if (!report.valid || brep.bodies.length !== 1 || brep.shells.length !== (capOpening ? 1 : 2)
@@ -558,24 +502,31 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
   throw new Error(`shellOperation: ${f.kind} is not one of its features`);
 }
 
+const loopEdgesSatisfyZ = (brep: Brep, loopIds: readonly string[], pred: (z: number) => boolean): boolean => {
+  const { loops, coedges, edges } = brepEdgeMaps(brep);
+  return loopIds.every(lid => {
+    const lp = loops.get(lid);
+    return !!lp && lp.coedges.every(cid => {
+      const ed = edges.get(coedges.get(cid)?.edge ?? '');
+      return !!ed && ed.curve.controlPoints.every(pt => pred(pt[2]));
+    });
+  });
+};
+
 /** An opened L has one cap annulus, an intact opposite cap, and a cavity floor/ceiling at the wall depth. */
 function singleLCapOpening(brep: Brep, original: Brep, capName: string, thickness: number, sign: 1 | -1): boolean {
   const levels = [...new Set(original.vertices.map(v => v.point[2]))].sort((a, b) => a - b), [lo, hi] = levels;
   if (levels.length !== 2) return false;
   const roundoff = 128 * Number.EPSILON * Math.max(1, Math.abs(lo), Math.abs(hi), thickness);
   const horizontal = brep.faces.map(face => ({ face, support: faceGeometry(face) })).filter(item => item.support.kind === 'plane' && Math.abs(item.support.n[2]) === 1);
-  const at = (z: number, sign: number) => horizontal.filter(item => item.support.kind === 'plane' && item.support.n[2] === sign && Math.abs(item.support.o[2] - z) <= roundoff);
+  const at = (z: number, s: number) => horizontal.filter(item => item.support.kind === 'plane' && item.support.n[2] === s && Math.abs(item.support.o[2] - z) <= roundoff);
   const rimStation = sign === 1 ? hi : lo, retainedStation = sign === 1 ? lo : hi;
   const rim = at(rimStation, sign), retained = at(retainedStation, -sign), cavity = at(retainedStation + sign * thickness, sign), cap = rim[0]?.face;
   if (horizontal.length !== 3 || rim.length !== 1 || retained.length !== 1 || cavity.length !== 1 || cap?.name !== capName
     || retained[0].face.loops.length !== 1 || cavity[0].face.loops.length !== 1 || cap.loops.length !== 2) return false;
   const loops = cap.loops.map(id => brep.loops.find(loop => loop.id === id));
-  if (loops.filter(loop => loop?.kind === 'outer').length !== 1 || loops.filter(loop => loop?.kind === 'inner').length !== 1) return false;
-  const coedges = indexById(brep.coedges), edges = indexById(brep.edges);
-  return loops.every(loop => loop && loop.coedges.every(id => {
-    const use = coedges.get(id), edge = use && edges.get(use.edge);
-    return edge && edge.curve.controlPoints.every(point => Math.abs(point[2] - rimStation) <= roundoff);
-  }));
+  return loops.filter(l => l?.kind === 'outer').length === 1 && loops.filter(l => l?.kind === 'inner').length === 1
+    && loopEdgesSatisfyZ(brep, cap.loops, z => Math.abs(z - rimStation) <= roundoff);
 }
 
 /** The named inner planes and optional Round chart belong to the certified original side supports. */
@@ -640,6 +591,13 @@ function independentLCapHollow(stock: PrismaticSolid, thickness: number, z0: num
   return { ...hollow, caps: [{ z: z0, regions, tag: `${id}.floor` }, { z: z1, regions, tag: `${id}.ceiling` }] };
 }
 
+const matchesOriginalPlanes = (candFaces: readonly Brep['faces'][number][], origFaces: readonly Brep['faces'][number][], singleLoop: boolean): boolean =>
+  origFaces.every(face => {
+    const m = candFaces.filter(c => c.name === face.name), old = faceGeometry(face), cur = m[0] && faceGeometry(m[0]);
+    return m.length === 1 && (!singleLoop || m[0].loops.length === 1) && old.kind === 'plane' && cur?.kind === 'plane'
+      && old.n.every((v, axis) => v === cur.n[axis]) && dot(old.n, sub(cur.o, old.o)) === 0;
+  });
+
 /** The eight original faces enclose one internal shell whose floor and ceiling oppose each other. */
 function closedLCapCavity(brep: Brep, original: Brep, stock: PrismaticSolid, z0: number, z1: number, id: string): boolean {
   const [outer, cavity] = brep.bodies[0].shells;
@@ -647,11 +605,7 @@ function closedLCapCavity(brep: Brep, original: Brep, stock: PrismaticSolid, z0:
   const innerFaces = brep.faces.filter(face => face.shell === cavity);
   if (outer === cavity || outerFaces.length !== 8 || outerFaces.some(face => !originalNames.has(face.name))
     || innerFaces.length !== brep.faces.length - 8 || new Set(brep.faces.map(face => face.name)).size !== brep.faces.length) return false;
-  if (!original.faces.every(face => {
-    const matches = outerFaces.filter(candidate => candidate.name === face.name), old = faceGeometry(face), current = matches[0] && faceGeometry(matches[0]);
-    return matches.length === 1 && matches[0].loops.length === 1 && old.kind === 'plane' && current?.kind === 'plane'
-      && old.n.every((value, axis) => value === current.n[axis]) && dot(old.n, sub(current.o, old.o)) === 0;
-  })) return false;
+  if (!matchesOriginalPlanes(outerFaces, original.faces, true)) return false;
   const horizontal = brep.faces.filter(face => { const support = faceGeometry(face); return support.kind === 'plane' && Math.abs(support.n[2]) === 1; });
   const roundoff = 128 * Number.EPSILON * Math.max(1, Math.abs(z0), Math.abs(z1), ...original.vertices.flatMap(vertex => vertex.point.map(Math.abs)));
   const capAt = (name: string, shell: string, z: number, normal: number) => {
@@ -665,14 +619,7 @@ function closedLCapCavity(brep: Brep, original: Brep, stock: PrismaticSolid, z0:
     || !originals.every(face => { const support = faceGeometry(face); return support.kind === 'plane'
       && (support.n[2] === -1 && Math.abs(support.o[2] - slab.z0) <= roundoff || support.n[2] === 1 && Math.abs(support.o[2] - slab.z1) <= roundoff); })
     || !capAt(`${id}.floor`, cavity, z0, 1) || !capAt(`${id}.ceiling`, cavity, z1, -1)) return false;
-  const loops = indexById(brep.loops), uses = indexById(brep.coedges), edges = indexById(brep.edges);
-  return innerFaces.every(face => face.loops.length === 1 && face.loops.every(loopId => {
-    const loop = loops.get(loopId);
-    return loop?.coedges.every(useId => {
-      const use = uses.get(useId), edge = use && edges.get(use.edge);
-      return edge && edge.curve.controlPoints.every(point => point[2] >= z0 - roundoff && point[2] <= z1 + roundoff);
-    });
-  }));
+  return innerFaces.every(face => face.loops.length === 1 && loopEdgesSatisfyZ(brep, face.loops, z => z >= z0 - roundoff && z <= z1 + roundoff));
 }
 
 /** Authored ownership and the evaluated straight section must describe the same unplaced original L. */
@@ -755,77 +702,39 @@ export function shellOf(part: Part, t: number, open: string[], at: string, fail:
 const PRISMATIC_X_AXIS: Point = [1, 0, 0];
 const PRISMATIC_Y_AXIS: Point = [0, 1, 0];
 
-function extractOrientedCapLoops2D(
-  body: Brep,
-  capFace: Brep['faces'][number],
-  origin: Point,
-  e1: Point,
-  e2: Point,
-  u: Point,
-  axisTol: number,
-  edgeTag?: (edgeId: string) => string | undefined,
-): {
-  readonly outerRing: CurveSegment2[];
-  readonly orientedHoles: CurveSegment2[][];
-  readonly loops: Map<string, Brep['loops'][number]>;
-  readonly coedges: Map<string, Brep['coedges'][number]>;
-} | null {
-  const proj2 = (p: Point): XY => {
-    const d = sub(p, origin);
-    return [dot(d, e1), dot(d, e2)];
-  };
-  const { loops, coedges, edges } = brepEdgeMaps(body);
-  const TAU2 = 2 * Math.PI;
-  const wrap2 = (a: number): number => ((a % TAU2) + TAU2) % TAU2;
+const regionArea2D = (rs: readonly CurveRegion2[]): number => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
+const orientRing2D = (ring: readonly CurveSegment2[], wantCCW = true): CurveSegment2[] =>
+  (wantCCW ? regionArea2D([{ outer: ring, holes: [] }]) < 0 : regionArea2D([{ outer: ring, holes: [] }]) > 0)
+    ? [...ring].reverse().map(segReverse)
+    : [...ring];
 
+function extractOrientedCapLoops2D(
+  body: Brep, capFace: Brep['faces'][number], origin: Point, e1: Point, e2: Point, u: Point, axisTol: number,
+  edgeTag?: (edgeId: string) => string | undefined,
+): { readonly outerRing: CurveSegment2[]; readonly orientedHoles: CurveSegment2[][]; readonly loops: Map<string, Brep['loops'][number]>; readonly coedges: Map<string, Brep['coedges'][number]> } | null {
+  const proj2 = (p: Point): XY => { const d = sub(p, origin); return [dot(d, e1), dot(d, e2)]; };
+  const { loops, coedges, edges } = brepEdgeMaps(body);
+  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs)));
   let outerRing: CurveSegment2[] | null = null;
   const holeRings: CurveSegment2[][] = [];
   for (const lid of capFace.loops) {
     const lp = loops.get(lid)!;
-    const segs: CurveSegment2[] = [];
-    for (const cid of lp.coedges) {
-      const ce = coedges.get(cid)!;
-      const e = edges.get(ce.edge)!;
-      const tag = edgeTag?.(e.id);
-      const c = e.curve;
-      const [t0, t1] = curveDomain(c);
-      const pStart = evaluateCurve(c, isForward(ce) ? t0 : t1);
-      const pEnd = evaluateCurve(c, isForward(ce) ? t1 : t0);
-      if (isLineCurve(c)) {
-        segs.push({ kind: 'line', a: proj2(pStart), b: proj2(pEnd), ...(tag ? { tag } : {}) });
-      } else {
-        const circ = circleOf(c);
-        if (!circ) return null;
-        const cn = unitCross(circ.e1, circ.e2);
-        if (Math.abs(Math.abs(dot(cn, u)) - 1) > axisTol) return null;
-        const c2 = proj2(circ.c);
-        const pMid = evaluateCurve(c, 0.5 * (t0 + t1));
-        const ang2 = (pt: Point): number => {
-          const q = proj2(pt);
-          return Math.atan2(q[1] - c2[1], q[0] - c2[0]);
-        };
-        const aStart = ang2(pStart), aMid = ang2(pMid), aEnd = ang2(pEnd);
-        const ccw = wrap2(aEnd - aStart) || TAU2;
-        const viaM = wrap2(aMid - aStart);
-        const sweep = viaM < ccw ? ccw : ccw - TAU2;
-        segs.push({ kind: 'arc', c: c2, r: circ.r, t0: aStart, sweep, ...(tag ? { tag } : {}) });
+    const uses = lp.coedges.map(cid => {
+      const ce = coedges.get(cid)!, e = edges.get(ce.edge)!;
+      if (!isLineCurve(e.curve)) {
+        const circ = circleOf(e.curve);
+        if (!circ || Math.abs(Math.abs(dot(unitCross(circ.e1, circ.e2), u)) - 1) > axisTol) return null;
       }
-    }
-    if (!segs.length) return null;
+      return { edge: e.id, curve: e.curve, forward: isForward(ce) };
+    });
+    if (uses.some(x => x === null)) return null;
+    const raw = parsePlanarRing2D(uses as { edge: string; curve: Brep['edges'][number]['curve']; forward: boolean }[], proj2, size, false);
+    if (!raw?.length) return null;
+    const segs = raw.map(s => { const t = edgeTag?.(s.tag!); return t ? { ...s, tag: t } : { ...s, tag: undefined }; });
     if (lp.kind === 'outer') outerRing = segs;
     else holeRings.push(segs);
   }
-  if (!outerRing) return null;
-  const orientLoop = (ring: CurveSegment2[], wantCCW: boolean): CurveSegment2[] => {
-    const area = regionMoments({ outer: ring, holes: [] })[0];
-    return (wantCCW ? area < 0 : area > 0) ? [...ring].reverse().map(segReverse) : ring;
-  };
-  return {
-    outerRing: orientLoop(outerRing, true),
-    orientedHoles: holeRings.map(h => orientLoop(h, false)),
-    loops,
-    coedges,
-  };
+  return outerRing ? { outerRing: orientRing2D(outerRing, true), orientedHoles: holeRings.map(h => orientRing2D(h, false)), loops, coedges } : null;
 }
 
 /**
@@ -834,12 +743,34 @@ function extractOrientedCapLoops2D(
  * Extracts the exact 2D cap loops perpendicular to the extrusion axis, runs fast 2D erosion (`hollowOf`),
  * subtracts the inner prism, and transforms back to the source 3D frame.
  */
+type PlanarCapRec = { face: Brep['faces'][number]; n: Point; o: Point };
+function findOppositeCapFrame<M>(
+  planes: readonly PlanarCapRec[],
+  tol: number,
+  check: (lo: PlanarCapRec, hi: PlanarCapRec, axis: Point) => M | null,
+): { capLo: PlanarCapRec; capHi: PlanarCapRec; u: Point; zLo: number; zHi: number; e1: Point; e2: Point; origin: Point; meta: M } | null {
+  for (let i = 0; i < planes.length; i++) {
+    for (let j = i + 1; j < planes.length; j++) {
+      const a = planes[i], b = planes[j];
+      if (dot(a.n, b.n) > -1 + 1e-6) continue;
+      const za = dot(a.o, a.n), zb = dot(b.o, a.n);
+      if (Math.abs(za - zb) <= tol) continue;
+      const hi = za > zb ? a : b, lo = za > zb ? b : a, u = hi.n;
+      const zLo = dot(lo.o, u), zHi = dot(hi.o, u);
+      if (!(zHi > zLo + tol)) continue;
+      const meta = check(lo, hi, u);
+      if (meta === null) continue;
+      const e1 = unitCross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS);
+      return { capLo: lo, capHi: hi, u, zLo, zHi, e1, e2: cross(u, e1), origin: scale(u, zLo), meta };
+    }
+  }
+  return null;
+}
+
 function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string, fail: Tools['fail']): Brep | null {
   if (body.bodies.length !== 1 || body.shells.length !== 1 || !body.shells[0].closed || body.faces.length < 4) return null;
-  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs)));
-  const tol = 1e-6 * size;
-  const geoms = new Map<string, ReturnType<typeof faceGeometry>>();
-  const planes: { face: Brep['faces'][number]; n: Point; o: Point }[] = [];
+  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs))), tol = 1e-6 * size;
+  const geoms = new Map<string, ReturnType<typeof faceGeometry>>(), planes: PlanarCapRec[] = [];
   let hasCylinder = false;
   for (const f of body.faces) {
     if (isFacetFace(f)) return null;
@@ -851,59 +782,19 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
     geoms.set(f.id, g);
   }
   if (!hasCylinder || planes.length < 2) return null;
-
-  // Find two opposite parallel cap planes perpendicular to every side face's rulings.
-  let capLo: (typeof planes)[number] | null = null;
-  let capHi: (typeof planes)[number] | null = null;
-  let u: Point | null = null;
-  let zLo = 0, zHi = 0;
-  for (let i = 0; i < planes.length && !u; i++) {
-    for (let j = i + 1; j < planes.length; j++) {
-      const a = planes[i], b = planes[j];
-      if (dot(a.n, b.n) > -1 + 1e-6) continue;
-      const cand = a.n;
-      const za = dot(a.o, cand), zb = dot(b.o, cand);
-      if (Math.abs(za - zb) <= tol) continue;
-      const hi = za > zb ? a : b;
-      const lo = za > zb ? b : a;
-      const axis = hi.n;
-      let ok = true;
-      for (const f of body.faces) {
-        if (f === hi.face || f === lo.face) continue;
-        const g = geoms.get(f.id)!;
-        if (g.kind === 'plane') {
-          if (Math.abs(dot(unit(g.n), axis)) > 1e-5) { ok = false; break; }
-        } else if (g.kind === 'cylinder') {
-          if (len(cross(unit(g.a), axis)) > 1e-5) { ok = false; break; }
-        }
-      }
-      if (ok) {
-        capHi = hi;
-        capLo = lo;
-        u = axis;
-        zLo = dot(lo.o, axis);
-        zHi = dot(hi.o, axis);
-        break;
-      }
+  const frame = findOppositeCapFrame(planes, tol, (lo, hi, axis) => {
+    for (const f of body.faces) {
+      if (f === hi.face || f === lo.face) continue;
+      const g = geoms.get(f.id)!;
+      if (g.kind === 'plane' ? Math.abs(dot(unit(g.n), axis)) > 1e-5 : g.kind === 'cylinder' && len(cross(unit(g.a), axis)) > 1e-5) return null;
     }
-  }
-  if (!u || !capLo || !capHi || !(zHi > zLo + tol)) return null;
+    return true;
+  });
+  if (!frame) return null;
+  const { capLo, capHi, u, zLo, zHi, e1, e2, origin } = frame;
 
-  const e1 = unitCross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS);
-  const e2 = cross(u, e1);
-  const origin = scale(u, zLo);
-
-  const facesOfEdge = new Map<string, Brep['faces'][number][]>();
-  const loops = indexById(body.loops);
-  const coedges = indexById(body.coedges);
-  for (const f of body.faces) {
-    for (const lid of f.loops) {
-      for (const cid of loops.get(lid)!.coedges) {
-        const eid = coedges.get(cid)!.edge;
-        appendToMapArray(facesOfEdge, eid, f);
-      }
-    }
-  }
+  const { loops, coedges } = brepEdgeMaps(body), facesOfEdge = new Map<string, Brep['faces'][number][]>();
+  for (const f of body.faces) for (const lid of f.loops) for (const cid of loops.get(lid)!.coedges) appendToMapArray(facesOfEdge, coedges.get(cid)!.edge, f);
   const capLoops = extractOrientedCapLoops2D(
     body,
     capHi.face,
@@ -948,33 +839,7 @@ function tryPrismaticBrepShell(body: Brep, t: number, open: string[], at: string
 const flipAnalyticDescriptor = (a: AnalyticSurfaceDescriptor | undefined): AnalyticSurfaceDescriptor | undefined => a ? flipAnalytic(a) : undefined;
 
 function ringToProfileInputs(ring: readonly CurveSegment2[]): ProfileSegmentInput[] | null {
-  const TAU2 = 2 * Math.PI;
-  const out: ProfileSegmentInput[] = [];
-  for (const s of ring) {
-    if (s.kind === 'line') {
-      out.push({ kind: 'line', start: s.a });
-    } else if (s.kind === 'arc') {
-      const dir = s.sweep >= 0 ? ('ccw' as const) : ('cw' as const);
-      const absSweep = Math.abs(s.sweep);
-      if (absSweep >= TAU2 - 1e-6) {
-        const aMid = s.t0 + s.sweep * 0.5;
-        out.push(
-          { kind: 'arc', start: [s.c[0] + s.r * Math.cos(s.t0), s.c[1] + s.r * Math.sin(s.t0)], center: s.c, direction: dir },
-          { kind: 'arc', start: [s.c[0] + s.r * Math.cos(aMid), s.c[1] + s.r * Math.sin(aMid)], center: s.c, direction: dir },
-        );
-      } else {
-        out.push({
-          kind: 'arc',
-          start: [s.c[0] + s.r * Math.cos(s.t0), s.c[1] + s.r * Math.sin(s.t0)],
-          center: s.c,
-          direction: dir,
-        });
-      }
-    } else {
-      return null;
-    }
-  }
-  return out.length ? out : null;
+  try { return profileOfRingImpl(ring, true); } catch { return null; }
 }
 
 /**
@@ -986,101 +851,45 @@ function ringToProfileInputs(ring: readonly CurveSegment2[]): ProfileSegmentInpu
  */
 function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string): Brep | null {
   if (body.bodies.length !== 1 || body.shells.length !== 1 || !body.shells[0].closed || body.faces.length < 4) return null;
-  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs)));
-  const tol = 1e-6 * size;
-  const planes: { face: Brep['faces'][number]; n: Point; o: Point }[] = [];
+  const size = Math.max(1, ...body.vertices.flatMap(v => v.point.map(Math.abs))), tol = 1e-6 * size;
+  const planes: PlanarCapRec[] = [];
   for (const f of body.faces) {
     if (isFacetFace(f)) return null;
-    let g: ReturnType<typeof faceGeometry>;
-    try { g = faceGeometry(f, size); } catch { g = { kind: 'other' }; }
-    if (g.kind === 'plane') planes.push({ face: f, n: unit(g.n), o: g.o });
+    try { const g = faceGeometry(f, size); if (g.kind === 'plane') planes.push({ face: f, n: unit(g.n), o: g.o }); } catch { /* non-planar */ }
   }
   if (planes.length < 2) return null;
-
-  // Locate two opposite parallel planar caps such that every remaining face has uniform non-zero draft slope along `u`.
-  let capLo: (typeof planes)[number] | null = null;
-  let capHi: (typeof planes)[number] | null = null;
-  let u: Point | null = null;
-  let zLo = 0, zHi = 0;
-  let sinAlpha = 0;
-
   const faceNormalAt = (f: Brep['faces'][number], fu: number, fv: number): Point | null => {
-    const S = nurbsOf(f);
-    const u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1];
-    const v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1];
+    const S = nurbsOf(f), u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1], v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1];
     const um = u0 + fu * (u1 - u0), vm = v0 + fv * (v1 - v0);
-    const du = Math.max(1e-6 * (u1 - u0), 1e-9), dv = Math.max(1e-6 * (v1 - v0), 1e-9);
-    const P0 = evaluateSurface(S, um, vm);
-    const Pu = evaluateSurface(S, Math.min(u1, um + du), vm);
-    const Pv = evaluateSurface(S, um, Math.min(v1, vm + dv));
-    const raw = triCross(P0, Pu, Pv);
-    if (!(len(raw) > 1e-12)) return null;
-    return unit(scale(raw, senseSign(f.sense)));
+    const raw = triCross(evaluateSurface(S, um, vm), evaluateSurface(S, Math.min(u1, um + Math.max(1e-6 * (u1 - u0), 1e-9)), vm), evaluateSurface(S, um, Math.min(v1, vm + Math.max(1e-6 * (v1 - v0), 1e-9))));
+    return len(raw) > 1e-12 ? unit(scale(raw, senseSign(f.sense))) : null;
   };
-
-  for (let i = 0; i < planes.length && !u; i++) {
-    for (let j = i + 1; j < planes.length; j++) {
-      const a = planes[i], b = planes[j];
-      if (dot(a.n, b.n) > -1 + 1e-6) continue;
-      const cand = a.n;
-      const za = dot(a.o, cand), zb = dot(b.o, cand);
-      if (Math.abs(za - zb) <= tol) continue;
-      const hi = za > zb ? a : b;
-      const lo = za > zb ? b : a;
-      const axis = hi.n;
-      let refSin: number | null = null;
-      let ok = true;
-      for (const f of body.faces) {
-        if (f === hi.face || f === lo.face) continue;
-        // A drafted extrusion side wall is ruled (linear in at least one surface parameter) and has uniform draft angle.
-        const S = nurbsOf(f);
-        if (S.degreeU > 1 && S.degreeV > 1) { ok = false; break; }
-        for (const fv of [0.2, 0.5, 0.8]) {
-          const nf = faceNormalAt(f, 0.5, fv);
-          if (!nf) { ok = false; break; }
-          const s = dot(nf, axis);
-          if (!(Math.abs(s) > 1e-4 && Math.abs(s) < 0.98)) { ok = false; break; }
-          if (refSin === null) refSin = s;
-          else if (Math.abs(s - refSin) > 2e-3) { ok = false; break; }
-        }
-        if (!ok) break;
-      }
-      if (ok && refSin !== null) {
-        capHi = hi;
-        capLo = lo;
-        u = axis;
-        zLo = dot(lo.o, axis);
-        zHi = dot(hi.o, axis);
-        sinAlpha = refSin;
-        break;
+  const frame = findOppositeCapFrame(planes, tol, (lo, hi, axis) => {
+    let refSin: number | null = null;
+    for (const f of body.faces) {
+      if (f === hi.face || f === lo.face) continue;
+      const S = nurbsOf(f);
+      if (S.degreeU > 1 && S.degreeV > 1) return null;
+      for (const fv of [0.2, 0.5, 0.8]) {
+        const nf = faceNormalAt(f, 0.5, fv);
+        if (!nf) return null;
+        const s = dot(nf, axis);
+        if (!(Math.abs(s) > 1e-4 && Math.abs(s) < 0.98) || (refSin !== null && Math.abs(s - refSin) > 2e-3)) return null;
+        refSin ??= s;
       }
     }
-  }
-  if (!u || !capLo || !capHi || !(zHi > zLo + tol)) return null;
+    return refSin;
+  });
+  if (!frame) return null;
+  const { capLo, capHi, u, zLo, zHi, e1, e2, origin, meta: sinAlpha } = frame;
 
-  const openSet = new Set(open);
-  const capLoName = capLo.face.name ?? capLo.face.id;
-  const capHiName = capHi.face.name ?? capHi.face.id;
-  for (const nm of openSet) {
-    if (nm !== capLoName && nm !== capHiName) return null;
-  }
-  const openTop = openSet.has(capHiName);
-  const openBot = openSet.has(capLoName);
-
-  const height = zHi - zLo;
-  const zInLo = openBot ? 0 : t;
-  const zInHi = openTop ? height : height - t;
+  const openSet = new Set(open), capLoName = capLo.face.name ?? capLo.face.id, capHiName = capHi.face.name ?? capHi.face.id;
+  if ([...openSet].some(nm => nm !== capLoName && nm !== capHiName)) return null;
+  const openTop = openSet.has(capHiName), openBot = openSet.has(capLoName);
+  const height = zHi - zLo, zInLo = openBot ? 0 : t, zInHi = openTop ? height : height - t;
   if (!(zInHi > zInLo + 1e-3)) return null;
-
-  const alpha = Math.asin(sinAlpha);
-  const draftDeg = (alpha * 180) / Math.PI;
-  if (!(Math.abs(draftDeg) < 88)) return null;
-  const dInLo = zInLo * Math.tan(alpha) + t / Math.cos(alpha);
-  if (!(dInLo > 1e-6)) return null;
-
-  const e1 = unitCross(u, Math.abs(dot(u, PRISMATIC_X_AXIS)) < 0.9 ? PRISMATIC_X_AXIS : PRISMATIC_Y_AXIS);
-  const e2 = cross(u, e1);
-  const origin = scale(u, zLo);
+  const alpha = Math.asin(sinAlpha), draftDeg = (alpha * 180) / Math.PI, dInLo = zInLo * Math.tan(alpha) + t / Math.cos(alpha);
+  if (!(Math.abs(draftDeg) < 88) || !(dInLo > 1e-6)) return null;
 
   const capLoops = extractOrientedCapLoops2D(body, capLo.face, origin, e1, e2, u, 1e-4);
   if (!capLoops) return null;
@@ -1146,120 +955,39 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
 
   // Open-cap drafted shell: directly assemble outer faces (minus opened cap), reversed inner faces
   // (minus opened cap), and exact planar rim cap(s) with outer loop from `body` and hole loop(s) from `inner`.
-  const vertices: { id: string; point: Point; tolerance?: number }[] = body.vertices.map(v => ({
-    id: `o_${v.id}`,
-    point: v.point,
-    tolerance: v.tolerance,
-  }));
-  const edgesOut: { id: string; name?: string; curve: Brep['edges'][number]['curve']; vertices: [string, string]; tolerance?: number }[] = body.edges.map(e => ({
-    id: `o_${e.id}`,
-    name: e.name,
-    curve: e.curve,
-    vertices: [`o_${e.vertices[0]}`, `o_${e.vertices[1]}`],
-    tolerance: e.tolerance,
-  }));
-
+  const vertices: { id: string; point: Point; tolerance?: number }[] = [];
+  const edgesOut: { id: string; name?: string; curve: Brep['edges'][number]['curve']; vertices: [string, string]; tolerance?: number }[] = [];
+  const pushTopo = (src: Brep, pfx: string) => {
+    for (const v of src.vertices) vertices.push({ id: `${pfx}${v.id}`, point: v.point, tolerance: v.tolerance });
+    for (const e of src.edges) edgesOut.push({ id: `${pfx}${e.id}`, name: e.name, curve: e.curve, vertices: [`${pfx}${e.vertices[0]}`, `${pfx}${e.vertices[1]}`], tolerance: e.tolerance });
+  };
+  pushTopo(body, 'o_');
   const facesOut: BrepFaceInput[] = [];
-  const outerLoopUses = (f: Brep['faces'][number]) => f.loops.map((lid, li) => {
-    const lp = loops.get(lid)!;
-    return {
-      kind: li === 0 ? ('outer' as const) : ('inner' as const),
-      uses: lp.coedges.map(cid => {
-        const ce = coedges.get(cid)!;
-        return { edge: `o_${ce.edge}`, sense: ce.sense };
-      }),
-    };
-  });
+  const outerLoopUses = (f: Brep['faces'][number]) => f.loops.map((lid, li) => ({
+    kind: li === 0 ? ('outer' as const) : ('inner' as const),
+    uses: loops.get(lid)!.coedges.map(cid => { const ce = coedges.get(cid)!; return { edge: `o_${ce.edge}`, sense: ce.sense }; }),
+  }));
+  const pushOuterFace = (f: Brep['faces'][number], fallbackName?: string, extra?: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[]) =>
+    facesOut.push({ id: `o_${f.id}`, name: f.name ?? fallbackName, surface: nurbsOf(f), sense: f.sense, ...(f.analytic ? { analytic: f.analytic } : {}), loops: extra ? [...outerLoopUses(f), ...extra] : outerLoopUses(f) });
 
-  for (const f of body.faces) {
-    if ((openTop && f.id === capHi.face.id) || (openBot && f.id === capLo.face.id)) continue;
-    facesOut.push({
-      id: `o_${f.id}`,
-      name: f.name,
-      surface: nurbsOf(f),
-      sense: f.sense,
-      ...(f.analytic ? { analytic: f.analytic } : {}),
-      loops: outerLoopUses(f),
-    });
-  }
-
+  for (const f of body.faces) if (!((openTop && f.id === capHi.face.id) || (openBot && f.id === capLo.face.id))) pushOuterFace(f);
   const topRimHoles: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
   const botRimHoles: { kind: 'inner'; uses: { edge: string; sense: 'forward' | 'reversed' }[] }[] = [];
 
   for (let ri = 0; ri < innerWorldBreps.length; ri++) {
-    const inn = innerWorldBreps[ri];
-    const pfx = `i${ri}_`;
-    const iLoops = indexById(inn.loops);
-    const iCoedges = indexById(inn.coedges);
-    for (const v of inn.vertices) {
-      vertices.push({ id: `${pfx}${v.id}`, point: v.point, tolerance: v.tolerance });
-    }
-    for (const e of inn.edges) {
-      edgesOut.push({
-        id: `${pfx}${e.id}`,
-        name: e.name,
-        curve: e.curve,
-        vertices: [`${pfx}${e.vertices[0]}`, `${pfx}${e.vertices[1]}`],
-        tolerance: e.tolerance,
-      });
-    }
-    const innTop = inn.faces.find(f => f.name?.endsWith('.top'));
-    const innBot = inn.faces.find(f => f.name?.endsWith('.bottom'));
+    const inn = innerWorldBreps[ri], pfx = `i${ri}_`, iLoops = indexById(inn.loops), iCoedges = indexById(inn.coedges);
+    pushTopo(inn, pfx);
+    const innTop = inn.faces.find(f => f.name?.endsWith('.top')), innBot = inn.faces.find(f => f.name?.endsWith('.bottom'));
     if ((openTop && !innTop) || (openBot && !innBot)) return null;
-
-    const reversedUses = (lid: string): { edge: string; sense: 'forward' | 'reversed' }[] => {
-      const lp = iLoops.get(lid)!;
-      return [...lp.coedges].reverse().map(cid => {
-        const ce = iCoedges.get(cid)!;
-        return { edge: `${pfx}${ce.edge}`, sense: flipSense(ce.sense) };
-      });
-    };
-
+    const revUses = (lid: string) => [...iLoops.get(lid)!.coedges].reverse().map(cid => { const ce = iCoedges.get(cid)!; return { edge: `${pfx}${ce.edge}`, sense: flipSense(ce.sense) }; });
     for (const f of inn.faces) {
-      if (openTop && innTop && f.id === innTop.id) {
-        if (f.loops.length !== 1) return null;
-        topRimHoles.push(brepInnerLoop(reversedUses(f.loops[0])));
-        continue;
-      }
-      if (openBot && innBot && f.id === innBot.id) {
-        if (f.loops.length !== 1) return null;
-        botRimHoles.push(brepInnerLoop(reversedUses(f.loops[0])));
-        continue;
-      }
-      facesOut.push({
-        id: `${pfx}${f.id}`,
-        name: f.name,
-        surface: nurbsOf(f),
-        sense: flipSense(f.sense),
-        ...(f.analytic ? { analytic: flipAnalyticDescriptor(f.analytic) } : {}),
-        loops: f.loops.map((lid, li) => ({
-          kind: li === 0 ? ('outer' as const) : ('inner' as const),
-          uses: reversedUses(lid),
-        })),
-      });
+      if (openTop && innTop && f.id === innTop.id) { if (f.loops.length !== 1) return null; topRimHoles.push(brepInnerLoop(revUses(f.loops[0]))); continue; }
+      if (openBot && innBot && f.id === innBot.id) { if (f.loops.length !== 1) return null; botRimHoles.push(brepInnerLoop(revUses(f.loops[0]))); continue; }
+      facesOut.push({ id: `${pfx}${f.id}`, name: f.name, surface: nurbsOf(f), sense: flipSense(f.sense), ...(f.analytic ? { analytic: flipAnalyticDescriptor(f.analytic) } : {}), loops: f.loops.map((lid, li) => ({ kind: li === 0 ? ('outer' as const) : ('inner' as const), uses: revUses(lid) })) });
     }
   }
-
-  if (openTop) {
-    facesOut.push({
-      id: `o_${capHi.face.id}`,
-      name: capHi.face.name ?? `${at}.rim.top`,
-      surface: nurbsOf(capHi.face),
-      sense: capHi.face.sense,
-      ...(capHi.face.analytic ? { analytic: capHi.face.analytic } : {}),
-      loops: [...outerLoopUses(capHi.face), ...topRimHoles],
-    });
-  }
-  if (openBot) {
-    facesOut.push({
-      id: `o_${capLo.face.id}`,
-      name: capLo.face.name ?? `${at}.rim.bottom`,
-      surface: nurbsOf(capLo.face),
-      sense: capLo.face.sense,
-      ...(capLo.face.analytic ? { analytic: capLo.face.analytic } : {}),
-      loops: [...outerLoopUses(capLo.face), ...botRimHoles],
-    });
-  }
+  if (openTop) pushOuterFace(capHi.face, `${at}.rim.top`, topRimHoles);
+  if (openBot) pushOuterFace(capLo.face, `${at}.rim.bottom`, botRimHoles);
 
   try {
     const built = buildBrep({
@@ -1408,7 +1136,7 @@ function shellPart(part: Part, t: number, open: string[], at: string, fail: Tool
       });
     }
     // (Ids are identifiers; the hollow's finished faces are named `${at}.in.${finish}.…`.)
-    const inner = hollow.solid.kind === 'brep' ? { kind: 'brep' as const, brep: transformBrep(hollow.solid.brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, n => n.split(`${at}_in_`).join(`${at}.in.`)) } : hollow.solid;
+    const inner = hollow.solid.kind === 'brep' ? { kind: 'brep' as const, brep: renamed(hollow.solid.brep, `${at}_in_`, `${at}.in.`) } : hollow.solid;
     return { solid: boolean(part.solid, inner, 'difference', at) };
   } catch (cause) {
     if (cause instanceof CadPartError && (cause.code === 'CAPABILITY' || cause.code === 'SELECTION')) {
@@ -1457,12 +1185,21 @@ function massLess(outer: MassProperties, inner: readonly MassProperties[]): Mass
   const I = T.map((row, i) => row.map((v, j) => v - m * ((i === j ? cc : 0) - c[i] * c[j]))) as [[number, number, number], [number, number, number], [number, number, number]];
   return { volume: V, mass: m, centroid: c, inertia: I, method: outer.method, siInertia: unsupportedSIInertia('difference') };
 }
-/** A ring of section segments as profile segments (each from its start). */
-const profileOfRing = (ring: readonly CurveSegment2[]): ProfileSegmentInput[] => ring.map(g => {
-  if (g.kind === 'line') return { kind: 'line', start: [g.a[0], g.a[1]] };
-  if (g.kind === 'arc') return { kind: 'arc', start: [g.c[0] + g.r * Math.cos(g.t0), g.c[1] + g.r * Math.sin(g.t0)], center: [g.c[0], g.c[1]], direction: g.sweep > 0 ? 'ccw' : 'cw' };
-  throw new CadPartError('CAPABILITY', 'shell', 'a section with curves other than lines and arcs');
-});
+/** A ring of section segments as profile segments (each from its start, splitting full-turn arcs when requested). */
+const profileOfRingImpl = (ring: readonly CurveSegment2[], splitFullArc: boolean): ProfileSegmentInput[] => {
+  const out: ProfileSegmentInput[] = [];
+  for (const g of ring) {
+    if (g.kind === 'line') out.push({ kind: 'line', start: [g.a[0], g.a[1]] });
+    else if (g.kind === 'arc') {
+      const dir: 'ccw' | 'cw' = g.sweep > 0 ? 'ccw' : 'cw', pt = (a: number): XY => [g.c[0] + g.r * Math.cos(a), g.c[1] + g.r * Math.sin(a)];
+      out.push({ kind: 'arc', start: pt(g.t0), center: [g.c[0], g.c[1]], direction: dir });
+      if (splitFullArc && Math.abs(g.sweep) >= 2 * Math.PI - 1e-6) out.push({ kind: 'arc', start: pt(g.t0 + g.sweep * 0.5), center: [g.c[0], g.c[1]], direction: dir });
+    } else throw new CadPartError('CAPABILITY', 'shell', 'a section with curves other than lines and arcs');
+  }
+  if (splitFullArc && !out.length) throw new CadPartError('CAPABILITY', 'shell', 'empty ring');
+  return out;
+};
+const profileOfRing = (ring: readonly CurveSegment2[]): ProfileSegmentInput[] => profileOfRingImpl(ring, false);
 /** A profile's segments as a tagged section ring (`side<i>`, as the body's faces are named), and the loop. */
 type LineArc = Extract<CurveSegment2, { kind: 'line' } | { kind: 'arc' }>;
 function sectionRing(profile: readonly ProfileSegmentInput[], sideTags?: readonly string[]): LineArc[] {
@@ -1488,7 +1225,11 @@ export function brepBodies(b: Brep): Brep[] {
     return { ...b, bodies: [body], shells: b.shells.filter(x => shells.has(x.id)), faces, loops, coedges, edges, vertices: b.vertices.filter(v => vertexIds.has(v.id)) };
   });
 }
-const renamed = (b: Brep, from: string, to: string) => transformBrep(b, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, n => n.split(from).join(to));
+const renamed = (b: Brep, from: string, to: string) => transformBrep(b, { matrix: [...IDENTITY_MATRIX_3X3], offset: [0, 0, 0] }, n => n.split(from).join(to));
+const holeRingsOf = (holes: readonly (readonly ProfileSegmentInput[])[] | undefined, holeTags?: readonly (readonly string[])[]): LineArc[][] =>
+  (holes ?? []).map((h, i) => sectionRing(h, holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
+const revolveInputsOf = (regions: readonly CurveRegion2[], prefix: string, axis: RevolveInput['axis'], angle: number, startAngle?: number): RevolveInput[] =>
+  regions.map((r, k) => ({ id: `${prefix}${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis, ...(startAngle !== undefined ? { startAngle } : {}), angle }));
 
 /** Signed radial bounds [minRho, maxRho] and axial bounds [minH, maxH] of a 2D section ring relative to a revolve axis. */
 function meridianRingBounds(
@@ -1578,20 +1319,22 @@ function failNoHollow(fail: Tools['fail'], t: number, where = 'inside this body'
   });
 }
 
+const revolveAxisSide = (ring: readonly LineArc[], axis: RevolveInput['axis']) => {
+  const [dx, dy] = axis.direction, dl = Math.hypot(dx, dy), d: XY = [dx / dl, dy / dl], A = axis.origin, nrm: XY = [-d[1], d[0]];
+  const side = Math.sign(ring.reduce((acc, g) => {
+    const p = g.kind === 'line' ? g.a : [g.c[0] + g.r * Math.cos(g.t0 + g.sweep / 2), g.c[1] + g.r * Math.sin(g.t0 + g.sweep / 2)];
+    return acc + (p[0] - A[0]) * nrm[0] + (p[1] - A[1]) * nrm[1];
+  }, 0)) || 1;
+  return { d, A, nrm, side };
+};
+
 function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: string[], at: string, fail: Tools['fail']): Part | null {
   const id = input.id!;
   const ring = sectionRing(input.profile, input.sideTags);
-  const holeRings = (input.holes ?? []).map((h, i) => sectionRing(h, input.holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
+  const holeRings = holeRingsOf(input.holes, input.holeTags);
   const tol = curveTolerance([ring, ...holeRings]);
-  const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy);
-  const d0: XY = [dx / dl, dy / dl], A = input.axis.origin, s0: XY = [-d0[1], d0[0]];
-  const sideSign = Math.sign(ring.reduce((acc, g) => {
-    const p = g.kind === 'line' ? g.a : [g.c[0] + g.r * Math.cos(g.t0 + g.sweep / 2), g.c[1] + g.r * Math.sin(g.t0 + g.sweep / 2)];
-    return acc + (p[0] - A[0]) * s0[0] + (p[1] - A[1]) * s0[1];
-  }, 0)) || 1;
-  // Match revolve.ts orientation: D, S keep rho > 0 while turning toward +Z.
-  const D2: XY = sideSign > 0 ? d0 : [-d0[0], -d0[1]];
-  const S2: XY = sideSign > 0 ? s0 : [-s0[0], -s0[1]];
+  const { d: d0, A, nrm: s0, side: sideSign } = revolveAxisSide(ring, input.axis);
+  const D2: XY = sideSign > 0 ? d0 : [-d0[0], -d0[1]], S2: XY = sideSign > 0 ? s0 : [-s0[0], -s0[1]];
   const outerBounds = meridianRingBounds(ring, A, D2, S2);
   // Axis-touching partial-turn profiles (e.g. half-capsule poles) remain on the full-turn refusal path.
   if (!(outerBounds.minRho > tol)) return null;
@@ -1608,19 +1351,17 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     fail('SELECTION', `no face named ${n} to open; faces: ${[startName, endName, ...[...sideTags].map(x => `${id}.${x}`)].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(brepOf(part, 'target'), 'face', n, { featureKind: 'shell' }));
   }
 
-  const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
-  const orient = (r: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: r, holes: [] }]) < 0 ? [...r].reverse().map(segReverse) : [...r];
   const baseRegions: CurveRegion2[] = holeRings.length
-    ? booleanCurveRegions([orient(ring)], holeRings.map(orient), 'difference', tol)
-    : [{ outer: orient(ring), holes: [] }];
+    ? booleanCurveRegions([orientRing2D(ring)], holeRings.map(r => orientRing2D(r)), 'difference', tol)
+    : [{ outer: orientRing2D(ring), holes: [] }];
 
   let inner = erodeOrCapability(() => erodeSection(baseRegions, t, tag => !!tag && openSideTags.has(tag), () => 'wall', tol, false), fail);
 
   // Clip eroded hollow strictly to the profile half-plane (rho >= tol) so opened inner-radius walls never cross the axis.
-  if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t);
+  if (!inner.length || regionArea2D(inner) <= tol * tol) failNoHollow(fail, t);
   if (openSideTags.size) {
     const insidePartial = booleanCurveRegions(ringsOfRegions(inner), ringsOfRegions(baseRegions), 'intersection', tol);
-    if (!insidePartial.length || area(insidePartial) <= tol * tol) failNoHollow(fail, t);
+    if (!insidePartial.length || regionArea2D(insidePartial) <= tol * tol) failNoHollow(fail, t);
   }
   const innerAllBounds = inner.map(r => meridianRingBounds(r.outer, A, D2, S2));
   const innerMinRho = Math.min(...innerAllBounds.map(b => b.minRho));
@@ -1634,8 +1375,8 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
     const safeMin = Math.max(tol * 10, outerBounds.minRho * 0.25);
     const corners = [at2(-L, safeMin), at2(L, safeMin), at2(L, L), at2(-L, L)];
     const safePlane: CurveSegment2[] = corners.map((p, k) => (lineSeg2(p, corners[(k + 1) % 4])));
-    inner = booleanCurveRegions(ringsOfRegions(inner), [orient(safePlane)], 'intersection', tol);
-    if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t);
+    inner = booleanCurveRegions(ringsOfRegions(inner), [orientRing2D(safePlane)], 'intersection', tol);
+    if (!inner.length || regionArea2D(inner) <= tol * tol) failNoHollow(fail, t);
   }
 
   const theta = input.angle;
@@ -1645,14 +1386,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
   const hollowEndDeg = openEnd ? startDeg + theta + padDeg : startDeg + theta;
   const hollowSweepDeg = hollowEndDeg - hollowStartDeg;
 
-  const pieces = inner.map((r, k): RevolveInput => ({
-    id: `${at}_in${k}`,
-    profile: profileOfRing(r.outer),
-    ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}),
-    axis: input.axis,
-    startAngle: hollowStartDeg,
-    angle: hollowSweepDeg,
-  }));
+  const pieces = revolveInputsOf(inner, `${at}_in`, input.axis, hollowSweepDeg, hollowStartDeg);
   let hollow = mergeBreps(pieces.map(pc => renamed(revolveProfile(pc), `${at}_in`, `${at}.in`)), { family: 'revolve', id: `${at}_hollow` });
 
   // Trim closed meridian end caps back by exact perpendicular wall thickness `t`.
@@ -1692,14 +1426,7 @@ function shellPartialRevolved(part: Part, input: RevolveInput, t: number, open: 
   }
   const solid: Solid = boolean(part.solid, { kind: 'brep', brep: hollow }, 'difference', at);
   if (openStart && openEnd && openSideTags.size === 0) {
-    const insidePieces = inner.map((r, k): RevolveInput => ({
-      id: `${at}_m${k}`,
-      profile: profileOfRing(r.outer),
-      ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}),
-      axis: input.axis,
-      startAngle: startDeg,
-      angle: theta,
-    }));
+    const insidePieces = revolveInputsOf(inner, `${at}_m`, input.axis, theta, startDeg);
     return { solid, mass: d => massLess(revolveMassProperties(input, d), insidePieces.map(pc => revolveMassProperties(pc, d))) };
   }
   return { solid };
@@ -1714,6 +1441,8 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const tryOpenSheetFallback = (onInvalidWall?: () => never): Part => ({
     solid: { kind: 'brep', brep: shellOpenDoubleCurvedSheet(brepOf(part, 'target'), t, open, at, fail, onInvalidWall) },
   });
+  const capOrFallback = (msg: string, allowFallback = open.length > 0): Part =>
+    allowFallback ? tryOpenSheetFallback(() => fail('CAPABILITY', msg)) : fail('CAPABILITY', msg);
   if (input.angle !== 360) {
     if (input.profile.every(seg => seg.kind === 'line')) {
       const fallback = tryShellGeneral(part, t, open, at, fail);
@@ -1721,30 +1450,19 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
     }
     const partial = shellPartialRevolved(part, input, t, open, at, fail);
     if (partial) return partial;
-    if (open.length) {
-      return tryOpenSheetFallback(() => fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)'));
-    }
-    fail('CAPABILITY', 'shell works on bodies turned a full turn yet (this one stops at its start and end faces)');
+    return capOrFallback('shell works on bodies turned a full turn yet (this one stops at its start and end faces)');
   }
   const capsule = openRevolvedCapsuleShell(input, t, open, at, fail);
   if (capsule) return capsule;
   if (input.profile.some(seg => seg.kind === 'nurbs')) {
     const nurbsShelled = shellRevolvedNurbs(part, input, t, open, at, fail);
     if (nurbsShelled) return nurbsShelled;
-    if (open.length) {
-      return tryOpenSheetFallback(() => fail('CAPABILITY', 'a section with curves other than lines and arcs'));
-    }
-    fail('CAPABILITY', 'a section with curves other than lines and arcs');
+    return capOrFallback('a section with curves other than lines and arcs');
   }
   const canonicalCapsule = isCanonicalCapsuleRevolve(input);
   const hasNonLineArc = input.profile.some(seg => seg.kind !== 'line' && seg.kind !== 'arc')
     || (input.holes ?? []).some(h => h.some(seg => seg.kind !== 'line' && seg.kind !== 'arc'));
-  if (hasNonLineArc) {
-    if (open.length) {
-      return tryOpenSheetFallback(() => fail('CAPABILITY', 'a section with curves other than lines and arcs'));
-    }
-    fail('CAPABILITY', 'a section with curves other than lines and arcs');
-  }
+  if (hasNonLineArc) return capOrFallback('a section with curves other than lines and arcs');
   const id = input.id!, ring = sectionRing(input.profile, input.sideTags), tags = new Set(ring.map(g => g.tag!)), tol = curveTolerance([ring]);
   const chartHalves = new Map<string, Set<string>>();
   const openTags = new Set(open.map(n => {
@@ -1757,30 +1475,23 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   }));
   for (const [tag, set] of chartHalves) {
     if (!set.has('*') && !(set.size === 2 && set.has('#1') && set.has('#2'))) {
-      if (canonicalCapsule) fail('CAPABILITY', `only whole turned walls can be left open (${id}.${tag})`);
-      return tryOpenSheetFallback(() => fail('CAPABILITY', `only whole turned walls can be left open (${id}.${tag})`));
+      return capOrFallback(`only whole turned walls can be left open (${id}.${tag})`, !canonicalCapsule);
     }
   }
   // The axis, its side the profile is on, and the mirror across it.
-  const [dx, dy] = input.axis.direction, dl = Math.hypot(dx, dy), d: XY = [dx / dl, dy / dl], A = input.axis.origin, nrm: XY = [-d[1], d[0]];
-  const side = Math.sign(ring.reduce((acc, g) => { const p = g.kind === 'line' ? g.a : [g.c[0] + g.r * Math.cos(g.t0 + g.sweep / 2), g.c[1] + g.r * Math.sin(g.t0 + g.sweep / 2)]; return acc + (p[0] - A[0]) * nrm[0] + (p[1] - A[1]) * nrm[1]; }, 0)) || 1;
+  const { d, A, nrm, side } = revolveAxisSide(ring, input.axis);
   const refl = (p: readonly number[]): XY => { const v = sub2(p, A), u = dot2(v, d); return [A[0] + 2 * u * d[0] - v[0], A[1] + 2 * u * d[1] - v[1]]; };
   const phi = Math.atan2(d[1], d[0]);
   const mirrorOf = (r: readonly LineArc[]): LineArc[] => [...r].reverse().map((g): LineArc => g.kind === 'line' ? { kind: 'line', a: refl(g.b), b: refl(g.a), tag: g.tag } : { kind: 'arc', c: refl(g.c), r: g.r, t0: 2 * phi - g.t0 - g.sweep, sweep: g.sweep, tag: g.tag });
   const mirror = mirrorOf(ring);
   let whole = booleanCurveRegions([ring], [mirror], 'union', tol);
-  const holeRings = (input.holes ?? []).map((h, i) => sectionRing(h, input.holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
-  if (holeRings.length) {
-    const holeMirrors = holeRings.map(mirrorOf);
-    whole = booleanCurveRegions(ringsOfRegions(whole), [...holeRings, ...holeMirrors], 'difference', tol);
-  }
+  const holeRings = holeRingsOf(input.holes, input.holeTags);
+  if (holeRings.length) whole = booleanCurveRegions(ringsOfRegions(whole), [...holeRings, ...holeRings.map(mirrorOf)], 'difference', tol);
   let inner: CurveRegion2[] = [];
   try { inner = erodeSection(whole, t, tag => !!tag && openTags.has(tag), () => 'wall', tol, false); }
   catch (cause) {
     if (cause instanceof Error && /only straight walls/.test(cause.message)) {
-      const msg = cause.message;
-      if (open.length && !canonicalCapsule) return tryOpenSheetFallback(() => fail('CAPABILITY', msg));
-      fail('CAPABILITY', msg);
+      return capOrFallback(cause.message, open.length > 0 && !canonicalCapsule);
     }
     throw cause;
   }
@@ -1788,19 +1499,14 @@ function shellRevolved(part: Part, input: RevolveInput, t: number, open: string[
   const L = 4 * Math.max(1, ...ring.flatMap(g => g.kind === 'line' ? [...g.a, ...g.b].map(Math.abs) : [Math.abs(g.c[0]) + g.r, Math.abs(g.c[1]) + g.r]), Math.abs(A[0]), Math.abs(A[1]));
   const at2 = (u: number, w: number): XY => [A[0] + u * d[0] + w * side * nrm[0], A[1] + u * d[1] + w * side * nrm[1]];
   const corners = [at2(-L, 0), at2(L, 0), at2(L, L), at2(-L, L)], halfPlane: CurveSegment2[] = corners.map((p, k) => (lineSeg2(p, corners[(k + 1) % 4])));
-  const area = (rs: CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
-  const orient = (r: readonly CurveSegment2[]): CurveSegment2[] => area([{ outer: r, holes: [] }]) < 0 ? [...r].reverse().map(segReverse) : [...r];
-  const half = booleanCurveRegions(ringsOfRegions(inner), [orient(halfPlane)], 'intersection', tol);
-  if (!half.length || area(half) <= tol * tol) failNoHollow(fail, t);
-  // The hollow inside the body: the eroded half within the profile (an opening runs out past it).
-  // When an opened face's outward extension (+t) leaves `half` non-empty strictly outside the solid,
-  // `insideRegions` is empty — refuse instead of silently returning the unchanged body (#4189).
-  const baseProfileRings = holeRings.length ? [orient(ring), ...holeRings.map(h => [...orient(h)].reverse().map(segReverse))] : [orient(ring)];
+  const half = booleanCurveRegions(ringsOfRegions(inner), [orientRing2D(halfPlane)], 'intersection', tol);
+  if (!half.length || regionArea2D(half) <= tol * tol) failNoHollow(fail, t);
+  const baseProfileRings = holeRings.length ? [orientRing2D(ring), ...holeRings.map(h => orientRing2D(h, false))] : [orientRing2D(ring)];
   const insideRegions = booleanCurveRegions(ringsOfRegions(half), baseProfileRings, 'intersection', tol);
-  if (!insideRegions.length || area(insideRegions) <= tol * tol) failNoHollow(fail, t);
-  const pieces = half.map((r, k) => ({ id: `${at}_in${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
+  if (!insideRegions.length || regionArea2D(insideRegions) <= tol * tol) failNoHollow(fail, t);
+  const pieces = revolveInputsOf(half, `${at}_in`, input.axis, 360);
   const hollow = mergeBreps(pieces.map(pc => renamed(revolveProfile(pc), `${at}_in`, `${at}.in`)), { family: 'revolve', id: `${at}_hollow` });
-  const inside = insideRegions.map((r, k) => ({ id: `${at}_m${k}`, profile: profileOfRing(r.outer), ...(r.holes.length ? { holes: r.holes.map(profileOfRing) } : {}), axis: input.axis, angle: 360 }));
+  const inside = revolveInputsOf(insideRegions, `${at}_m`, input.axis, 360);
   // Nothing opened: the hollow lies inside, apart from the walls — a cavity, no Boolean needed.
   const solid: Solid = openTags.size ? boolean(part.solid, { kind: 'brep', brep: hollow }, 'difference', at) : { kind: 'brep', brep: withCavities(brepOf(part, 'target'), hollow, { family: 'shell', id: at }) };
   return { solid, mass: d => massLess(revolveMassProperties(input, d), inside.map(pc => revolveMassProperties(pc, d))) };
@@ -1835,14 +1541,13 @@ function shellSwept(part: Part, swept: NonNullable<Part['swept']>, t: number, op
   }
   const openStart = !!startName && open.includes(startName), openEnd = !!endName && open.includes(endName);
   const ring = sectionRing(swept.profile, swept.sideTags);
-  const holeRings = (swept.holes ?? []).map((h, i) => sectionRing(h, swept.holeTags?.[i]).map(g => ({ ...g, tag: `hole${i}.${g.tag}` })));
+  const holeRings = holeRingsOf(swept.holes, swept.holeTags);
   const tol = curveTolerance([ring, ...holeRings]), centre = buildProfileLoop(swept.profile, { maximumSegments: 1024 }).centroid;
   const sectionRegions: CurveRegion2[] = holeRings.length
     ? booleanCurveRegions([ring], holeRings, 'difference', tol)
     : [{ outer: ring, holes: [] }];
   const inner = erodeOrCapability(() => erodeSection(sectionRegions, t, () => false, () => 'wall', tol), fail);
-  const area = (rs: readonly CurveRegion2[]) => rs.reduce((a, r) => a + regionMoments(r)[0], 0);
-  if (!inner.length || area(inner) <= tol * tol) failNoHollow(fail, t, 'inside this section');
+  if (!inner.length || regionArea2D(inner) <= tol * tol) failNoHollow(fail, t, 'inside this section');
   // Its ends: a closed end on a straight run starts the hollow a wall into it.
   const trim = (k: number) => { const st = steps[k]; if (st.kind !== 'straight' || !(st.length > t)) fail('CAPABILITY', 'a closed end of a swept body must be a straight run longer than the wall yet (open it, or start with a run)'); return st.length - t; };
   const inside = steps.map(s => ({ ...s }));
@@ -1899,17 +1604,17 @@ function hollowOf(solid: PrismaticSolid, t: number, open: string[], at: string, 
     const m = (z0 + z1) / 2, inWindow = slabs.filter(s => s.z0 < m + t - tol && s.z1 > m - t + tol);
     if (!inWindow.length) continue;
     let section: CurveRegion2[] = inWindow[0].regions as CurveRegion2[];
-    for (const s of inWindow.slice(1)) section = booleanCurveRegions(section.flatMap(r => [r.outer, ...r.holes]), s.regions.flatMap(r => [r.outer, ...r.holes]), 'intersection', tol);
+    for (const s of inWindow.slice(1)) section = booleanCurveRegions(ringsOfRegions(section), ringsOfRegions(s.regions), 'intersection', tol);
     let inner = erodeOrCapability(() => section.length ? erodeSection(section, t, tag => !!tag && openSides.has(tag), tag => `${at}.in.${tag ?? 'wall'}`, tol) : [], fail);
     if (inner.length && openSides.size) {
       const insideSection = booleanCurveRegions(ringsOfRegions(inner), ringsOfRegions(section), 'intersection', tol);
-      if (!insideSection.length || insideSection.reduce((a, r) => a + regionMoments(r)[0], 0) <= tol * tol) inner = [];
+      if (!insideSection.length || regionArea2D(insideSection) <= tol * tol) inner = [];
     }
     if (inner.length) pieces.push({ z0, z1, regions: inner });
   }
   if (!pieces.length) failNoHollow(fail, t);
-  let hollow = prismaticExtrude(pieces[0].regions.flatMap(r => [r.outer, ...r.holes]), pieces[0].z0, pieces[0].z1);
-  for (const p of pieces.slice(1)) hollow = booleanPrismatic(hollow, prismaticExtrude(p.regions.flatMap(r => [r.outer, ...r.holes]), p.z0, p.z1), 'union');
+  let hollow = prismaticExtrude(ringsOfRegions(pieces[0].regions), pieces[0].z0, pieces[0].z1);
+  for (const p of pieces.slice(1)) hollow = booleanPrismatic(hollow, prismaticExtrude(ringsOfRegions(p.regions), p.z0, p.z1), 'union');
   // Its floor and ceiling, and the steps between (the offset ledges), are named after the shell.
   const levels = [...new Set(hollow.slabs.flatMap(s => [s.z0, s.z1]))].sort((a, b) => a - b), all = pieces.flatMap(p => p.regions);
   const caps = levels.map((z, k) => ({ z, regions: all, tag: k === 0 ? `${at}.floor` : k === levels.length - 1 ? `${at}.ceiling` : `${at}.step${k}` }));

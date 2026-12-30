@@ -6,9 +6,9 @@ import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { basis, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
 import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
-import { add, addScaled, clamp, cross, dist, dot, len, scale, sub, subScaled, unit, midpoint3, solveDenseLinear, solveDenseLinearMulti, lenSq } from '../core/vec3.js';
+import { addScaled, clamp, cross, dist, dot, len, scale, sub, subScaled, unit, midpoint3, solveDenseLinear, solveDenseLinearMulti, lenSq } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
-import { edgeAngles, offsetFace, SMOOTH_EDGE, thickenFoldCheck, type OffsetCavityReport } from './offset-cavity.js';
+import { edgeAngles, grevilleAbscissae, offsetFace, SMOOTH_EDGE, thickenFoldCheck, type OffsetCavityReport } from './offset-cavity.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
 
@@ -29,64 +29,35 @@ export function uniformClampedKnots(nCtrl: number, deg: number, u0 = 0, u1 = 1):
   return knots;
 }
 
-export function greville(knots: readonly number[], deg: number, nCtrl: number): number[] {
-  const taus = new Array<number>(nCtrl);
-  for (let i = 0; i < nCtrl; i++) {
-    let s = 0;
-    for (let k = 1; k <= deg; k++) s += knots[i + k];
-    taus[i] = s / deg;
-  }
-  taus[0] = knots[0];
-  taus[nCtrl - 1] = knots[knots.length - 1];
-  return taus;
-}
+const greville = (knots: readonly number[], deg: number, _nCtrl?: number): number[] => grevilleAbscissae(knots, deg);
+export { greville };
 
-function basisMatrix(knots: number[], deg: number, nCtrl: number, taus: readonly number[]): number[][] {
-  return taus.map(tau => {
-    const { start, values } = basis(knots, deg, nCtrl, tau);
-    const row = new Array<number>(nCtrl).fill(0);
-    for (let k = 0; k <= deg; k++) {
-      const col = start + k;
-      if (col >= 0 && col < nCtrl) row[col] = values[k];
-    }
+const basisMatrix = (knots: number[], deg: number, nCtrl: number, taus: readonly number[]): number[][] =>
+  taus.map(tau => {
+    const { start, values } = basis(knots, deg, nCtrl, tau), row = new Array<number>(nCtrl).fill(0);
+    for (let k = 0; k <= deg; k++) if (start + k >= 0 && start + k < nCtrl) row[start + k] = values[k];
     return row;
   });
-}
 
 function fitTensorBspline(
-  gridPts: readonly (readonly Point[])[],
-  knotsU: readonly number[],
-  degU: number,
-  knotsV: readonly number[],
-  degV: number,
-  Au: readonly (readonly number[])[],
-  Av: readonly (readonly number[])[],
-  id: string,
+  gridPts: readonly (readonly Point[])[], knotsU: readonly number[], degU: number, knotsV: readonly number[], degV: number,
+  Au: readonly (readonly number[])[], Av: readonly (readonly number[])[], id: string,
 ): Surface | null {
-  const nu = gridPts.length, nv = gridPts[0].length;
-  const mid: Point[][] = [];
-  for (let i = 0; i < nu; i++) {
-    const row = solveLinearPoints(Av, gridPts[i]);
-    if (!row) return null;
-    mid.push(row);
-  }
+  const nu = gridPts.length, nv = gridPts[0].length, mid: Point[][] = [];
+  for (let i = 0; i < nu; i++) { const r = solveLinearPoints(Av, gridPts[i]); if (!r) return null; mid.push(r); }
   const ctrl: Point[][] = Array.from({ length: nu }, () => new Array<Point>(nv));
   for (let j = 0; j < nv; j++) {
-    const solved = solveLinearPoints(Au, mid.map(row => row[j]));
-    if (!solved) return null;
-    for (let i = 0; i < nu; i++) ctrl[i][j] = solved[i];
+    const s = solveLinearPoints(Au, mid.map(r => r[j]));
+    if (!s) return null;
+    for (let i = 0; i < nu; i++) ctrl[i][j] = s[i];
   }
   return makeSurface(id, degU, degV, [...knotsU], [...knotsV], ctrl, Array.from({ length: nu }, () => Array<number>(nv).fill(1)));
 }
 
-function isoCurve(S: Surface, dir: 'u' | 'v', end: 0 | 1, id: string): Curve {
-  if (dir === 'u') {
-    const j = end === 0 ? 0 : S.controlPoints[0].length - 1;
-    return makeCurve(id, S.degreeU, [...S.knotsU], S.controlPoints.map(r => r[j]), S.weights.map(r => r[j]));
-  }
-  const i = end === 0 ? 0 : S.controlPoints.length - 1;
-  return makeCurve(id, S.degreeV, [...S.knotsV], [...S.controlPoints[i]], [...S.weights[i]]);
-}
+const isoCurve = (S: Surface, dir: 'u' | 'v', end: 0 | 1, id: string): Curve =>
+  dir === 'u'
+    ? (() => { const j = end ? S.controlPoints[0].length - 1 : 0; return makeCurve(id, S.degreeU, [...S.knotsU], S.controlPoints.map(r => r[j]), S.weights.map(r => r[j])); })()
+    : (() => { const i = end ? S.controlPoints.length - 1 : 0; return makeCurve(id, S.degreeV, [...S.knotsV], [...S.controlPoints[i]], [...S.weights[i]]); })();
 
 /**
  * Orient a 4-sided untrimmed NURBS patch into canonical normalized `(un, vn) in [0, 1]^2` where:
@@ -169,32 +140,31 @@ function projectToPatchOffset(pe: PatchEval, target: Point, uInit: number, vInit
   return [u, v];
 }
 
-function solvePlaneTwoOffsets(
+function solveConstraintTwoOffsets(
   peA: PatchEval,
   uA0: number,
   vA0: number,
   peB: PatchEval,
   uB0: number,
   vB0: number,
-  nAxis: Point,
-  zT: number,
+  nPlane: Point,
+  dPlane: number,
   t: number,
+  collinearMid: boolean,
 ): { q: Point; uA: number; vA: number; uB: number; vB: number } | null {
   let uA = uA0, vA = vA0, uB = uB0, vB = vB0;
   for (let it = 0; it < 16; it++) {
-    const a = peA.evalOffset(uA, vA, t);
-    const b = peB.evalOffset(uB, vB, t);
+    const a = peA.evalOffset(uA, vA, t), b = peB.evalOffset(uB, vB, t);
     if (len(cross(a.N, b.N)) < 1e-5) {
-      const dz = dot(a.Q, nAxis) - zT;
-      const dSv = dot(a.Sv, nAxis);
+      if (collinearMid) return { q: midpoint3(a.Q, b.Q), uA, vA, uB, vB };
+      const dSv = dot(a.Sv, nPlane);
       if (Math.abs(dSv) < 1e-12) return null;
-      const dv = -dz / dSv;
-      vA += dv;
-      vB += dv;
+      const dv = -(dot(a.Q, nPlane) - dPlane) / dSv;
+      vA += dv; vB += dv;
       if (Math.abs(dv) < 1e-12) return { q: peA.evalOffset(uA, vA, t).Q, uA, vA, uB, vB };
       continue;
     }
-    const q = solve3x3(nAxis, zT, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
+    const q = solve3x3(nPlane, dPlane, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
     if (!q) return null;
     const [nuA, nvA] = projectToPatchOffset(peA, q, uA, vA, t);
     const [nuB, nvB] = projectToPatchOffset(peB, q, uB, vB, t);
@@ -202,17 +172,18 @@ function solvePlaneTwoOffsets(
     uA = nuA; vA = nvA; uB = nuB; vB = nvB;
     if (err < 1e-12) return { q, uA, vA, uB, vB };
   }
-  const a = peA.evalOffset(uA, vA, t);
-  const b = peB.evalOffset(uB, vB, t);
-  const q = len(cross(a.N, b.N)) < 1e-5 ? a.Q : solve3x3(nAxis, zT, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
+  const a = peA.evalOffset(uA, vA, t), b = peB.evalOffset(uB, vB, t);
+  const q = !collinearMid && len(cross(a.N, b.N)) < 1e-5 ? a.Q : solve3x3(nPlane, dPlane, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
   return q ? { q, uA, vA, uB, vB } : null;
 }
+
+const solvePlaneTwoOffsets = (peA: PatchEval, uA0: number, vA0: number, peB: PatchEval, uB0: number, vB0: number, nAxis: Point, zT: number, t: number) =>
+  solveConstraintTwoOffsets(peA, uA0, vA0, peB, uB0, vB0, nAxis, zT, t, false);
 
 function solvePlaneSingleOffset(pe: PatchEval, u: number, v0: number, nAxis: Point, zT: number, t: number): { q: Point; u: number; v: number } | null {
   let v = v0;
   for (let it = 0; it < 16; it++) {
-    const a = pe.evalOffset(u, v, t);
-    const dz = dot(a.Q, nAxis) - zT;
+    const a = pe.evalOffset(u, v, t), dz = dot(a.Q, nAxis) - zT;
     if (Math.abs(dz) < 1e-13) break;
     const dSv = dot(a.Sv, nAxis);
     if (Math.abs(dSv) < 1e-12) return null;
@@ -225,26 +196,8 @@ function solveRingMiter(peLo: PatchEval, peHi: PatchEval, u: number, t: number):
   const ref = peLo.evalRaw(u, 1);
   if (len(ref.Su) < 1e-12) return null;
   const tRing = unit(ref.Su);
-  const dRing = dot(ref.P, tRing);
-  let uLo = u, vLo = 1, uHi = u, vHi = 0;
-  for (let it = 0; it < 16; it++) {
-    const a = peLo.evalOffset(uLo, vLo, t);
-    const b = peHi.evalOffset(uHi, vHi, t);
-    if (len(cross(a.N, b.N)) < 1e-5) {
-      return { q: midpoint3(a.Q, b.Q), uLo, vLo, uHi, vHi };
-    }
-    const q = solve3x3(tRing, dRing, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
-    if (!q) return null;
-    const [nuL, nvL] = projectToPatchOffset(peLo, q, uLo, vLo, t);
-    const [nuH, nvH] = projectToPatchOffset(peHi, q, uHi, vHi, t);
-    const err = Math.hypot(nuL - uLo, nvL - vLo, nuH - uHi, nvH - vHi);
-    uLo = nuL; vLo = nvL; uHi = nuH; vHi = nvH;
-    if (err < 1e-12) return { q, uLo, vLo, uHi, vHi };
-  }
-  const a = peLo.evalOffset(uLo, vLo, t);
-  const b = peHi.evalOffset(uHi, vHi, t);
-  const q = solve3x3(tRing, dRing, a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N));
-  return q ? { q, uLo, vLo, uHi, vHi } : null;
+  const r = solveConstraintTwoOffsets(peLo, u, 1, peHi, u, 0, tRing, dot(ref.P, tRing), t, true);
+  return r && { q: r.q, uLo: r.uA, vLo: r.vA, uHi: r.uB, vHi: r.vB };
 }
 
 function solveMidCorner(
@@ -298,6 +251,7 @@ function planeInfo(f: BrepFace): { n: Point; o: Point } | null {
 function detectStackedLoftGrid(
   body: Brep,
   open: ReadonlySet<string>,
+  allowSmooth = false,
 ): {
   botFace: BrepFace;
   topFace: BrepFace;
@@ -425,7 +379,7 @@ function detectStackedLoftGrid(
     for (const ang of sideAngles.values()) {
       if (ang > SMOOTH_EDGE) { hasSharpSideEdge = true; break; }
     }
-    if (!hasSharpSideEdge) continue;
+    if (!allowSmooth && !hasSharpSideEdge && grid[0].length < 12) continue;
     const hasCurvedSide = grid.some(row => row.some(pe => planeInfo(pe.face) === null));
     if (!hasCurvedSide && grid.length < 2) continue;
     return { botFace: bot.face, topFace: top.face, nAxis, z0, zK, grid, size };
@@ -443,8 +397,9 @@ export function tryStackedLoftShell(
   t: number,
   open: ReadonlySet<string>,
   id: string,
+  allowSmooth = false,
 ): { brep: Brep; report: OffsetCavityReport } | null {
-  const detected = detectStackedLoftGrid(body, open);
+  const detected = detectStackedLoftGrid(body, open, allowSmooth);
   if (!detected) return null;
   const { botFace, topFace, nAxis, z0, zK, grid, size } = detected;
   const K = grid.length, M = grid[0].length;
@@ -523,46 +478,31 @@ export function tryStackedLoftShell(
   const R: Point[][][] = Array.from({ length: K + 1 }, () => Array.from({ length: M }, () => new Array<Point>(nu)));
   const uvBot: [number, number][][][] = Array.from({ length: K }, () => Array.from({ length: M }, () => new Array<[number, number]>(nu)));
   const uvTop: [number, number][][][] = Array.from({ length: K }, () => Array.from({ length: M }, () => new Array<[number, number]>(nu)));
-  for (let i = 0; i < M; i++) {
+  const solveCapRing = (kRing: number, kGrid: number, zT: number, uvOut: [number, number][][][], topEnd: boolean) => {
+    for (let i = 0; i < M; i++) {
+      const iNext = (i + 1) % M, c0 = topEnd ? pUV[kGrid][i].tl : pUV[kGrid][i].bl, c1 = topEnd ? pUV[kGrid][i].tr : pUV[kGrid][i].br;
+      for (let a = 0; a < nu; a++) {
+        const s = tauU[a];
+        if (a === 0 || a === nu - 1) { R[kRing][i][a] = V[kRing][a ? iNext : i]; uvOut[kGrid][i][a] = a ? c1 : c0; continue; }
+        const r = solvePlaneSingleOffset(grid[kGrid][i], c0[0] * (1 - s) + c1[0] * s, c0[1] * (1 - s) + c1[1] * s, nAxis, zT, t);
+        if (!r) return false;
+        R[kRing][i][a] = r.q; uvOut[kGrid][i][a] = [r.u, r.v];
+      }
+    }
+    return true;
+  };
+  if (!solveCapRing(0, 0, zBotIn, uvBot, false) || !solveCapRing(K, K - 1, zTopIn, uvTop, true)) return null;
+  for (let k = 1; k < K; k++) for (let i = 0; i < M; i++) {
     const iNext = (i + 1) % M;
     for (let a = 0; a < nu; a++) {
-      const s = tauU[a];
-      if (a === 0) { R[0][i][a] = V[0][i]; uvBot[0][i][a] = pUV[0][i].bl; }
-      else if (a === nu - 1) { R[0][i][a] = V[0][iNext]; uvBot[0][i][a] = pUV[0][i].br; }
-      else {
-        const uG = pUV[0][i].bl[0] * (1 - s) + pUV[0][i].br[0] * s;
-        const vG = pUV[0][i].bl[1] * (1 - s) + pUV[0][i].br[1] * s;
-        const r = solvePlaneSingleOffset(grid[0][i], uG, vG, nAxis, zBotIn, t);
+      if (a === 0 || a === nu - 1) {
+        R[k][i][a] = V[k][a ? iNext : i];
+        uvTop[k - 1][i][a] = a ? pUV[k - 1][i].tr : pUV[k - 1][i].tl;
+        uvBot[k][i][a] = a ? pUV[k][i].br : pUV[k][i].bl;
+      } else {
+        const r = solveRingMiter(grid[k - 1][i], grid[k][i], tauU[a], t);
         if (!r) return null;
-        R[0][i][a] = r.q; uvBot[0][i][a] = [r.u, r.v];
-      }
-
-      if (a === 0) { R[K][i][a] = V[K][i]; uvTop[K - 1][i][a] = pUV[K - 1][i].tl; }
-      else if (a === nu - 1) { R[K][i][a] = V[K][iNext]; uvTop[K - 1][i][a] = pUV[K - 1][i].tr; }
-      else {
-        const uG = pUV[K - 1][i].tl[0] * (1 - s) + pUV[K - 1][i].tr[0] * s;
-        const vG = pUV[K - 1][i].tl[1] * (1 - s) + pUV[K - 1][i].tr[1] * s;
-        const r = solvePlaneSingleOffset(grid[K - 1][i], uG, vG, nAxis, zTopIn, t);
-        if (!r) return null;
-        R[K][i][a] = r.q; uvTop[K - 1][i][a] = [r.u, r.v];
-      }
-
-      for (let k = 1; k < K; k++) {
-        if (a === 0) {
-          R[k][i][a] = V[k][i];
-          uvTop[k - 1][i][a] = pUV[k - 1][i].tl;
-          uvBot[k][i][a] = pUV[k][i].bl;
-        } else if (a === nu - 1) {
-          R[k][i][a] = V[k][iNext];
-          uvTop[k - 1][i][a] = pUV[k - 1][i].tr;
-          uvBot[k][i][a] = pUV[k][i].br;
-        } else {
-          const r = solveRingMiter(grid[k - 1][i], grid[k][i], s, t);
-          if (!r) return null;
-          R[k][i][a] = r.q;
-          uvTop[k - 1][i][a] = [r.uLo, r.vLo];
-          uvBot[k][i][a] = [r.uHi, r.vHi];
-        }
+        R[k][i][a] = r.q; uvTop[k - 1][i][a] = [r.uLo, r.vLo]; uvBot[k][i][a] = [r.uHi, r.vHi];
       }
     }
   }
@@ -625,11 +565,9 @@ export function tryStackedLoftShell(
       const { bl, br, tl, tr } = pUV[k][i];
       const mapUV = (u: number, v: number, aIdx: number, bIdx: number): [number, number] => {
         const ub = uvBot[k][i][aIdx], ut = uvTop[k][i][aIdx], ul = uvLeft[k][i][bIdx], ur = uvRight[k][i][bIdx];
-        const uSrc = (1 - v) * ub[0] + v * ut[0] + (1 - u) * ul[0] + u * ur[0]
-          - ((1 - u) * (1 - v) * bl[0] + u * (1 - v) * br[0] + (1 - u) * v * tl[0] + u * v * tr[0]);
-        const vSrc = (1 - v) * ub[1] + v * ut[1] + (1 - u) * ul[1] + u * ur[1]
-          - ((1 - u) * (1 - v) * bl[1] + u * (1 - v) * br[1] + (1 - u) * v * tl[1] + u * v * tr[1]);
-        return [uSrc, vSrc];
+        const coons = (c: 0 | 1) => (1 - v) * ub[c] + v * ut[c] + (1 - u) * ul[c] + u * ur[c]
+          - ((1 - u) * (1 - v) * bl[c] + u * (1 - v) * br[c] + (1 - u) * v * tl[c] + u * v * tr[c]);
+        return [coons(0), coons(1)];
       };
       const pts: Point[][] = Array.from({ length: nu }, (_, a) => {
         const u = tauU[a];
@@ -716,47 +654,33 @@ export function tryStackedLoftShell(
     minRadiusMM: Infinity,
   };
 
+  const ringUses = (k: number, rev: boolean) => Array.from({ length: M }, (_, i) => brepUse(`${id}_ir_${k}_${rev ? M - 1 - i : i}`, rev ? 'reversed' : 'forward'));
+  const pushInnerSides = (out: BrepFaceInput[], pfx: string, rev: boolean) => {
+    for (let k = 0; k < K; k++) for (let i = 0; i < M; i++) {
+      const iNext = (i + 1) % M;
+      out.push({
+        id: `${id}_${pfx}_${k}_${i}`, name: `${id}.in.s${k}.side${i}`, surface: innerSurfs[k][i], sense: rev ? 'reversed' : 'forward',
+        loops: [brepOuterLoop(rev
+          ? [brepUse(`${id}_il_${k}_${i}`, 'forward'), brepUse(`${id}_ir_${k + 1}_${i}`, 'forward'), brepUse(`${id}_il_${k}_${iNext}`, 'reversed'), brepUse(`${id}_ir_${k}_${i}`, 'reversed')]
+          : [brepUse(`${id}_ir_${k}_${i}`, 'forward'), brepUse(`${id}_il_${k}_${iNext}`, 'forward'), brepUse(`${id}_ir_${k + 1}_${i}`, 'reversed'), brepUse(`${id}_il_${k}_${i}`, 'reversed')])],
+      });
+    }
+  };
+
   // Closed shell (no open faces): build inner cavity as a standalone closed solid and embed via withCavities.
   if (!openBot && !openTop) {
     const cavFaces: BrepFaceInput[] = [];
-    for (let k = 0; k < K; k++) for (let i = 0; i < M; i++) {
-      const iNext = (i + 1) % M;
-      cavFaces.push({
-        id: `${id}_cf_${k}_${i}`,
-        name: `${id}.in.s${k}.side${i}`,
-        surface: innerSurfs[k][i],
-        sense: 'forward',
-        loops: [brepOuterLoop([
-            brepUse(`${id}_ir_${k}_${i}`, 'forward'),
-            brepUse(`${id}_il_${k}_${iNext}`, 'forward'),
-            brepUse(`${id}_ir_${k + 1}_${i}`, 'reversed'),
-            brepUse(`${id}_il_${k}_${i}`, 'reversed'),
-          ])],
-      });
-    }
-    cavFaces.push({
-      id: `${id}_cbot`,
-      name: `${id}.in.bottom`,
-      surface: shiftedCapSurface(botFace, t, `${id}_cbot_s`),
-      sense: botFace.sense,
-      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_0_${M - 1 - i}`, 'reversed'))))],
-    });
-    cavFaces.push({
-      id: `${id}_ctop`,
-      name: `${id}.in.top`,
-      surface: shiftedCapSurface(topFace, -t, `${id}_ctop_s`),
-      sense: topFace.sense,
-      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_${K}_${i}`, 'forward'))))],
-    });
+    pushInnerSides(cavFaces, 'cf', false);
+    cavFaces.push(
+      { id: `${id}_cbot`, name: `${id}.in.bottom`, surface: shiftedCapSurface(botFace, t, `${id}_cbot_s`), sense: botFace.sense, loops: [brepOuterLoop(ringUses(0, true))] },
+      { id: `${id}_ctop`, name: `${id}.in.top`, surface: shiftedCapSurface(topFace, -t, `${id}_ctop_s`), sense: topFace.sense, loops: [brepOuterLoop(ringUses(K, false))] },
+    );
     const cavity = buildBrep({
-      source: { family: 'shell', id: `${id}_cav` },
-      vertices: innerVerts,
-      edges: innerEdges,
+      source: { family: 'shell', id: `${id}_cav` }, vertices: innerVerts, edges: innerEdges,
       bodies: [brepSolidBody(`${id}_cav`, [{ id: `${id}_cav_s`, closed: true, faces: cavFaces }])],
     });
     const out = withCavities(body, cavity, { family: 'shell', id });
-    if (!checkBrepStrict(out).valid) return null;
-    return { brep: out, report };
+    return checkBrepStrict(out).valid ? { brep: out, report } : null;
   }
 
   // Open shell (top, bottom, or both opened): stitch outer kept faces, inner reversed cavity, and annular planar cap(s).
@@ -770,90 +694,35 @@ export function tryStackedLoftShell(
     ...innerEdges,
   ];
   const faces: BrepFaceInput[] = [];
-
   for (const f of body.faces) {
     if (f.name && open.has(f.name)) continue;
     faces.push({
-      id: f.id,
-      surface: f.surface as Surface,
-      sense: f.sense,
-      ...(f.name ? { name: f.name } : {}),
+      id: f.id, surface: f.surface as Surface, sense: f.sense, ...(f.name ? { name: f.name } : {}),
       loops: f.loops.map((lid): BrepLoopInput => {
         const l = loops.get(lid)!;
         return { kind: l.kind, uses: l.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; }) };
       }),
     });
   }
+  pushInnerSides(faces, 'if', true);
+  const pushCap = (isTop: boolean, isOpen: boolean) => {
+    const cf = isTop ? topFace : botFace, uses = ringUses(isTop ? K : 0, isTop), lbl = isTop ? 'top' : 'bottom';
+    if (!isOpen) {
+      faces.push({ id: `${id}_${isTop ? 'ceil' : 'floor'}`, name: `${id}.in.${lbl}`, surface: shiftedCapSurface(cf, isTop ? -t : t, `${id}_${isTop ? 'ceil' : 'floor'}_s`), sense: flipSense(cf.sense), loops: [brepOuterLoop(uses)] });
+    } else {
+      const origOuter = loops.get(cf.loops[0])!;
+      faces.push({
+        id: `${id}_${isTop ? 'top' : 'bot'}_rim`, name: `${id}.open.${lbl}`, surface: cf.surface as Surface, sense: cf.sense,
+        loops: [brepOuterLoop(origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; })), brepInnerLoop(uses)],
+      });
+    }
+  };
+  pushCap(false, openBot);
+  pushCap(true, openTop);
 
-  for (let k = 0; k < K; k++) for (let i = 0; i < M; i++) {
-    const iNext = (i + 1) % M;
-    faces.push({
-      id: `${id}_if_${k}_${i}`,
-      name: `${id}.in.s${k}.side${i}`,
-      surface: innerSurfs[k][i],
-      sense: 'reversed',
-      loops: [brepOuterLoop([
-          brepUse(`${id}_il_${k}_${i}`, 'forward'),
-          brepUse(`${id}_ir_${k + 1}_${i}`, 'forward'),
-          brepUse(`${id}_il_${k}_${iNext}`, 'reversed'),
-          brepUse(`${id}_ir_${k}_${i}`, 'reversed'),
-        ])],
-    });
-  }
-
-  if (!openBot) {
-    faces.push({
-      id: `${id}_floor`,
-      name: `${id}.in.bottom`,
-      surface: shiftedCapSurface(botFace, t, `${id}_floor_s`),
-      sense: flipSense(botFace.sense),
-      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_0_${i}`, 'forward'))))],
-    });
-  } else {
-    const origOuter = loops.get(botFace.loops[0])!;
-    faces.push({
-      id: `${id}_bot_rim`,
-      name: `${id}.open.bottom`,
-      surface: botFace.surface as Surface,
-      sense: botFace.sense,
-      loops: [
-        brepOuterLoop(origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; })),
-        brepInnerLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_0_${i}`, 'forward')))),
-      ],
-    });
-  }
-
-  if (!openTop) {
-    faces.push({
-      id: `${id}_ceil`,
-      name: `${id}.in.top`,
-      surface: shiftedCapSurface(topFace, -t, `${id}_ceil_s`),
-      sense: flipSense(topFace.sense),
-      loops: [brepOuterLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_${K}_${M - 1 - i}`, 'reversed'))))],
-    });
-  } else {
-    const origOuter = loops.get(topFace.loops[0])!;
-    faces.push({
-      id: `${id}_top_rim`,
-      name: `${id}.open.top`,
-      surface: topFace.surface as Surface,
-      sense: topFace.sense,
-      loops: [
-        brepOuterLoop(origOuter.coedges.map(cid => { const c = coedges.get(cid)!; return { edge: c.edge, sense: c.sense }; })),
-        brepInnerLoop(Array.from({ length: M }, (_, i) => (brepUse(`${id}_ir_${K}_${M - 1 - i}`, 'reversed')))),
-      ],
-    });
-  }
-
-  const out = buildBrep({
-    source: { family: 'shell', id },
-    vertices,
-    edges,
-    bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces }] }],
-  });
+  const out = buildBrep({ source: { family: 'shell', id }, vertices, edges, bodies: [{ id, kind: 'solid', shells: [{ id: `${id}_s`, closed: true, faces }] }] });
   if (!checkBrepStrict(out).valid) return null;
-  const origVol = brepMassProperties(body, 1).volume;
-  const outVol = brepMassProperties(out, 1).volume;
+  const origVol = brepMassProperties(body, 1).volume, outVol = brepMassProperties(out, 1).volume;
   if (!(outVol > 0) || !(origVol - outVol > 1e-6 * origVol)) noHollow();
   return { brep: out, report };
 }

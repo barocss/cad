@@ -78,18 +78,10 @@ export function boxShellWithWalls(stock: PrismaticSolid, brep: Brep, opening: st
     return fail('REFERENCE', 'Per-face Shell needs one thickness for each of the five kept faces.');
   fillBoxWalls(brep, box, names, [opening], walls, wallNames, ranges, true, fail);
   if (openedSide.axis !== 2 || openedSide.side !== 1) return reorientedBoxShellWithWalls(stock, brep, box, ranges, opening, walls, openedSide, id, fail);
-  const [[x0, x1], [y0, y1], [floor, ceiling]] = ranges;
-  const corners: XY[] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-  const sideNames = [wallNames[1][0], wallNames[0][1], wallNames[1][1], wallNames[0][0]];
-  const ring: CurveSegment2[] = corners.map((a, i) => ({
-    kind: 'line', a, b: corners[(i + 1) % 4], tag: `${id}.in.${sideNames[i]}`,
-  }));
-  const inside = prismaticExtrude([ring], floor, ceiling);
-  const regions = inside.slabs[0]?.regions;
-  if (inside.slabs.length !== 1 || regions?.length !== 1) return fail('GEOMETRY', 'Per-face Shell could not build the exact cavity.');
-  const solid = booleanPrismatic(stock, { ...inside, caps: [
-    { z: floor, regions, tag: `${id}.in.${wallNames[2][0]}` }, { z: ceiling, regions, tag: `${id}.ceiling` },
-  ] }, 'difference');
+  const innerNames = wallNames.map((pair, ax) => pair.map((name, s) => ax === 2 && s === 1 ? `${id}.ceiling` : `${id}.in.${name}`));
+  const inside = namedBoxPrism(ranges, innerNames);
+  if (inside.slabs.length !== 1 || inside.slabs[0]?.regions.length !== 1) return fail('GEOMETRY', 'Per-face Shell could not build the exact cavity.');
+  const solid = booleanPrismatic(stock, inside, 'difference');
   const result = brepFromPrismatic(solid, { id });
   const report = checkBrepStrict(result);
   if (!report.valid || report.counts.faces !== 11 || report.counts.loops !== 12 || report.topology[0]?.genus !== 0)
@@ -373,10 +365,7 @@ function reorientedBoxShellWithWalls(stock: PrismaticSolid, source: Brep, box: C
     return fail('GEOMETRY', 'Per-face Shell could not retain five exact walls and one reoriented opening.');
   const checkSupport = (face: Brep['faces'][number] | undefined, axis: 0 | 1 | 2, boundary: number, normal: number) => {
     if (!face) return fail('GEOMETRY', 'Per-face Shell lost an original wall owner.');
-    const geometry = faceGeometry(face);
-    if (geometry.kind !== 'plane' || geometry.n[axis] !== normal || geometry.o[axis] !== boundary
-      || !geometry.n.every((value, i) => i === axis || value === 0)
-      || !isNurbsFace(face) || !face.surface.controlPoints.every(row => row.every(point => point[axis] === boundary)))
+    if (!matchesBoxSupport(face, axis, boundary, normal))
       return fail('GEOMETRY', 'Per-face Shell moved an original wall or its exact interior support.');
   };
   for (const original of source.faces) {
