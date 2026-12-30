@@ -3003,3 +3003,363 @@ test('#6273: sweep smooth=true supports open straight move+line chains identical
     /discontinuous between segments 0 and 1/i,
   );
 });
+
+test('cross-part sibling in-context project (<partOrBody>.<face|bore|edge|axis>), world->UV transform, cycle/missing refusal, and fixed-point round-trip', () => {
+  // 1. Placed rotated sibling part planar face projection (`project base.top offset=2`)
+  const siblingPlanarSrc = [
+    'part flange:',
+    '  box plate size=[40, 24, 10] at=[0, 0, 5]',
+    'part gasket_part:',
+    '  sketch g on xy:',
+    '    project base.top offset=2',
+    '  extrude gasket from g depth=3',
+    'place flange as base at=[25, -12, 0] rot=[0, 0, 90]',
+    'place gasket_part as top_pad at=[25, -12, 10] rot=[0, 0, 90]',
+  ].join('\n');
+  const vPlanar = verifyBarocadScript(siblingPlanarSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vPlanar.ok, true, `sibling planar project failed: ${vPlanar.errors.join('; ')}`);
+  assert.equal(vPlanar.bodyCount, 2);
+  const cPlanar = compileBarocad(siblingPlanarSrc);
+  assert.equal(cPlanar.ok, true);
+  if (cPlanar.ok) {
+    const ev = evaluateDoc(cPlanar.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 2);
+      const [bPlate, bGasket] = ev.bodies;
+      // Rotated 90 deg about Z at [25, -12]: plate X span = [25-12, 25+12] = [13, 37], Y span = [-12-20, -12+20] = [-32, 8]
+      assert.ok(Math.abs(bPlate.mesh.bounds.min[0] - 13) < 1e-4 && Math.abs(bPlate.mesh.bounds.max[0] - 37) < 1e-4);
+      // Gasket offset=2 around plate in world coords: X = [11, 39], Y = [-34, 10], Z = [10, 13]
+      assert.ok(Math.abs(bGasket.mesh.bounds.min[0] - 11) < 1e-3, `gasket minX=${bGasket.mesh.bounds.min[0]}`);
+      assert.ok(Math.abs(bGasket.mesh.bounds.max[0] - 39) < 1e-3, `gasket maxX=${bGasket.mesh.bounds.max[0]}`);
+      assert.ok(Math.abs(bGasket.mesh.bounds.min[1] - -34) < 1e-3, `gasket minY=${bGasket.mesh.bounds.min[1]}`);
+      assert.ok(Math.abs(bGasket.mesh.bounds.max[1] - 10) < 1e-3, `gasket maxY=${bGasket.mesh.bounds.max[1]}`);
+      assert.ok(Math.abs(bGasket.mesh.bounds.min[2] - 10) < 1e-3 && Math.abs(bGasket.mesh.bounds.max[2] - 13) < 1e-3);
+    }
+    const fp = verifyBarocadRoundTripFixedPoint(siblingPlanarSrc);
+    assert.equal(fp.ok, true, `planar round-trip failed: ${fp.errors.join('; ')}`);
+    assert.equal(fp.exactTextFixedPoint, true, 'expected exactTextFixedPoint=true on cross-part planar project');
+    assert.ok(fp.volRelErr < 1e-6, `expected volRelErr < 1e-6, got ${fp.volRelErr}`);
+  }
+
+  // 2. Cross-part cylindrical bore & axis projection (`project base.bore` and `project axis=base.axis r=4.5`)
+  const siblingBoreSrc = [
+    'part housing:',
+    '  box blk size=[40, 40, 12] at=[0, 0, 6]',
+    '  hole blk d=12 through=true at=[6, -4, 6] axis=z',
+    'part pin_part:',
+    '  sketch s_pin on xy:',
+    '    project base.bore offset=-0.5',
+    '  extrude pin from s_pin depth=16',
+    'part cap_part:',
+    '  sketch s_cap on xy:',
+    '    project axis=base.axis r=8',
+    '  extrude cap from s_cap depth=4',
+    'place housing as base at=[18, 7, 0] rot=[0, 0, 90]',
+    'place pin_part as dowel at=[18, 7, 12] rot=[0, 0, 90]',
+    'place cap_part as boss_cap at=[18, 7, 28] rot=[0, 0, 90]',
+  ].join('\n');
+  const cBore = compileBarocad(siblingBoreSrc);
+  assert.equal(cBore.ok, true, cBore.ok ? '' : cBore.errors.join('; '));
+  if (cBore.ok) {
+    const ev = evaluateDoc(cBore.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 3);
+      const [, bPin, bCap] = ev.bodies;
+      // Local hole [6, -4] rotated +90 deg about Z => [4, 6]; translated by [18, 7] => world [22, 13]!
+      const pinCx = 0.5 * (bPin.mesh.bounds.min[0] + bPin.mesh.bounds.max[0]);
+      const pinCy = 0.5 * (bPin.mesh.bounds.min[1] + bPin.mesh.bounds.max[1]);
+      const capCx = 0.5 * (bCap.mesh.bounds.min[0] + bCap.mesh.bounds.max[0]);
+      const capCy = 0.5 * (bCap.mesh.bounds.min[1] + bCap.mesh.bounds.max[1]);
+      assert.ok(Math.abs(pinCx - 22) < 1e-3 && Math.abs(pinCy - 13) < 1e-3, `pin center (${pinCx}, ${pinCy}) != (22, 13)`);
+      assert.ok(Math.abs(capCx - 22) < 1e-3 && Math.abs(capCy - 13) < 1e-3, `cap center (${capCx}, ${capCy}) != (22, 13)`);
+      const expPinVol = Math.PI * 5.5 * 5.5 * 16;
+      const expCapVol = Math.PI * 8 * 8 * 4;
+      assert.ok(Math.abs((bPin.volume ?? 0) - expPinVol) / expPinVol < 1e-5, `pin vol=${bPin.volume}, exp=${expPinVol}`);
+      assert.ok(Math.abs((bCap.volume ?? 0) - expCapVol) / expCapVol < 1e-5, `cap vol=${bCap.volume}, exp=${expCapVol}`);
+    }
+    const fp = verifyBarocadRoundTripFixedPoint(siblingBoreSrc);
+    assert.equal(fp.ok, true, `bore round-trip failed: ${fp.errors.join('; ')}`);
+    assert.equal(fp.exactTextFixedPoint, true, 'expected exactTextFixedPoint=true on cross-part bore/axis project');
+    assert.ok(fp.volRelErr < 1e-6, `expected volRelErr < 1e-6, got ${fp.volRelErr}`);
+  }
+
+  // 3. Mirrored placed sibling part projection (`mirror=yz`) aligns exactly with mirrored world body
+  const mirroredSrc = [
+    'part lug:',
+    '  box b size=[10, 20, 8] at=[10, 0, 4]',
+    'part cover:',
+    '  sketch c on xy:',
+    '    project lug_l_mirror.top',
+    '  extrude cap from c depth=2',
+    'place lug as lug_l at=[5, 0, 0] mirror=yz',
+    'place cover as cov at=[0, 0, 8]',
+  ].join('\n');
+  const cMir = compileBarocad(mirroredSrc);
+  assert.equal(cMir.ok, true, cMir.ok ? '' : cMir.errors.join('; '));
+  if (cMir.ok) {
+    const ev = evaluateDoc(cMir.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const bMir = ev.bodies[1];
+      const bCov = ev.bodies[2];
+      assert.ok(Math.abs(bCov.mesh.bounds.min[0] - bMir.mesh.bounds.min[0]) < 1e-3);
+      assert.ok(Math.abs(bCov.mesh.bounds.max[0] - bMir.mesh.bounds.max[0]) < 1e-3);
+    }
+  }
+
+  // 4. Deterministic refusals: cyclic self-reference, forward/missing sibling, ambiguous multi-body part shorthand
+  const cycleRes = compileBarocad([
+    'part self_p:',
+    '  sketch s on xy:',
+    '    project self_p.top',
+    '  extrude b from s depth=5',
+  ].join('\n'));
+  assert.equal(cycleRes.ok, false);
+  if (!cycleRes.ok) {
+    assert.match(cycleRes.errors[0], /cyclic self-reference/i);
+    assert.equal(cycleRes.diagnostic?.kind, 'geometry_refused');
+  }
+
+  const missingRes = compileBarocad([
+    'part p2:',
+    '  sketch s on xy:',
+    '    project future_part.top',
+    '  extrude b from s depth=5',
+    'place p2 as a',
+  ].join('\n'));
+  assert.equal(missingRes.ok, false);
+  if (!missingRes.ok) {
+    assert.match(missingRes.errors[0], /unknown body or placed part "future_part"/i);
+    assert.equal(missingRes.diagnostic?.kind, 'unknown_reference');
+  }
+
+  const ambigRes = compileBarocad([
+    'part multi:',
+    '  box a size=[10, 10, 5] at=[0, 0, 2.5]',
+    '  box b size=[10, 10, 5] at=[20, 0, 2.5]',
+    'part consumer:',
+    '  sketch s on xy:',
+    '    project m.top',
+    '  extrude e from s depth=3',
+    'place multi as m',
+    'place consumer as c at=[0, 0, 5]',
+  ].join('\n'));
+  assert.equal(ambigRes.ok, false);
+  if (!ambigRes.ok) {
+    assert.match(ambigRes.errors[0], /ambiguous part target "m"/i);
+    assert.equal(ambigRes.diagnostic?.kind, 'invalid_params');
+  }
+});
+
+test('structured sketch loop diagnostics: open endpoints, self-intersections, zero-area degenerate loops with 2D (u,v) coords + prompt sync', () => {
+  // 1. Self-intersecting bowtie polygon reports exact crossing coordinate (10.000, 10.000) mm
+  const bowtieRes = compileBarocad([
+    'sketch s on xy:',
+    '  polygon [[0, 0], [20, 0], [0, 20], [20, 20]]',
+    'extrude b from s depth=5',
+  ].join('\n'));
+  assert.equal(bowtieRes.ok, false);
+  if (!bowtieRes.ok) {
+    assert.match(bowtieRes.errors[0], /self-intersecting outer loop segments .* crossing at \(10\.000, 10\.000\) mm/i);
+    assert.equal(bowtieRes.diagnostic?.kind, 'geometry_refused');
+    assert.match(bowtieRes.diagnostic?.remediation?.hint ?? '', /\(10\.000, 10\.000\) mm/);
+  }
+
+  // 2. Self-intersecting curve chain loop reports crossing coordinates
+  const chainCrossRes = compileBarocad([
+    'sketch s on xy:',
+    '  move [0, 0]',
+    '  line [20, 0]',
+    '  line [0, 20]',
+    '  line [20, 20]',
+    '  close',
+    'extrude b from s depth=5',
+  ].join('\n'));
+  assert.equal(chainCrossRes.ok, false);
+  if (!chainCrossRes.ok) {
+    assert.match(chainCrossRes.errors[0], /self-intersecting outer loop segments .* crossing at \(10\.000, 10\.000\) mm/i);
+    assert.equal(chainCrossRes.diagnostic?.kind, 'geometry_refused');
+  }
+
+  // 3. Zero-area degenerate collinear polygon reports exact area and centroid coordinates
+  const zeroAreaRes = compileBarocad([
+    'sketch s on xy:',
+    '  polygon [[0, 0], [10, 0], [20, 0]]',
+    'extrude b from s depth=5',
+  ].join('\n'));
+  assert.equal(zeroAreaRes.ok, false);
+  if (!zeroAreaRes.ok) {
+    assert.match(zeroAreaRes.errors[0], /zero-area degenerate outer loop \(area 0\.0000 mm²\) near \(10\.000, 0\.000\) mm/i);
+    assert.equal(zeroAreaRes.diagnostic?.kind, 'geometry_refused');
+    assert.match(zeroAreaRes.diagnostic?.remediation?.hint ?? '', /\(10\.000, 0\.000\) mm/);
+  }
+
+  // 4. Unclosed curve chain passed to extrude / revolve / loft reports exact open endpoint (u, v) coords & gap
+  for (const [op, opLine] of [
+    ['extrude', 'extrude b from s depth=5'],
+    ['revolve', 'revolve b from s axis=y angle=360'],
+    ['loft', 'sketch s2 on xy at=[0, 0, 10]:\n  rect w=10 h=10\nloft b from [s, s2]'],
+  ] as const) {
+    const openRes = compileBarocad([
+      'sketch s on xy:',
+      '  move [2, 3]',
+      '  line [22, 3]',
+      '  line [22, 13]',
+      opLine,
+    ].join('\n'));
+    assert.equal(openRes.ok, false, `expected open-path refusal for ${op}`);
+    if (!openRes.ok) {
+      assert.match(
+        openRes.errors[0],
+        new RegExp(`Cannot ${op} open path sketch "s": open endpoints at \\(2\\.000, 3\\.000\\) and \\(22\\.000, 13\\.000\\) mm \\(gap 22\\.361 mm`),
+      );
+      assert.equal(openRes.diagnostic?.kind, 'geometry_refused');
+      assert.match(openRes.diagnostic?.remediation?.hint ?? '', /\(2\.000, 3\.000\)/);
+    }
+  }
+
+  // 5. Valid open-path sweep sketch is NOT rejected by closed-loop diagnostics
+  const validSweepRes = compileBarocad([
+    'sketch prof on yz:',
+    '  rect w=4 h=2',
+    'sketch rail on xy:',
+    '  move [0, 0]',
+    '  line [25, 0]',
+    '  line [25, 15]',
+    'sweep strap profile=prof path=rail smooth=true',
+  ].join('\n'));
+  assert.equal(validSweepRes.ok, true, validSweepRes.ok ? '' : validSweepRes.errors.join('; '));
+
+  // 6. BAROCAD_SYSTEM_PROMPT v0.5.149-v0.5.150 sync & strict size/line bounds
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt exceeded 30400 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length < 30_300, `prompt should have headroom (< 30300 chars), got ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /project \[face=\|edge=\|axis=\]<partOrBody>\.<face\|bore\|edge\|axis>/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /\[effort=<Nm>\] \[velocity=<rad\/s>\] \[damping=/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /\[outline_width=<0\.5\.\.8>\]/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /wood_grain: 3D concentric cathedral veins/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /anisotropic rect\/strap & open move\+line smooth=true/);
+  assert.match(BAROCAD_SYSTEM_PROMPT, /polygon corner_r= sections \+ shell supported/);
+});
+
+test('cross-part project R2 regressions: 3D-rotated sibling cardinal faces (30/20/-15 & 90 deg) and mirror/pattern derived copies round-trip', () => {
+  // 1a. 3D-rotated sibling `rot=[30, 20, -15]` + `project f1.top` -> selects rotated local top face & passes fixed-point RT
+  const rot3dSrc = [
+    'part flange:',
+    '  box plate size=[40, 24, 10] at=[0, 0, 5]',
+    'part projection_pad:',
+    '  sketch s on xy:',
+    '    project f1.top',
+    '  extrude pad from s depth=4',
+    'place flange as f1 at=[40, 20, 10] rot=[30, 20, -15]',
+    'place projection_pad as p1 at=[0, 0, 0]',
+  ].join('\n');
+  const rot3dComp = compileBarocad(rot3dSrc);
+  assert.equal(rot3dComp.ok, true, rot3dComp.ok ? '' : rot3dComp.errors.join('; '));
+  if (rot3dComp.ok) {
+    const ev = evaluateDoc(rot3dComp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // Top face (40x24 = 960 mm^2) rotated by Euler XYZ [30, 20, -15] has n_z = cos(30°)*cos(20°) ≈ 0.8137977
+      const expectedPadVol = 40 * 24 * Math.cos((30 * Math.PI) / 180) * Math.cos((20 * Math.PI) / 180) * 4;
+      const padVol = ev.bodies[1].volume;
+      assert.ok(
+        Math.abs(padVol - expectedPadVol) / expectedPadVol < 1e-4,
+        `expected tilted top projection vol=${expectedPadVol.toFixed(3)}, got ${padVol.toFixed(3)}`,
+      );
+    }
+  }
+  const rot3dRt = verifyBarocadRoundTripFixedPoint(rot3dSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(rot3dRt.ok, true, rot3dRt.errors.join('; '));
+  assert.equal(rot3dRt.exactTextFixedPoint, true);
+  assert.ok(rot3dRt.volRelErr < 1e-6, `rot3dRt.volRelErr=${rot3dRt.volRelErr}`);
+
+  // 1b. 90-degree rotated sibling `rot=[90, 0, 0]` + `project f1.top` on `xz` -> selects true 40x24 local top face (NOT 40x10 side)
+  const rot90Src = [
+    'part flange:',
+    '  box plate size=[40, 24, 10] at=[0, 0, 5]',
+    'part mating_wall:',
+    '  sketch g on xz:',
+    '    project f1.top',
+    '  extrude cap from g depth=5',
+    'place flange as f1 at=[40, 20, 10] rot=[90, 0, 0]',
+    'place mating_wall as w1 at=[0, 0, 0]',
+  ].join('\n');
+  const rot90Comp = compileBarocad(rot90Src);
+  assert.equal(rot90Comp.ok, true, rot90Comp.ok ? '' : rot90Comp.errors.join('; '));
+  if (rot90Comp.ok) {
+    const ev = evaluateDoc(rot90Comp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      // Local top face is 40x24 = 960 mm^2 -> depth 5 gives 4800 mm^3 (side face would have been 40x10*5 = 2000 mm^3)
+      const capVol = ev.bodies[1].volume;
+      assert.ok(Math.abs(capVol - 40 * 24 * 5) < 1e-2, `expected true local top vol=4800, got ${capVol}`);
+    }
+  }
+  const rot90Rt = verifyBarocadRoundTripFixedPoint(rot90Src, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(rot90Rt.ok, true, rot90Rt.errors.join('; '));
+  assert.equal(rot90Rt.exactTextFixedPoint, true);
+  assert.ok(rot90Rt.volRelErr < 1e-6, `rot90Rt.volRelErr=${rot90Rt.volRelErr}`);
+
+  // 2a. `place mating as m1 at=[10, -5, 10] rot=[0, 0, 45] mirror=xz` with cross-part `project` -> distinct mirrored copies & RT ok
+  const mirCopySrc = [
+    'part anchor_block:',
+    '  box base size=[16, 10, 10] at=[0, 0, 5]',
+    'part mating:',
+    '  sketch s on xy:',
+    '    project a1.top',
+    '  extrude cap from s depth=4',
+    'place anchor_block as a1 at=[10, 18, 0]',
+    'place mating as m1 at=[10, -5, 10] rot=[0, 0, 45] mirror=xz',
+  ].join('\n');
+  const mirCopyComp = compileBarocad(mirCopySrc);
+  assert.equal(mirCopyComp.ok, true, mirCopyComp.ok ? '' : mirCopyComp.errors.join('; '));
+  if (mirCopyComp.ok) {
+    const ev = evaluateDoc(mirCopyComp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 3, 'expected anchor_block + m1 + m1_mirror');
+      const m1Cy = 0.5 * (ev.bodies[1].mesh.bounds.min[1] + ev.bodies[1].mesh.bounds.max[1]);
+      const m1MirCy = 0.5 * (ev.bodies[2].mesh.bounds.min[1] + ev.bodies[2].mesh.bounds.max[1]);
+      assert.ok(Math.abs(m1Cy - 18) < 1e-3, `m1.cap expected Y center 18, got ${m1Cy}`);
+      assert.ok(Math.abs(m1MirCy - -18) < 1e-3, `m1_mirror.cap expected Y center -18, got ${m1MirCy}`);
+      assert.ok(ev.bodies[1].mesh.bounds.min[1] > ev.bodies[2].mesh.bounds.max[1] + 20, 'mirror copies must be distinct and non-overlapping');
+    }
+  }
+  const mirCopyRt = verifyBarocadRoundTripFixedPoint(mirCopySrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(mirCopyRt.ok, true, mirCopyRt.errors.join('; '));
+  assert.equal(mirCopyRt.exactTextFixedPoint, true);
+  assert.ok(mirCopyRt.volRelErr < 1e-6, `mirCopyRt.volRelErr=${mirCopyRt.volRelErr}`);
+
+  // 2b. `place mating as m1 at=[0, 0, 10] pattern=linear(count=2, step=[20, 0, 0])` with cross-part `project` -> 2 distinct copies 20mm apart & RT ok
+  const patCopySrc = [
+    'part anchor_block:',
+    '  box base size=[12, 10, 10] at=[0, 0, 5]',
+    'part mating:',
+    '  sketch s on xy:',
+    '    project a1.top',
+    '  extrude cap from s depth=4',
+    'place anchor_block as a1 at=[0, 0, 0]',
+    'place mating as m1 at=[0, 0, 10] pattern=linear(count=2, step=[20, 0, 0])',
+  ].join('\n');
+  const patCopyComp = compileBarocad(patCopySrc);
+  assert.equal(patCopyComp.ok, true, patCopyComp.ok ? '' : patCopyComp.errors.join('; '));
+  if (patCopyComp.ok) {
+    const ev = evaluateDoc(patCopyComp.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 3, 'expected anchor_block + m1_1 + m1_2');
+      const m1Cx = 0.5 * (ev.bodies[1].mesh.bounds.min[0] + ev.bodies[1].mesh.bounds.max[0]);
+      const m2Cx = 0.5 * (ev.bodies[2].mesh.bounds.min[0] + ev.bodies[2].mesh.bounds.max[0]);
+      assert.ok(Math.abs(m1Cx - 0) < 1e-3, `m1_1.cap expected X center 0, got ${m1Cx}`);
+      assert.ok(Math.abs(m2Cx - 20) < 1e-3, `m1_2.cap expected X center 20, got ${m2Cx}`);
+      assert.ok(ev.bodies[2].mesh.bounds.min[0] > ev.bodies[1].mesh.bounds.max[0] + 5, 'pattern copies must be distinct and non-overlapping');
+    }
+  }
+  const patCopyRt = verifyBarocadRoundTripFixedPoint(patCopySrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(patCopyRt.ok, true, patCopyRt.errors.join('; '));
+  assert.equal(patCopyRt.exactTextFixedPoint, true);
+  assert.ok(patCopyRt.volRelErr < 1e-6, `patCopyRt.volRelErr=${patCopyRt.volRelErr}`);
+});

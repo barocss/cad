@@ -5,13 +5,9 @@ Units: mm. Z=up, X=length (front=+X, back=-X), Y=width (from front +X view looki
 Use \`part <name>:\` + \`place\`/\`repeat\` for assemblies.
 
 Shape Selection Matrix:
-- L/U bracket/enclosure -> sheet + flange + hole (not box+subtract).
-- Axisymmetric dome/nozzle/bellows -> bellows / revolve (r >= 0; hollow r > 0).
-- Hollow tank -> shell ... open=top + inner clearance/fillet.
-- Tubing/cables -> pipe ... bend_r= / flex_pipe + anchors.
-- Frames/trusses -> frame / tslot + gusset / frame_base_plate.
-- Drive/hardware -> gear / sprocket / pulley / belt / bearing / shaft / bolt / nut / arc_collar.
-- Organic shells -> spline [...] closed=true + loft smooth=true + clone / split tool=<cutter> keep=both.
+- L/U bracket -> sheet+flange+hole. Dome/nozzle/bellows -> bellows/revolve (r>=0; hollow r>0).
+- Tank -> shell open=top + fillet. Tubing -> pipe bend_r=/flex_pipe. Frames -> frame/tslot + gusset/frame_base_plate.
+- Drive -> gear/sprocket/pulley/belt/bearing/shaft/bolt/nut/arc_collar. Organic -> spline closed=true + loft smooth=true + split.
 
 BaroCAD v10 DSL Grammar:
 
@@ -23,12 +19,12 @@ BaroCAD v10 DSL Grammar:
       walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted
     [transmission=0..1] [ior=1..3] [film=0..1]
     [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain|bead_blasted|straight_knurl|wire_mesh|wood_grain|turned|machined|brushed|cast|sand-cast|blasted]
-    [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]  # finish=turned + finish_axis=x|y|z
+    [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]  # finish=turned + finish_axis=x|y|z; wood_grain: 3D concentric cathedral veins/pores (RT+PT)
   render:
     look dark-rim | studio-white | matte-black | warm-hero | cad-clay
     exposure <0.3..2.5> | rim <0..3> | roughness <0.02..1> | edge_bevel <0..1.5> | background "#hex" | fov <10..120> | ground_shadow true|false
     camera iso|front|back|left|right|top|bottom|hero-low [pos=[x,y,z]] [target=[x,y,z]]
-    section <x|y|z> offset=<mm> [flip=true] [outline="#hex"] | isolate <id|[...]> [ghost_opacity=<0.02..0.6>] | floor solid|dots|none
+    section <x|y|z> offset=<mm> [flip=true] [outline="#hex"] [outline_width=<0.5..8>] | isolate <id|[...]> [ghost_opacity=<0.02..0.6>] | floor solid|dots|none
     turntable true|false [seconds=<1..60>] | output 1k|2k|4k [format=png|webp|mp4]
   callout "<text>" at=<anchor|[x,y,z]> [offset=[dx,dy,dz]] [color="#hex"]
   tour [<name>]:
@@ -43,7 +39,7 @@ BaroCAD v10 DSL Grammar:
     [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])] [material=<m>]
   repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]: # place
   repeat <count> linear step=[dx,dy,dz]: # place <tpl> [as <b>] -> <b>_1..<n>
-  mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
+  mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]] [effort=<Nm>] [velocity=<rad/s>] [damping=<Nm·s/rad>]
   anchor <name> at=[x,y,z] [dir=[dx,dy,dz]]
   study <name>:
     material steel | aluminum | pla | abs | titanium | carbon
@@ -62,7 +58,8 @@ BaroCAD v10 DSL Grammar:
     polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
     equation_curve {x="<f(t)>" y="<g(t)>" t=[t0,t1] | y="<f(x)>" x=[x0,x1]} [unit=rad|deg|mm] [close=none|chord|x-axis|y-axis] [samples=<4..64>]
     move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | conic to=[x,y] via=[px,py] rho=<.05..0.95> | close | mirror axis=x|y [at=<e>]
-    smooth_corners r=<e> [g2=0..100] | fillet v=<i|[i,j]> r=<e> | chamfer v=<i> d1=<e> [d2=<e>] | project face=<b.sel> [offset=<e>]
+    smooth_corners r=<e> [g2=0..100] | fillet v=<i|[i,j]> r=<e> | chamfer v=<i> d1=<e> [d2=<e>]
+    project [face=|edge=|axis=]<partOrBody>.<face|bore|edge|axis> [offset=<e>] [r=<e>]  # cross-part sibling/body projection into sketch UV
     union_2d|subtract_2d <shape> | text "<s>" size=<e> | svg_path "<d>" [scale=<e>]
     pt <id> [x,y] [fixed=true] | seg <id> <pA> <pB> | circ <id> <pC> r=<e> | constrain horizontal|vertical|length|radius|tangent(...)
     offset d=<e> [join=round|miter|bevel] | hole <shape|offset> ... | hole: <chain> | region: <chain>
@@ -74,8 +71,8 @@ BaroCAD v10 DSL Grammar:
   thin_extrude <id> from <sId> t=<e> depth=<e> [wall_side=one-side|other-side|symmetric] [end_cap=miter|round|square] [extent=blind|symmetric|two-sided]
   revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [pivot=sketch|origin|center|[px,py,pz]]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
   rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
-  sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]
-  loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]
+  sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]  # anisotropic rect/strap & open move+line smooth=true
+  loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]  # polygon corner_r= sections + shell supported
   box <id> size=[w,d,h] [anchor=center|base]
   cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
   sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]
@@ -120,9 +117,9 @@ BaroCAD v10 DSL Grammar:
   subd_move <targetId> face=<dir|idx> by=[dx,dy,dz]
 
 [Mirror & Patterns]
-  mirror <id> from <targetId> across <xy|xz|yz> [color=...] [material=...]
-  pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true] [color=...] [material=...]
-  pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]] [color=...] [material=...]
+  mirror <id> from <targetId> across <xy|xz|yz>
+  pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true]
+  pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]]
   curve_body_pattern <targetId> {path=<sId>|target=<bId> edge=<name>} {count=<n>|spacing=<e>|ratios=[...]}
     [orientation=follow-tangent|keep-orientation|surface-normal] [anchor=center|origin|relative] [result=one|separate] [as <id>]
   linear_feature_pattern <targetId> axis=x|y|z spacing=<e> count=<n> [source=...] [as <id>]
@@ -132,8 +129,8 @@ BaroCAD v10 DSL Grammar:
   curve_feature_pattern <targetId> path=<sId> spacing=<e> [count=<n>] [source=...] [as <id>]
 
 [Powertrain, Bearings, Hardware & Piping]
-  gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [at=...] [rot=...]
-  rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>] [at=...] [rot=...]
+  gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>]
+  rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>]
   internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [profile_shift=<x> helix_angle=<deg> hand=left|right] [pressure_angle=20]
   bevel_gear <id> teeth=<N> mate_teeth=<M> module=<m> [face=<e>] [bore=<e>] [pressure_angle=20] [shaft_angle=90] [mate=<gId>]
   worm_wheel <id> teeth=<N> module=<m> starts=<1..4> [d1=<e>] [hand=right|left] [face=<e>] [bore=<e>]
@@ -160,8 +157,8 @@ BaroCAD v10 DSL Grammar:
   oring <id> gland=<gId>
   oring_gland <targetId> type=piston|rod|face [ring_id=<e> ring_cs=<e>|ring="<id>"] d=<grooveDia> w=<e>
     [at=<e> seal=<e>|depth=<e> center=[x,y,z]] [face=...] [as <id>]
-  bolt <id> size="M3..M20" length=<e> [head=hex|socket|button] [modelled=true|false] [axis=x|y|z] [at=...] [rot=...]
-  nut <id> size="M3..M20" [modelled=true|false] [axis=x|y|z] [at=...] [rot=...]
+  bolt <id> size="M3..M20" length=<e> [head=hex|socket|button] [modelled=true|false] [axis=x|y|z]
+  nut <id> size="M3..M20" [modelled=true|false] [axis=x|y|z]
   eye_bolt <id> eye_id=<e> ring_d=<e> shoulder_d=<e> shoulder_h=<e> [shank_d=<e> shank_len=<e>]
   wing_nut <id> hub_d=<e> hub_h=<e> wing_span=<e> wing_h=<e> wing_t=<e> [bore=<e>]
   t_slot_nut <id> flange_w=<e> flange_t=<e> neck_w=<e> neck_h=<e> len=<e> [bore=<e>]
@@ -181,10 +178,10 @@ BaroCAD v10 DSL Grammar:
   control_knob <id> od=<e> h=<e> [style=knurled|fluted|skirted skirt_d=<e> skirt_h=<e> bore=<e> pointer=true|false]
   clamp_ring <id> id=<e> od=<e> h=<e> [slit=<e> ear_len=<e> ear_h=<e> ear_t=<e> bolt_d=<e> axis=x|y|z anchor=center|bottom|top|ear_mid]
   panel_socket <id> od=<e> [body_d=<e> bore_d=<e> flange_h=<e> body_h=<e> pin_count=<0..12> pin_ring_d=<e> pin_d=<e> axis=x|y|z anchor=flange_bottom|center|top]
-  pipe <id> path=[[x,y,z]|<anchor>, ...] r=<e> [wall=<t>] [bend_r=<e> | corner_r=<e> | smooth=true] [at=...] [rot=...]
+  pipe <id> path=[[x,y,z]|<anchor>, ...] r=<e> [wall=<t>] [bend_r=<e> | corner_r=<e> | smooth=true]
   flex_pipe <id> from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z] r=<e> [wall=<t>] [length=<e>] [sag=<e>]
     [dir_from=<vec|anchor_dir(a)|a>] [dir_to=<vec|-anchor_dir(a)|a>] [min_bend_r=<e>]
-  helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false] [at=...] [rot=...]
+  helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false]
   thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]
 
 [Structural Frames & T-Slot]
@@ -203,7 +200,7 @@ BaroCAD v10 DSL Grammar:
   weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<id>} leg=<e> [inner=true]
 
 [Sheet Metal] (front=+X, back=-X, left=+Y, right=-Y)
-  sheet <id> from <sketchId> t=<e> [r=<e>] [k=0.5] [at=...] [rot=...]
+  sheet <id> from <sketchId> t=<e> [r=<e>] [k=0.5]
   sheet_convert <targetId> [t=<e>] r=<e> [k=0.5] [face=top] [as <id>]
   flange <targetId> edge=front|back|left|right|top|<key> len=<e> [angle=90] [r=<e>] [dir=up|down]
     [position=inside|outside|bend-outside] [corner=butt|partial|full|miter] [gap=<e>] [as <id>]
@@ -224,7 +221,7 @@ BaroCAD v10 DSL Grammar:
 
 [Plastics, Enclosures & Joinery]
   shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
-  hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>] [color=...] [material=...]
+  hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>]
   hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>]
   rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]
   boss <targetId> od=<e> [id=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [draft=<deg>] [ribs=<n>] [as <id>]
@@ -244,8 +241,8 @@ BaroCAD v10 DSL Grammar:
   crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n>] [face=...] [as <id>]
 
 [Modifiers, Face Editing, Booleans & Text]
-  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] [color=...] [material=...]
-  clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
+  transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]]
+  clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]]
   fillet <targetId> r=<e> [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex] [continuity=g1|g2]
     [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
   chamfer <targetId> d=<e> [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex]
@@ -318,13 +315,13 @@ Mini-Snippets (0 clash):
   split hull tool=cut keep=both as [lower,upper]
 
 Rules:
-- Exprs: + - * / % ^ ( ) - !, cond ? a : b, 0-indexed [a,b,c][i], units (mm cm m in deg rad; unit=<uName>),
-  fn <name>(...) = <expr>, sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI, ASCII ids \`[A-Za-z_][A-Za-z0-9_]*\`.
+- Exprs: + - * / % ^ ( ) - !, cond ? a : b, [a,b,c][i], units (mm cm m in deg rad; unit=<uName>), fn <name>(...)=<e>,
+  sin cos tan asin acos atan2 sqrt pow abs min max floor ceil round rad deg PI, ASCII ids \`[A-Za-z_][A-Za-z0-9_]*\`.
 - Primitives center at [0,0,0] (\`dome\` z=0..r; \`bellows\` spans 0..length along axis; \`rack\` faces +Y along X); xz maps (x,y)->(X,Z).
-- Keep statements (\`polygon\`, \`spline\`, \`path\`, \`loft\`) single-line (no multi-line arrays).
-- \`part\` bodies remain separate bodies unless \`union\`ed; torus r < R*0.45, fillet r < thin walls.
-- Prefer \`gear\`/\`rack\`/\`strut\`/\`pipe\`/\`dome\`/\`spline\`/\`repeat\`; use \`spline [...] closed=true\` for organic shells, \`polygon ... corner_r=\` for prismatic parts.
-- Gear/rack: ext \`C=(Z1+Z2)*m/2\`, int \`C=(Zr-Zp)*m/2\` (\`(Zs+Zr)%3==0\`), rack \`y_gear-y_rack=Zp*m/2\` (\`phase=\`, \`mate ... gear\`).
+- Keep \`polygon\`/\`spline\`/\`path\`/\`loft\` single-line (no multi-line arrays).
+- \`part\` bodies remain separate bodies unless \`union\`ed; torus r<R*0.45, fillet r<wall.
+- Prefer \`gear\`/\`rack\`/\`strut\`/\`pipe\`/\`dome\`/\`spline\`/\`repeat\`; \`spline [...] closed=true\` organic, \`polygon corner_r=\` prismatic.
+- Gear: ext \`C=(Z1+Z2)*m/2\`, int \`C=(Zr-Zp)*m/2\` (\`(Zs+Zr)%3==0\`), rack \`y_gear-y_rack=Zp*m/2\` (\`phase=\`, \`mate ... gear\`).
 - Cover: \`r - wall > orbit_r + (planet_teeth/2 + 1)*module + 3\`. Internal threads: solid or \`d-pitch\` hole.
 - \`part\` used by \`place\`/\`repeat\` is a template; else emitted in place.
 - PBR: painted/plastic \`metalness=0.06..0.18\` (\`clearcoat=0.3..0.5\`); bare metal \`metalness=0.82..0.96\` \`clearcoat=0\`.

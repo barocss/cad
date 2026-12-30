@@ -75,6 +75,7 @@ import {
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
 import { applyGcsSketchCommand, flushGcsSketch, isGcsSketchCommand } from './sketchWave2Gcs.js';
 import { flushPendingRegionChain, tryHandleWave2SketchStatement } from './sketchWave2Helpers.js';
+import { formatOpenSketchProfileError, validateClosedSketchProfileForSolidOp } from './sketchLoopDiagnostics.js';
 import {
   buildEllipseSketchRecord,
   buildRectSketchRecord,
@@ -240,6 +241,7 @@ export function emitGeometryLines(
               sliceCtx,
               localBodies,
               state.emittedBodies,
+              scope,
             )
           ) {
             // handled by Wave 2 sketch helper (region:, smooth_corners, fillet/chamfer v=, project, union_2d/subtract_2d, text, svg_path)
@@ -507,7 +509,8 @@ export function emitGeometryLines(
           if (failedSketches.has(sketchId)) continue;
           throw new Error(`Unknown sketch "${sketchId}"`);
         }
-        if (sk.isPath) throw new Error(`Cannot extrude open path sketch "${sketchId}"`);
+        if (sk.isPath) throw new Error(formatOpenSketchProfileError('extrude', sketchId, sk));
+        validateClosedSketchProfileForSolidOp(sketchId, sk, 'extrude');
         const basePlane = sk.profileNode.plane ?? planeFor(sk.planeName, sk.origin);
         const plane: DocPlane = symmetric
           ? {
@@ -547,7 +550,8 @@ export function emitGeometryLines(
           if (failedSketches.has(sketchId)) continue;
           throw new Error(`Unknown sketch "${sketchId}"`);
         }
-        if (sk.isPath && !sk.splinePoints) throw new Error(`Cannot revolve open path sketch "${sketchId}"`);
+        if (sk.isPath && !sk.splinePoints) throw new Error(formatOpenSketchProfileError('revolve', sketchId, sk));
+        if (!sk.isPath) validateClosedSketchProfileForSolidOp(sketchId, sk, 'revolve');
         const axis = resolveRevolveAxisForSketch(kv.axis, sk);
         if (sk.splinePoints && splinePointsCrossRevolveAxis(sk.splinePoints, axis)) {
           throw new Error('B-rep: revolve: the profile crosses the axis');
@@ -595,7 +599,8 @@ export function emitGeometryLines(
         const records = sketchIds.map((sid) => {
           const rec = sketches.get(sid);
           if (!rec) throw new Error(`Unknown sketch "${sid}" in loft`);
-          if (rec.isPath) throw new Error(`Cannot loft open path sketch "${sid}"`);
+          if (rec.isPath) throw new Error(formatOpenSketchProfileError('loft', sid, rec));
+          validateClosedSketchProfileForSolidOp(sid, rec, 'loft');
           return rec;
         });
         const planeName = records[0].planeName;
