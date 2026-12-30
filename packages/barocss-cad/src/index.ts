@@ -231,9 +231,6 @@ export type { CircularGeometryPatternOptions, CircularGeometryPatternInstance, C
 export { evaluateCurveD2, evaluateSurfaceD2, surfaceD2Evaluator, NativeSecondDerivativeError, NativeSecondDerivativeDiagnosticCode } from './core/second-derivatives.js';
 export type { CurveD2Result, SurfaceD2Result } from './core/second-derivatives.js';
 
-export { evaluateCurveCurvature, evaluateSurfaceCurvature, NativeCurvatureError, NativeCurvatureDiagnosticCode } from './nurbs/surfaces/local-curvature.js';
-export type { CurveCurvatureResult, SurfaceCurvatureResult } from './nurbs/surfaces/local-curvature.js';
-
 export { intersectCurveWithPlanarFaceMaterial, validateCurvePlanarFaceMaterialIntersection, CurvePlanarFaceMaterialError, CurvePlanarFaceMaterialDiagnosticCode } from './nurbs/curves/curve-planar-face-material.js';
 export type { CurvePlanarFaceMaterialOptions, CurvePlanarFaceMaterialEvent, CurvePlanarFaceMaterialReport, CurvePlanarFaceMaterialResult } from './nurbs/curves/curve-planar-face-material.js';
 
@@ -429,9 +426,6 @@ export {
   type ThinExtrudeDiagnosticCode,
 } from './features/thin-extrude.js';
 export {
-  deriveEdgeAnchor,
-} from './analysis/assembly-anchors.js';
-export {
   sweepJointContactLimits,
   type JointContactSweepOptions,
   type JointContactSweepResult,
@@ -461,21 +455,14 @@ export { triangleBvh, rayHit, nearestDistance2, pointTriangleDistance2, closestP
 /** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 // K3 (D142): the least distance between two meshes' surfaces, exactly, with the closest points.
 export { meshClearance, type MeshClearance, type MeshClearanceOptions } from './mesh/mesh-clearance.js';
-// K4 (D143): the nearest point of a NURBS surface.
-export { closestPointOnSurface, surfaceSeedGrid, surfaceD1Near, type SurfaceClosestPoint, type SurfaceClosestOptions, type SurfaceSeedGrid } from './nurbs/surfaces/surface-closest.js';
 // K5 (D144): section properties of polygons, a symmetric 3 × 3 eigen solver, a mesh's volume.
 export { polygonSectionProperties, symmetricEigen3, symmetricEigen3InPlace, meshVolume, type SectionProperties, type Matrix3, type Vector3 } from './features/section-properties.js';
 /** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 // K6 (D145): a mesh on a voxel grid (inside flags, capped depth) and marching tetrahedra.
 export { voxelInsideFlags, voxelDepth, marchingTetrahedra, voxelNode, VOXEL_CORNERS, VOXEL_TETRAHEDRA, type VoxelField, type VoxelPoint } from './mesh/voxel-field.js';
-// K7b (D147): plain (uncertified) B-spline fitting — interpolation, least squares, the surface tensor, knot removal.
-export { interpolateCurvePlain, approximateCurvePlain, interpolateSurfacePlain, removeCurveKnotPlain, chordParameters, averagedKnots, plainBasis, plainFindSpan, type PlainFitCurve, type PlainFitSurface, type PlainPoint } from './features/fit-plain.js';
 // K1 (D140): generic convex geometry moved down from the studio's robot track.
 export { convexHull, HullError, type ConvexHull, type HullErrorCode } from './brep/convex-hull.js';
 export { convexDistance } from './brep/convex-distance.js';
-export { subdBrep, SubdError, subdSummary, detectSubdSelfIntersection, type SubdCage, type SubdOptions, type SubdSummary, type SubdWarning } from './features/subd.js';
-export { subdReport, type SubdReport, type SubdReportOptions } from './features/subd-report.js';
-export { cageTopology, validateCage, edgeLoop, edgeRing, moveVertices, selectionVertices, extrudeFaces, extrudeEdges, insertEdgeLoop, deleteFaces, compact, boundaryLoop, fillHole, bridge, weldVertices, weldWithin, setCreases, bevelEdges, relaxVertices, planarizeVertices, thickenCage, flattenVertices, mirrorCage, halfCage, keepOnPlane, subdPreviewMesh, type Cage, type CageTopology, type CageValidation, type MirrorAxis, type RelaxVerticesOptions, type PlanarizeVerticesResult, type ThickenCageDirection, type ThickenCageOptions, type ThickenCageResult, type FlattenAxis, type FlattenVerticesResult } from './features/subd-cage.js';
 export { facetBoolean, facetBooleanError, isFacetBooleanError, type FacetBooleanOptions } from './mesh/facet-boolean.js';
 export type {
   PlacedSpurGear, PlacedSpurGearPairCheck, SpurGearPairCheck, SpurGearPairOptions, SpurGearSpec, SpurGearReport, SpurGearDimensions, GearDiagnostic, GearDiagnosticCode,
@@ -524,72 +511,6 @@ export {
 export { sweepSolid, type SweepSolidRequest } from './brep/sweep-solid.js';
 export type { OpenSweepFitReport } from './brep/open-rmf-sweep.js';
 export { thickenSolid, type ThickenSolidRequest } from './brep/thicken-solid.js';
-// B2: a band surface's report (the output's `band`).
-export type { CadBandReport } from './features/band-surface.js';
-export {
-  surfacePatch, SurfacePatchError,
-  type PatchContinuity, type SurfacePatchSideInput, type SurfacePatchOptions, type SurfacePatchReport, type SurfacePatchResult,
-} from './features/surface-patch.js';
-export {
-  offsetSurfaceSheet, OffsetSurfaceSheetError,
-  type OffsetSurfaceSheetOptions, type OffsetSurfaceSheetReport, type OffsetSurfaceSheetResult,
-} from './features/offset-surface-sheet.js';
-export {
-  extrudeSurfaceSheet, sketchToWorldCurves, frameNormalOf, SurfaceExtrudeError,
-  type ExtrudeSurfaceSheetOptions, type ExtrudeSurfaceSheetReport, type ExtrudeSurfaceSheetResult,
-  type SurfaceExtrudeDirection, type SurfaceExtrudeFrame,
-} from './features/surface-extrude.js';
-export {
-  revolveSurfaceSheet, SurfaceRevolveError,
-  type RevolveSurfaceSheetOptions, type RevolveSurfaceSheetReport, type RevolveSurfaceSheetResult,
-  type SurfaceRevolveDirection,
-} from './features/surface-revolve.js';
-export {
-  railRevolve, createEllipticalRailCurve, createPolygonRailCurves, RailRevolveError,
-  type EllipticalRailCurveOptions, type RailRevolveAxis, type RailRevolveOptions,
-  type RailRevolveRefusalCode, type RailRevolveReport, type RailRevolveResult, type RailRevolveScaleMode,
-} from './features/rail-revolve.js';
-export {
-  loftSurfaceSheet, SurfaceLoftError,
-  type LoftSurfaceSheetOptions, type LoftSurfaceSheetReport, type LoftSurfaceSheetResult,
-} from './features/surface-loft.js';
-export {
-  sweepSurfaceSheet, SurfaceSweepError,
-  type SurfaceSweepOrientation, type SurfaceSweepProfileFrame,
-  type SweepSurfaceSheetOptions, type SweepSurfaceSheetReport, type SweepSurfaceSheetResult,
-} from './features/surface-sweep.js';
-export {
-  capSurfaceSheet, CapSurfaceError,
-  type CapSurfaceMode, type CapSurfaceSheetOptions, type CapSurfaceSheetReport, type CapSurfaceSheetResult,
-} from './features/cap-surface.js';
-export {
-  reverseSurfaceSheet, ReverseSurfaceError,
-  type ReverseSurfaceSheetOptions, type ReverseSurfaceSheetReport, type ReverseSurfaceSheetResult,
-} from './features/reverse-surface.js';
-export {
-  unstitchSurfaceSheet, UnstitchSurfaceError,
-  type UnstitchSurfaceSheetOptions, type UnstitchSurfaceSheetReport, type UnstitchSurfaceSheetResult,
-} from './features/unstitch-surface.js';
-export {
-  untrimSurfaceSheet, UntrimSurfaceError,
-  type UntrimSurfaceMode, type UntrimSurfaceSheetOptions, type UntrimSurfaceSheetReport, type UntrimSurfaceSheetResult,
-} from './features/untrim-surface.js';
-export {
-  ruledSurface, RuledSurfaceError,
-  type RuledDirectionMode, type RuledChainInput, type RuledSurfaceOptions, type RuledSurfaceReport, type RuledSurfaceResult,
-} from './features/ruled-surface.js';
-export {
-  blendSurfaceSheet, BlendSurfaceError,
-  type BlendContinuity, type BlendSideInput, type BlendSurfaceOptions, type BlendSurfaceReport, type BlendSurfaceResult,
-} from './features/blend-surface.js';
-export {
-  networkSurfaceSheet, buildParametricGordonCurves, NetworkSurfaceError,
-  type NetworkSurfaceMode, type NetworkSurfaceOptions, type NetworkSurfaceReport, type NetworkSurfaceResult,
-} from './features/network-surface.js';
-export {
-  buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError,
-  type FaceDomeShape, type FaceDomeDirection, type FaceDomeOptions, type FaceDomeReport,
-} from './features/face-dome.js';
 export {
   buildSingleCrushRibBrep, CrushRibError,
   type CrushRibProfile, type CrushRibBrepOptions, type CrushRibReport,
@@ -598,12 +519,6 @@ export {
   buildKnurlSleeveBrep, FaceKnurlError,
   type KnurlPattern, type KnurlMode, type KnurlSleeveOptions, type KnurlReport,
 } from './features/face-knurl.js';
-export {
-  extendSurfaceSheet, trimSurfaceSheet, TrimExtendError,
-  type ExtendSurfaceMode, type ExtendBoundarySide, type ExtendSurfaceOptions, type ExtendSurfaceReport, type ExtendSurfaceResult,
-  type TrimKeepSide, type TrimSurfaceTool, type TrimSurfaceOptions, type TrimSurfaceReport, type TrimSurfaceResult,
-} from './features/trim-extend-surface.js';
-export { replaceFaceWithSheet, type ReplaceFaceWithSheetOptions } from './features/replace-face-sheet.js';
 export {
   boundaryFillSolid, inspectBoundaryFillCells, BoundaryFillError,
   type BoundaryFillInput, type BoundaryFillSelect, type BoundaryFillCellInfo, type BoundaryFillOptions, type BoundaryFillResult,
@@ -631,30 +546,6 @@ export type { Brep, BrepBody, BrepShell, BrepFace, BrepLoop, BrepCoedge, BrepEdg
 export { analyticPlane, analyticCylinder, analyticCone, analyticSphere, analyticTorus, analyticOfFace, flipAnalyticDescriptor, transformAnalyticDescriptor, validateAnalyticDescriptor } from './brep/analytic-descriptor.js';
 export { validateLineageTable, mergeLineageTables, appendLineage, renameLineageTable, deriveOperationLineage, attachBooleanLineage, attachOperationLineage, attachSketchSegmentLineage, LINEAGE_PART_FEATURE_KINDS, stripPieceSuffix, traceEntityLineage, ancestorsOfEntity, resolveEntityAcrossLineage, captureEntitySignature, resolveEntityV3, compactLineageTable, buildMergeAliasTable, resolveFaceAlias, resolveEdgeAlias, resolveMergedEntityAlias, formatSplitQualifiedFaceId, qualifySplitFaceNeighborhoods, disambiguateSplitByNeighborhood } from './brep/brep-lineage.js';
 export type { BrepFaceSignature, BrepEdgeSignature, BrepVertexSignature, BrepEntitySignature, TnpV3Candidate, TnpV3Resolution, TnpV3ResolveOptions, BrepMergeAliasTable, SplitFaceNeighborhood, SplitNeighborhoodDisambiguation } from './brep/brep-lineage.js';
-export {
-  TOPOKEY_V2_HEAL_DEFAULTS,
-  areCoaxialSeamTwins,
-  captureSemanticEntitySignature,
-  healSemanticSignatureAgainstCandidates,
-  healBrokenSemanticReference,
-  healBrokenSemanticReferencesBatch,
-  type SemanticTnpEntityKind,
-  type SemanticTnpHealStatus,
-  type SemanticEntityInvariantSignature,
-  type SemanticTnpScoreBreakdown,
-  type SemanticTnpRebindCandidate,
-  type SemanticTnpHealOptions,
-  type SemanticTnpHealReceipt,
-  type SemanticTnpBatchHealResult,
-} from './brep/semantic-tnp-heal.js';
-export {
-  buildBrokenReferenceDiagnostic,
-  type BrokenReferenceEntityKind,
-  type BrokenReferenceExpectedHint,
-  type BrokenReferenceCandidate,
-  type BrokenReferenceContext,
-  type BuildBrokenReferenceDiagnosticOptions,
-} from './brep/tnp-reference-diagnostics.js';
 export { measureBrepEdgeContinuity } from './brep/edge-continuity.js';
 export type { BrepEdgeContinuityRefusal, BrepEdgeContinuityResult, BrepEdgeCurvatureResult, BrepEdgeContinuityOptions } from './brep/edge-continuity.js';
 export { BrepEditor, BrepEulerError } from './brep/brep-euler.js';
@@ -678,20 +569,6 @@ export type { PrismaticCapSource } from './features/prismatic-solid.js';
 export { transformBrep, quarterTurn } from './brep/brep-transform.js';
 export type { BrepAffine } from './brep/brep-transform.js';
 export { prismaticMassProperties, brepMassProperties, brepSurfaceArea, combineMassProperties, solidMassFromIntegrals, solidMassError, isSolidMassError } from './brep/solid-mass.js';
-export { loftSolid, type LoftInput, type LoftQuadraticGuide, type LoftSectionInput, type LoftSectionFrame } from './features/loft.js';
-export { skinLoftSolid, type SkinLoftInput } from './features/skin-loft-solid.js';
-export { generalShell } from './blend/general-shell.js';
-export { regionShell, regionShellWithReport } from './blend/region-shell.js';
-export { offsetCavity, offsetShell, smoothOffsetBody, type OffsetCavityReport } from './blend/offset-cavity.js';
-export {
-  perFaceShell,
-  groupLogicalFaces,
-  measureFaceWallThicknesses,
-  type PerFaceShellOptions,
-  type PerFaceShellResult,
-  type LogicalFaceGroup,
-} from './blend/per-face-shell.js';
-export { revolutionOf, type Revolution } from './nurbs/surfaces/surface-revolution.js';
 export type { MassProperties } from './brep/solid-mass.js';
 export { momentOfInertiaAboutAxis } from './brep/axis-inertia.js';
 export type { MassInertiaAxis } from './brep/axis-inertia.js';
@@ -741,29 +618,12 @@ export {
   type RegisterPartOperationOptions,
   type UnregisterPartOperationOptions,
 } from './part/part-registry.js';
-export { transformFaceBrep, type TransformFaceSpec } from './features/transform-face.js';
-export {
-  offsetToolBodyForCut,
-  booleanCutWithClearance,
-  validateCombineCutClearanceOptions,
-  type CombineCutClearanceOptions,
-  type CombineCutOffsetFaces,
-  type CombineCutOffsetEdges,
-  type CombineOffsetRefusalCode,
-  type OffsetToolBodyResult,
-} from './features/combine-cut-offset.js';
 export { booleanAnalytic } from './brep/analytic-boolean.js';
 export { splitTopologyEvolutionOf, resolveSplitTopologySource } from './part/split-topology-evolution.js';
 export type { SplitTopologyKind, SplitTopologySide, SplitTopologySource, SplitTopologyImage, SplitTopologyMapping, SplitTopologySideReceipt, SplitTopologyEvolutionReceipt, SplitTopologyResolution } from './part/split-topology-evolution.js';
 export type { AnalyticBooleanOperation } from './brep/analytic-boolean.js';
 export { curveFaceRegions, extractMinimalCurveRegions, mergeCurveRegions, locateInRegion, regionInteriorPoint } from './brep/curved-arrangement.js';
-export { revolveProfile, revolveMassProperties } from './features/revolve.js';
-export type { RevolveInput } from './features/revolve.js';
 export { blindDrillPointHeight } from './part/part-blind-drill-hole.js';
-export { DEFAULT_FINISH_BUDGET_MS, finishBrepEdges, type FilletContinuity, type FilletCornerMode } from './blend/edge-finish.js';
-export { g2PlanarFilletSection } from './blend/fillet-section.js';
-export { draftedExtrusion } from './features/drafted-extrusion.js';
-export { measureDraftNativeErrorBounds } from './features/nurbs-draft.js';
 export {
   exportStep, importStep, importStepWithReport, inspectStepFlatnessPmi, inspectStepSemanticPmi, inspectStepNamedCoordinateSystems, inspectStepPresentationLosses, verifyAp242FlatnessPmi, verifyAp242SemanticPmi,
   validateNamedCoordinateSystemSpec, transformLocalPointByNamedUcs, decodeStepPart21String,
@@ -829,14 +689,10 @@ export {
   type MeshValidationOptions,
 } from './io/mesh-validation.js';
 export { CadOperationAbortError, isAbortError, type CadAbortSignal, type CadOperationProgress } from './core/cancel.js';
-export type { DraftedExtrusionInput } from './features/drafted-extrusion.js';
-export type { EdgeFinishKind } from './blend/edge-finish.js';
 export { faceGeometry } from './brep/analytic-boolean.js';
 export { createCylindricalBoreCheck } from './brep/cylindrical-bore.js';
 export { splitFaceAlongCurve, splitFaceAlongIsocline } from './brep/analytic-boolean.js';
 export type { FaceSplit, FaceSplitPiece, FaceSplitOptions } from './brep/analytic-boolean.js';
-export { surfaceIsoclines } from './nurbs/surfaces/surface-isocline.js';
-export type { SurfaceIsocline, SurfaceIsoclineOptions } from './nurbs/surfaces/surface-isocline.js';
 export type { FaceGeometry } from './brep/analytic-boolean.js';
 /** General marching intersection of two parametric patches (used inside the analytic Booleans). */
 export { intersectPatches, chainCurve, fitSynchronizedIntersectionCurve, evaluateNurbs3, acquireMarchScratch, releaseMarchScratch, SurfaceIntersectionError } from './intersect/surface-intersection.js';
@@ -844,7 +700,6 @@ export type { Patch, IntersectionChain, MarchScratch, NurbsCurve3, SynchronizedI
 export { evaluateNurbs2D2 } from './nurbs/curves/nurbs-subcurve-2d.js';
 export { CAD_KERNEL_VERSION, LIBRARY_REFUSED_KINDS, loadCadLibrary, instantiateLibraryPart, parseLibraryExpression, evaluateLibraryExpression, expressionNames, CadLibraryError, CadLibraryLimits, type CadLibrary, type CadLibraryManifest, type CadLibraryPart, type CadLibraryParameter, type CadLibraryVariant, type CadLibraryRecipeFeature, type CadLibraryInterface, type CadLibraryInstance, type CadLibraryOrigin, type CadLibraryErrorCode } from './features/library.js';
 export { placeByInterfaces, checkLibraryFit, type LibraryPlacement, type LibraryFitReport } from './part/library-fit.js';
-export type { FilletCornerReport, FilletReport } from './blend/rolling-ball.js';
 export { auditSetbackCornerTopology, SETBACK_G1_ANGULAR_BOUND_DEG, type SetbackCornerAuditEntry, type SetbackCornerAuditResult } from './brep/setback-audit.js';
 /** R11b (O1): an ASCII DXF writer (AC1015, with an R12 option) for drawings, sketches and sections. */
 export { writeDxf, dxfNumber, dxfText, dxfHatchLines, dxfWriteError, isDxfWriteError, DXF_WRITER_VERSION } from './io/dxf-writer.js';
@@ -906,30 +761,6 @@ export type { CylindricalWrapReport } from './features/cylindrical-wrap-feature.
 export { readNativeSIInertia } from './brep/mass-si.js';
 export type { NativeSIInertiaResult, NativeSITensor, NativeSIUnavailableReason } from './brep/mass-si.js';
 export {
-  queryFaceEditCapabilities,
-  applyExactSemicylinderFaceEdit,
-  queryClosedLShellWallLimit,
-  queryScrewAxisClearance,
-  inspectTwoThroughBorePlate,
-  inspectPerpendicularAnnularSweep,
-} from './brep/face-edit-capabilities.js';
-export type {
-  FaceEditFamily,
-  FaceEditFrame,
-  FaceEditCapabilities,
-  FaceEditCapabilityOptions,
-  FaceReplacementPlane,
-  ExactSemicylinderSourceContext,
-  ExactSemicylinderFaceEdit,
-  ExactSweepSourceContext,
-  ScrewAxisClearance,
-  TwoThroughBorePlateOpening,
-  TwoThroughBorePlateBore,
-  TwoThroughBorePlateReceipt,
-  ExactPerpendicularAnnularCapReceipt,
-  ExactPerpendicularAnnularSweepReceipt,
-} from './brep/face-edit-capabilities.js';
-export {
   tessellateRefinedDisplay,
   queryBrepDisplayMetadata,
   queryEdgeFilletCapability,
@@ -970,16 +801,6 @@ export type {
   CurveArcLengthPanel,
   CurveArcLengthTable,
 } from './nurbs/curves/plane-along-path.js';
-export { projectCurvesOntoFaces, ProjectCurveError } from './features/project-curve.js';
-export type {
-  ProjectCurveMode,
-  ProjectCurveErrorCode,
-  ProjectCurveInput,
-  ProjectedCurvePiece,
-  ProjectCurveReportPiece,
-  ProjectCurveReport,
-  ProjectCurveResult,
-} from './features/project-curve.js';
 export { convertMeshToCad, meshConvert, mesh } from './mesh/mesh-to-cad.js';
 export type {
   MeshToCadInput,
@@ -1038,37 +859,6 @@ export type {
   OffsetPlaneOptions,
   OffsetPlaneResult,
 } from './features/construction-planes.js';
-export { surfaceEmbossOperation, SurfaceEmbossError } from './features/surface-emboss.js';
-export type {
-  SurfaceEmbossMode,
-  SurfaceEmbossProjection,
-  SurfaceEmbossErrorCode,
-  SurfaceEmbossRing,
-  SurfaceEmbossInput,
-  SurfaceEmbossReport,
-  SurfaceEmbossResult,
-} from './features/surface-emboss.js';
-export {
-  validateEmbossWrapPlacement,
-  transformWrapPoint2D,
-  resolveEmbossWrapFaces,
-  buildEmbossWrapChart,
-  validateWrappedProfilesInTrimmedFaces,
-} from './brep/emboss-wrap.js';
-export type {
-  EmbossWrapRefusalCode,
-  EmbossWrapPlacement,
-  NormalizedEmbossWrapPlacement,
-  EmbossWrapSketchPlaneHint,
-  EmbossWrapResolveOptions,
-  EmbossWrapResolvedFaces,
-  EmbossWrapStripEval,
-  EmbossWrapFaceStrip,
-  EmbossWrapChart,
-  EmbossWrapProfileRing2D,
-  EmbossWrapValidationFailure,
-  EmbossWrapValidationResult,
-} from './brep/emboss-wrap.js';
 export {
   cellGridOperation,
   CellGridError,
@@ -1091,22 +881,6 @@ export {
   brepEnclosingBounds,
   type EnclosingBounds3,
 } from './brep/brep-enclosing-bounds.js';
-export {
-  SAFE_EXPR_LIMITS,
-  SAFE_EXPR_CONSTANTS,
-  SAFE_EXPR_FUNCTIONS,
-  parseSafeExpression,
-  evalSafeExpressionAst,
-  evaluateSafeExpression,
-  isValidSafeExpression,
-  safeExpressionParameters,
-  renameSafeExpressionIdentifier,
-  type SafeExprToken,
-  type SafeExprAst,
-  type ParsedSafeExpression,
-  type SafeExpressionOptions,
-  type SafeExprEvalResult,
-} from './core/safe-expression.js';
 export {
   evaluateNurbs2,
   evaluateNurbs2D1,
@@ -1175,34 +949,6 @@ export {
   type PointCloudDisplayBuffers,
 } from './mesh/point-cloud-spatial.js';
 export {
-  chordWidthRadiusForAngle,
-  analyzeEdgeCurvatureLimits,
-  computeChordWidthStations,
-  type EdgeCurvatureLimitEntry,
-  type EdgeCurvatureLimitReport,
-  type ChordWidthStationOptions,
-  type ChordWidthStationResult,
-} from './blend/blend-laws.js';
-export {
-  analyzeShellFeasibility,
-  approximateOffsetSurface,
-  buildCurvedSurfaceChamfer,
-  approximateTrimmedOffsetSurface,
-  intersectOffsetFacePair,
-  type ShellFaceOffsetReport,
-  type ShellReentrantEdgeReport,
-  type ShellFeasibilityIssue,
-  type ShellFeasibilityReport,
-  type ApproximateOffsetOptions,
-  type ApproximateOffsetResult,
-  type CurvedSurfaceChamferOptions,
-  type CurvedSurfaceChamferResult,
-  type TrimmedOffsetLoopSample,
-  type TrimmedOffsetSurfaceResult,
-  type OffsetFaceIntersectionOptions,
-  type OffsetFaceIntersectionResult,
-} from './blend/shell-offset-analysis.js';
-export {
   solveGcs2D,
   normalizeGcsSketch2,
   decomposeGcsComponents,
@@ -1238,523 +984,6 @@ export {
   type GcsSolveResult3,
   type GcsComponent3,
 } from './sketch/gcs-3d.js';
-export {
-  rotateVecByQuat,
-  transformPointByPose,
-  transformDirByPose,
-  poseToMatrix4,
-  decomposeAssemblyComponents,
-  solveAssemblyMates3D,
-  type Quat4,
-  type RigidPose3D,
-  type AssemblyBody3D,
-  type MateOrientation3D,
-  type AssemblyMate3D,
-  type AssemblyDragTarget3D,
-  type AssemblySystem3D,
-  type AssemblySolveOptions3D,
-  type AssemblySolveStatus3D,
-  type AssemblyResidual3D,
-  type SolvedAssemblyBody3D,
-  type AssemblySolveResult3D,
-} from './document/assembly-mate-solver.js';
-
-export {
-  definePartAnchor,
-  deriveFaceAnchor,
-  deriveBboxAnchor,
-  createAnchoredPart,
-  transformPartAnchor,
-  placeByAnchor,
-  mateFromAnchors,
-  solveAnchoredAssembly,
-  createScopedAnchorIndex,
-  lookupScopedAnchor,
-  lookupScopedFace,
-  measureMinClearance,
-  checkAssemblyInterference,
-  quatToMat3,
-  mat3ToQuat,
-  type ScopedAssemblyAnchorIndex,
-  type PartAnchorKind,
-  type BboxAnchorSide,
-  type AnchorMateOrientation,
-  type AnchorMateKind,
-  type PartAnchor3D,
-  type DefinePartAnchorInput,
-  type DeriveFaceAnchorOptions,
-  type AnchoredPart,
-  type PlaceByAnchorOptions,
-  type PlacedByAnchorResult,
-  type AnchoredAssemblyInstanceSpec,
-  type AnchoredAssemblyMateSpec,
-  type AnchoredAssemblySpec,
-  type SolvedAnchoredInstance,
-  type ClearanceResult3D,
-  type AssemblyInterferencePair,
-  type AssemblyInterferenceReport,
-  type SolvedAnchoredAssembly,
-  type ClearanceOptions,
-} from './analysis/assembly-anchors.js';
-
-export {
-  recognizeDirectFeatures,
-  deleteFacesAndHeal,
-  resizeCylindricalFeature,
-  directMoveFaces,
-  directMoveFacesWithAutoReblend,
-  classifyEdgeDrag,
-  directMoveEdges,
-  type DirectFeatureKind,
-  type RecognizedDirectFeature,
-  type DirectFeatureRecognitionResult,
-  type DeleteFaceHealOptions,
-  type DirectMoveFaceSpec,
-  type DirectModelingResult,
-  type ReblendBlendRecord,
-  type DirectAutoReblendOptions,
-  type DirectAutoReblendResult,
-  type EdgeDragIntent,
-  type ClassifyEdgeDragOptions,
-  type EdgeDragClassification,
-  type EdgeSelectionPropagation,
-  type DirectMoveEdgeSpec,
-  type DirectMoveEdgeResult,
-} from './features/direct-modeling.js';
-export {
-  detectSmartDirectEditGroups,
-  expandSmartDirectEditSelection,
-  applySmartMultiFaceDirectEdit,
-  oneClickDeleteAndPatch,
-  type SmartFaceGroupKind,
-  type SmartSymmetryPlaneSpec,
-  type SmartFaceGroupMatch,
-  type SmartDirectEditDetectionOptions,
-  type SmartDirectEditDetectionResult,
-  type SmartMultiFaceEditAction,
-  type SmartMultiFaceDirectEditRequest,
-  type SmartMultiFaceDirectEditResult,
-  type OneClickDeleteAndPatchOptions,
-  type OneClickDeleteAndPatchResult,
-} from './features/smart-direct-edit.js';
-
-export {
-  analyzeSurfaceCurvature,
-  checkEdgeContinuity,
-  type SurfaceDiagnosticsKind,
-  type SurfaceCurvatureAnalysisOptions,
-  type SurfaceCurvatureSample,
-  type SurfaceCurvatureCombSample,
-  type SurfaceCurvatureAnalysisResult,
-  type EdgeContinuityLevel,
-  type EdgeContinuityCheckOptions,
-  type EdgeContinuityFaceRef,
-  type EdgeContinuitySample,
-  type EdgeContinuityCheckResult,
-} from './analysis/surface-diagnostics.js';
-
-export {
-  analyzeCurveContinuity,
-  matchCurveContinuity,
-  analyzeSurfaceContinuity,
-  matchSurfaceBoundary,
-  sampleCurvatureComb,
-  evaluateZebraField,
-  fairSurface,
-  type ClassAContinuityOrder,
-  type TargetContinuityOrder,
-  type CurveEnd,
-  type SurfaceBoundaryEdge,
-  type ClassAContinuityTolerances,
-  type CurveContinuityReport,
-  type CurveMatchOptions,
-  type CurveMatchResult,
-  type SurfaceBoundaryStation,
-  type SurfaceContinuityReport,
-  type SurfaceMatchOptions,
-  type SurfaceMatchResult,
-  type CurvatureCombSample,
-  type CurvatureCombResult,
-  type ZebraFieldOptions,
-  type ZebraSample,
-  type ZebraFieldResult,
-  type SurfaceFairingOptions,
-  type SurfaceFairingResult,
-} from './nurbs/surfaces/class-a-surfacing.js';
-
-export {
-  subdivideSemiSharpCage,
-  subdToNurbsBridge,
-  nurbsSurfaceToSubdCage,
-  brepToSubdCage,
-  analyzeSubdNurbsBridge,
-  type SemiSharpCrease,
-  type SemiSharpSubdCage,
-  type SemiSharpRefineResult,
-  type SubdToNurbsBridgeOptions,
-  type SubdToNurbsBridgeResult,
-  type NurbsToSubdOptions,
-  type NurbsToSubdResult,
-  type BrepToSubdOptions,
-  type BrepToSubdResult,
-  type BridgeDeviationReport,
-  enforceSubdCageSymmetry,
-  applySubdSculptBrush,
-  createSubdParametricSession,
-  type SymmetryPlaneSpec,
-  type SubdSculptBrushMode,
-  type SubdSculptBrushSpec,
-  type SubdSculptResult,
-  type SubdTnpFaceMapping,
-  type SubdParametricUpdate,
-  type SubdParametricSession,
-} from './features/subd-nurbs-bridge.js';
-
-export {
-  SHARED_ARENA_MAGIC,
-  SHARED_ARENA_HEADER_I32_COUNT,
-  SHARED_ARENA_HEADER_BYTES,
-  isSharedArrayBufferAvailable,
-  SharedGeometryArena,
-  packSharedMesh,
-  unpackSharedMesh,
-  SharedCommandRingBuffer,
-  ComputeJobCancelledError,
-  WorkerComputePool,
-  type ComputeBufferLike,
-  type SharedSliceHandle,
-  type SharedArenaStats,
-  type SharedArenaOptions,
-  type SharedMeshInput,
-  type SharedMeshDescriptor,
-  type UnpackedSharedMesh,
-  type SharedCommandPacket,
-  type ComputeJobPriority,
-  type ComputeJobStatus,
-  type ComputeKernelContext,
-  type ComputeKernelHandler,
-  type WorkerComputeTaskMessage,
-  type WorkerComputeResultMessage,
-  type ComputeWorkerTransport,
-  type ComputeJobOptions,
-  type ComputeJobHandle,
-  type ParallelMapOptions,
-  type WorkerPoolOptions,
-  type WorkerPoolStats,
-  FrameTimeTelemetry,
-  FeatureDagScheduler,
-  dispatchParallelFaceTasks,
-  type FeatureTimingRecord,
-  type FrameTimeSummary,
-  type FeatureDagNode,
-  type FeatureDagResult,
-  type ParallelFaceBatchResult,
-} from './core/worker-compute-offload.js';
-
-export {
-  compareHlc,
-  FeatureGraphCrdt,
-  computeGeometryDiff,
-  resolveReviewPin,
-  resolveReviewPinWithLineage,
-  reconcileMergedFeatureGraph,
-  type HlcTimestamp,
-  type CrdtFeatureEntry,
-  type CrdtFeatureOp,
-  type GeometryRegionSummary,
-  type GeometryDiffReport,
-  type ReviewPinComment,
-  type FaceAnchoredReviewPin,
-  type TnpEntityKind,
-  type TnpRebindStatus,
-  type TnpRefResolutionContext,
-  type TnpRefResolutionResult,
-  type UnresolvedFeatureRef,
-  type SplitRebindCandidate,
-  type FeatureGraphInvariantReason,
-  type FeatureGraphInvariantViolation,
-  type BrepValidationSummary,
-  type ReconcileFeatureGraphOptions,
-  type FeatureGraphReconciliationReport,
-  type ReviewPinResolutionStatus,
-  type ReviewPinLineageResolution,
-  type ResolvedReviewPinWithLineage,
-} from './document/crdt-collab.js';
-
-export {
-  computeBrepFingerprint,
-  computeBrepRevisionDiff,
-  anchorReviewPinOnBrep,
-  rebindReviewPinOnBrep,
-  renderBrepRevisionDiffSvg,
-  reconcileFeatureGraphWithBrep,
-  resolveReviewPinWithBrepLineage,
-  type BrepFaceDiffEntry,
-  type BrepRevisionDiffReport,
-  type TnpAnchoredReviewPin,
-  type TnpReboundPinResult,
-  type ReconcileFeatureGraphWithBrepOptions,
-  type ReviewPinBrepLineageOptions,
-} from './analysis/brep-revision-diff.js';
-
-export {
-  compareBodies,
-  COMPARE_BODIES_DEFAULT_TOLERANCE_MM,
-  COMPARE_BODIES_DEFAULT_SPACING_MM,
-  COMPARE_BODIES_DEFAULT_MAX_POINTS,
-  COMPARE_BODIES_HARD_MAX_POINTS,
-  COMPARE_BODIES_MIN_MAX_POINTS,
-  COMPARE_BODIES_DEFAULT_CLUSTER_RADIUS_FACTOR,
-  type CompareBodiesOptions,
-  type BodyComparisonBbox,
-  type BodyComparisonProperties,
-  type BodyComparisonDifference,
-  type BodyComparisonSamplingInfo,
-  type BodyComparisonDeviationRegion,
-  type BodyComparisonResult,
-} from './analysis/compare-bodies.js';
-
-export {
-  synthesizeParametricGraph,
-  checkCopilotGraphDfm,
-  autoRepairGraphDfm,
-  computeParameterImpact,
-  renderCopilotFeatureDagSvg,
-  type CopilotPartFamily,
-  type CopilotParameter,
-  type CopilotFeatureNode,
-  type CopilotFeatureGraph,
-  type CopilotDfmViolation,
-  type CopilotRepairReport,
-} from './document/ai-copilot-graph.js';
-
-export {
-  CadNodeGraphEngine,
-  DEFAULT_CAD_SANDBOX_LIMITS,
-  compileNodeGraphToTypeScript,
-  parseTypeScriptToNodeGraph,
-  runSandboxedCadScript,
-  generateCustomFeatureUiBindings,
-  packagePluginForMarketplace,
-  buildAcousticDiffuserNodeGraph,
-  renderNodeGraphSvg,
-  type PluginCapability,
-  type PluginParameterKind,
-  type ViewportGizmoKind,
-  type PluginParameterSchema,
-  type CadNodeDefinition,
-  type CadGraphNodeInstance,
-  type CadGraphEdge,
-  type CadNodeGraph,
-  type CadPluginManifest,
-  type CadSandboxLimits,
-  type SandboxViolationCode,
-  type SandboxViolation,
-  type SandboxScriptResult,
-  type NodeGraphEvalResult,
-  type CustomFeatureUiControl,
-  type CustomFeatureGizmoBinding,
-  type CustomFeatureUiBinding,
-  type MarketplacePluginPackage,
-  type AcousticDiffuserCellSpec,
-  type AcousticDiffuserGraphParams,
-  type AcousticDiffuserAssemblyOutput,
-} from './document/node-scripting-sdk.js';
-
-export {
-  serializeSelectionSets,
-  resolveSelectionSetOnReload,
-  type NamedBodySelectionSet,
-  type SelectionSetReloadResult,
-} from './document/selection-sets.js';
-
-export {
-  generateFitTestCoupon,
-  computeSleeveMatingFingerprint,
-  extractSleeveFitCoupons,
-  recordPhysicalFitTest,
-  evaluatePhysicalFitStatus,
-  proposeApplyFitDiameter,
-  compareCouponWithFullPart,
-  type FitCouponRequest,
-  type FitCouponVariant,
-  type FitCouponSpec,
-  type FitCouponEntryGeometry,
-  type FitCouponPrintContext,
-  type FitCouponSlicerEstimate,
-  type SleeveMatingFeature,
-  type SleeveFitCouponVariant,
-  type SleeveCouponExtractResult,
-  type PhysicalFitOutcome,
-  type PhysicalFitTestRecord,
-  type FitTestStalenessReport,
-  type ApplyFitDiameterProposal,
-  type MeasuredSleeveCoupon,
-  type CouponSavingsComparison,
-} from './document/fit-coupon.js';
-export {
-  buildSleeveCouponBrep,
-  measureSleeveCouponBrep,
-} from './part/fit-coupon-brep.js';
-
-export {
-  qualifyHingeCableAcrossPoses,
-  qualifyHingeCableRoute,
-  qualifyRoundedCableGuide,
-  evaluateCableTubeClearance,
-  segmentToBoxWitness,
-  type CableVec3,
-  type HingeCableSpec,
-  type HingePoseCableSample,
-  type HingeCableQualificationReport,
-  type OwnedCableAnchor,
-  type RoundedCableGuideSpec,
-  type CableObstacleBox,
-  type TubeClearanceStatus,
-  type TubeClearanceWitness,
-  type HingeCableRouteSpec,
-  type HingeCableRoutePoseResult,
-  type RoundedGuideBendReport,
-  type HingeCableRouteReport,
-} from './document/hinge-cable-check.js';
-
-export {
-  createRigidSketchBlock,
-  computeRigidBlockDof,
-  transformRigidSketchBlock,
-  evaluateRigidSketchBlock,
-  solveRigidSketchBlock,
-  ungroupRigidSketchBlock,
-  verifyProperRigidTransform,
-  signedDoubleArea2D,
-  type RigidBlockPoint2D,
-  type RigidBlockInternalConstraint,
-  type RigidBlockExternalAttachment,
-  type RigidSketchBlock,
-  type EvaluatedRigidBlock,
-  type RigidBlockDofReport,
-  type RigidBlockErrorCode,
-  type RigidBlockSolveResult,
-  type RigidBlockUngroupResult,
-  type ProperRigidVerification,
-} from './document/rigid-sketch-block.js';
-
-export {
-  buildBatchFastenerPreview,
-  selectApprovedFastenerPlacements,
-  buildTwoPlateBatchFastenerPreview,
-  selectApprovedTwoPlateFasteners,
-  type AssemblyHoleCandidate,
-  type FastenerCandidateStatus,
-  type BatchFastenerProposalRow,
-  type BatchFastenerPreview,
-  type FastenerVec3,
-  type PlateThroughHole,
-  type TwoPlateFastenerScope,
-  type TwoPlateFastenerStatus,
-  type TwoPlateFastenerRow,
-  type TwoPlateBatchFastenerPreview,
-} from './document/batch-fastener-preview.js';
-
-export {
-  createFrozenB01B05B06B09Manifest,
-  verifyMultiAgentWebMcpDelivery,
-  qualificationToEvidenceReport,
-  type AgentScenarioScope,
-  type AgentScenarioManifestEntry,
-  type AgentQualificationManifest,
-  type AgentScenarioOutcome,
-  type AgentScopeMismatch,
-  type AgentRevisionMismatch,
-  type AgentExternalVerificationReport,
-  type MultiAgentQualificationResult,
-} from './analysis/kernel-qualification-suite.js';
-
-export {
-  EVIDENCE_CONTRACT_VERSION,
-  EVIDENCE_STATUSES,
-  CHECKER_QUALIFICATION_STATUSES,
-  EVIDENCE_GAP_KINDS,
-  EVIDENCE_STATUS_SEMANTICS,
-  evidenceError,
-  isEvidenceError,
-  computeEvidenceHash,
-  computeEvidenceInputHashes,
-  assertNoStatusPromotion,
-  createEvidenceCheck,
-  buildEvidenceReport,
-  verifyEvidenceReportFreshness,
-  classifyMcpEvidenceEnvelope,
-  mapOracleStageStatus,
-  buildOracleEvidenceReport,
-  qualifyCheckerWithContrastPair,
-  evaluateQualifiedReadiness,
-  type EvidenceStatus,
-  type CheckerQualificationStatus,
-  type EvidenceGapKind,
-  type EvidenceSurface,
-  type EvidenceStatusSemantic,
-  type EvidenceErrorCode,
-  type EvidenceObservation,
-  type EvidenceCheckInput,
-  type EvidenceCheckEntry,
-  type CheckerContrastPair,
-  type CheckerQualificationRecord,
-  type EvidenceQualificationSummary,
-  type EvidenceInputBindings,
-  type EvidenceInputHashes,
-  type EvidenceGateSummary,
-  type EvidenceCoverageSummary,
-  type EvidenceGapEntry,
-  type EvidenceGapSummary,
-  type EvidenceProvenanceBucket,
-  type EvidenceProvenanceSummary,
-  type EvidenceReport,
-  type BuildEvidenceReportInput,
-  type EvidenceFreshnessInput,
-  type EvidenceFreshnessResult,
-  type McpEvidenceEnvelope,
-  type OracleEvidenceRowInput,
-} from './analysis/evidence-vocabulary.js';
-
-export {
-  EVIDENCE_PROVENANCE_CLASSES,
-  CHECK_PROVENANCE_REGISTRY,
-  normalizeCheckProvenance,
-  resolveRegisteredCheckProvenance,
-  listCheckProvenanceChecklist,
-  type EvidenceProvenanceClass,
-  type CitedApplicabilityRange,
-  type EvidenceProvenance,
-  type EvidenceProvenanceInput,
-  type NormalizedCheckProvenance,
-  type ProvenanceRegistryEntry,
-} from './analysis/evidence-provenance.js';
-
-export {
-  READINESS_CONTRACT_VERSION,
-  READINESS_CHECK_STATUSES,
-  READINESS_CATEGORIES,
-  READINESS_VERDICTS,
-  evaluateManufacturingReadiness,
-  buildMeshReadinessChecks,
-  buildBrepReadinessChecks,
-  buildDfmReadinessChecks,
-  buildExportReadinessCheck,
-  readinessReportToEvidenceReport,
-  type ReadinessCheckStatus,
-  type ReadinessCategory,
-  type ReadinessVerdict,
-  type ReadinessCheckEvidence,
-  type ReadinessCheckInput,
-  type ReadinessCheckResult,
-  type ReadinessProvenanceBucket,
-  type ReadinessScoreDeduction,
-  type ReadinessScoreBreakdown,
-  type ReadinessBlockingItem,
-  type ManufacturingReadinessReport,
-  type EvaluateManufacturingReadinessInput,
-} from './analysis/manufacturing-readiness.js';
 
 export {
   evaluateSignedScrewPitchLaw,
@@ -1770,127 +999,10 @@ export {
   type SmoothScrewAcceptanceGroupStatus,
   type SmoothScrewQualificationReport,
 } from './features/smooth-screw.js';
-
-export {
-  VERIFIED_FOUR_SEED_LEDGER,
-  classifyBooleanRefusalDisposition,
-  countOpenMeshEdges,
-  computeBooleanQualificationFingerprint,
-  runBooleanContactQualificationSuite,
-  type BooleanRefusalRoute,
-  type BooleanRefusalDisposition,
-  type BooleanQualificationFingerprint,
-  type BooleanCommutativityCheckResult,
-  type BooleanRefusalControlResult,
-  type BooleanSeedAuditSummary,
-  type BooleanContactQualificationReport,
-} from './part/boolean-contact-qualification.js';
-
-export {
-  qualifyNurbsSurfaceSeamJoin,
-  sampleNurbsSurfaceBoundarySeam,
-  runNurbsConstructionAndJoinQualification,
-  type NurbsSeamSample,
-  type NurbsSeamJoinRefusalCode,
-  type NurbsSeamJoinOptions,
-  type NurbsSeamJoinQualification,
-  type NurbsConstructionOracleResult,
-  type NurbsSurfaceJoinQualificationReport,
-} from './part/nurbs-surface-join-qualification.js';
-
-export {
-  admitDirectManipulationTarget,
-  runDirectManipulationQualificationSuite,
-  type DirectManipulationOperationKind,
-  type DirectManipulationSurfaceKind,
-  type DirectManipulationAdmissionCode,
-  type DirectManipulationFaceTarget,
-  type DirectManipulationAdmissionRequest,
-  type DirectManipulationAdmissionResult,
-  type DirectManipulationCaseReport,
-  type DirectManipulationQualificationReport,
-} from './part/direct-manipulation-qualification.js';
-
-export {
-  offsetSurface,
-  isOffsetSurfaceError,
-  makeExactSphereCapSurface,
-  makeExactTorusPatchSurface,
-  type OffsetSurfaceKind,
-  type OffsetSurfaceOptions,
-  type OffsetSurfaceResult,
-} from './blend/offset-surface.js';
-
-export {
-  TOLERANCE_MULTIPLIER_TABLE,
-  ToleranceLedger,
-  resolveTolerancePolicy,
-  defaultMaxGrownToleranceMM,
-  twoSum,
-  fastTwoSum,
-  twoDiff,
-  splitFloat64,
-  twoProduct,
-  growExpansion,
-  compressExpansion,
-  expansionSum,
-  negateExpansion,
-  expansionDiff,
-  scaleExpansion,
-  expansionMultiply,
-  expansionSquare,
-  expansionSign,
-  expansionEstimate,
-  orient2dCertified,
-  orient3dCertified,
-  incircleCertified,
-  pointVsLineSideCertified,
-  pointVsArcSideCertified,
-  arcLineIntersectionCountCertified,
-  arcArcIntersectionCountCertified,
-  locateInRegionCertified,
-  type CertifiedSign,
-  type CertifiedStageMethod,
-  type CertifiedIndeterminateReason,
-  type CertifiedUnsupportedReason,
-  type CertifiedSignResult,
-  type CertifiedSide,
-  type CertifiedCircleSide,
-  type CertifiedRegionLocation,
-  type CertifiedSideResult,
-  type CertifiedCircleSideResult,
-  type CertifiedIntersectionCountResult,
-  type CertifiedLocationResult,
-  type Point2Like,
-  type Point3Like,
-  type XYTuple,
-  type CertifiedLine2,
-  type CertifiedArc2,
-  type CertifiedSegment2,
-  type CertifiedRegion2,
-  type CertifiedPredicateOptions,
-  type ToleranceMultiplierEntry,
-  type TolerancePolicyMode,
-  type ToleranceGrowthRecord,
-  type TolerancePolicyConfig,
-  type TolerancePolicyDecision,
-} from './exact-proof/certified-predicates.js';
 export { growVertexTolerance, growEdgeTolerance } from './brep/brep-core.js';
 export { curveFaceRegionsAudited } from './brep/curved-arrangement.js';
 export type { NonManifoldMode } from './brep/analytic-boolean.js';
 export type { BrepNonManifoldSummary } from './brep/brep-core.js';
-export {
-  KERNEL_THROUGHPUT_TARGETS,
-  INCREMENT3_CLOSEST_POINT_VERDICT,
-  computeLogLogScalingSlope,
-  buildPatternedHolePlateBrep,
-  buildEllipseExtrudeDoc,
-  buildRoundedPlateBossChainDoc,
-  runKernelThroughputScalingSuite,
-  type ThroughputRowMeasurement,
-  type KernelThroughputTargets,
-  type KernelThroughputScalingReport,
-} from './part/throughput-benchmark.js';
 
 export { pointInPolygon, ringArea, sampleRing, segAt, segEnd, segStart } from './brep/curved-arrangement.js';
 export { triangulatePolygon } from './brep/polygon-triangulate.js';
@@ -1907,112 +1019,9 @@ export {
   type GcsDofNullspaceReport2,
 } from './sketch/gcs-2d.js';
 export {
-  auditBrepContract,
-  assertBrepContract,
-  type BrepContractAuditOptions,
-  type BrepEulerAudit,
-  type SilentToleranceGrowthEntry,
-  type ToleranceLedgerAudit,
-  type GeometryGapAudit,
-  type BrepContractAuditReport,
-} from './brep/topology-contract-audit.js';
-
-export {
-  defeatureBrep,
-  previewDefeature,
-  type DefeatureOptions,
-  type DefeaturedItem,
-  type DefeatureSkipReason,
-  type DefeatureSkippedItem,
-  type DefeatureReport,
-} from './features/defeature.js';
-export {
-  recognizeLiveRules,
-  expandFaceSelectionByLiveRules,
-  type LiveRuleKind,
-  type LiveRuleRelation,
-  type LiveRulesReport,
-  type LiveRuleFilter,
-} from './features/live-rules.js';
-
-export {
-  buildDomeOnFace,
-  applySplitLine,
-  extrudeWithBounds,
-  type DomeShape,
-  type DomeDirection,
-  type DomeOnFaceInput,
-  type DomeOnFaceResult,
-  type SplitLineFrame,
-  type SplitLineSpec,
-  type SplitLineResult,
-  type ExtrudeStartCondition,
-  type ExtrudeEndCondition,
-  type ExtrudeBoundedInput,
-  type ExtrudeBoundedResult,
-} from './features/feature-expressiveness.js';
-export {
   diagnoseMinimalConflictGcs2D,
   type GcsMinimalConflictReport2,
 } from './sketch/gcs-2d.js';
-
-export {
-  applyTopologyDirectFaceEdit,
-  previewTopologyDirectFaceEdit,
-  type TopologyDirectFaceSpec,
-  type TopologyChangeKind,
-  type TopologyDirectEditOptions,
-  type ReblendFailureRecord,
-  type TopologyDirectEditResult,
-  type TopologyDirectPreviewResult,
-} from './features/topology-direct-edit.js';
-
-export {
-  recognizeStepDirectFeatures,
-  removeStepDirectFeature,
-  resizeStepDirectFeature,
-  defeatureStepBrep,
-  type StepDirectFeatureKind,
-  type StepDirectFeature,
-  type StepDirectRecognitionResult,
-  type StepDirectResizeSpec,
-  type StepDirectEditResult,
-  type StepDefeatureOptions,
-  type StepDefeatureSkippedItem,
-  type StepDefeatureRemovedItem,
-  type StepDefeatureReport,
-} from './features/step-direct-edit.js';
-
-export {
-  analyzeCurvatureCollapse,
-  pruneLocalOffsetSelfIntersections,
-  shellSolidResilient,
-  type CurvatureCollapseKind,
-  type CollapseTargetKind,
-  type CurvatureCollapseFaceEntry,
-  type CurvatureCollapseAnalysis,
-  type LocalSelfIntersectionPairReport,
-  type LocalSelfIntersectionTrimOptions,
-  type LocalSelfIntersectionReport,
-  type ResilientShellRoute,
-  type ResilientShellOptions,
-  type ResilientShellResult,
-} from './blend/shell-resilient.js';
-
-export {
-  healPostBooleanFilletChains,
-  analyzeFilletOverflow,
-  filletEdgesResilient,
-  type FilletSeamKind,
-  type FilletOverflowStrategy,
-  type PostBooleanChainHealOptions,
-  type PostBooleanFilletChain,
-  type PostBooleanChainHealReport,
-  type FilletOverflowEdgeAnalysis,
-  type FilletOverflowAnalysisReport,
-  type ResilientFilletOptions,
-  type ResilientFilletResult,
-} from './blend/rollover-fillet.js';
 
 export {
   computeLoopSignedArea,
@@ -2022,285 +1031,6 @@ export {
   type GcsInversionReport2,
   type GcsOrientationBarrier2,
 } from './sketch/gcs-inversion-barrier.js';
-
-export {
-  CONIC_RHO_MIN,
-  CONIC_RHO_MAX,
-  analyzeFullRoundFillet,
-  fullRoundFillet,
-  filletEdgesChordWidth,
-  filletEdgesConicRho,
-  filletSetbackVertexBlend,
-  type ConicSectionKind,
-  type FullRoundCrossSection,
-  type FullRoundFilletAnalysis,
-  type FullRoundFilletOptions,
-  type FullRoundFilletResult,
-  type ChordWidthFilletOptions,
-  type ChordWidthFilletResult,
-  type ConicRhoFilletOptions,
-  type ConicRhoFilletResult,
-  type SetbackVertexBlendOptions,
-  type SetbackVertexBlendResult,
-} from './blend/advanced-fillets.js';
-
-export {
-  analyzeStartEndConditions,
-  extrudeWithConditions,
-  revolveWithConditions,
-  type CurvedExtrudeStartCondition,
-  type CurvedExtrudeEndCondition,
-  type CurvedExtrudeOperation,
-  type CurvedSurfaceCarrierKind,
-  type SketchPlaneFrame,
-  type CurvedExtrudeOptions,
-  type StartEndConditionAnalysis,
-  type CurvedExtrudeResult,
-  type CurvedRevolveOptions,
-  type CurvedRevolveResult,
-} from './features/curved-surface-extrude.js';
-
-export {
-  inspectTolerantBrep,
-  healTolerantBrep,
-  setEntityTolerance,
-  solveUnifiedSSI,
-  solveFacePairSSI,
-  booleanTolerant,
-  type EntityToleranceViolation,
-  type TolerantBrepInspection,
-  type HealTolerantBrepOptions,
-  type TolerantBrepHealResult,
-  type SSISurfacePairKind,
-  type SSIContactType,
-  type UnifiedSSISingularity,
-  type UnifiedSSIBranch,
-  type UnifiedSSIOptions,
-  type UnifiedSSIResult,
-  type TolerantBooleanOptions,
-  type TolerantBooleanStrategy,
-  type TolerantBooleanResult,
-} from './brep/tolerant-ssi-boolean.js';
-
-/**
- * @deprecated Stage 2A migration: import general draft engine APIs from
- * `@barocss/plugin-mold-plastics` (`@barocss/plugin-mold-plastics/draft`) instead.
- * Scheduled for removal from `@barocss/cad` in `v0.6.0`.
- */
-export {
-  analyzeDraftTangentChain,
-  draftWallsNeutralPlane,
-  draftFromPartingLine,
-  draftPreFilletedWalls,
-  type DraftPlaneSpec,
-  type DraftTangentChainOptions,
-  type DraftTangentChainReport,
-  type NeutralPlaneDraftOptions,
-  type NeutralPlaneDraftResult,
-  type PartingLineDraftMode,
-  type PartingLineDraftOptions,
-  type PartingLineDraftResult,
-  type PreFilletedDraftBlendRecord,
-  type PreFilletedWallDraftOptions,
-  type PreFilletedWallDraftResult,
-} from './features/general-draft-engine.js';
-
-export {
-  computeTwistFreeSync,
-  productionLoftSolid,
-  productionSweepSolid,
-  type LoftEndContinuityKind,
-  type ProductionLoftEndCondition,
-  type ProductionLoftSectionInput,
-  type LoftVertexSyncPin,
-  type TwistSyncOptions,
-  type TwistSyncSectionSummary,
-  type LoftSelfIntersectionDiagnostic,
-  type TwistAndSelfIntersectionReport,
-  type ProductionLoftOptions,
-  type ProductionLoftResult,
-  type ProductionSweepOptions,
-  type ProductionSweepResult,
-} from './features/production-loft-sweep.js';
-
-export {
-  imprintCurvesOnFace,
-  imprintCurvesOnFaces,
-  imprintContactFootprint,
-  type ImprintProjectionMode,
-  type ImprintRegionPurpose,
-  type ImprintRegionRole,
-  type ImprintFaceOptions,
-  type ImprintSubFaceRecord,
-  type ImprintFaceResult,
-  type ImprintMultiFaceOptions,
-  type ImprintMultiFaceResult,
-  type ImprintContactFootprintOptions,
-  type ImprintContactPairRecord,
-  type ImprintContactFootprintResult,
-} from './features/face-imprint.js';
-
-export {
-  inspectSurfacePeriodicity,
-  detectSeamCrossings,
-  unwrapPeriodicUVPath,
-  splitAndNormalizePeriodicPcurve,
-  evaluateSurfaceSingularitySafe,
-  evaluateFaceSingularitySafe,
-  normalizeBrepPeriodicSeams,
-  type PeriodicSeamAxis,
-  type PolarSingularityBoundary,
-  type SingularityEvalStrategy,
-  type PolarSingularityInfo,
-  type SurfacePeriodicityInfo,
-  type SeamCrossingEvent,
-  type UnwrappedUVPathResult,
-  type SplitPeriodicPcurveResult,
-  type SingularitySafeEvalResult,
-  type PeriodicFaceReport,
-  type NormalizePeriodicSeamsOptions,
-  type NormalizePeriodicSeamsResult,
-} from './brep/periodic-seam-polar.js';
-
-export {
-  orient2dAdaptive,
-  orient3dAdaptive,
-  incircleAdaptive,
-  insphereAdaptive,
-  orient2dSoS,
-  orient3dSoS,
-  incircleSoS,
-  insphereSoS,
-  classifySegments2DAdaptive,
-  classifyPointVsPlaneAdaptive,
-  classifyPointInPolygonSoS,
-  classifyPointInTriangleMeshSoS,
-  type ExactSign,
-  type SoSSign,
-  type AdaptiveMethod,
-  type AdaptivePredicateStats,
-  type SoSPredicateResult,
-  type Segment2DRelation,
-  type Segment2DClassification,
-  type PointInPolygonSoSResult,
-  type PointInMeshSoSResult,
-  type PointVsPlaneAdaptiveResult,
-} from './exact-proof/adaptive-predicates-sos.js';
-
-export {
-  discretizeBrepEdgesFirst,
-  constrainedDelaunayUVTriangulation,
-  coTessellateBrepWatertight,
-  verifyWatertightCoTessellation,
-  type EdgeDiscretizationOptions,
-  type DiscretizedEdgeRecord,
-  type EdgeFirstDiscretizationResult,
-  type ConstrainedDelaunayOptions,
-  type ConstrainedDelaunayUVResult,
-  type WatertightCoTessellationOptions,
-  type WatertightEdgePolyline,
-  type WatertightFaceGroup,
-  type WatertightCoTessellationMesh,
-  type TJunctionDiagnostic,
-  type WatertightVerificationReport,
-  type WatertightCoTessellationResult,
-} from './brep/watertight-cotessellation.js';
-
-export {
-  createNSidedFillPatch,
-  sewNSidedFillIntoSolid,
-  type NSidedFillContinuity,
-  type NSidedBoundaryEdgeInput,
-  type NSidedFillPatchRequest,
-  type NSidedFillPatchResult,
-  type SewNSidedFillRequest,
-  type SewNSidedFillResult,
-} from './features/nsided-fill-patch.js';
-
-export {
-  buildRadialEdgeComplex,
-  getEdgeRadialRing,
-  stepRadialEdgeUse,
-  assignCellMaterials,
-  exportConformalCellularMesh,
-  verifyRadialEdgeComplex,
-  type RadialEdgeKind,
-  type RadialFaceSide,
-  type CellularRegionKind,
-  type RadialVertex,
-  type RadialEdgeUse,
-  type RadialEdge,
-  type RadialFaceUse,
-  type RadialFace,
-  type CellularRegion,
-  type RadialEdgeComplex,
-  type RadialFacePolygonInput,
-  type BuildRadialEdgeComplexOptions,
-  type CellMaterialAssignment,
-  type ConformalCellularTriangle,
-  type ConformalDomainSummary,
-  type ConformalCellularMeshResult,
-  type RadialEdgeVerificationReport,
-} from './brep/radial-edge-cellular.js';
-
-export {
-  untrimFace,
-  extendSurfaceG2OrLawAngle,
-  matchSurfaceContinuity,
-  type SurfaceRepairBoundaryEdge,
-  type UntrimFaceMode,
-  type SurfaceMatchContinuityOrder,
-  type SurfaceExtendAngleLaw,
-  type UntrimFaceOptions,
-  type UntrimFaceResult,
-  type ExtendSurfaceG2OrLawAngleOptions,
-  type ExtendSurfaceG2OrLawAngleResult,
-  type MatchSurfaceContinuityOptions,
-  type MatchSurfaceContinuityResult,
-} from "./features/surface-repair-match.js";
-
-export {
-  createSharedGeometryArena,
-  allocateArenaFaceTessellation,
-  createCowBrepSnapshot,
-  commitCowBrepDelta,
-  materializeBrepFromCow,
-  createCowRollmarkTimeline,
-  commitRollmark,
-  undoRollmark,
-  redoRollmark,
-  scrubToRollmark,
-  diffRollmarks,
-  measureCowMemoryProfile,
-  exportArenaTransferDescriptor,
-  attachSharedGeometryArena,
-} from './brep/cow-brep-rollmark.js';
-export type {
-  CowFaceTessellationHandle,
-  CowSharedGeometryArena,
-  CowSharedGeometryArenaTransferDescriptor,
-  CowBrepSnapshot,
-  CowBrepDelta,
-  CowRollmark,
-  CowRollmarkTimeline,
-  CowRollmarkDiff,
-  CowMemoryProfile,
-} from './brep/cow-brep-rollmark.js';
-
-export {
-  subdivideCatmullClarkWithCreases,
-  evaluateCatmullClarkLimitPoint,
-  convertSubdToMinimalNurbsBrep,
-} from './features/subd-minimal-nurbs.js';
-
-export type {
-  SubdEdgeCrease,
-  SubdControlCage,
-  SubdToNurbsOptions,
-  SubdLimitVertexEvaluation,
-  SubdNurbsPatchDescriptor,
-  SubdToMinimalNurbsResult,
-} from './features/subd-minimal-nurbs.js';
 
 export {
   buildSketch3DArcCurve,
@@ -2333,44 +1063,6 @@ export type {
   SolveSketch3DOptions,
   Sketch3DSolveResult,
 } from './features/sketch-3d-solver.js';
-
-export {
-  buildVariableHelixCurves,
-  buildTwistLawSweepSolid,
-} from './features/variable-helix-twist-sweep.js';
-export type {
-  HelixRadiusLaw,
-  HelixPitchLaw,
-  VariableHelixRequest,
-  VariableHelixStartResult,
-  VariableHelixResult,
-  SweepTwistLaw,
-  SweepProfile2D,
-  SweepFrameMode,
-  TwistLawSweepRequest,
-  TwistLawSweepResult,
-} from './features/variable-helix-twist-sweep.js';
-export {
-  bridgeSubdLoops,
-  applySubdMirrorSymmetry,
-  sculptSubdWithSymmetry,
-  paintSubdCreaseWeights,
-  brepFacesToSubdCage,
-} from './features/subd-sculpting-completeness.js';
-export type {
-  SubdVertexCrease,
-  SubdSculptCage,
-  BridgeSubdLoopsOptions,
-  BridgeSubdLoopsResult,
-  SubdSymmetryPlane,
-  SubdMirrorSymmetryResult,
-  SubdVertexDelta,
-  CreaseBrushOptions,
-  SubdEdgeShadingSample,
-  CreaseBrushResult,
-  BrepFacesToSubdOptions,
-  BrepFacesToSubdResult,
-} from './features/subd-sculpting-completeness.js';
 
 export {
   indexStepPart21Bytes,
@@ -2411,20 +1103,6 @@ export type {
 } from './features/silhouette-carve.js';
 
 export {
-  splitSolidWithCurve,
-  splitSolidWithSheet,
-} from './features/split-by-tool.js';
-
-export type {
-  SplitOutputSide,
-  SplitSketchPlane,
-  SplitProfile2D,
-  SplitByToolOptions,
-  SplitByToolMethod,
-  SplitByToolResult,
-} from './features/split-by-tool.js';
-
-export {
   DEFAULT_BAROCSS_STEP_UUID_NAMESPACE,
   deriveStepFacePersistentKey,
   isValidUuid,
@@ -2438,22 +1116,309 @@ export type {
   StepPersistentUuidReport,
 } from './io/step.js';
 
+// Domain subpath barrel re-exports: ./blend
 export {
-  exactDistance,
-  analyzeBrepTopology,
+  DEFAULT_FINISH_BUDGET_MS, finishBrepEdges, g2PlanarFilletSection, generalShell, regionShell, regionShellWithReport,
+  offsetCavity, offsetShell, smoothOffsetBody, perFaceShell, groupLogicalFaces, measureFaceWallThicknesses,
+  chordWidthRadiusForAngle, analyzeEdgeCurvatureLimits, computeChordWidthStations, analyzeShellFeasibility,
+  approximateOffsetSurface, buildCurvedSurfaceChamfer, approximateTrimmedOffsetSurface, intersectOffsetFacePair,
+  offsetSurface, isOffsetSurfaceError, makeExactSphereCapSurface, makeExactTorusPatchSurface,
+  analyzeCurvatureCollapse, pruneLocalOffsetSelfIntersections, shellSolidResilient, healPostBooleanFilletChains,
+  analyzeFilletOverflow, filletEdgesResilient, CONIC_RHO_MIN, CONIC_RHO_MAX, analyzeFullRoundFillet, fullRoundFillet,
+  filletEdgesChordWidth, filletEdgesConicRho, filletSetbackVertexBlend,
+} from './blend/index.js';
+export type {
+  FilletContinuity, FilletCornerMode, EdgeFinishKind, OffsetCavityReport, PerFaceShellOptions, PerFaceShellResult,
+  LogicalFaceGroup, FilletCornerReport, FilletReport, EdgeCurvatureLimitEntry, EdgeCurvatureLimitReport,
+  ChordWidthStationOptions, ChordWidthStationResult, ShellFaceOffsetReport, ShellReentrantEdgeReport,
+  ShellFeasibilityIssue, ShellFeasibilityReport, ApproximateOffsetOptions, ApproximateOffsetResult,
+  CurvedSurfaceChamferOptions, CurvedSurfaceChamferResult, TrimmedOffsetLoopSample, TrimmedOffsetSurfaceResult,
+  OffsetFaceIntersectionOptions, OffsetFaceIntersectionResult, OffsetSurfaceKind, OffsetSurfaceOptions,
+  OffsetSurfaceResult, CurvatureCollapseKind, CollapseTargetKind, CurvatureCollapseFaceEntry,
+  CurvatureCollapseAnalysis, LocalSelfIntersectionPairReport, LocalSelfIntersectionTrimOptions,
+  LocalSelfIntersectionReport, ResilientShellRoute, ResilientShellOptions, ResilientShellResult, FilletSeamKind,
+  FilletOverflowStrategy, PostBooleanChainHealOptions, PostBooleanFilletChain, PostBooleanChainHealReport,
+  FilletOverflowEdgeAnalysis, FilletOverflowAnalysisReport, ResilientFilletOptions, ResilientFilletResult,
+  ConicSectionKind, FullRoundCrossSection, FullRoundFilletAnalysis, FullRoundFilletOptions, FullRoundFilletResult,
+  ChordWidthFilletOptions, ChordWidthFilletResult, ConicRhoFilletOptions, ConicRhoFilletResult,
+  SetbackVertexBlendOptions, SetbackVertexBlendResult,
+} from './blend/index.js';
+
+// Domain subpath barrel re-exports: ./analysis
+export {
+  exactDistance, analyzeBrepTopology, compareBodies, COMPARE_BODIES_DEFAULT_TOLERANCE_MM,
+  COMPARE_BODIES_DEFAULT_SPACING_MM, COMPARE_BODIES_DEFAULT_MAX_POINTS, COMPARE_BODIES_HARD_MAX_POINTS,
+  COMPARE_BODIES_MIN_MAX_POINTS, COMPARE_BODIES_DEFAULT_CLUSTER_RADIUS_FACTOR, deriveEdgeAnchor, definePartAnchor,
+  deriveFaceAnchor, deriveBboxAnchor, createAnchoredPart, transformPartAnchor, placeByAnchor, mateFromAnchors,
+  solveAnchoredAssembly, createScopedAnchorIndex, lookupScopedAnchor, lookupScopedFace, measureMinClearance,
+  checkAssemblyInterference, quatToMat3, mat3ToQuat, analyzeSurfaceCurvature, checkEdgeContinuity,
+  computeBrepFingerprint, computeBrepRevisionDiff, anchorReviewPinOnBrep, rebindReviewPinOnBrep,
+  renderBrepRevisionDiffSvg, reconcileFeatureGraphWithBrep, resolveReviewPinWithBrepLineage,
+  createFrozenB01B05B06B09Manifest, verifyMultiAgentWebMcpDelivery, qualificationToEvidenceReport,
+  EVIDENCE_CONTRACT_VERSION, EVIDENCE_STATUSES, CHECKER_QUALIFICATION_STATUSES, EVIDENCE_GAP_KINDS,
+  EVIDENCE_STATUS_SEMANTICS, evidenceError, isEvidenceError, computeEvidenceHash, computeEvidenceInputHashes,
+  assertNoStatusPromotion, createEvidenceCheck, buildEvidenceReport, verifyEvidenceReportFreshness,
+  classifyMcpEvidenceEnvelope, mapOracleStageStatus, buildOracleEvidenceReport, qualifyCheckerWithContrastPair,
+  evaluateQualifiedReadiness, EVIDENCE_PROVENANCE_CLASSES, CHECK_PROVENANCE_REGISTRY, normalizeCheckProvenance,
+  resolveRegisteredCheckProvenance, listCheckProvenanceChecklist, READINESS_CONTRACT_VERSION,
+  READINESS_CHECK_STATUSES, READINESS_CATEGORIES, READINESS_VERDICTS, evaluateManufacturingReadiness,
+  buildMeshReadinessChecks, buildBrepReadinessChecks, buildDfmReadinessChecks, buildExportReadinessCheck,
+  readinessReportToEvidenceReport,
 } from './analysis/index.js';
 export type {
-  ExactDistanceTargets,
-  ExactDistanceOptions,
-  ExactDistanceCandidate,
-  ExactDistanceResult,
-  SolidTopologyBreakdown,
-  HoleClassification,
-  HoleFeatureSummary,
-  HoleSummary,
-  CoaxialStackSummary,
-  BlendChainSummary,
-  CavityPairingKind,
-  CavityPairingSummary,
-  BrepTopologySummary,
+  ExactDistanceTargets, ExactDistanceOptions, ExactDistanceCandidate, ExactDistanceResult, SolidTopologyBreakdown,
+  HoleClassification, HoleFeatureSummary, HoleSummary, CoaxialStackSummary, BlendChainSummary, CavityPairingKind,
+  CavityPairingSummary, BrepTopologySummary, CompareBodiesOptions, BodyComparisonBbox, BodyComparisonProperties,
+  BodyComparisonDifference, BodyComparisonSamplingInfo, BodyComparisonDeviationRegion, BodyComparisonResult,
+  ScopedAssemblyAnchorIndex, PartAnchorKind, BboxAnchorSide, AnchorMateOrientation, AnchorMateKind, PartAnchor3D,
+  DefinePartAnchorInput, DeriveFaceAnchorOptions, AnchoredPart, PlaceByAnchorOptions, PlacedByAnchorResult,
+  AnchoredAssemblyInstanceSpec, AnchoredAssemblyMateSpec, AnchoredAssemblySpec, SolvedAnchoredInstance,
+  ClearanceResult3D, AssemblyInterferencePair, AssemblyInterferenceReport, SolvedAnchoredAssembly, ClearanceOptions,
+  SurfaceDiagnosticsKind, SurfaceCurvatureAnalysisOptions, SurfaceCurvatureSample, SurfaceCurvatureCombSample,
+  SurfaceCurvatureAnalysisResult, EdgeContinuityLevel, EdgeContinuityCheckOptions, EdgeContinuityFaceRef,
+  EdgeContinuitySample, EdgeContinuityCheckResult, BrepFaceDiffEntry, BrepRevisionDiffReport, TnpAnchoredReviewPin,
+  TnpReboundPinResult, ReconcileFeatureGraphWithBrepOptions, ReviewPinBrepLineageOptions, AgentScenarioScope,
+  AgentScenarioManifestEntry, AgentQualificationManifest, AgentScenarioOutcome, AgentScopeMismatch,
+  AgentRevisionMismatch, AgentExternalVerificationReport, MultiAgentQualificationResult, EvidenceStatus,
+  CheckerQualificationStatus, EvidenceGapKind, EvidenceSurface, EvidenceStatusSemantic, EvidenceErrorCode,
+  EvidenceObservation, EvidenceCheckInput, EvidenceCheckEntry, CheckerContrastPair, CheckerQualificationRecord,
+  EvidenceQualificationSummary, EvidenceInputBindings, EvidenceInputHashes, EvidenceGateSummary,
+  EvidenceCoverageSummary, EvidenceGapEntry, EvidenceGapSummary, EvidenceProvenanceBucket, EvidenceProvenanceSummary,
+  EvidenceReport, BuildEvidenceReportInput, EvidenceFreshnessInput, EvidenceFreshnessResult, McpEvidenceEnvelope,
+  OracleEvidenceRowInput, EvidenceProvenanceClass, CitedApplicabilityRange, EvidenceProvenance,
+  EvidenceProvenanceInput, NormalizedCheckProvenance, ProvenanceRegistryEntry, ReadinessCheckStatus,
+  ReadinessCategory, ReadinessVerdict, ReadinessCheckEvidence, ReadinessCheckInput, ReadinessCheckResult,
+  ReadinessProvenanceBucket, ReadinessScoreDeduction, ReadinessScoreBreakdown, ReadinessBlockingItem,
+  ManufacturingReadinessReport, EvaluateManufacturingReadinessInput,
 } from './analysis/index.js';
+
+// Domain subpath barrel re-exports: ./direct-edit
+export {
+  recognizeDirectFeatures, deleteFacesAndHeal, resizeCylindricalFeature, directMoveFaces,
+  directMoveFacesWithAutoReblend, classifyEdgeDrag, directMoveEdges, detectSmartDirectEditGroups,
+  expandSmartDirectEditSelection, applySmartMultiFaceDirectEdit, oneClickDeleteAndPatch, applyTopologyDirectFaceEdit,
+  previewTopologyDirectFaceEdit, recognizeStepDirectFeatures, removeStepDirectFeature, resizeStepDirectFeature,
+  defeatureStepBrep, defeatureBrep, previewDefeature, recognizeLiveRules, expandFaceSelectionByLiveRules,
+  transformFaceBrep, replaceFaceWithSheet, offsetToolBodyForCut, booleanCutWithClearance,
+  validateCombineCutClearanceOptions, imprintCurvesOnFace, imprintCurvesOnFaces, imprintContactFootprint,
+  splitSolidWithCurve, splitSolidWithSheet, buildDomeOnFace, applySplitLine, extrudeWithBounds,
+  admitDirectManipulationTarget, runDirectManipulationQualificationSuite, queryFaceEditCapabilities,
+  applyExactSemicylinderFaceEdit, queryClosedLShellWallLimit, queryScrewAxisClearance, inspectTwoThroughBorePlate,
+  inspectPerpendicularAnnularSweep,
+} from './direct-edit/index.js';
+export type {
+  DirectFeatureKind, RecognizedDirectFeature, DirectFeatureRecognitionResult, DeleteFaceHealOptions,
+  DirectMoveFaceSpec, DirectModelingResult, ReblendBlendRecord, DirectAutoReblendOptions, DirectAutoReblendResult,
+  EdgeDragIntent, ClassifyEdgeDragOptions, EdgeDragClassification, EdgeSelectionPropagation, DirectMoveEdgeSpec,
+  DirectMoveEdgeResult, SmartFaceGroupKind, SmartSymmetryPlaneSpec, SmartFaceGroupMatch,
+  SmartDirectEditDetectionOptions, SmartDirectEditDetectionResult, SmartMultiFaceEditAction,
+  SmartMultiFaceDirectEditRequest, SmartMultiFaceDirectEditResult, OneClickDeleteAndPatchOptions,
+  OneClickDeleteAndPatchResult, TopologyDirectFaceSpec, TopologyChangeKind, TopologyDirectEditOptions,
+  ReblendFailureRecord, TopologyDirectEditResult, TopologyDirectPreviewResult, StepDirectFeatureKind,
+  StepDirectFeature, StepDirectRecognitionResult, StepDirectResizeSpec, StepDirectEditResult, StepDefeatureOptions,
+  StepDefeatureSkippedItem, StepDefeatureRemovedItem, StepDefeatureReport, DefeatureOptions, DefeaturedItem,
+  DefeatureSkipReason, DefeatureSkippedItem, DefeatureReport, LiveRuleKind, LiveRuleRelation, LiveRulesReport,
+  LiveRuleFilter, TransformFaceSpec, ReplaceFaceWithSheetOptions, CombineCutClearanceOptions, CombineCutOffsetFaces,
+  CombineCutOffsetEdges, CombineOffsetRefusalCode, OffsetToolBodyResult, ImprintProjectionMode, ImprintRegionPurpose,
+  ImprintRegionRole, ImprintFaceOptions, ImprintSubFaceRecord, ImprintFaceResult, ImprintMultiFaceOptions,
+  ImprintMultiFaceResult, ImprintContactFootprintOptions, ImprintContactPairRecord, ImprintContactFootprintResult,
+  SplitOutputSide, SplitSketchPlane, SplitProfile2D, SplitByToolOptions, SplitByToolMethod, SplitByToolResult,
+  DomeShape, DomeDirection, DomeOnFaceInput, DomeOnFaceResult, SplitLineFrame, SplitLineSpec, SplitLineResult,
+  ExtrudeStartCondition, ExtrudeEndCondition, ExtrudeBoundedInput, ExtrudeBoundedResult,
+  DirectManipulationOperationKind, DirectManipulationSurfaceKind, DirectManipulationAdmissionCode,
+  DirectManipulationFaceTarget, DirectManipulationAdmissionRequest, DirectManipulationAdmissionResult,
+  DirectManipulationCaseReport, DirectManipulationQualificationReport, FaceEditFamily, FaceEditFrame,
+  FaceEditCapabilities, FaceEditCapabilityOptions, FaceReplacementPlane, ExactSemicylinderSourceContext,
+  ExactSemicylinderFaceEdit, ExactSweepSourceContext, ScrewAxisClearance, TwoThroughBorePlateOpening,
+  TwoThroughBorePlateBore, TwoThroughBorePlateReceipt, ExactPerpendicularAnnularCapReceipt,
+  ExactPerpendicularAnnularSweepReceipt,
+} from './direct-edit/index.js';
+
+// Domain subpath barrel re-exports: ./surface
+export {
+  analyzeCurveContinuity, matchCurveContinuity, analyzeSurfaceContinuity, matchSurfaceBoundary, sampleCurvatureComb,
+  evaluateZebraField, fairSurface, closestPointOnSurface, surfaceSeedGrid, surfaceD1Near, surfaceIsoclines,
+  revolutionOf, evaluateCurveCurvature, evaluateSurfaceCurvature, NativeCurvatureError, NativeCurvatureDiagnosticCode,
+  surfacePatch, SurfacePatchError, offsetSurfaceSheet, OffsetSurfaceSheetError, extrudeSurfaceSheet,
+  sketchToWorldCurves, frameNormalOf, SurfaceExtrudeError, revolveSurfaceSheet, SurfaceRevolveError, railRevolve,
+  createEllipticalRailCurve, createPolygonRailCurves, RailRevolveError, loftSurfaceSheet, SurfaceLoftError,
+  sweepSurfaceSheet, SurfaceSweepError, capSurfaceSheet, CapSurfaceError, reverseSurfaceSheet, ReverseSurfaceError,
+  unstitchSurfaceSheet, UnstitchSurfaceError, untrimSurfaceSheet, UntrimSurfaceError, ruledSurface, RuledSurfaceError,
+  blendSurfaceSheet, BlendSurfaceError, networkSurfaceSheet, buildParametricGordonCurves, NetworkSurfaceError,
+  buildFaceDomeSolid, extractPlanarFaceLoop2D, FaceDomeError, extendSurfaceSheet, trimSurfaceSheet, TrimExtendError,
+  surfaceEmbossOperation, SurfaceEmbossError, validateEmbossWrapPlacement, transformWrapPoint2D,
+  resolveEmbossWrapFaces, buildEmbossWrapChart, validateWrappedProfilesInTrimmedFaces, untrimFace,
+  extendSurfaceG2OrLawAngle, matchSurfaceContinuity, createNSidedFillPatch, sewNSidedFillIntoSolid,
+  analyzeStartEndConditions, extrudeWithConditions, revolveWithConditions, computeTwistFreeSync, productionLoftSolid,
+  productionSweepSolid, buildVariableHelixCurves, buildTwistLawSweepSolid, analyzeDraftTangentChain,
+  draftWallsNeutralPlane, draftFromPartingLine, draftPreFilletedWalls, draftedExtrusion,
+  measureDraftNativeErrorBounds, loftSolid, skinLoftSolid, revolveProfile, revolveMassProperties,
+  projectCurvesOntoFaces, ProjectCurveError, interpolateCurvePlain, approximateCurvePlain, interpolateSurfacePlain,
+  removeCurveKnotPlain, chordParameters, averagedKnots, plainBasis, plainFindSpan, subdBrep, SubdError, subdSummary,
+  detectSubdSelfIntersection, subdReport, cageTopology, validateCage, edgeLoop, edgeRing, moveVertices,
+  selectionVertices, extrudeFaces, extrudeEdges, insertEdgeLoop, deleteFaces, compact, boundaryLoop, fillHole, bridge,
+  weldVertices, weldWithin, setCreases, bevelEdges, relaxVertices, planarizeVertices, thickenCage, flattenVertices,
+  mirrorCage, halfCage, keepOnPlane, subdPreviewMesh, subdivideSemiSharpCage, subdToNurbsBridge,
+  nurbsSurfaceToSubdCage, brepToSubdCage, analyzeSubdNurbsBridge, enforceSubdCageSymmetry, applySubdSculptBrush,
+  createSubdParametricSession, subdivideCatmullClarkWithCreases, evaluateCatmullClarkLimitPoint,
+  convertSubdToMinimalNurbsBrep, bridgeSubdLoops, applySubdMirrorSymmetry, sculptSubdWithSymmetry,
+  paintSubdCreaseWeights, brepFacesToSubdCage, qualifyNurbsSurfaceSeamJoin, sampleNurbsSurfaceBoundarySeam,
+  runNurbsConstructionAndJoinQualification, inspectSurfacePeriodicity, detectSeamCrossings, unwrapPeriodicUVPath,
+  splitAndNormalizePeriodicPcurve, evaluateSurfaceSingularitySafe, evaluateFaceSingularitySafe,
+  normalizeBrepPeriodicSeams,
+} from './surface/index.js';
+export type {
+  ClassAContinuityOrder, TargetContinuityOrder, CurveEnd, SurfaceBoundaryEdge, ClassAContinuityTolerances,
+  CurveContinuityReport, CurveMatchOptions, CurveMatchResult, SurfaceBoundaryStation, SurfaceContinuityReport,
+  SurfaceMatchOptions, SurfaceMatchResult, CurvatureCombSample, CurvatureCombResult, ZebraFieldOptions, ZebraSample,
+  ZebraFieldResult, SurfaceFairingOptions, SurfaceFairingResult, SurfaceClosestPoint, SurfaceClosestOptions,
+  SurfaceSeedGrid, SurfaceIsocline, SurfaceIsoclineOptions, Revolution, CurveCurvatureResult, SurfaceCurvatureResult,
+  CadBandReport, PatchContinuity, SurfacePatchSideInput, SurfacePatchOptions, SurfacePatchReport, SurfacePatchResult,
+  OffsetSurfaceSheetOptions, OffsetSurfaceSheetReport, OffsetSurfaceSheetResult, ExtrudeSurfaceSheetOptions,
+  ExtrudeSurfaceSheetReport, ExtrudeSurfaceSheetResult, SurfaceExtrudeDirection, SurfaceExtrudeFrame,
+  RevolveSurfaceSheetOptions, RevolveSurfaceSheetReport, RevolveSurfaceSheetResult, SurfaceRevolveDirection,
+  EllipticalRailCurveOptions, RailRevolveAxis, RailRevolveOptions, RailRevolveRefusalCode, RailRevolveReport,
+  RailRevolveResult, RailRevolveScaleMode, LoftSurfaceSheetOptions, LoftSurfaceSheetReport, LoftSurfaceSheetResult,
+  SurfaceSweepOrientation, SurfaceSweepProfileFrame, SweepSurfaceSheetOptions, SweepSurfaceSheetReport,
+  SweepSurfaceSheetResult, CapSurfaceMode, CapSurfaceSheetOptions, CapSurfaceSheetReport, CapSurfaceSheetResult,
+  ReverseSurfaceSheetOptions, ReverseSurfaceSheetReport, ReverseSurfaceSheetResult, UnstitchSurfaceSheetOptions,
+  UnstitchSurfaceSheetReport, UnstitchSurfaceSheetResult, UntrimSurfaceMode, UntrimSurfaceSheetOptions,
+  UntrimSurfaceSheetReport, UntrimSurfaceSheetResult, RuledDirectionMode, RuledChainInput, RuledSurfaceOptions,
+  RuledSurfaceReport, RuledSurfaceResult, BlendContinuity, BlendSideInput, BlendSurfaceOptions, BlendSurfaceReport,
+  BlendSurfaceResult, NetworkSurfaceMode, NetworkSurfaceOptions, NetworkSurfaceReport, NetworkSurfaceResult,
+  FaceDomeShape, FaceDomeDirection, FaceDomeOptions, FaceDomeReport, ExtendSurfaceMode, ExtendBoundarySide,
+  ExtendSurfaceOptions, ExtendSurfaceReport, ExtendSurfaceResult, TrimKeepSide, TrimSurfaceTool, TrimSurfaceOptions,
+  TrimSurfaceReport, TrimSurfaceResult, SurfaceEmbossMode, SurfaceEmbossProjection, SurfaceEmbossErrorCode,
+  SurfaceEmbossRing, SurfaceEmbossInput, SurfaceEmbossReport, SurfaceEmbossResult, EmbossWrapRefusalCode,
+  EmbossWrapPlacement, NormalizedEmbossWrapPlacement, EmbossWrapSketchPlaneHint, EmbossWrapResolveOptions,
+  EmbossWrapResolvedFaces, EmbossWrapStripEval, EmbossWrapFaceStrip, EmbossWrapChart, EmbossWrapProfileRing2D,
+  EmbossWrapValidationFailure, EmbossWrapValidationResult, SurfaceRepairBoundaryEdge, UntrimFaceMode,
+  SurfaceMatchContinuityOrder, SurfaceExtendAngleLaw, UntrimFaceOptions, UntrimFaceResult,
+  ExtendSurfaceG2OrLawAngleOptions, ExtendSurfaceG2OrLawAngleResult, MatchSurfaceContinuityOptions,
+  MatchSurfaceContinuityResult, NSidedFillContinuity, NSidedBoundaryEdgeInput, NSidedFillPatchRequest,
+  NSidedFillPatchResult, SewNSidedFillRequest, SewNSidedFillResult, CurvedExtrudeStartCondition,
+  CurvedExtrudeEndCondition, CurvedExtrudeOperation, CurvedSurfaceCarrierKind, SketchPlaneFrame, CurvedExtrudeOptions,
+  StartEndConditionAnalysis, CurvedExtrudeResult, CurvedRevolveOptions, CurvedRevolveResult, LoftEndContinuityKind,
+  ProductionLoftEndCondition, ProductionLoftSectionInput, LoftVertexSyncPin, TwistSyncOptions,
+  TwistSyncSectionSummary, LoftSelfIntersectionDiagnostic, TwistAndSelfIntersectionReport, ProductionLoftOptions,
+  ProductionLoftResult, ProductionSweepOptions, ProductionSweepResult, HelixRadiusLaw, HelixPitchLaw,
+  VariableHelixRequest, VariableHelixStartResult, VariableHelixResult, SweepTwistLaw, SweepProfile2D, SweepFrameMode,
+  TwistLawSweepRequest, TwistLawSweepResult, DraftPlaneSpec, DraftTangentChainOptions, DraftTangentChainReport,
+  NeutralPlaneDraftOptions, NeutralPlaneDraftResult, PartingLineDraftMode, PartingLineDraftOptions,
+  PartingLineDraftResult, PreFilletedDraftBlendRecord, PreFilletedWallDraftOptions, PreFilletedWallDraftResult,
+  DraftedExtrusionInput, LoftInput, LoftQuadraticGuide, LoftSectionInput, LoftSectionFrame, SkinLoftInput,
+  RevolveInput, ProjectCurveMode, ProjectCurveErrorCode, ProjectCurveInput, ProjectedCurvePiece,
+  ProjectCurveReportPiece, ProjectCurveReport, ProjectCurveResult, PlainFitCurve, PlainFitSurface, PlainPoint,
+  SubdCage, SubdOptions, SubdSummary, SubdWarning, SubdReport, SubdReportOptions, Cage, CageTopology, CageValidation,
+  MirrorAxis, RelaxVerticesOptions, PlanarizeVerticesResult, ThickenCageDirection, ThickenCageOptions,
+  ThickenCageResult, FlattenAxis, FlattenVerticesResult, SemiSharpCrease, SemiSharpSubdCage, SemiSharpRefineResult,
+  SubdToNurbsBridgeOptions, SubdToNurbsBridgeResult, NurbsToSubdOptions, NurbsToSubdResult, BrepToSubdOptions,
+  BrepToSubdResult, BridgeDeviationReport, SymmetryPlaneSpec, SubdSculptBrushMode, SubdSculptBrushSpec,
+  SubdSculptResult, SubdTnpFaceMapping, SubdParametricUpdate, SubdParametricSession, SubdEdgeCrease, SubdControlCage,
+  SubdToNurbsOptions, SubdLimitVertexEvaluation, SubdNurbsPatchDescriptor, SubdToMinimalNurbsResult, SubdVertexCrease,
+  SubdSculptCage, BridgeSubdLoopsOptions, BridgeSubdLoopsResult, SubdSymmetryPlane, SubdMirrorSymmetryResult,
+  SubdVertexDelta, CreaseBrushOptions, SubdEdgeShadingSample, CreaseBrushResult, BrepFacesToSubdOptions,
+  BrepFacesToSubdResult, NurbsSeamSample, NurbsSeamJoinRefusalCode, NurbsSeamJoinOptions, NurbsSeamJoinQualification,
+  NurbsConstructionOracleResult, NurbsSurfaceJoinQualificationReport, PeriodicSeamAxis, PolarSingularityBoundary,
+  SingularityEvalStrategy, PolarSingularityInfo, SurfacePeriodicityInfo, SeamCrossingEvent, UnwrappedUVPathResult,
+  SplitPeriodicPcurveResult, SingularitySafeEvalResult, PeriodicFaceReport, NormalizePeriodicSeamsOptions,
+  NormalizePeriodicSeamsResult,
+} from './surface/index.js';
+
+// Domain subpath barrel re-exports: ./architecture
+export {
+  SHARED_ARENA_MAGIC, SHARED_ARENA_HEADER_I32_COUNT, SHARED_ARENA_HEADER_BYTES, isSharedArrayBufferAvailable,
+  SharedGeometryArena, packSharedMesh, unpackSharedMesh, SharedCommandRingBuffer, ComputeJobCancelledError,
+  WorkerComputePool, FrameTimeTelemetry, FeatureDagScheduler, dispatchParallelFaceTasks, SAFE_EXPR_LIMITS,
+  SAFE_EXPR_CONSTANTS, SAFE_EXPR_FUNCTIONS, parseSafeExpression, evalSafeExpressionAst, evaluateSafeExpression,
+  isValidSafeExpression, safeExpressionParameters, renameSafeExpressionIdentifier, compareHlc, FeatureGraphCrdt,
+  computeGeometryDiff, resolveReviewPin, resolveReviewPinWithLineage, reconcileMergedFeatureGraph,
+  synthesizeParametricGraph, checkCopilotGraphDfm, autoRepairGraphDfm, computeParameterImpact,
+  renderCopilotFeatureDagSvg, CadNodeGraphEngine, DEFAULT_CAD_SANDBOX_LIMITS, compileNodeGraphToTypeScript,
+  parseTypeScriptToNodeGraph, runSandboxedCadScript, generateCustomFeatureUiBindings, packagePluginForMarketplace,
+  buildAcousticDiffuserNodeGraph, renderNodeGraphSvg, serializeSelectionSets, resolveSelectionSetOnReload,
+  rotateVecByQuat, transformPointByPose, transformDirByPose, poseToMatrix4, decomposeAssemblyComponents,
+  solveAssemblyMates3D, generateFitTestCoupon, computeSleeveMatingFingerprint, extractSleeveFitCoupons,
+  recordPhysicalFitTest, evaluatePhysicalFitStatus, proposeApplyFitDiameter, compareCouponWithFullPart,
+  buildSleeveCouponBrep, measureSleeveCouponBrep, qualifyHingeCableAcrossPoses, qualifyHingeCableRoute,
+  qualifyRoundedCableGuide, evaluateCableTubeClearance, segmentToBoxWitness, createRigidSketchBlock,
+  computeRigidBlockDof, transformRigidSketchBlock, evaluateRigidSketchBlock, solveRigidSketchBlock,
+  ungroupRigidSketchBlock, verifyProperRigidTransform, signedDoubleArea2D, buildBatchFastenerPreview,
+  selectApprovedFastenerPlacements, buildTwoPlateBatchFastenerPreview, selectApprovedTwoPlateFasteners,
+  createSharedGeometryArena, allocateArenaFaceTessellation, createCowBrepSnapshot, commitCowBrepDelta,
+  materializeBrepFromCow, createCowRollmarkTimeline, commitRollmark, undoRollmark, redoRollmark, scrubToRollmark,
+  diffRollmarks, measureCowMemoryProfile, exportArenaTransferDescriptor, attachSharedGeometryArena,
+  buildRadialEdgeComplex, getEdgeRadialRing, stepRadialEdgeUse, assignCellMaterials, exportConformalCellularMesh,
+  verifyRadialEdgeComplex, discretizeBrepEdgesFirst, constrainedDelaunayUVTriangulation, coTessellateBrepWatertight,
+  verifyWatertightCoTessellation, inspectTolerantBrep, healTolerantBrep, setEntityTolerance, solveUnifiedSSI,
+  solveFacePairSSI, booleanTolerant, TOPOKEY_V2_HEAL_DEFAULTS, areCoaxialSeamTwins, captureSemanticEntitySignature,
+  healSemanticSignatureAgainstCandidates, healBrokenSemanticReference, healBrokenSemanticReferencesBatch,
+  buildBrokenReferenceDiagnostic, auditBrepContract, assertBrepContract, TOLERANCE_MULTIPLIER_TABLE, ToleranceLedger,
+  resolveTolerancePolicy, defaultMaxGrownToleranceMM, twoSum, fastTwoSum, twoDiff, splitFloat64, twoProduct,
+  growExpansion, compressExpansion, expansionSum, negateExpansion, expansionDiff, scaleExpansion, expansionMultiply,
+  expansionSquare, expansionSign, expansionEstimate, orient2dCertified, orient3dCertified, incircleCertified,
+  pointVsLineSideCertified, pointVsArcSideCertified, arcLineIntersectionCountCertified,
+  arcArcIntersectionCountCertified, locateInRegionCertified, orient2dAdaptive, orient3dAdaptive, incircleAdaptive,
+  insphereAdaptive, orient2dSoS, orient3dSoS, incircleSoS, insphereSoS, classifySegments2DAdaptive,
+  classifyPointVsPlaneAdaptive, classifyPointInPolygonSoS, classifyPointInTriangleMeshSoS, VERIFIED_FOUR_SEED_LEDGER,
+  classifyBooleanRefusalDisposition, countOpenMeshEdges, computeBooleanQualificationFingerprint,
+  runBooleanContactQualificationSuite, KERNEL_THROUGHPUT_TARGETS, INCREMENT3_CLOSEST_POINT_VERDICT,
+  computeLogLogScalingSlope, buildPatternedHolePlateBrep, buildEllipseExtrudeDoc, buildRoundedPlateBossChainDoc,
+  runKernelThroughputScalingSuite,
+} from './architecture/index.js';
+export type {
+  ComputeBufferLike, SharedSliceHandle, SharedArenaStats, SharedArenaOptions, SharedMeshInput, SharedMeshDescriptor,
+  UnpackedSharedMesh, SharedCommandPacket, ComputeJobPriority, ComputeJobStatus, ComputeKernelContext,
+  ComputeKernelHandler, WorkerComputeTaskMessage, WorkerComputeResultMessage, ComputeWorkerTransport,
+  ComputeJobOptions, ComputeJobHandle, ParallelMapOptions, WorkerPoolOptions, WorkerPoolStats, FeatureTimingRecord,
+  FrameTimeSummary, FeatureDagNode, FeatureDagResult, ParallelFaceBatchResult, SafeExprToken, SafeExprAst,
+  ParsedSafeExpression, SafeExpressionOptions, SafeExprEvalResult, HlcTimestamp, CrdtFeatureEntry, CrdtFeatureOp,
+  GeometryRegionSummary, GeometryDiffReport, ReviewPinComment, FaceAnchoredReviewPin, TnpEntityKind, TnpRebindStatus,
+  TnpRefResolutionContext, TnpRefResolutionResult, UnresolvedFeatureRef, SplitRebindCandidate,
+  FeatureGraphInvariantReason, FeatureGraphInvariantViolation, BrepValidationSummary, ReconcileFeatureGraphOptions,
+  FeatureGraphReconciliationReport, ReviewPinResolutionStatus, ReviewPinLineageResolution,
+  ResolvedReviewPinWithLineage, CopilotPartFamily, CopilotParameter, CopilotFeatureNode, CopilotFeatureGraph,
+  CopilotDfmViolation, CopilotRepairReport, PluginCapability, PluginParameterKind, ViewportGizmoKind,
+  PluginParameterSchema, CadNodeDefinition, CadGraphNodeInstance, CadGraphEdge, CadNodeGraph, CadPluginManifest,
+  CadSandboxLimits, SandboxViolationCode, SandboxViolation, SandboxScriptResult, NodeGraphEvalResult,
+  CustomFeatureUiControl, CustomFeatureGizmoBinding, CustomFeatureUiBinding, MarketplacePluginPackage,
+  AcousticDiffuserCellSpec, AcousticDiffuserGraphParams, AcousticDiffuserAssemblyOutput, NamedBodySelectionSet,
+  SelectionSetReloadResult, Quat4, RigidPose3D, AssemblyBody3D, MateOrientation3D, AssemblyMate3D,
+  AssemblyDragTarget3D, AssemblySystem3D, AssemblySolveOptions3D, AssemblySolveStatus3D, AssemblyResidual3D,
+  SolvedAssemblyBody3D, AssemblySolveResult3D, FitCouponRequest, FitCouponVariant, FitCouponSpec,
+  FitCouponEntryGeometry, FitCouponPrintContext, FitCouponSlicerEstimate, SleeveMatingFeature, SleeveFitCouponVariant,
+  SleeveCouponExtractResult, PhysicalFitOutcome, PhysicalFitTestRecord, FitTestStalenessReport,
+  ApplyFitDiameterProposal, MeasuredSleeveCoupon, CouponSavingsComparison, CableVec3, HingeCableSpec,
+  HingePoseCableSample, HingeCableQualificationReport, OwnedCableAnchor, RoundedCableGuideSpec, CableObstacleBox,
+  TubeClearanceStatus, TubeClearanceWitness, HingeCableRouteSpec, HingeCableRoutePoseResult, RoundedGuideBendReport,
+  HingeCableRouteReport, RigidBlockPoint2D, RigidBlockInternalConstraint, RigidBlockExternalAttachment,
+  RigidSketchBlock, EvaluatedRigidBlock, RigidBlockDofReport, RigidBlockErrorCode, RigidBlockSolveResult,
+  RigidBlockUngroupResult, ProperRigidVerification, AssemblyHoleCandidate, FastenerCandidateStatus,
+  BatchFastenerProposalRow, BatchFastenerPreview, FastenerVec3, PlateThroughHole, TwoPlateFastenerScope,
+  TwoPlateFastenerStatus, TwoPlateFastenerRow, TwoPlateBatchFastenerPreview, CowFaceTessellationHandle,
+  CowSharedGeometryArena, CowSharedGeometryArenaTransferDescriptor, CowBrepSnapshot, CowBrepDelta, CowRollmark,
+  CowRollmarkTimeline, CowRollmarkDiff, CowMemoryProfile, RadialEdgeKind, RadialFaceSide, CellularRegionKind,
+  RadialVertex, RadialEdgeUse, RadialEdge, RadialFaceUse, RadialFace, CellularRegion, RadialEdgeComplex,
+  RadialFacePolygonInput, BuildRadialEdgeComplexOptions, CellMaterialAssignment, ConformalCellularTriangle,
+  ConformalDomainSummary, ConformalCellularMeshResult, RadialEdgeVerificationReport, EdgeDiscretizationOptions,
+  DiscretizedEdgeRecord, EdgeFirstDiscretizationResult, ConstrainedDelaunayOptions, ConstrainedDelaunayUVResult,
+  WatertightCoTessellationOptions, WatertightEdgePolyline, WatertightFaceGroup, WatertightCoTessellationMesh,
+  TJunctionDiagnostic, WatertightVerificationReport, WatertightCoTessellationResult, EntityToleranceViolation,
+  TolerantBrepInspection, HealTolerantBrepOptions, TolerantBrepHealResult, SSISurfacePairKind, SSIContactType,
+  UnifiedSSISingularity, UnifiedSSIBranch, UnifiedSSIOptions, UnifiedSSIResult, TolerantBooleanOptions,
+  TolerantBooleanStrategy, TolerantBooleanResult, SemanticTnpEntityKind, SemanticTnpHealStatus,
+  SemanticEntityInvariantSignature, SemanticTnpScoreBreakdown, SemanticTnpRebindCandidate, SemanticTnpHealOptions,
+  SemanticTnpHealReceipt, SemanticTnpBatchHealResult, BrokenReferenceEntityKind, BrokenReferenceExpectedHint,
+  BrokenReferenceCandidate, BrokenReferenceContext, BuildBrokenReferenceDiagnosticOptions, BrepContractAuditOptions,
+  BrepEulerAudit, SilentToleranceGrowthEntry, ToleranceLedgerAudit, GeometryGapAudit, BrepContractAuditReport,
+  CertifiedSign, CertifiedStageMethod, CertifiedIndeterminateReason, CertifiedUnsupportedReason, CertifiedSignResult,
+  CertifiedSide, CertifiedCircleSide, CertifiedRegionLocation, CertifiedSideResult, CertifiedCircleSideResult,
+  CertifiedIntersectionCountResult, CertifiedLocationResult, Point2Like, Point3Like, XYTuple, CertifiedLine2,
+  CertifiedArc2, CertifiedSegment2, CertifiedRegion2, CertifiedPredicateOptions, ToleranceMultiplierEntry,
+  TolerancePolicyMode, ToleranceGrowthRecord, TolerancePolicyConfig, TolerancePolicyDecision, ExactSign, SoSSign,
+  AdaptiveMethod, AdaptivePredicateStats, SoSPredicateResult, Segment2DRelation, Segment2DClassification,
+  PointInPolygonSoSResult, PointInMeshSoSResult, PointVsPlaneAdaptiveResult, BooleanRefusalRoute,
+  BooleanRefusalDisposition, BooleanQualificationFingerprint, BooleanCommutativityCheckResult,
+  BooleanRefusalControlResult, BooleanSeedAuditSummary, BooleanContactQualificationReport, ThroughputRowMeasurement,
+  KernelThroughputTargets, KernelThroughputScalingReport,
+} from './architecture/index.js';

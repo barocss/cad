@@ -30,13 +30,25 @@
       "types": "./src/analysis/index.ts",
       "import": "./src/analysis/index.ts"
     },
+    "./architecture": {
+      "types": "./src/architecture/index.ts",
+      "import": "./src/architecture/index.ts"
+    },
     "./assembly": {
       "types": "./src/assembly/index.ts",
       "import": "./src/assembly/index.ts"
     },
+    "./blend": {
+      "types": "./src/blend/index.ts",
+      "import": "./src/blend/index.ts"
+    },
     "./brep": {
       "types": "./src/brep/index.ts",
       "import": "./src/brep/index.ts"
+    },
+    "./direct-edit": {
+      "types": "./src/direct-edit/index.ts",
+      "import": "./src/direct-edit/index.ts"
     },
     "./io": {
       "types": "./src/io/index.ts",
@@ -45,6 +57,10 @@
     "./mesh": {
       "types": "./src/mesh/index.ts",
       "import": "./src/mesh/index.ts"
+    },
+    "./surface": {
+      "types": "./src/surface/index.ts",
+      "import": "./src/surface/index.ts"
     },
     "./worker": {
       "types": "./src/worker/index.ts",
@@ -76,13 +92,25 @@
         "types": "./dist/analysis/index.d.ts",
         "import": "./dist/analysis/index.js"
       },
+      "./architecture": {
+        "types": "./dist/architecture/index.d.ts",
+        "import": "./dist/architecture/index.js"
+      },
       "./assembly": {
         "types": "./dist/assembly/index.d.ts",
         "import": "./dist/assembly/index.js"
       },
+      "./blend": {
+        "types": "./dist/blend/index.d.ts",
+        "import": "./dist/blend/index.js"
+      },
       "./brep": {
         "types": "./dist/brep/index.d.ts",
         "import": "./dist/brep/index.js"
+      },
+      "./direct-edit": {
+        "types": "./dist/direct-edit/index.d.ts",
+        "import": "./dist/direct-edit/index.js"
       },
       "./io": {
         "types": "./dist/io/index.d.ts",
@@ -91,6 +119,10 @@
       "./mesh": {
         "types": "./dist/mesh/index.d.ts",
         "import": "./dist/mesh/index.js"
+      },
+      "./surface": {
+        "types": "./dist/surface/index.d.ts",
+        "import": "./dist/surface/index.js"
       },
       "./worker": {
         "types": "./dist/worker/index.d.ts",

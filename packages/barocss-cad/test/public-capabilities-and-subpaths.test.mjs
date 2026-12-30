@@ -1,25 +1,55 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as rootBarrel from '../dist/index.js';
 import { evaluateCadPart, outputOf } from '../dist/index.js';
 import * as analysisSubpath from '../dist/analysis/index.js';
 import * as apiSubpath from '../dist/api/index.js';
+import * as architectureSubpath from '../dist/architecture/index.js';
 import * as assemblySubpath from '../dist/assembly/index.js';
+import * as blendSubpath from '../dist/blend/index.js';
 import * as brepSubpath from '../dist/brep/index.js';
+import * as directEditSubpath from '../dist/direct-edit/index.js';
 import * as ioSubpath from '../dist/io/index.js';
 import * as meshSubpath from '../dist/mesh/index.js';
 import * as pluginSubpath from '../dist/plugin/index.js';
 import * as spiSubpath from '../dist/spi/index.js';
+import * as surfaceSubpath from '../dist/surface/index.js';
 import * as workerSubpath from '../dist/worker/index.js';
+
+const EXPECTED_EXPORTS = [
+  '.',
+  './analysis',
+  './api',
+  './architecture',
+  './assembly',
+  './blend',
+  './brep',
+  './direct-edit',
+  './io',
+  './mesh',
+  './plugin',
+  './spi',
+  './surface',
+  './worker',
+];
 
 test('layered public subpaths expose expected runtime symbols and stable exports', () => {
   const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.deepEqual(Object.keys(manifest.exports).sort(), ['.', './analysis', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
-  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), ['.', './analysis', './api', './assembly', './brep', './io', './mesh', './plugin', './spi', './worker']);
+  assert.deepEqual(Object.keys(manifest.exports).sort(), EXPECTED_EXPORTS);
+  assert.deepEqual(Object.keys(manifest.publishConfig.exports).sort(), EXPECTED_EXPORTS);
+  assert.equal(manifest.sideEffects, false);
 
   assert.equal(typeof analysisSubpath.exactDistance, 'function');
   assert.equal(typeof analysisSubpath.analyzeBrepTopology, 'function');
+  assert.equal(typeof analysisSubpath.compareBodies, 'function');
+  assert.equal(typeof analysisSubpath.analyzeSurfaceCurvature, 'function');
+  assert.equal(typeof analysisSubpath.evaluateManufacturingReadiness, 'function');
   assert.equal(typeof apiSubpath.part, 'function');
+  assert.equal(typeof architectureSubpath.FeatureGraphCrdt, 'function');
+  assert.equal(typeof architectureSubpath.createCowBrepSnapshot, 'function');
+  assert.equal(typeof architectureSubpath.orient2dAdaptive, 'function');
+  assert.equal(typeof architectureSubpath.WorkerComputePool, 'function');
   assert.equal(typeof assemblySubpath.createAssembly, 'function');
   assert.equal(typeof assemblySubpath.solveAssembly, 'function');
   assert.equal(typeof assemblySubpath.checkAssemblyInterference, 'function');
@@ -28,6 +58,16 @@ test('layered public subpaths expose expected runtime symbols and stable exports
   assert.equal(typeof assemblySubpath.computeExplodedTransforms, 'function');
   assert.equal(typeof assemblySubpath.exportSolvedAssemblyStep, 'function');
   assert.equal(typeof assemblySubpath.importAssemblyFromStep, 'function');
+  assert.equal(typeof blendSubpath.finishBrepEdges, 'function');
+  assert.equal(typeof blendSubpath.generalShell, 'function');
+  assert.equal(typeof blendSubpath.filletEdgesResilient, 'function');
+  assert.equal(typeof blendSubpath.shellSolidResilient, 'function');
+  assert.equal(typeof blendSubpath.fullRoundFillet, 'function');
+  assert.equal(typeof directEditSubpath.recognizeDirectFeatures, 'function');
+  assert.equal(typeof directEditSubpath.defeatureBrep, 'function');
+  assert.equal(typeof directEditSubpath.applyTopologyDirectFaceEdit, 'function');
+  assert.equal(typeof directEditSubpath.splitSolidWithSheet, 'function');
+  assert.equal(typeof directEditSubpath.queryFaceEditCapabilities, 'function');
   assert.equal(typeof pluginSubpath.definePartOperation, 'function');
   assert.equal(typeof pluginSubpath.PartOperationRegistry.register, 'function');
   assert.equal(typeof pluginSubpath.kernelDiagnosticOf, 'function');
@@ -37,6 +77,11 @@ test('layered public subpaths expose expected runtime symbols and stable exports
   assert.equal(typeof spiSubpath.PartOperationRegistry.register, 'function');
   assert.equal(typeof spiSubpath.kernelDiagnosticOf, 'function');
   assert.equal('booleanAnalytic' in spiSubpath, false);
+  assert.equal(typeof surfaceSubpath.ruledSurface, 'function');
+  assert.equal(typeof surfaceSubpath.blendSurfaceSheet, 'function');
+  assert.equal(typeof surfaceSubpath.subdToNurbsBridge, 'function');
+  assert.equal(typeof surfaceSubpath.analyzeCurveContinuity, 'function');
+  assert.equal(typeof surfaceSubpath.productionLoftSolid, 'function');
   assert.equal(typeof workerSubpath.createCadWorkerClient, 'function');
   assert.equal(typeof brepSubpath.queryFaceEditCapabilities, 'function');
   assert.equal(typeof brepSubpath.applyExactSemicylinderFaceEdit, 'function');
@@ -57,11 +102,40 @@ test('layered public subpaths expose expected runtime symbols and stable exports
   assert.equal(typeof meshSubpath.triangleBvh, 'function');
   assert.equal(typeof meshSubpath.diagnoseMesh, 'function');
   assert.equal(typeof meshSubpath.brepFromTriangles, 'function');
+
+  // Every runtime export of the five domain barrels must remain identically re-exported on the root barrel.
+  for (const [label, mod] of [
+    ['./analysis', analysisSubpath],
+    ['./architecture', architectureSubpath],
+    ['./blend', blendSubpath],
+    ['./direct-edit', directEditSubpath],
+    ['./surface', surfaceSubpath],
+  ]) {
+    const keys = Object.keys(mod);
+    assert.ok(keys.length > 0, `${label} must export runtime symbols`);
+    for (const key of keys) {
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(rootBarrel, key),
+        true,
+        `root barrel missing ${label} export "${key}"`,
+      );
+      assert.strictEqual(rootBarrel[key], mod[key], `root barrel identity mismatch for ${label} export "${key}"`);
+    }
+  }
 });
 
-test('src/index.ts contains zero export * wildcard re-exports', () => {
-  const indexSource = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
-  assert.equal(/\bexport\s+\*\s+from\b/.test(indexSource), false);
+test('src/index.ts and domain barrels contain zero export * wildcard re-exports', () => {
+  for (const rel of [
+    '../src/index.ts',
+    '../src/analysis/index.ts',
+    '../src/architecture/index.ts',
+    '../src/blend/index.ts',
+    '../src/direct-edit/index.ts',
+    '../src/surface/index.ts',
+  ]) {
+    const source = readFileSync(new URL(rel, import.meta.url), 'utf8');
+    assert.equal(/\bexport\s+\*\s+from\b/.test(source), false, `unexpected export * in ${rel}`);
+  }
 });
 
 test('queryFaceEditCapabilities resolves offset and replacement frames on box and bored-plate faces', () => {
