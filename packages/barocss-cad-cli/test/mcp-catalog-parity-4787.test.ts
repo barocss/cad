@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { verifyOutcomeLedgerRecord, type OutcomeLedgerRecord } from '@barocss/cad-model/analysis/outcomeLedger';
@@ -144,13 +144,19 @@ describe('MCP catalog parity checker (#4787)', () => {
         assert.ok(fullNames.includes(robotToolName), `expected ${robotToolName} in live structured MCP`);
       }
 
-      // 5. Every advertised structured MCP tool has a concrete switch handler in mcp.ts (zero unimplemented ghosts)
-      const mcpSource = readFileSync(resolve(import.meta.dirname, '../src/mcp.ts'), 'utf8');
+      // 5. Every advertised structured MCP tool has a concrete switch handler in mcp.ts / src/mcp/*.ts (zero unimplemented ghosts)
+      const mcpDir = resolve(import.meta.dirname, '../src/mcp');
+      const mcpSources = [
+        readFileSync(resolve(import.meta.dirname, '../src/mcp.ts'), 'utf8'),
+        ...readdirSync(mcpDir)
+          .filter(f => f.endsWith('.ts'))
+          .map(f => readFileSync(resolve(mcpDir, f), 'utf8')),
+      ].join('\n');
       const handledCases = new Set(
-        Array.from(mcpSource.matchAll(/case\s+'([^']+)':/g), m => m[1]),
+        Array.from(mcpSources.matchAll(/case\s+'([^']+)':/g), m => m[1]),
       );
       const unhandled = fullNames.filter(name => !handledCases.has(name));
-      assert.deepEqual(unhandled, [], `STRUCTURED_MCP_TOOLS without switch handler in mcp.ts: ${unhandled.join(', ')}`);
+      assert.deepEqual(unhandled, [], `STRUCTURED_MCP_TOOLS without switch handler in mcp.ts / src/mcp/*.ts: ${unhandled.join(', ')}`);
     } finally {
       dispatcher.dispose();
     }
