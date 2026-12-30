@@ -477,28 +477,45 @@ function mergeHoleIntoOuter(
       hIdx = i;
     }
   }
-  const hp = coords2D.get(hole[hIdx])!;
-  // Find closest visible outer vertex (prefer x >= hp[0])
-  let bestOuter = 0;
-  let bestDist = Infinity;
-  for (let i = 0; i < outer.length; i++) {
-    const op = coords2D.get(outer[i])!;
-    let blocked = false;
+  const hVid = hole[hIdx];
+  const hp = coords2D.get(hVid)!;
+  const isVisible = (oVid: number, op: readonly [number, number]): boolean => {
     for (let k = 0; k < outer.length; k++) {
       const e0 = outer[k], e1 = outer[(k + 1) % outer.length];
-      if (e0 === outer[i] || e1 === outer[i]) continue;
+      if (e0 === oVid || e1 === oVid) continue;
       if (segmentsProperlyIntersect2D(hp, op, coords2D.get(e0)!, coords2D.get(e1)!)) {
-        blocked = true;
-        break;
+        return false;
       }
     }
-    if (blocked) continue;
+    for (let k = 0; k < hole.length; k++) {
+      const e0 = hole[k], e1 = hole[(k + 1) % hole.length];
+      if (e0 === hVid || e1 === hVid) continue;
+      if (segmentsProperlyIntersect2D(hp, op, coords2D.get(e0)!, coords2D.get(e1)!)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  // Prefer closest visible outer vertex with x >= hp[0] (exits rightmost hole vertex directly); fall back to any visible outer vertex
+  let bestRight = -1;
+  let bestRightDist = Infinity;
+  let bestAny = 0;
+  let bestAnyDist = Infinity;
+  for (let i = 0; i < outer.length; i++) {
+    const oVid = outer[i];
+    const op = coords2D.get(oVid)!;
+    if (!isVisible(oVid, op)) continue;
     const dist = Math.hypot(op[0] - hp[0], op[1] - hp[1]);
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestOuter = i;
+    if (op[0] >= hp[0] - 1e-12 && dist < bestRightDist) {
+      bestRightDist = dist;
+      bestRight = i;
+    }
+    if (dist < bestAnyDist) {
+      bestAnyDist = dist;
+      bestAny = i;
     }
   }
+  const bestOuter = bestRight >= 0 ? bestRight : bestAny;
   const rotatedHole: number[] = [];
   for (let i = 0; i < hole.length; i++) {
     rotatedHole.push(hole[(hIdx + i) % hole.length]);
@@ -890,6 +907,113 @@ function makePiece(mesh: TriMesh, closed: boolean): Piece | null {
   return { mesh, hull, volume, concavity, relDepth, wastedVolume, closed };
 }
 
+function flipMeshWinding(mesh: TriMesh): TriMesh {
+  const flipped = new Uint32Array(mesh.indices.length);
+  for (let i = 0; i < mesh.indices.length; i += 3) {
+    flipped[i] = mesh.indices[i];
+    flipped[i + 1] = mesh.indices[i + 2];
+    flipped[i + 2] = mesh.indices[i + 1];
+  }
+  return { positions: mesh.positions, indices: flipped };
+}
+
+function mergeTriMeshes(meshes: readonly TriMesh[]): TriMesh {
+  let nv = 0;
+  let ni = 0;
+  for (const m of meshes) {
+    nv += m.positions.length / 3;
+    ni += m.indices.length;
+  }
+  const positions = new Float64Array(nv * 3);
+  const indices = new Uint32Array(ni);
+  let vo = 0;
+  let io = 0;
+  for (const m of meshes) {
+    positions.set(m.positions, vo * 3);
+    for (let i = 0; i < m.indices.length; i++) indices[io + i] = m.indices[i] + vo;
+    vo += m.positions.length / 3;
+    io += m.indices.length;
+  }
+  return { positions, indices };
+}
+
+function rayHitsTriangle(
+  ox: number, oy: number, oz: number,
+  dx: number, dy: number, dz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): boolean {
+  const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+  const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+  const hx = dy * e2z - dz * e2y;
+  const hy = dz * e2x - dx * e2z;
+  const hz = dx * e2y - dy * e2x;
+  const a = e1x * hx + e1y * hy + e1z * hz;
+  if (Math.abs(a) < 1e-15) return false;
+  const f = 1 / a;
+  const sx = ox - ax, sy = oy - ay, sz = oz - az;
+  const u = f * (sx * hx + sy * hy + sz * hz);
+  if (u < 0 || u > 1) return false;
+  const qx = sy * e1z - sz * e1y;
+  const qy = sz * e1x - sx * e1z;
+  const qz = sx * e1y - sy * e1x;
+  const v = f * (dx * qx + dy * qy + dz * qz);
+  if (v < 0 || u + v > 1) return false;
+  const t = f * (e2x * qx + e2y * qy + e2z * qz);
+  return t > 1e-12;
+}
+
+const CONTAINMENT_RAYS: readonly V3[] = [
+  [1, 0.3713906763541037, 0.18569533817705186],
+  [0.24253562503633297, 1, 0.48507125007266594],
+  [0.31622776601683794, 0.15811388300841897, 1],
+];
+
+function isPointInsideClosedMesh(p: V3, mesh: TriMesh): boolean {
+  const pos = mesh.positions;
+  const idx = mesh.indices;
+  let insideVotes = 0;
+  for (let r = 0; r < CONTAINMENT_RAYS.length; r++) {
+    const [dx, dy, dz] = CONTAINMENT_RAYS[r];
+    let hits = 0;
+    for (let i = 0; i < idx.length; i += 3) {
+      const ia = idx[i] * 3, ib = idx[i + 1] * 3, ic = idx[i + 2] * 3;
+      if (rayHitsTriangle(
+        p[0], p[1], p[2], dx, dy, dz,
+        pos[ia], pos[ia + 1], pos[ia + 2],
+        pos[ib], pos[ib + 1], pos[ib + 2],
+        pos[ic], pos[ic + 1], pos[ic + 2],
+      )) {
+        hits++;
+      }
+    }
+    if ((hits & 1) === 1) insideVotes++;
+  }
+  return insideVotes >= 2;
+}
+
+function witnessPointOfMesh(mesh: TriMesh): V3 {
+  const a = mesh.indices[0] * 3;
+  const b = mesh.indices[1] * 3;
+  const c = mesh.indices[2] * 3;
+  return [
+    (mesh.positions[a] + mesh.positions[b] + mesh.positions[c]) / 3,
+    (mesh.positions[a + 1] + mesh.positions[b + 1] + mesh.positions[c + 1]) / 3,
+    (mesh.positions[a + 2] + mesh.positions[b + 2] + mesh.positions[c + 2]) / 3,
+  ];
+}
+
+function boundsContains(
+  outer: { readonly min: V3; readonly max: V3 },
+  inner: { readonly min: V3; readonly max: V3 },
+  eps: number,
+): boolean {
+  return inner.min[0] >= outer.min[0] - eps && inner.max[0] <= outer.max[0] + eps
+    && inner.min[1] >= outer.min[1] - eps && inner.max[1] <= outer.max[1] + eps
+    && inner.min[2] >= outer.min[2] - eps && inner.max[2] <= outer.max[2] + eps;
+}
+
 /**
  * Decomposes a triangle mesh into multiple tight convex hulls via deterministic
  * concavity-driven recursive plane clipping (reflex-edge + PCA planes).
@@ -941,22 +1065,73 @@ export function decomposeMeshToMultiConvex(
     throw new HullError('DEGENERATE', 'multi_convex received a degenerate mesh with fewer than 4 non-degenerate triangles.');
   }
 
-  // Normalize winding so closed meshes have positive signed volume (CW winding support)
-  let signedVol = meshSignedVolume(welded.positions, welded.indices);
-  if (signedVol < 0) {
-    const flipped = new Uint32Array(welded.indices.length);
-    for (let i = 0; i < welded.indices.length; i += 3) {
-      flipped[i] = welded.indices[i];
-      flipped[i + 1] = welded.indices[i + 2];
-      flipped[i + 2] = welded.indices[i + 1];
+  // Split connected components BEFORE winding normalization so mixed-winding disjoint shells
+  // normalize independently and enclosed negative-volume void cavities are never emitted as solid hulls.
+  const rawComps = splitConnectedComponents(welded);
+  const compMeta = rawComps.map((mesh) => {
+    const closed = mesh.indices.length >= 12 && countOpenBoundaryEdges(mesh.indices) === 0;
+    const rawSignedVol = meshSignedVolume(mesh.positions, mesh.indices);
+    const absVol = Math.abs(rawSignedVol);
+    return {
+      mesh,
+      closed,
+      rawSignedVol,
+      absVol,
+      bounds: computeBounds(mesh.positions),
+      witness: mesh.indices.length >= 3 ? witnessPointOfMesh(mesh) : ([0, 0, 0] as V3),
+      nestingDepth: 0,
+    };
+  });
+  const boxEps = 1e-5 * Math.max(diag, 1e-6);
+  for (let i = 0; i < compMeta.length; i++) {
+    const inner = compMeta[i];
+    if (!inner.closed || inner.absVol <= 1e-18) continue;
+    let depth = 0;
+    for (let j = 0; j < compMeta.length; j++) {
+      if (i === j) continue;
+      const outer = compMeta[j];
+      if (!outer.closed || outer.absVol <= inner.absVol * (1 + 1e-9)) continue;
+      if (!boundsContains(outer.bounds, inner.bounds, boxEps)) continue;
+      if (isPointInsideClosedMesh(inner.witness, outer.mesh)) depth++;
     }
-    welded.indices = flipped;
-    signedVol = -signedVol;
+    inner.nestingDepth = depth;
   }
 
-  const singleHull = buildHullRecord(welded.positions);
-  const isClosed = countOpenBoundaryEdges(welded.indices) === 0 && signedVol > 1e-18;
-  const sourceVolume = isClosed ? Math.min(signedVol, singleHull.volume) : singleHull.volume;
+  // Separate solid shells (even nesting depth) from enclosed void cavities (odd nesting depth)
+  const solidComps: { mesh: TriMesh; closed: boolean; absVol: number }[] = [];
+  let closedSolidVolSum = 0;
+  let enclosedVoidVolSum = 0;
+  let allSolidsClosed = true;
+  for (const c of compMeta) {
+    if (c.closed && (c.nestingDepth & 1) === 1) {
+      enclosedVoidVolSum += c.absVol;
+      continue;
+    }
+    const normalizedMesh = c.rawSignedVol < 0 ? flipMeshWinding(c.mesh) : c.mesh;
+    solidComps.push({ mesh: normalizedMesh, closed: c.closed && c.absVol > 1e-18, absVol: c.absVol });
+    if (c.closed && c.absVol > 1e-18) {
+      closedSolidVolSum += c.absVol;
+    } else {
+      allSolidsClosed = false;
+    }
+  }
+  if (solidComps.length === 0) {
+    const fallbackMesh = meshSignedVolume(welded.positions, welded.indices) < 0 ? flipMeshWinding(welded) : welded;
+    const closed = countOpenBoundaryEdges(fallbackMesh.indices) === 0;
+    const vol = Math.abs(meshSignedVolume(fallbackMesh.positions, fallbackMesh.indices));
+    solidComps.push({ mesh: fallbackMesh, closed: closed && vol > 1e-18, absVol: vol });
+    closedSolidVolSum = vol;
+    allSolidsClosed = closed && vol > 1e-18;
+  }
+
+  const combinedSolidMesh = solidComps.length === 1
+    ? solidComps[0].mesh
+    : mergeTriMeshes(solidComps.map(c => c.mesh));
+  const singleHull = buildHullRecord(combinedSolidMesh.positions);
+  const netClosedVolume = Math.max(0, closedSolidVolSum - enclosedVoidVolSum);
+  const sourceVolume = allSolidsClosed && netClosedVolume > 1e-18
+    ? Math.min(netClosedVolume, singleHull.volume)
+    : singleHull.volume;
 
   if (maxHulls === 1) {
     return {
@@ -969,18 +1144,16 @@ export function decomposeMeshToMultiConvex(
     };
   }
 
-  // Initial connected-component split (multi-shell links immediately separate cleanly)
-  const initialComps = splitConnectedComponents(welded);
+  // Start from normalized per-component solid shells (excluding enclosed voids) when budget allows
   const pieces: Piece[] = [];
-  if (initialComps.length > 1 && initialComps.length <= maxHulls) {
-    for (const comp of initialComps) {
-      const compClosed = isClosed && countOpenBoundaryEdges(comp.indices) === 0;
-      const p = makePiece(comp, compClosed);
+  if (solidComps.length <= maxHulls) {
+    for (const comp of solidComps) {
+      const p = makePiece(comp.mesh, comp.closed);
       if (p) pieces.push(p);
     }
   }
   if (pieces.length === 0) {
-    const root = makePiece(welded, isClosed);
+    const root = makePiece(combinedSolidMesh, allSolidsClosed && enclosedVoidVolSum === 0);
     if (!root) {
       throw new HullError('DEGENERATE', 'multi_convex could not construct an initial convex hull.');
     }

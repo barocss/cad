@@ -883,3 +883,84 @@ test('#3459: multi_convex decomposes L-bracket, U-clevis, tilted off-origin conc
   const badExport = exportUrdf(singleLinkTree, partMap, 'clevis_bot', { collisionMode: 'bogus' as never });
   assert.equal(badExport.ok, false);
 });
+
+test('#3459 R2 regression: multi_convex normalizes mixed-winding disjoint shells independently and excludes enclosed negative-volume void cavities', () => {
+  // CE-2a: Big CCW L-bracket (+108,000 mm^3) + disjoint small CW L-bracket (-13,500 mm^3 at x+150)
+  const bigL = evaluateDoc(
+    makePolygonExtrudeDoc([[0, 0], [100, 0], [100, 20], [20, 20], [20, 100], [0, 100]], 30),
+    0,
+  );
+  const smallL = evaluateDoc(
+    makePolygonExtrudeDoc([[0, 0], [50, 0], [50, 10], [10, 10], [10, 50], [0, 50]], 15),
+    0,
+  );
+  assert.equal(bigL.ok, true);
+  assert.equal(smallL.ok, true);
+  if (!bigL.ok || !smallL.ok) return;
+
+  const pA = bigL.bodies[0].mesh.positions;
+  const iA = bigL.bodies[0].mesh.indices;
+  const pB = smallL.bodies[0].mesh.positions;
+  const iB = smallL.bodies[0].mesh.indices;
+  const nvA = pA.length / 3;
+  const mixedPos = new Float64Array(pA.length + pB.length);
+  mixedPos.set(pA, 0);
+  for (let i = 0; i < pB.length; i += 3) {
+    mixedPos[pA.length + i] = pB[i] + 150;
+    mixedPos[pA.length + i + 1] = pB[i + 1];
+    mixedPos[pA.length + i + 2] = pB[i + 2];
+  }
+  // Reverse winding on small L so it is CW (-13,500 mm^3) while big L is CCW (+108,000 mm^3)
+  const mixedIdx = new Uint32Array(iA.length + iB.length);
+  mixedIdx.set(iA, 0);
+  for (let i = 0; i < iB.length; i += 3) {
+    mixedIdx[iA.length + i] = iB[i] + nvA;
+    mixedIdx[iA.length + i + 1] = iB[i + 2] + nvA;
+    mixedIdx[iA.length + i + 2] = iB[i + 1] + nvA;
+  }
+  const mixedDecomp = decomposeMeshToMultiConvex(mixedPos, mixedIdx, { maxHulls: 8, concavityThreshold: 0.02 });
+  assertNear(mixedDecomp.sourceVolume, 108000 + 13500, 1e-2, 'mixed-winding sourceVolume');
+  assert.equal(mixedDecomp.hulls.length, 4, `expected 4 hulls (2 per L-bracket), got ${mixedDecomp.hulls.length}`);
+  assert.ok(
+    mixedDecomp.volumeOverestimation <= 0.05,
+    `mixed-winding multi_convex over-estimation must be <= 5% (got ${(mixedDecomp.volumeOverestimation * 100).toFixed(2)}%)`,
+  );
+  // Both cavities must stay strictly outside all 4 hulls
+  assert.equal(mixedDecomp.hulls.some(h => isPointInsideConvexHull([60, 60, 15], h, 1e-4)), false);
+  assert.equal(mixedDecomp.hulls.some(h => isPointInsideConvexHull([180, 30, 7.5], h, 1e-4)), false);
+
+  // CE-2b: Hollow box with enclosed void (outer 100^3 CCW + inner 60^3 CW centered at [20..80]^3)
+  const outerBox = evaluateDoc(makeBoxDoc(100, 100, 100), 0);
+  const innerBox = evaluateDoc(makeBoxDoc(60, 60, 60), 0);
+  assert.equal(outerBox.ok, true);
+  assert.equal(innerBox.ok, true);
+  if (!outerBox.ok || !innerBox.ok) return;
+
+  const pOut = outerBox.bodies[0].mesh.positions;
+  const iOut = outerBox.bodies[0].mesh.indices;
+  const pIn = innerBox.bodies[0].mesh.positions;
+  const iIn = innerBox.bodies[0].mesh.indices;
+  const nvOut = pOut.length / 3;
+  const hollowPos = new Float64Array(pOut.length + pIn.length);
+  hollowPos.set(pOut, 0);
+  for (let i = 0; i < pIn.length; i += 3) {
+    hollowPos[pOut.length + i] = pIn[i] + 20;
+    hollowPos[pOut.length + i + 1] = pIn[i + 1] + 20;
+    hollowPos[pOut.length + i + 2] = pIn[i + 2] + 20;
+  }
+  // Flip inner box winding to CW (negative volume enclosed void)
+  const hollowIdx = new Uint32Array(iOut.length + iIn.length);
+  hollowIdx.set(iOut, 0);
+  for (let i = 0; i < iIn.length; i += 3) {
+    hollowIdx[iOut.length + i] = iIn[i] + nvOut;
+    hollowIdx[iOut.length + i + 1] = iIn[i + 2] + nvOut;
+    hollowIdx[iOut.length + i + 2] = iIn[i + 1] + nvOut;
+  }
+  const hollowDecomp = decomposeMeshToMultiConvex(hollowPos, hollowIdx, { maxHulls: 8, concavityThreshold: 0.02 });
+  assert.equal(hollowDecomp.hulls.length, 1, 'enclosed negative-volume void shell must NOT be emitted as a separate solid hull');
+  assert.ok(
+    hollowDecomp.totalHullVolume <= hollowDecomp.singleHullVolume * (1 + 1e-9),
+    `totalHullVolume (${hollowDecomp.totalHullVolume}) must never exceed singleHullVolume (${hollowDecomp.singleHullVolume})`,
+  );
+  assertNear(hollowDecomp.sourceVolume, 1000000 - 216000, 1e-1, 'hollow box net solid volume');
+});

@@ -3097,3 +3097,72 @@ mate loop1 fastened bracket carriage
   assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 fastened a b effort=10').ok, false);
   assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[20,0,0]\nmate m1 gear a b ratio=-1 damping=0.1').ok, false);
 });
+
+test('#4419 #3459 R2 regression: sibling underscore body isolation (arm vs arm_2) and reversed spanning-tree gear mimic parity', () => {
+  // CE-1: place arm_sub as arm (`arm.seg`) + sibling `box arm_2` must NEVER leak `arm_2` into `arm`
+  const siblingSrc = `
+part arm_sub:
+  box seg size=[30, 10, 10] at=[15, 0, 15]
+
+box base size=[40, 20, 10] at=[0, 0, 5]
+place arm_sub as arm at=[0, 0, 0]
+box arm_2 size=[20, 10, 10] at=[45, 0, 15]
+
+mate j1 revolute base arm axis=z at=[0, 0, 10] limits=[-90, 90]
+mate j2 revolute arm arm_2 axis=z at=[30, 0, 15] limits=[-90, 90]
+`;
+  const cSib = compileBarocad(siblingSrc);
+  assert.equal(cSib.ok, true, cSib.ok ? '' : cSib.errors.join('; '));
+  if (!cSib.ok) return;
+  const rSib = buildBarocadRobot(cSib);
+  const armPart = rSib.partOf('arm');
+  const arm2Part = rSib.partOf('arm_2');
+  assert.ok(armPart && arm2Part);
+  assert.equal(armPart.bodies.length, 1, `expected only arm.seg in arm, got ${armPart.bodies.map((b) => b.key).join(', ')}`);
+  assert.equal(arm2Part.bodies.length, 1);
+  assert.ok(Math.abs((armPart.bodies[0].volume ?? 0) - 3000) < 1e-3, `expected exact 3000 mm^3 for arm, got ${armPart.bodies[0].volume}`);
+  assert.ok(Math.abs((arm2Part.bodies[0].volume ?? 0) - 2000) < 1e-3, `expected exact 2000 mm^3 for arm_2, got ${arm2Part.bodies[0].volume}`);
+  const urdfSib = exportUrdf(rSib.tree, rSib.partOf, 'sib_arm');
+  assert.equal(urdfSib.ok, true, urdfSib.ok ? '' : urdfSib.refusals.map((r) => r.message).join('; '));
+  if (urdfSib.ok) {
+    // Aluminium assumed density = 2.7 g/cm^3 -> 3000 mm^3 = 0.0081 kg (NEVER 0.0135 kg with arm_2 leaked!)
+    const armLinkMatch = urdfSib.urdf.match(/<link name="arm">[\s\S]*?<mass value="([^"]+)"\/>/);
+    assert.ok(armLinkMatch, 'expected mass element for arm link');
+    const armMassKg = Number(armLinkMatch[1]);
+    assert.ok(Math.abs(armMassKg - 0.0081) < 1e-6, `expected exact 0.0081 kg for arm, got ${armMassKg}`);
+  }
+
+  // CE-3: Reversed spanning-tree edge (`mate j1 revolute g1 base axis=z`) + forward edge (`mate j2 revolute base g2 axis=z`) + `mate gm gear g1 g2 ratio=-1`
+  const revGearSrc = `
+box base size=[60, 20, 10] at=[0, 0, 5]
+box g1 size=[16, 16, 8] at=[-15, 0, 14]
+box g2 size=[16, 16, 8] at=[15, 0, 14]
+
+mate j1 revolute g1 base axis=z at=[-15, 0, 14]
+mate j2 revolute base g2 axis=z at=[15, 0, 14]
+mate gm gear g1 g2 ratio=-1
+`;
+  const cGear = compileBarocad(revGearSrc);
+  assert.equal(cGear.ok, true, cGear.ok ? '' : cGear.errors.join('; '));
+  if (!cGear.ok) return;
+  const rGear = buildBarocadRobot(cGear);
+  assert.equal(rGear.tree.base, 'base');
+  const j1 = rGear.tree.joints.find((j) => j.key === 'j1')!;
+  const j2 = rGear.tree.joints.find((j) => j.key === 'j2')!;
+  assert.deepEqual(j1.axis, [0, 0, -1]);
+  assert.deepEqual(j2.axis, [0, 0, 1]);
+  assert.ok(j2.mimic, 'expected j2 to mimic j1');
+  assert.equal(j2.mimic.joint, 'j1');
+  // Since j1.axis = -Z and j2.axis = +Z, world-space counter-rotation (ratio=-1) requires q_j2 = +1 * q_j1!
+  assert.equal(j2.mimic.multiplier, 1);
+
+  // Verify physical world-space counter-rotation via forwardKinematics:
+  // At j1 = +0.5 rad about [0,0,-1], g1 turns -0.5 rad about +Z, so g2 MUST turn +0.5 rad about +Z!
+  const fkGear = forwardKinematics(rGear.tree, { j1: 0.5 });
+  const m1 = fkGear.motions.get('g1')!;
+  const m2 = fkGear.motions.get('g2')!;
+  const yaw1 = Math.atan2(m1.R[3], m1.R[0]);
+  const yaw2 = Math.atan2(m2.R[3], m2.R[0]);
+  assert.ok(Math.abs(yaw1 - (-0.5)) < 1e-12, `expected g1 world yaw -0.5 rad, got ${yaw1}`);
+  assert.ok(Math.abs(yaw2 - 0.5) < 1e-12, `expected g2 world yaw +0.5 rad (counter-rotating), got ${yaw2}`);
+});

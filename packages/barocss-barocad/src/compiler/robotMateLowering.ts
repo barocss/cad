@@ -80,7 +80,7 @@ function buildKinematicSpanningPlan(
     if (!inDegree.has(m.partA)) inDegree.set(m.partA, 0);
   }
 
-  // Deterministic root base selection: explicitBase -> inDegree===0 matching base/chassis/ground/frame/root -> first inDegree===0 -> name pref -> first declared
+  // Deterministic root base selection: explicitBase -> inDegree===0 matching base/chassis/ground/frame/root -> any matching base/chassis/ground/frame/root -> first inDegree===0 -> first declared
   let base: string;
   if (explicitBase && seenPart.has(explicitBase)) {
     base = explicitBase;
@@ -88,7 +88,7 @@ function buildKinematicSpanningPlan(
     const zeroIn = partOrder.filter((p) => (inDegree.get(p) ?? 0) === 0);
     const preferredZero = zeroIn.find((p) => ROOT_NAME_PREF_RE.test(p));
     const preferredAny = partOrder.find((p) => ROOT_NAME_PREF_RE.test(p));
-    base = preferredZero ?? zeroIn[0] ?? preferredAny ?? partOrder[0];
+    base = preferredZero ?? preferredAny ?? zeroIn[0] ?? partOrder[0];
   }
 
   // Undirected adjacency list preserving mate declaration order
@@ -287,6 +287,7 @@ export function lowerBarocadMatesToJointTree(
     return raw ? jointSettingsIn(type, raw) : undefined;
   };
 
+  const jointReversed = new Map<string, boolean>();
   for (const edge of plan.treeEdges) {
     const { mate, parent, child, reversed } = edge;
     const rawAxis = axisVector(mate.axis);
@@ -308,6 +309,7 @@ export function lowerBarocadMatesToJointTree(
         axis,
         mates: [mate.id],
       });
+      jointReversed.set(mate.id, reversed);
       continue;
     }
 
@@ -325,6 +327,7 @@ export function lowerBarocadMatesToJointTree(
         ...(limit ? { limit } : {}),
         mates: [mate.id],
       });
+      jointReversed.set(mate.id, reversed);
       continue;
     }
 
@@ -340,6 +343,7 @@ export function lowerBarocadMatesToJointTree(
         ...(limit ? { limit } : {}),
         mates: [mate.id],
       });
+      jointReversed.set(mate.id, reversed);
       continue;
     }
 
@@ -370,6 +374,8 @@ export function lowerBarocadMatesToJointTree(
       ...(lim1 ? { limit: lim1 } : {}),
       mates: [mate.id],
     });
+    jointReversed.set(k0, reversed);
+    jointReversed.set(k1, reversed);
   }
 
   // Wire gear mate mimic couplings deterministically (guarding against cycles & double-coupling)
@@ -425,7 +431,10 @@ export function lowerBarocadMatesToJointTree(
       });
       continue;
     }
-    jB.mimic = { joint: jA.key, multiplier: m.ratio ?? -1, offset: 0 };
+    const revA = jointReversed.get(jA.key) ?? false;
+    const revB = jointReversed.get(jB.key) ?? false;
+    const paritySign = revA !== revB ? -1 : 1;
+    jB.mimic = { joint: jA.key, multiplier: paritySign * (m.ratio ?? -1), offset: 0 };
   }
 
   const loops: Loop[] = plan.loopMates.map((m) => ({
@@ -455,13 +464,35 @@ export interface BarocadRobotAssembly {
   readonly mjcfOptions: MjcfExportOptions;
 }
 
+function ownedByOtherLink(
+  key: string,
+  label: string,
+  partId: string,
+  allLinkIds: ReadonlySet<string>,
+): boolean {
+  for (const other of allLinkIds) {
+    if (other === partId) continue;
+    if (key === other || label === other) return true;
+    if (
+      other.length > partId.length
+      && (key.startsWith(`${other}.`) || label.startsWith(`${other}.`)
+        || key.startsWith(`${other}_`) || label.startsWith(`${other}_`))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function bodiesForBarocadPart(
   doc: StudioDoc,
   allBodies: readonly BodyResult[],
   partId: string,
+  allLinkIds: ReadonlySet<string>,
 ): BodyResult[] {
   const exact: BodyResult[] = [];
-  const prefixed: BodyResult[] = [];
+  const dotPrefixed: BodyResult[] = [];
+  const underPrefixed: BodyResult[] = [];
   const dotPrefix = `${partId}.`;
   const underPrefix = `${partId}_`;
   for (const b of allBodies) {
@@ -469,14 +500,20 @@ function bodiesForBarocadPart(
     if (b.key === partId || label === partId) {
       exact.push(b);
     } else if (
-      b.key.startsWith(dotPrefix)
-      || label.startsWith(dotPrefix)
-      || label.startsWith(underPrefix)
+      (b.key.startsWith(dotPrefix) || label.startsWith(dotPrefix))
+      && !ownedByOtherLink(b.key, label, partId, allLinkIds)
     ) {
-      prefixed.push(b);
+      dotPrefixed.push(b);
+    } else if (
+      (b.key.startsWith(underPrefix) || label.startsWith(underPrefix))
+      && !ownedByOtherLink(b.key, label, partId, allLinkIds)
+    ) {
+      underPrefixed.push(b);
     }
   }
-  return exact.length > 0 ? exact : prefixed;
+  if (exact.length > 0) return exact;
+  if (dotPrefixed.length > 0) return dotPrefixed;
+  return underPrefixed;
 }
 
 /**
@@ -486,11 +523,16 @@ function bodiesForBarocadPart(
  */
 export function buildBarocadRobot(compiled: BarocadCompileSuccess): BarocadRobotAssembly {
   const allBodies: readonly BodyResult[] = compiled.evalResult?.ok ? compiled.evalResult.bodies : [];
+  const allLinkIds = new Set<string>(compiled.parts);
+  for (const m of compiled.mates) {
+    allLinkIds.add(m.partA);
+    allLinkIds.add(m.partB);
+  }
   const bodiesByPart = new Map<string, BodyResult[]>();
   const getBodies = (part: string): BodyResult[] => {
     let list = bodiesByPart.get(part);
     if (!list) {
-      list = bodiesForBarocadPart(compiled.doc, allBodies, part);
+      list = bodiesForBarocadPart(compiled.doc, allBodies, part, allLinkIds);
       bodiesByPart.set(part, list);
     }
     return list;
