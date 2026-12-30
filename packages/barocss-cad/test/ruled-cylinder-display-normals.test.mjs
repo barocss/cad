@@ -339,3 +339,60 @@ test('#6053: degree>=3 ruled NURBS extrusions and twisted lofts emit exact outwa
   assert.ok(twStats.minSignedTriDot > 0.5, `twisted loft outward normals expected, got ${twStats.minSignedTriDot}`);
   assert.ok(twStats.minSeamDot > 0.99, `twisted loft smooth seams expected, got ${twStats.minSeamDot}`);
 });
+
+test('#6289: 360-degree revolved conical bevels emit exact analytical Su x Sv normals with zero seam split at y=0', () => {
+  const dr = 50.8 - 46.2;
+  const dz = 26.0 - 23.0;
+  const hyp = Math.hypot(dr, dz);
+  const expectedNr = dz / hyp;
+  const expectedNz = dr / hyp;
+  const collar = brepOf([
+    {
+      id: 'prof',
+      kind: 'sketch',
+      profile: 'loop',
+      plane: { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      segments: [
+        { kind: 'line', start: [0, 0], end: [50.8, 0] },
+        { kind: 'line', start: [50.8, 0], end: [50.8, 23.0] },
+        { kind: 'line', start: [50.8, 23.0], end: [46.2, 26.0] },
+        { kind: 'line', start: [46.2, 26.0], end: [46.2, 35.0] },
+        { kind: 'line', start: [46.2, 35.0], end: [0, 35.0] },
+        { kind: 'line', start: [0, 35.0], end: [0, 0] },
+      ],
+    },
+    { id: 'rev', kind: 'revolve', sketch: 'prof', axis: { origin: [0, 0], direction: [0, 1] }, angle: 360 },
+  ]);
+  const mesh = tessellateBrep(collar, { segmentsPerQuarter: 8 });
+  const P = mesh.positions;
+  const N = mesh.normals;
+  const byPos = new Map();
+  let coneVerts = 0;
+  let maxAnalyticErr = 0;
+  for (const f of mesh.faces) {
+    for (let vi = f.vertexOffset; vi < f.vertexOffset + f.vertexCount; vi++) {
+      const p = vector(P, vi);
+      const n = vector(N, vi);
+      if (p[2] < 22.9 || p[2] > 26.1 || Math.abs(n[2]) < 0.3 || Math.abs(n[2]) > 0.95) continue;
+      coneVerts++;
+      const r = Math.hypot(p[0], p[1]);
+      const err = Math.hypot(n[0] - (p[0] / r) * expectedNr, n[1] - (p[1] / r) * expectedNr, n[2] - expectedNz);
+      maxAnalyticErr = Math.max(maxAnalyticErr, err);
+      const key = `${p[0].toFixed(2)},${p[1].toFixed(2)},${p[2].toFixed(2)}`;
+      if (!byPos.has(key)) byPos.set(key, []);
+      byPos.get(key).push(n);
+    }
+  }
+  assert.ok(coneVerts >= 64, `expected >= 64 conical bevel vertices, got ${coneVerts}`);
+  assert.ok(maxAnalyticErr < 1e-4, `conical bevel normals must match exact analytic normal, maxErr=${maxAnalyticErr}`);
+  let maxSeamSplit = 0;
+  let seamPairs = 0;
+  for (const list of byPos.values()) {
+    for (let i = 1; i < list.length; i++) {
+      seamPairs++;
+      maxSeamSplit = Math.max(maxSeamSplit, Math.hypot(...sub(list[0], list[i])));
+    }
+  }
+  assert.ok(seamPairs >= 4, `expected >= 4 coincident seam pairs across y=0, got ${seamPairs}`);
+  assert.ok(maxSeamSplit < 1e-6, `conical bevel seam normals must match exactly across y=0, got ${maxSeamSplit}`);
+});

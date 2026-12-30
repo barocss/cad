@@ -718,9 +718,23 @@ function tessellate(brep: Brep, options: BrepTessellationOptions, parameters: Ma
         return len(c) > 0 ? unit(c) : null;
       };
       // Emit exact analytical Su x Sv normals on curved degree>=3 ruled NURBS surfaces (e.g. closed spline/Bezier extrusions)
-      // so smooth G1 seam edges preserve exact 0-degree normal continuity across adjacent faces (#6053).
+      // and right circular conical bevels/frustums (degree-2 rational co-axial circular rails, #6289) so smooth G1 seam
+      // edges preserve exact 0-degree normal continuity across adjacent faces (#6053, #6289).
+      const isCircularRuledCone = (): boolean => {
+        if (face.surface.kind !== 'surface' || (face.surface.degreeU < 2 && face.surface.degreeV < 2) || !across) return false;
+        const cA = circleOf(edges.get(sides[r1].edge)!.curve);
+        const cB = circleOf(edges.get(sides[r2].edge)!.curve);
+        if (!cA || !cB || Math.abs(cA.r - cB.r) <= 1e-9) return false;
+        const nA = cross(cA.e1, cA.e2);
+        const nB = cross(cB.e1, cB.e2);
+        if (Math.abs(dot(nA, nB)) < 1 - 1e-6) return false;
+        const dc = sub(cB.c, cA.c);
+        const tol = 1e-6 * Math.max(1, cA.r, cB.r, len(dc));
+        return len(cross(dc, nA)) <= tol;
+      };
       const smoothRuledNormals = (gridRowCount: number): (Point | null)[] | null => {
-        if (cylinder || face.surface.kind !== 'surface' || flat(face.surface) || (face.surface.degreeU < 3 && face.surface.degreeV < 3) || !across) return null;
+        if (cylinder || face.surface.kind !== 'surface' || flat(face.surface) || !across) return null;
+        if (face.surface.degreeU < 3 && face.surface.degreeV < 3 && !isCircularRuledCone()) return null;
         const evD1 = surfaceD1Evaluator(face.surface);
         const domU: readonly [number, number] = [face.surface.knotsU[face.surface.degreeU], face.surface.knotsU[face.surface.controlPoints.length]];
         const domV: readonly [number, number] = [face.surface.knotsV[face.surface.degreeV], face.surface.knotsV[face.surface.controlPoints[0].length]];
