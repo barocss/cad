@@ -13,6 +13,7 @@ import {
   verifyBarocadScript,
 } from '../src/index.ts';
 import { layoutVectorTextStrokes } from '../src/glyphs.ts';
+import { extractContinuousOpenLinePoints2D } from '../src/compiler/sketchCurveChain.ts';
 import { countNonManifoldMeshEdges } from './helpers/barocad-compiler-helpers.ts';
 
 test('compiles sketch slot primitive and extrude into exact analytic B-Rep volume', () => {
@@ -2896,4 +2897,109 @@ chamfer wood_plate d=1.55 edges=top
   const rtExact = verifyBarocadScript(exactRectSrc, { checkRoundTrip: true });
   assert.equal(rtExact.ok, true, rtExact.errors.join('; '));
   assert.ok((rtExact.roundTripVolRelErr ?? Infinity) < 1e-9);
+});
+
+test('#6273: sweep smooth=true supports open straight move+line chains identically to path [[...]] smooth=true while still refusing open arc/bezier chains and discontinuous segments', () => {
+  // 1. Exact 7-line minimal repro from #6273 matches `path [[0,0],[25,0],[25,25]] smooth=true` identically
+  const repro6273 = [
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail_open_lines on xz:',
+    '  move to=[0, 0]',
+    '  line to=[25, 0]',
+    '  line to=[25, 25]',
+    'sweep tube_open profile=prof path=rail_open_lines smooth=true',
+  ].join('\n');
+  const refPathSmooth = [
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail_path on xz:',
+    '  path [[0, 0], [25, 0], [25, 25]]',
+    'sweep tube_open profile=prof path=rail_path smooth=true',
+  ].join('\n');
+
+  const vRepro = verifyBarocadScript(repro6273, { strictBrep: true, checkRoundTrip: true });
+  const vRef = verifyBarocadScript(refPathSmooth, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vRepro.ok, true, `#6273 repro failed: ${vRepro.errors.join('; ')}`);
+  assert.equal(vRef.ok, true, `reference path smooth failed: ${vRef.errors.join('; ')}`);
+  assert.equal(vRepro.bodyCount, 1);
+  assert.ok(vRepro.totalVolumeMm3 > 0);
+  assert.ok(
+    Math.abs(vRepro.totalVolumeMm3 - vRef.totalVolumeMm3) / vRef.totalVolumeMm3 <= 1e-12,
+    `volume mismatch vs path smooth=true: ${vRepro.totalVolumeMm3} vs ${vRef.totalVolumeMm3}`,
+  );
+  assert.ok((vRepro.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${vRepro.roundTripVolRelErr}`);
+  const fpRepro = verifyBarocadRoundTripFixedPoint(repro6273, { strictBrep: true });
+  assert.equal(fpRepro.ok, true, `#6273 fixed-point failed: ${fpRepro.errors.join('; ')}`);
+  assert.ok(fpRepro.volRelErr <= 1e-6, `fpRepro.volRelErr=${fpRepro.volRelErr}`);
+  assert.equal(fpRepro.exactTextFixedPoint, true);
+
+  // 2. 3-segment open move+line Z-bend chain with smooth=true + round-trip fixed-point
+  const threeSegSrc = [
+    'sketch prof on yz:',
+    '  circle r=2.5',
+    'sketch rail_z on xz:',
+    '  move to=[0, 0]',
+    '  line to=[20, 0]',
+    '  line to=[20, 25]',
+    '  line to=[45, 25]',
+    'sweep tube_z profile=prof path=rail_z smooth=true',
+  ].join('\n');
+  const vThree = verifyBarocadScript(threeSegSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vThree.ok, true, `3-segment smooth open line chain failed: ${vThree.errors.join('; ')}`);
+  assert.equal(vThree.bodyCount, 1);
+  assert.ok((vThree.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  const fpThree = verifyBarocadRoundTripFixedPoint(threeSegSrc, { strictBrep: true });
+  assert.equal(fpThree.ok, true, `3-segment fixed-point failed: ${fpThree.errors.join('; ')}`);
+  assert.ok(fpThree.volRelErr <= 1e-6, `fpThree.volRelErr=${fpThree.volRelErr}`);
+  assert.equal(fpThree.exactTextFixedPoint, true);
+
+  // 3. Single-segment open move+line chain with smooth=true produces exact straight cylinder volume
+  const oneSegSrc = [
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail_1 on xz:',
+    '  move to=[0, 0]',
+    '  line to=[30, 0]',
+    'sweep tube_1 profile=prof path=rail_1 smooth=true',
+  ].join('\n');
+  const vOne = verifyBarocadScript(oneSegSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vOne.ok, true, `1-segment smooth open line failed: ${vOne.errors.join('; ')}`);
+  const expectedCylVol = Math.PI * 3 * 3 * 30;
+  assert.ok(
+    Math.abs(vOne.totalVolumeMm3 - expectedCylVol) / expectedCylVol <= 1e-6,
+    `expected ~${expectedCylVol}, got ${vOne.totalVolumeMm3}`,
+  );
+
+  // 4. Genuine open curve chain containing arc (`move+line+arc`) with smooth=true MUST still refuse cleanly
+  const openArcSmooth = compileBarocad([
+    'sketch prof on yz:',
+    '  circle r=3',
+    'sketch rail_arc on xz:',
+    '  move to=[0, 0]',
+    '  line to=[20, 0]',
+    '  arc to=[30, 10] via=[27.071, 2.929]',
+    'sweep tube_arc profile=prof path=rail_arc smooth=true',
+  ].join('\n'));
+  assert.equal(openArcSmooth.ok, false);
+  if (!openArcSmooth.ok) {
+    assert.match(openArcSmooth.errors[0] ?? '', /cannot combine smooth=true with an open curve chain path/i);
+    assert.equal(openArcSmooth.diagnostic?.kind, 'invalid_params');
+    assert.equal(openArcSmooth.diagnostic?.remediation?.parameter, 'smooth');
+  }
+
+  // 5. Direct continuity guard rejects discontinuous open line segments
+  assert.throws(
+    () => extractContinuousOpenLinePoints2D({
+      kind: 'sketch',
+      profile: 'loop',
+      closed: false,
+      segments: [
+        { kind: 'line', start: [0, 0], end: [10, 0] },
+        { kind: 'line', start: [20, 0], end: [30, 0] },
+      ],
+      end: [30, 0],
+    }, 'discontinuous_rail'),
+    /discontinuous between segments 0 and 1/i,
+  );
 });
