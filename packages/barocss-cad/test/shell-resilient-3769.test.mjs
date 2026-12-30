@@ -789,14 +789,32 @@ test('#5488: both-ends-open shelled loft (60x40 rect <-> Ø30 circle) emits surv
   for (const openSet of [new Set(['c2.bottom', 'c2.top']), new Set()]) {
     const csh = regionShell(cone, 2, openSet, 'csh');
     assert.equal(checkBrep(csh, { strict: true }).valid, true);
+    const faceById = new Map(csh.faces.map(f => [f.id, f.name]));
+    const loopFace = new Map(csh.loops.map(l => [l.id, l.face]));
+    const adjFacesOfEdge = new Map();
+    for (const ce of csh.coedges) {
+      const fn = faceById.get(loopFace.get(ce.loop));
+      const arr = adjFacesOfEdge.get(ce.edge) ?? [];
+      arr.push(fn);
+      adjFacesOfEdge.set(ce.edge, arr);
+    }
     const faceSet = new Set(csh.faces.map(f => f.name));
     const names = csh.edges.map(e => e.name);
     assert.equal(names.filter(n => typeof n === 'string' && n.length > 0).length, csh.edges.length);
     assert.equal(new Set(names).size, csh.edges.length);
-    for (const nm of names) {
-      for (const part of nm.replace(/#\d+$/, '').split('|')) {
+    for (const e of csh.edges) {
+      const nm = e.name;
+      // An edge name is `<faceA>|<faceB>` (where a split face name itself may end with `#2`, e.g. `csh_p0.bottom#2`)
+      // optionally followed by an edge-disambiguation `#k` suffix when two edges share the same face pair.
+      const directParts = nm.split('|');
+      const parts = directParts.length === 2 && directParts.every(p => faceSet.has(p))
+        ? directParts
+        : nm.replace(/#\d+$/, '').split('|');
+      for (const part of parts) {
         assert.ok(faceSet.has(part), `edge ${nm} references non-surviving face ${part}`);
       }
+      const actualAdj = [...new Set(adjFacesOfEdge.get(e.id) ?? [])].sort();
+      assert.deepEqual([...new Set(parts)].sort(), actualAdj, `edge ${nm} face parts must match incident faces`);
     }
   }
 });
