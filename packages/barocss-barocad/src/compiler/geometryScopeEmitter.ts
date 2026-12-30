@@ -2,6 +2,7 @@ import type { DocPlane, LoftSection, SweepCurvePath } from '@barocss/cad-model/d
 import {
   cloneEnvWithSymbols,
   combineAdditiveDim,
+  evaluateBarocadComparison,
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from '../expr.js';
@@ -444,17 +445,7 @@ export function emitGeometryLines(
         combineAdditiveDim(lhsDet.dim, rhsDet.dim, `check ${op}`);
         const lhs = lhsDet.value;
         const rhs = rhsDet.value;
-        const passed = op === '<'
-          ? lhs < rhs
-          : op === '<='
-            ? lhs <= rhs
-            : op === '>'
-              ? lhs > rhs
-              : op === '>='
-                ? lhs >= rhs
-                : op === '=='
-                  ? Math.abs(lhs - rhs) < 1e-6
-                  : Math.abs(lhs - rhs) >= 1e-6;
+        const passed = evaluateBarocadComparison(lhs, op, rhs);
         state.checks.push({ expr: `${lhsRaw} ${op} ${rhsRaw}`, passed, lhs, rhs });
         continue;
       }

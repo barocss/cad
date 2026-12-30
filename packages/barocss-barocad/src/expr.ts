@@ -259,6 +259,40 @@ export function isReservedExprIdentifier(name: string): boolean {
 }
 
 const TWO_CHAR_OPS = new Set(['<=', '>=', '==', '!=', '&&', '||']);
+
+export type BarocadComparisonOp = '==' | '!=' | '<' | '<=' | '>' | '>=';
+
+/**
+ * Evaluates a numeric comparison (`==`, `!=`, `<`, `<=`, `>`, `>=`) with a consistent
+ * IEEE-754 floating-point epsilon (`1e-9 * max(1, |lhs|, |rhs|)`), guaranteeing:
+ * - `NaN` comparisons always return `false` (including `NaN != x`)
+ * - `lhs == rhs` implies `lhs >= rhs && lhs <= rhs && !(lhs > rhs) && !(lhs < rhs)`
+ * - Genuine violations (e.g. `0.15` vs `0.15 + 1e-6`, `0.1501`, `0.2999`) fail cleanly.
+ */
+export function evaluateBarocadComparison(lhs: number, op: string, rhs: number): boolean {
+  if (Number.isNaN(lhs) || Number.isNaN(rhs)) return false;
+  if (!Number.isFinite(lhs) || !Number.isFinite(rhs)) {
+    switch (op) {
+      case '==': return lhs === rhs;
+      case '!=': return lhs !== rhs;
+      case '<': return lhs < rhs;
+      case '<=': return lhs <= rhs;
+      case '>': return lhs > rhs;
+      case '>=': return lhs >= rhs;
+      default: return false;
+    }
+  }
+  const eps = 1e-9 * Math.max(1, Math.abs(lhs), Math.abs(rhs));
+  switch (op) {
+    case '==': return Math.abs(lhs - rhs) <= eps;
+    case '!=': return Math.abs(lhs - rhs) > eps;
+    case '<': return lhs + eps < rhs;
+    case '<=': return lhs <= rhs + eps;
+    case '>': return lhs > rhs + eps;
+    case '>=': return lhs + eps >= rhs;
+    default: return false;
+  }
+}
 const SINGLE_CHAR_OPS = '+-*/%^(),?:<>![]';
 
 function tokenizeExpr(raw: string): ExprToken[] {
@@ -433,8 +467,8 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         continue;
       }
       combineScalarAdditiveDim(l, r, op);
-      const eq = Math.abs(l.val - r.val) < 1e-9;
-      left = mkScalar((op === '==' ? eq : !eq) ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
+      const cmp = evaluateBarocadComparison(l.val, op, r.val);
+      left = mkScalar(cmp ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
     }
     return left;
   };
@@ -453,14 +487,7 @@ function evaluateExprInternal(raw: string, ctx: EvalContext): ExprValue {
         continue;
       }
       combineScalarAdditiveDim(l, r, op);
-      const cmp =
-        op === '<'
-          ? l.val < r.val
-          : op === '<='
-            ? l.val <= r.val
-            : op === '>'
-              ? l.val > r.val
-              : l.val >= r.val;
+      const cmp = evaluateBarocadComparison(l.val, op, r.val);
       left = mkScalar(cmp ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
     }
     return left;

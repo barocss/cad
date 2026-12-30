@@ -22,7 +22,7 @@ import {
   MAX_VECTOR_TEXT_STROKES,
 } from '../src/glyphs.js';
 import { solveFlexPipeCenterline } from '../src/flexPipeSolver.js';
-import { evaluateBarocadExprDetailed } from '../src/expr.js';
+import { evaluateBarocadComparison, evaluateBarocadExprDetailed } from '../src/expr.js';
 import { resolveAssemblyQueryAggregate } from '../src/assemblyClearance.js';
 import {
   resolvePersistentEdgeToken,
@@ -5635,4 +5635,92 @@ test('scale_ticks face=planar at=[u,v] rejects invalid vectors, non-finite coord
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [at=[u,v]]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 30400`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
+
+test('#6269: check assertions and expressions apply consistent IEEE-754 floating-point epsilon to >=, <=, ==, !=, >, < while failing genuine violations and NaN', () => {
+  // 1. Exact 6-line minimal repro from #6269
+  const repro = [
+    'param a = 21.40 [0..50]',
+    'param b = 21.25 [0..50]',
+    'box part_a size=[10, 10, 10]',
+    'check a - b == 0.15',
+    'check a - b >= 0.15',
+    'check 0.1 + 0.2 <= 0.3',
+  ].join('\n');
+  const reproRes = compileBarocad(repro);
+  assert.equal(reproRes.ok, true, reproRes.ok ? '' : reproRes.errors.join('; '));
+  if (reproRes.ok) {
+    assert.equal(reproRes.checks.length, 3);
+    for (const chk of reproRes.checks) {
+      assert.equal(chk.passed, true, `expected check "${chk.expr}" to pass (lhs=${chk.lhs}, rhs=${chk.rhs})`);
+    }
+    assert.equal(reproRes.warnings.filter((w) => /Check failed/i.test(w)).length, 0);
+  }
+  const verifyPass = verifyBarocadScript(repro);
+  assert.equal(verifyPass.ok, true, verifyPass.errors.join('; '));
+
+  // 2. Genuinely failing inequalities MUST still fail cleanly (never masked by epsilon!)
+  const failSrc = [
+    'param a = 21.40 [0..50]',
+    'param b = 21.25 [0..50]',
+    'box part_a size=[10, 10, 10]',
+    'check a - b >= 0.1501',
+    'check 0.1 + 0.2 <= 0.2999',
+    'check a - b >= 0.15 + 1e-6',
+    'check 0.1 + 0.2 <= 0.3 - 1e-6',
+  ].join('\n');
+  const failRes = compileBarocad(failSrc);
+  assert.equal(failRes.ok, true, failRes.ok ? '' : failRes.errors.join('; '));
+  if (failRes.ok) {
+    assert.equal(failRes.checks.length, 4);
+    for (const chk of failRes.checks) {
+      assert.equal(chk.passed, false, `expected genuine violation "${chk.expr}" to FAIL (lhs=${chk.lhs}, rhs=${chk.rhs})`);
+    }
+    assert.equal(failRes.warnings.filter((w) => /Check failed/i.test(w)).length, 4);
+  }
+  const verifyFail = verifyBarocadScript(failSrc);
+  assert.equal(verifyFail.ok, false);
+
+  // 3. Deferred assembly check (`clearance(...) >= ...` and `<= ...`) uses the same epsilon tolerance
+  const asmPass = compileBarocad([
+    'box p1 size=[10, 10, 10] at=[0, 0, 0]',
+    'box p2 size=[10, 10, 10] at=[10.15, 0, 0]',
+    'check clearance(p1, p2) >= 21.40 - 21.25',
+    'check clearance(p1, p2) <= 0.1 + 0.05',
+  ].join('\n'));
+  assert.equal(asmPass.ok, true, asmPass.ok ? '' : asmPass.errors.join('; '));
+  if (asmPass.ok) {
+    assert.equal(asmPass.checks.length, 2);
+    assert.equal(asmPass.checks[0].passed, true);
+    assert.equal(asmPass.checks[1].passed, true);
+  }
+
+  const asmFail = compileBarocad([
+    'box p1 size=[10, 10, 10] at=[0, 0, 0]',
+    'box p2 size=[10, 10, 10] at=[10.15, 0, 0]',
+    'check clearance(p1, p2) >= 0.1501',
+  ].join('\n'));
+  assert.equal(asmFail.ok, true, asmFail.ok ? '' : asmFail.errors.join('; '));
+  if (asmFail.ok) {
+    assert.equal(asmFail.checks[0].passed, false);
+  }
+
+  // 4. Inline expression comparisons (`>=`, `<=`, `==`, `!=`, `>`, `<`) stay consistent with `check`
+  assert.equal(evaluateBarocadExpr('21.40 - 21.25 >= 0.15', {}), 1);
+  assert.equal(evaluateBarocadExpr('0.1 + 0.2 <= 0.3', {}), 1);
+  assert.equal(evaluateBarocadExpr('21.40 - 21.25 == 0.15', {}), 1);
+  assert.equal(evaluateBarocadExpr('0.1 + 0.2 > 0.3', {}), 0);
+  assert.equal(evaluateBarocadExpr('21.40 - 21.25 < 0.15', {}), 0);
+  assert.equal(evaluateBarocadExpr('21.40 - 21.25 >= 0.15 + 1e-6', {}), 0);
+
+  // 5. Direct unit assertions: NaN ALWAYS fails across all 6 operators; trichotomy & large-magnitude relative eps hold
+  for (const op of ['==', '!=', '<', '<=', '>', '>='] as const) {
+    assert.equal(evaluateBarocadComparison(Number.NaN, op, 0.15), false, `NaN ${op} 0.15 must fail`);
+    assert.equal(evaluateBarocadComparison(0.15, op, Number.NaN), false, `0.15 ${op} NaN must fail`);
+    assert.equal(evaluateBarocadComparison(Number.NaN, op, Number.NaN), false, `NaN ${op} NaN must fail`);
+  }
+  assert.equal(evaluateBarocadComparison(1e6 + 0.1 + 0.2, '<=', 1e6 + 0.3), true);
+  assert.equal(evaluateBarocadComparison(1e6 + 0.1 + 0.2, '>=', 1e6 + 0.3), true);
+  assert.equal(evaluateBarocadComparison(1e6 + 0.1 + 0.2, '==', 1e6 + 0.3), true);
+  assert.equal(evaluateBarocadComparison(1e6, '>=', 1e6 + 0.01), false);
 });
