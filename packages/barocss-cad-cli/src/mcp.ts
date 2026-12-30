@@ -169,11 +169,21 @@ import {
 import { checkMeshFile, quadGateMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
 import type { MeshRepairSteps } from '@barocss/cad';
 import {
+  compareImageCrops,
   comparePictureAgainstModel,
   type BinaryMaskInput,
+  type CropCoordinateMode,
+  type CropRoiSpec,
   type PictureAlignMode,
   type SegmentationMode,
 } from './comparePicture.ts';
+import { inspectPart } from './inspectPart.ts';
+import { measureJoints, type JointPairSpec } from './measureJoints.ts';
+import {
+  queryKernelLimits,
+  type KernelLimitDomain,
+  type KernelLimitStatus,
+} from './kernelLimits.ts';
 import {
   DRAWING_EXPORT_FORMATS,
   exportDocument,
@@ -5697,6 +5707,181 @@ async function handleToolCall(session: McpSession, name: string, rawArgs: unknow
         }
 
         return toolRefusal({ code: 'OPT_TOOL_UNKNOWN', message: `Unexpected optimization outcome for "${name}".` });
+      }
+      case 'query': {
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (action !== 'inspect_part') {
+          return toolRefusal({
+            code: 'UNKNOWN_ACTION',
+            message: `Unknown query action "${action}". Supported actions: inspect_part.`,
+          });
+        }
+        if (args.volRelErrMax !== undefined && (typeof args.volRelErrMax !== 'number' || !Number.isFinite(args.volRelErrMax))) {
+          return toolRefusal({
+            code: 'INVALID_PARAMS',
+            message: 'query.inspect_part `volRelErrMax` must be a finite number.',
+          });
+        }
+        let targetDoc: StudioDoc | undefined;
+        let sourceText: string | undefined;
+        if (typeof args.source === 'string' && args.source.trim().length > 0) {
+          sourceText = args.source;
+        } else if (typeof args.docPath === 'string' && args.docPath.trim().length > 0) {
+          const safeDocPath = scopePath(session, args.docPath.trim());
+          if (!existsSync(safeDocPath)) {
+            return toolRefusal({ code: 'FILE_NOT_FOUND', message: `Document not found: ${args.docPath}` });
+          }
+          if (safeDocPath.toLowerCase().endsWith('.barocad')) {
+            sourceText = readFileSync(safeDocPath, 'utf8');
+          } else {
+            const loaded = await loadBcadDocument(safeDocPath, { writeBackupOnMigrate: false });
+            if (!loaded.ok) return toolRefusal(loaded.refusal);
+            targetDoc = loaded.doc;
+          }
+        } else {
+          targetDoc = session.doc;
+        }
+        const report = await inspectPart({
+          ...(targetDoc ? { doc: targetDoc } : {}),
+          ...(sourceText ? { source: sourceText } : {}),
+          ...(typeof args.partName === 'string' ? { partName: args.partName } : {}),
+          ...(typeof args.bodyId === 'string' ? { bodyId: args.bodyId } : {}),
+          ...(typeof args.volRelErrMax === 'number' ? { volRelErrMax: args.volRelErrMax } : {}),
+          surface: 'mcp',
+        });
+        return toolOk({ ...report });
+      }
+      case 'assembly': {
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (action !== 'measure_joints') {
+          return toolRefusal({
+            code: 'UNKNOWN_ACTION',
+            message: `Unknown assembly action "${action}". Supported actions: measure_joints.`,
+          });
+        }
+        if (args.pairs !== undefined && !Array.isArray(args.pairs)) {
+          return toolRefusal({
+            code: 'INVALID_PARAMS',
+            message: 'assembly.measure_joints `pairs` must be an array of { a, b, ... } specs.',
+          });
+        }
+        for (const numField of ['defaultMaxAirGapMm', 'defaultMaxOverlapMm3', 'strictG1OverlapMm3', 'autoAdjacencyMm'] as const) {
+          const v = args[numField];
+          if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
+            return toolRefusal({
+              code: 'INVALID_PARAMS',
+              message: `assembly.measure_joints \`${numField}\` must be a finite number.`,
+            });
+          }
+        }
+        let targetDoc: StudioDoc = session.doc;
+        if (typeof args.docPath === 'string' && args.docPath.trim().length > 0) {
+          const safeDocPath = scopePath(session, args.docPath.trim());
+          if (!existsSync(safeDocPath)) {
+            return toolRefusal({ code: 'FILE_NOT_FOUND', message: `Document not found: ${args.docPath}` });
+          }
+          const loaded = await loadBcadDocument(safeDocPath, { writeBackupOnMigrate: false });
+          if (!loaded.ok) return toolRefusal(loaded.refusal);
+          targetDoc = loaded.doc;
+        }
+        const report = measureJoints({
+          doc: targetDoc,
+          ...(Array.isArray(args.pairs) ? { pairs: args.pairs as readonly JointPairSpec[] } : {}),
+          ...(typeof args.defaultMaxAirGapMm === 'number' ? { defaultMaxAirGapMm: args.defaultMaxAirGapMm } : {}),
+          ...(typeof args.defaultMaxOverlapMm3 === 'number' ? { defaultMaxOverlapMm3: args.defaultMaxOverlapMm3 } : {}),
+          ...(typeof args.strictG1OverlapMm3 === 'number' ? { strictG1OverlapMm3: args.strictG1OverlapMm3 } : {}),
+          ...(typeof args.autoAdjacencyMm === 'number' ? { autoAdjacencyMm: args.autoAdjacencyMm } : {}),
+          surface: 'mcp',
+        });
+        return toolOk({ ...report });
+      }
+      case 'image': {
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (action !== 'compare_crops') {
+          return toolRefusal({
+            code: 'UNKNOWN_ACTION',
+            message: `Unknown image action "${action}". Supported actions: compare_crops.`,
+          });
+        }
+        if (typeof args.rtPath !== 'string' || !args.rtPath.trim() || typeof args.ptPath !== 'string' || !args.ptPath.trim()) {
+          return toolRefusal({
+            code: 'INVALID_PARAMS',
+            message: 'image.compare_crops requires non-empty string `rtPath` and `ptPath`.',
+          });
+        }
+        if (args.excludeBackground !== undefined && typeof args.excludeBackground !== 'boolean') {
+          return toolRefusal({
+            code: 'INVALID_PARAMS',
+            message: 'image.compare_crops `excludeBackground` must be a boolean.',
+          });
+        }
+        if (
+          args.coordinateMode !== undefined &&
+          (typeof args.coordinateMode !== 'string' || !['auto', 'normalized', 'pixel'].includes(args.coordinateMode))
+        ) {
+          return toolRefusal({
+            code: 'INVALID_PARAMS',
+            message: 'image.compare_crops `coordinateMode` must be one of: auto, normalized, pixel.',
+          });
+        }
+        for (const numField of ['backgroundWhiteThreshold', 'maxLumaDiff', 'maxHfRatio', 'hfEps', 'contactSheetTilePx'] as const) {
+          const v = args[numField];
+          if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v))) {
+            return toolRefusal({
+              code: 'INVALID_PARAMS',
+              message: `image.compare_crops \`${numField}\` must be a finite number.`,
+            });
+          }
+        }
+        const safeRt = scopePath(session, args.rtPath.trim());
+        const safePt = scopePath(session, args.ptPath.trim());
+        const safeRef =
+          typeof args.refPath === 'string' && args.refPath.trim().length > 0
+            ? scopePath(session, args.refPath.trim())
+            : null;
+        const safeSheetOut =
+          typeof args.contactSheetOut === 'string' && args.contactSheetOut.trim().length > 0
+            ? scopePath(session, args.contactSheetOut.trim())
+            : undefined;
+        if (!existsSync(safeRt)) {
+          return toolRefusal({ code: 'FILE_NOT_FOUND', message: `RT image not found: ${args.rtPath}` });
+        }
+        if (!existsSync(safePt)) {
+          return toolRefusal({ code: 'FILE_NOT_FOUND', message: `PT image not found: ${args.ptPath}` });
+        }
+        if (safeRef && !existsSync(safeRef)) {
+          return toolRefusal({ code: 'FILE_NOT_FOUND', message: `REF image not found: ${args.refPath}` });
+        }
+        const report = await compareImageCrops({
+          rtBytes: readFileSync(safeRt),
+          ptBytes: readFileSync(safePt),
+          ...(safeRef ? { refBytes: readFileSync(safeRef) } : {}),
+          rois: args.rois as readonly CropRoiSpec[],
+          ...(typeof args.coordinateMode === 'string' ? { coordinateMode: args.coordinateMode as CropCoordinateMode } : {}),
+          ...(typeof args.excludeBackground === 'boolean' ? { excludeBackground: args.excludeBackground } : {}),
+          ...(typeof args.backgroundWhiteThreshold === 'number' ? { backgroundWhiteThreshold: args.backgroundWhiteThreshold } : {}),
+          ...(typeof args.maxLumaDiff === 'number' ? { maxLumaDiff: args.maxLumaDiff } : {}),
+          ...(typeof args.maxHfRatio === 'number' ? { maxHfRatio: args.maxHfRatio } : {}),
+          ...(typeof args.hfEps === 'number' ? { hfEps: args.hfEps } : {}),
+          ...(safeSheetOut ? { contactSheetOut: safeSheetOut } : {}),
+          ...(typeof args.contactSheetTilePx === 'number' ? { contactSheetTilePx: args.contactSheetTilePx } : {}),
+        });
+        return toolOk({ ...report });
+      }
+      case 'describe': {
+        const action = typeof args.action === 'string' ? args.action.trim() : '';
+        if (action !== 'query_limits') {
+          return toolRefusal({
+            code: 'UNKNOWN_ACTION',
+            message: `Unknown describe action "${action}". Supported actions: query_limits.`,
+          });
+        }
+        const report = queryKernelLimits({
+          ...(typeof args.query === 'string' ? { query: args.query } : {}),
+          ...(typeof args.domain === 'string' ? { domain: args.domain as KernelLimitDomain } : {}),
+          ...(typeof args.status === 'string' ? { status: args.status as KernelLimitStatus } : {}),
+        });
+        return toolOk({ ...report });
       }
       default: {
         const pluginRes = executePluginMcpTool(name, rawArgs, session.localPlugins.values());

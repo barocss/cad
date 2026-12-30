@@ -41,6 +41,18 @@ import {
   type ProcurementManifestFormat,
 } from '@barocss/cad-model/bom/procurementManifest';
 import { checkDocument } from './check.ts';
+import {
+  compareImageCrops,
+  type CropCoordinateMode,
+  type CropRoiSpec,
+} from './comparePicture.ts';
+import { inspectPart } from './inspectPart.ts';
+import { measureJoints, type JointPairSpec } from './measureJoints.ts';
+import {
+  queryKernelLimits,
+  type KernelLimitDomain,
+  type KernelLimitStatus,
+} from './kernelLimits.ts';
 import type { DocDesignRulesOptions } from './designRules.ts';
 import { loadBodyFromFile, runBodyComparison } from './compareBodies.ts';
 import { checkMeshFile, quadGateMeshFile, repairMeshFileToPath } from './meshCheckRepair.ts';
@@ -161,6 +173,18 @@ Usage:
 
   barocss-cad compare-bodies <fileA.bcad|step> <fileB.bcad|step> [--body-a <key>] [--body-b <key>] [--tolerance <mm>] [--spacing <mm>] [--max-points <n>] [--no-boolean-volume] [--out <path>]
       Surface-sampling 3D B-Rep comparison with bidirectional deviation, connected onlyInA/onlyInB regions, and boolean volume provenance (JSON).
+
+  barocss-cad inspect-part <file.bcad|barocad> [--part <name>] [--body <id>] [--vol-rel-err-max <n>] [--out <report.json>]
+      Evidence-based single-part inspector returning manifold topology, bbox, fillet/chamfer skipped-edge diagnostics, compile/decompile round-trip error, matched limits, and Gate G0/G2 verdicts (JSON).
+
+  barocss-cad measure-joints <file.bcad> [--pairs <json|@file>] [--max-air-gap <mm>] [--max-overlap <mm3>] [--out <report.json>]
+      Evidence-based joint air-gap & interference measurer returning airGapMm, overlapMm3, contactWorldPos, correctionDeltaMm, guidance, and Gate G1 verdict (JSON).
+
+  barocss-cad compare-crops --rt <rt.png|jpg> --pt <pt.png|jpg> [--ref <ref.png|jpg>] --rois <json|@file> [--coord-mode auto|normalized|pixel] [--max-luma-diff <n>] [--max-hf-ratio <n>] [--no-exclude-bg] [--contact-sheet <out.png>] [--out <report.json>]
+      Evidence-based RT vs PT (and optional reference) ROI crop luminance & Laplacian high-frequency variance comparator with Gate G3 verdict (JSON).
+
+  barocss-cad query-limits [--query <text>] [--domain kernel|grammar|shader|decompile|pbr|assembly] [--status supported|limited|unsupported] [--out <report.json>]
+      Query the structured kernel, grammar, shader, decompiler, PBR, and assembly capability/limits registry (JSON).
 
   barocss-cad mesh-check <file.stl|obj> [--unit mm|cm|m|in] [--strict] [--out <report.json>]
       Diagnose an external triangle mesh file (holes, non-manifold edges, inconsistent winding, fins, floaters, degenerate/duplicate triangles, self-intersections) with non-zero exit on failure.
@@ -3335,6 +3359,162 @@ async function handleExportCommandScript(argv: readonly string[]): Promise<numbe
       return report.ok ? 0 : 1;
     } catch (err) {
       writeOut({ ok: false, refusal: toCliRefusal(err, COOPERATIVE_SEQUENCE_REFUSAL_CODES.INVALID_SEQUENCE) });
+      return 1;
+    }
+  }
+
+  if (sub === 'inspect-part') {
+    const target = rest.find((a, idx) => !a.startsWith('-') && (idx === 0 || !['--script', '--part', '--body', '--vol-rel-err-max', '--out', '-o'].includes(rest[idx - 1])));
+    const scriptPath = getFlagValue(rest, ['--script']);
+    const partName = getFlagValue(rest, ['--part']);
+    const bodyId = getFlagValue(rest, ['--body']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    const volRelErrMaxRaw = getFlagValue(rest, ['--vol-rel-err-max']);
+    const volRelErrMax = volRelErrMaxRaw !== undefined ? Number(volRelErrMaxRaw) : undefined;
+    try {
+      let doc: StudioDoc | undefined;
+      let source: string | undefined;
+      if (scriptPath) {
+        source = readFileSync(resolve(scriptPath), 'utf8');
+      } else if (target) {
+        const abs = resolve(target);
+        if (abs.endsWith('.barocad')) {
+          source = readFileSync(abs, 'utf8');
+        } else {
+          const loaded = await loadBcadDocument(abs, { writeBackupOnMigrate: false });
+          if (!loaded.ok) {
+            writeOut({ ok: false, refusal: loaded.refusal });
+            return 1;
+          }
+          doc = loaded.doc;
+        }
+      } else {
+        writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'inspect-part requires <file.bcad|file.barocad> or --script <file.barocad>.' } });
+        return 2;
+      }
+      const report = await inspectPart({
+        ...(doc ? { doc } : {}),
+        ...(source ? { source } : {}),
+        ...(partName ? { partName } : {}),
+        ...(bodyId ? { bodyId } : {}),
+        ...(volRelErrMax !== undefined ? { volRelErrMax } : {}),
+        surface: 'cli',
+      });
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(report);
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'INSPECT_PART_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'measure-joints') {
+    const target = rest.find((a, idx) => !a.startsWith('-') && (idx === 0 || !['--pairs', '--max-air-gap', '--max-overlap', '--out', '-o'].includes(rest[idx - 1])));
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    if (!target) {
+      writeOut({ ok: false, refusal: { code: 'INVALID_PARAMS', message: 'measure-joints requires <file.bcad>.' } });
+      return 2;
+    }
+    try {
+      const loaded = await loadBcadDocument(resolve(target), { writeBackupOnMigrate: false });
+      if (!loaded.ok) {
+        writeOut({ ok: false, refusal: loaded.refusal });
+        return 1;
+      }
+      const pairsRaw = getFlagValue(rest, ['--pairs']);
+      let pairs: JointPairSpec[] | undefined;
+      if (pairsRaw) {
+        const text = pairsRaw.startsWith('@') ? readFileSync(resolve(pairsRaw.slice(1)), 'utf8') : pairsRaw;
+        pairs = JSON.parse(text) as JointPairSpec[];
+      }
+      const maxAirGapRaw = getFlagValue(rest, ['--max-air-gap']);
+      const maxOverlapRaw = getFlagValue(rest, ['--max-overlap']);
+      const report = measureJoints({
+        doc: loaded.doc,
+        ...(pairs ? { pairs } : {}),
+        ...(maxAirGapRaw !== undefined ? { defaultMaxAirGapMm: Number(maxAirGapRaw) } : {}),
+        ...(maxOverlapRaw !== undefined ? { defaultMaxOverlapMm3: Number(maxOverlapRaw) } : {}),
+        surface: 'cli',
+      });
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(report);
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'MEASURE_JOINTS_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'compare-crops') {
+    const rtPath = getFlagValue(rest, ['--rt']);
+    const ptPath = getFlagValue(rest, ['--pt']);
+    const refPath = getFlagValue(rest, ['--ref']);
+    const roisRaw = getFlagValue(rest, ['--rois']);
+    const coordMode = getFlagValue(rest, ['--coord-mode', '--coords']) as CropCoordinateMode | undefined;
+    const maxLumaRaw = getFlagValue(rest, ['--max-luma-diff']);
+    const maxHfRaw = getFlagValue(rest, ['--max-hf-ratio']);
+    const contactSheetOut = getFlagValue(rest, ['--contact-sheet', '--contact-sheet-out']);
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    if (!rtPath || !ptPath || !roisRaw) {
+      writeOut({
+        ok: false,
+        refusal: {
+          code: 'INVALID_PARAMS',
+          message: 'compare-crops requires --rt <png> --pt <png> --rois <json|@file>.',
+        },
+      });
+      return 2;
+    }
+    try {
+      const roisText = roisRaw.startsWith('@') ? readFileSync(resolve(roisRaw.slice(1)), 'utf8') : roisRaw;
+      const rois = JSON.parse(roisText) as CropRoiSpec[];
+      const report = await compareImageCrops({
+        rtBytes: readFileSync(resolve(rtPath)),
+        ptBytes: readFileSync(resolve(ptPath)),
+        ...(refPath ? { refBytes: readFileSync(resolve(refPath)) } : {}),
+        rois,
+        ...(coordMode ? { coordinateMode: coordMode } : {}),
+        excludeBackground: rest.includes('--no-exclude-bg')
+          ? false
+          : rest.includes('--mask') || rest.includes('--exclude-background'),
+        ...(maxLumaRaw !== undefined ? { maxLumaDiff: Number(maxLumaRaw) } : {}),
+        ...(maxHfRaw !== undefined ? { maxHfRatio: Number(maxHfRaw) } : {}),
+        ...(contactSheetOut ? { contactSheetOut: resolve(contactSheetOut) } : {}),
+      });
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(report);
+      return report.passed ? 0 : 1;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'COMPARE_CROPS_FAILED') });
+      return 1;
+    }
+  }
+
+  if (sub === 'query-limits') {
+    const outPath = getFlagValue(rest, ['--out', '-o']);
+    try {
+      const queryStr = getFlagValue(rest, ['--query', '-q']);
+      const domainStr = getFlagValue(rest, ['--domain']) as KernelLimitDomain | undefined;
+      const statusStr = getFlagValue(rest, ['--status']) as KernelLimitStatus | undefined;
+      const report = queryKernelLimits({
+        ...(queryStr !== undefined ? { query: queryStr } : {}),
+        ...(domainStr !== undefined ? { domain: domainStr } : {}),
+        ...(statusStr !== undefined ? { status: statusStr } : {}),
+      });
+      if (outPath) {
+        writeAtomicBytes(resolve(outPath), Buffer.from(JSON.stringify(report, null, 2) + '\n', 'utf8'));
+      }
+      writeOut(report);
+      return 0;
+    } catch (err) {
+      writeOut({ ok: false, refusal: toCliRefusal(err, 'QUERY_LIMITS_FAILED') });
       return 1;
     }
   }

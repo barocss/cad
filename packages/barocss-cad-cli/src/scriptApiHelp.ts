@@ -1,5 +1,24 @@
 // Machine-readable script API reference generator derived from command registries (#4795).
-// Pure TypeScript, zero runtime imports.
+// Pure TypeScript, zero heavy runtime imports.
+import {
+  KERNEL_LIMITS_REGISTRY,
+  queryKernelLimits,
+  type KernelLimitDomain,
+  type KernelLimitEntry,
+  type KernelLimitStatus,
+  type QueryKernelLimitsInput,
+  type QueryKernelLimitsReport,
+} from './kernelLimits.ts';
+
+export {
+  KERNEL_LIMITS_REGISTRY,
+  queryKernelLimits,
+  type KernelLimitDomain,
+  type KernelLimitEntry,
+  type KernelLimitStatus,
+  type QueryKernelLimitsInput,
+  type QueryKernelLimitsReport,
+};
 
 export interface ScriptCommandParamSpec {
   readonly name: string;

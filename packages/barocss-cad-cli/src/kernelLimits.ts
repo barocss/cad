@@ -1,0 +1,330 @@
+/**
+ * Structured Kernel, Grammar, Shader, Decompile, PBR & Assembly Capability/Limits Registry
+ * (`cad_query_limits` / MCP `describe` action `query_limits` / CLI `query-limits` — `barocss/cad#6220`).
+ *
+ * Pure TypeScript with zero heavy runtime imports.
+ */
+import { CliRefusalError } from './refusal.ts';
+
+export const KERNEL_LIMITS_SCHEMA = 'barocss-cad-kernel-limits' as const;
+export const KERNEL_LIMITS_VERSION = 1 as const;
+
+export const KERNEL_LIMIT_DOMAINS = [
+  'kernel',
+  'grammar',
+  'shader',
+  'decompile',
+  'pbr',
+  'assembly',
+] as const;
+
+export type KernelLimitDomain = (typeof KERNEL_LIMIT_DOMAINS)[number];
+
+export const KERNEL_LIMIT_STATUSES = [
+  'supported',
+  'limited',
+  'unsupported',
+] as const;
+
+export type KernelLimitStatus = (typeof KERNEL_LIMIT_STATUSES)[number];
+
+export interface KernelLimitEntry {
+  readonly id: string;
+  readonly domain: KernelLimitDomain;
+  readonly status: KernelLimitStatus;
+  readonly summary: string;
+  readonly workaround: string;
+  readonly relatedIssues: readonly string[];
+  readonly keywords: readonly string[];
+}
+
+export interface QueryKernelLimitsInput {
+  readonly query?: string;
+  readonly domain?: KernelLimitDomain;
+  readonly status?: KernelLimitStatus;
+}
+
+export interface QueryKernelLimitsReport {
+  readonly schema: typeof KERNEL_LIMITS_SCHEMA;
+  readonly version: typeof KERNEL_LIMITS_VERSION;
+  readonly ok: true;
+  readonly filters: {
+    readonly query: string | null;
+    readonly domain: KernelLimitDomain | null;
+    readonly status: KernelLimitStatus | null;
+  };
+  readonly totalRegistered: number;
+  readonly matchCount: number;
+  readonly countsByStatus: Readonly<Record<KernelLimitStatus, number>>;
+  readonly entries: readonly KernelLimitEntry[];
+}
+
+const VALID_DOMAINS = new Set<string>(KERNEL_LIMIT_DOMAINS);
+const VALID_STATUSES = new Set<string>(KERNEL_LIMIT_STATUSES);
+
+/**
+ * Authoritative registry of BaroCSS CAD kernel, DSL grammar, shader/PBR, decompiler,
+ * and assembly capabilities and active limits (`#6220`).
+ */
+export const KERNEL_LIMITS_REGISTRY: readonly KernelLimitEntry[] = Object.freeze([
+  // --- Fixed / Supported capabilities ---
+  Object.freeze({
+    id: 'sweep-profile-offset',
+    domain: 'kernel',
+    status: 'supported',
+    summary: 'Explicit 2D/3D sweep profile offsets relative to the path start are preserved analytically without re-centering.',
+    workaround: 'Place the sweep profile at the intended offset relative to the path start; verify Gate G0 round-trip volRelErr <= 1e-6.',
+    relatedIssues: Object.freeze(['#6212', '#6217']),
+    keywords: Object.freeze(['sweep', 'profile', 'offset', 'path', 'pipe', 'tube', 'extrude']),
+  }),
+  Object.freeze({
+    id: 'open-arc-decompile',
+    domain: 'decompile',
+    status: 'supported',
+    summary: 'Open circular arc and mixed-curve sketch paths decompile cleanly without midpoint or radius divergence.',
+    workaround: 'Run inspect_part Gate G0 round-trip check after editing open-arc sweep paths to confirm volRelErr <= 1e-6 and degradedOps=[].',
+    relatedIssues: Object.freeze(['#6213']),
+    keywords: Object.freeze(['arc', 'open-arc', 'decompile', 'roundtrip', 'sketch', 'sweep', 'curve']),
+  }),
+  Object.freeze({
+    id: 'rt-leather-wire-mesh',
+    domain: 'shader',
+    status: 'supported',
+    summary: 'WebGPU RT leather_grain micro-bump filtering and perforated wire_mesh alpha transmission are supported with specular AA.',
+    workaround: 'Validate dark leather and fine grille hero regions with compare_crops Gate G3 (|rtLuma - ptLuma| <= 12, rtPtHfRatio <= 1.35).',
+    relatedIssues: Object.freeze(['#6214']),
+    keywords: Object.freeze(['leather', 'leather_grain', 'wire_mesh', 'grille', 'perforated', 'rt', 'shader', 'mesh']),
+  }),
+  Object.freeze({
+    id: 'cots-hardware-macros',
+    domain: 'grammar',
+    status: 'supported',
+    summary: 'Built-in COTS mechanical macros (bearings, fasteners, couplings, o-rings, retaining rings, gears — #6135) and documented primitive/placement helpers (tube, annulus, clamp_ring, panel_socket, mirror=yz — #6215) compile deterministically.',
+    workaround: 'Prefer standard library macros and documented BaroCAD primitives over hand-rolled placeholder cylinders for bearings, bolts, rings, and sockets.',
+    relatedIssues: Object.freeze(['#6135', '#6215']),
+    keywords: Object.freeze(['macro', 'cots', 'bearing', 'fastener', 'bolt', 'oring', 'gear', 'hardware', 'tube', 'annulus', 'clamp_ring', 'panel_socket']),
+  }),
+  Object.freeze({
+    id: 'barocad-roundtrip-v10',
+    domain: 'decompile',
+    status: 'supported',
+    summary: 'BaroCAD v10 solid, sketch, assembly, and simulation study trees support deterministic compile/decompile round-trip verification.',
+    workaround: 'Gate every part with inspect_part G0 (manifold=true, roundTrip.ok=true, volRelErr <= 1e-6, degradedOps=[]).',
+    relatedIssues: Object.freeze(['#5554', '#5560', '#6220']),
+    keywords: Object.freeze(['barocad', 'decompile', 'compile', 'roundtrip', 'study', 'v10']),
+  }),
+  Object.freeze({
+    id: 'assembly-mate-contact-check',
+    domain: 'assembly',
+    status: 'supported',
+    summary: 'Analytic B-Rep intersection volume and surface clearance measurement verify both air-gap and interference simultaneously.',
+    workaround: 'Run measure_joints Gate G1 across every mating pair (airGapMm <= 0.25 mm and overlapMm3 <= 0.001 mm³).',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['mate', 'joint', 'contact', 'clearance', 'air_gap', 'overlap', 'interference', 'assembly']),
+  }),
+
+  // --- Active Known Limits ---
+  Object.freeze({
+    id: 'nested-double-transmission-rt',
+    domain: 'shader',
+    status: 'limited',
+    summary: 'Nested double-transmission dielectric volumes (e.g., liquid inside thick glass wall) simplify secondary internal refraction bounces in WebGPU RT compared to PT.',
+    workaround: 'Keep liquid volume inset by >= 0.05 mm inside inner glass wall (no solid overlap) and verify hero glass ROIs with PT >= 256 spp + compare_crops Gate G3.',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['glass', 'liquid', 'transmission', 'refraction', 'nested', 'dielectric', 'rt', 'pt']),
+  }),
+  Object.freeze({
+    id: 'tilted-front-pt-glass-reflection',
+    domain: 'pbr',
+    status: 'limited',
+    summary: 'Tilted front planar glass panes at grazing camera angles can exhibit luminance drift between RT environment IBL specular and PT multi-bounce reflection.',
+    workaround: 'Inspect tilted glass ROIs via compare_crops (maxLumaDiff <= 12.0, maxHfRatio <= 1.35) and align roughness/IOR/specularLevel across RT and PT materials.',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['glass', 'tilted', 'reflection', 'pbr', 'luma', 'drift', 'pt', 'rt', 'grazing']),
+  }),
+  Object.freeze({
+    id: 'scale-ticks-planar-at-uv',
+    domain: 'grammar',
+    status: 'limited',
+    summary: 'scale_ticks supports face=curved (default), face=conical, and face=planar, but planar dials do not accept explicit at=[u, v] 2D offset placement (ticks always center on the planar host face centroid).',
+    workaround: 'Use face=curved for cylindrical dials or center the planar host face at the desired dial origin (or use emboss/engrave with at=[u, v] for offset planar legends).',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['scale_ticks', 'ticks', 'dial', 'planar', 'curved', 'uv', 'engrave', 'decal', 'grammar']),
+  }),
+  Object.freeze({
+    id: 'fillet-chamfer-partial-skip',
+    domain: 'kernel',
+    status: 'limited',
+    summary: 'Fillet or chamfer operations on tight curvature chains or edges exceeding adjacent face width may partially apply or skip individual edges.',
+    workaround: 'Check inspect_part Gate G2 (fillet/chamfer skipped === 0); reduce radius below 0.4x adjacent face span or target explicit edge subsets.',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['fillet', 'chamfer', 'blend', 'skip', 'skipped', 'partial', 'edge', 'radius']),
+  }),
+  Object.freeze({
+    id: 'coplanar-boolean-overlap',
+    domain: 'kernel',
+    status: 'limited',
+    summary: 'Exact coplanar or grazing-tangent boolean operands can create sliver faces or coplanar overlap artifacts.',
+    workaround: 'Extend boolean cutters by 0.05–0.5 mm past outer faces and verify Gate G2 (coplanarOverlap === 0) and Gate G1 (overlapMm3 <= 0.001).',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['boolean', 'cut', 'union', 'intersect', 'coplanar', 'sliver', 'overlap', 'tangent']),
+  }),
+  Object.freeze({
+    id: 'rt-high-frequency-mesh-aliasing',
+    domain: 'shader',
+    status: 'limited',
+    summary: 'Fine geometric grilles, knurling, and high-frequency normal maps can alias in real-time rasterization (rtPtHfRatio > 1.35 vs path-traced reference).',
+    workaround: 'Run compare_crops on grille/knurl/hinge ROIs (Gate G3 rtPtHfRatio <= 1.35); increase feature pitch or enable mip-filtered roughness AA.',
+    relatedIssues: Object.freeze(['#6214', '#6220']),
+    keywords: Object.freeze(['aliasing', 'hf', 'laplacian', 'grille', 'knurl', 'mesh', 'speckle', 'rt', 'shader']),
+  }),
+  Object.freeze({
+    id: 'dark-leather-rt-speckle',
+    domain: 'pbr',
+    status: 'limited',
+    summary: 'Very dark low-roughness leather materials with strong normal/bump relief can produce high-frequency specular sparkle in RT relative to PT.',
+    workaround: 'Keep dark leather base roughness >= 0.45, moderate bump amplitude, and verify headband/earpad ROIs with compare_crops Gate G3.',
+    relatedIssues: Object.freeze(['#6214', '#6220']),
+    keywords: Object.freeze(['leather', 'dark', 'speckle', 'roughness', 'bump', 'pbr', 'luma', 'headband', 'earpad']),
+  }),
+
+  // --- Unsupported ---
+  Object.freeze({
+    id: 'non-manifold-boolean-merge',
+    domain: 'kernel',
+    status: 'unsupported',
+    summary: 'Boolean union/cut/intersect directly between zero-thickness open sheet shells and closed manifold solids is refused.',
+    workaround: 'Thicken open surfaces into closed manifold solids (shell/thicken) before applying solid boolean operations.',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['non-manifold', 'sheet', 'open-shell', 'boolean', 'thicken', 'surface', 'manifold']),
+  }),
+  Object.freeze({
+    id: 'silhouette-iou-only-signoff',
+    domain: 'assembly',
+    status: 'unsupported',
+    summary: 'Single-metric 2D silhouette IoU or zero-interference-only gating cannot detect floating air-gap joints, partial fillets, or RT/PT material aliasing.',
+    workaround: 'Enforce the 4 evidence gates together: G0/G2 (inspect_part), G1 (measure_joints), G3 (compare_crops), plus G4 visual crop inspection.',
+    relatedIssues: Object.freeze(['#6220']),
+    keywords: Object.freeze(['iou', 'silhouette', 'air_gap', 'floating', 'gate', 'signoff', 'assembly']),
+  }),
+]);
+
+/**
+ * Query known kernel/grammar/shader/decompile/PBR/assembly capabilities and limits.
+ */
+export function queryKernelLimits(input: QueryKernelLimitsInput = {}): QueryKernelLimitsReport {
+  if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) {
+    throw new CliRefusalError({
+      code: 'INVALID_PARAMS',
+      message: 'query_limits arguments must be a plain object.',
+    });
+  }
+
+  let domainFilter: KernelLimitDomain | null = null;
+  if (input.domain !== undefined && input.domain !== null) {
+    if (typeof input.domain !== 'string') {
+      throw new CliRefusalError({
+        code: 'INVALID_LIMIT_DOMAIN',
+        message: `Limit domain must be a string. Valid domains: ${KERNEL_LIMIT_DOMAINS.join(', ')}.`,
+        details: { validDomains: KERNEL_LIMIT_DOMAINS },
+      });
+    }
+    const d = input.domain.trim().toLowerCase();
+    if (d !== '') {
+      if (!VALID_DOMAINS.has(d)) {
+        throw new CliRefusalError({
+          code: 'INVALID_LIMIT_DOMAIN',
+          message: `Unknown limit domain "${input.domain}". Valid domains: ${KERNEL_LIMIT_DOMAINS.join(', ')}.`,
+          details: { domain: input.domain, validDomains: KERNEL_LIMIT_DOMAINS },
+        });
+      }
+      domainFilter = d as KernelLimitDomain;
+    }
+  }
+
+  let statusFilter: KernelLimitStatus | null = null;
+  if (input.status !== undefined && input.status !== null) {
+    if (typeof input.status !== 'string') {
+      throw new CliRefusalError({
+        code: 'INVALID_LIMIT_STATUS',
+        message: `Limit status must be a string. Valid statuses: ${KERNEL_LIMIT_STATUSES.join(', ')}.`,
+        details: { validStatuses: KERNEL_LIMIT_STATUSES },
+      });
+    }
+    const s = input.status.trim().toLowerCase();
+    if (s !== '') {
+      if (!VALID_STATUSES.has(s)) {
+        throw new CliRefusalError({
+          code: 'INVALID_LIMIT_STATUS',
+          message: `Unknown limit status "${input.status}". Valid statuses: ${KERNEL_LIMIT_STATUSES.join(', ')}.`,
+          details: { status: input.status, validStatuses: KERNEL_LIMIT_STATUSES },
+        });
+      }
+      statusFilter = s as KernelLimitStatus;
+    }
+  }
+
+  const rawQuery = typeof input.query === 'string' ? input.query.trim() : '';
+  const tokens = rawQuery
+    ? rawQuery.toLowerCase().split(/[\s,;/]+/).filter(Boolean)
+    : [];
+
+  const filtered = KERNEL_LIMITS_REGISTRY.filter((entry) => {
+    if (domainFilter && entry.domain !== domainFilter) return false;
+    if (statusFilter && entry.status !== statusFilter) return false;
+    if (tokens.length === 0) return true;
+    const haystack = [
+      entry.id,
+      entry.domain,
+      entry.status,
+      entry.summary,
+      entry.workaround,
+      ...entry.relatedIssues,
+      ...entry.keywords,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return tokens.every((tok) => haystack.includes(tok));
+  });
+
+  const countsByStatus: Record<KernelLimitStatus, number> = {
+    supported: 0,
+    limited: 0,
+    unsupported: 0,
+  };
+  for (const entry of filtered) {
+    countsByStatus[entry.status]++;
+  }
+
+  return {
+    schema: KERNEL_LIMITS_SCHEMA,
+    version: KERNEL_LIMITS_VERSION,
+    ok: true,
+    filters: {
+      query: rawQuery || null,
+      domain: domainFilter,
+      status: statusFilter,
+    },
+    totalRegistered: KERNEL_LIMITS_REGISTRY.length,
+    matchCount: filtered.length,
+    countsByStatus,
+    entries: filtered,
+  };
+}
+
+/**
+ * Matches relevant kernel/grammar/decompile limits for feature kinds present in a part.
+ */
+export function matchLimitsForFeatures(
+  featureKinds: readonly string[],
+): readonly KernelLimitEntry[] {
+  const normalized = new Set(featureKinds.map((k) => k.trim().toLowerCase()).filter(Boolean));
+  if (normalized.size === 0) return [];
+
+  const matched: KernelLimitEntry[] = [];
+  for (const entry of KERNEL_LIMITS_REGISTRY) {
+    const hit = entry.keywords.some((kw) => normalized.has(kw.toLowerCase()));
+    if (hit) matched.push(entry);
+  }
+  return matched;
+}
