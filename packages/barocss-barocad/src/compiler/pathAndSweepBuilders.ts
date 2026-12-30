@@ -14,7 +14,11 @@ import {
 } from './parseHelpers.js';
 import type { BuiltSplineSpec, ParsedPathSpec, SketchRecord } from './types.js';
 import { buildSplineFromPoints2D } from './sketchBuilders.js';
-import { assertClosedPolylineSweepClearance2D, buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
+import {
+  assertClosedPolylineSweepClearance2D,
+  buildOpenLoopSweepCurvePath,
+  extractContinuousOpenLinePoints2D,
+} from './sketchCurveChain.js';
 import { collectSurfaceNodeRefs, remapSurfaceNodeRefs } from './sliceMeshRemap.js';
 
 export function parsePipePathPoints3D(
@@ -205,8 +209,14 @@ export function buildSweepCurvePathFromSketch(
     && prof.closed === false
     && prof.segments.length >= 1;
   if (isOpenMixedLoopPath && prof.profile === 'loop') {
+    const allLines = prof.segments.every((s) => s.kind === 'line');
     if (explicitSmooth) {
-      throw new Error('sweep cannot combine smooth=true with an open curve chain path');
+      if (!allLines) {
+        throw new Error('sweep cannot combine smooth=true with an open curve chain path');
+      }
+      const pts2 = extractContinuousOpenLinePoints2D(prof, pathId);
+      const pts3 = pts2.map((p) => projectSketchPointTo3D(p, pathSk.plane));
+      return buildSmoothSweepCurvePath(pts3);
     }
     return buildOpenLoopSweepCurvePath(prof, pathSk.plane);
   }

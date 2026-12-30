@@ -373,6 +373,57 @@ export function flushCurveChainSketch(
 }
 
 /**
+ * Extract ordered 2D vertices from an open all-line `loop` profile (`closed === false`),
+ * verifying finite coordinates, segment continuity, and absence of extra holes/regions.
+ */
+export function extractContinuousOpenLinePoints2D(
+  profileNode: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>,
+  pathId: string,
+): [number, number][] {
+  if (profileNode.holes?.length) {
+    throw new Error(`sweep path "${pathId}" cannot contain inner holes; use a single closed or open path loop`);
+  }
+  if (profileNode.regions?.length) {
+    throw new Error(`sweep path "${pathId}" must be a single loop without extra region blocks`);
+  }
+  const segs = profileNode.segments;
+  if (segs.length < 1) {
+    throw new Error(`sweep path "${pathId}" loop must contain at least one segment`);
+  }
+  const pts2: [number, number][] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (seg.kind !== 'line') {
+      throw new Error('sweep cannot combine smooth=true with an open curve chain path');
+    }
+    const sx = Number(seg.start[0]);
+    const sy = Number(seg.start[1]);
+    const endRaw = seg.end ?? (i < segs.length - 1 ? segs[i + 1].start : profileNode.end);
+    if (!endRaw) {
+      throw new Error(`open curve path segment ${i} is missing an end point`);
+    }
+    const ex = Number(endRaw[0]);
+    const ey = Number(endRaw[1]);
+    if (!Number.isFinite(sx) || !Number.isFinite(sy) || !Number.isFinite(ex) || !Number.isFinite(ey)) {
+      throw new Error(`sweep path "${pathId}" segment ${i} coordinates must be finite`);
+    }
+    if (i === 0) {
+      pts2.push([sx, sy]);
+    } else {
+      const prev = pts2[pts2.length - 1];
+      if (Math.hypot(sx - prev[0], sy - prev[1]) > 1e-6) {
+        throw new Error(`sweep path "${pathId}" open line chain is discontinuous between segments ${i - 1} and ${i}`);
+      }
+    }
+    if (!(Math.hypot(ex - sx, ey - sy) > 1e-6)) {
+      throw new Error(`sweep path "${pathId}" requires distinct consecutive points`);
+    }
+    pts2.push([ex, ey]);
+  }
+  return pts2;
+}
+
+/**
  * Lift an open 2D mixed analytic curve chain (`line` / `arc` / cubic or quadratic `nurbs`)
  * on `plane` into a single exact piecewise rational cubic 3D `SweepCurvePath`.
  */
