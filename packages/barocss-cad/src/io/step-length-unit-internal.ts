@@ -1,4 +1,4 @@
-import { stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
+import { enumOf, refIdOf, stepRefuse, type StepEntity, type StepValue } from './step-parse-internal.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
@@ -16,7 +16,6 @@ const SI_METRE_PREFIX_TO_MM: Readonly<Record<string, number>> = {
 
 const scaledStepDataMaps = new WeakSet<ReadonlyMap<number, StepEntity>>();
 
-import { enumOf, refIdOf } from './step-pmi.js';
 
 function partsOf(e: StepEntity): readonly { readonly type: string; readonly args: StepValue[] }[] {
   return e.parts ?? [{ type: e.type, args: e.args }];

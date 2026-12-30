@@ -51,7 +51,6 @@ const ORDER = Object.freeze(['V', 'X', 'Y', 'Z', 'XX', 'YY', 'ZZ', 'XY', 'XZ', '
 const LIMITS = Object.freeze({ operations: 200000, integerBits: 8192, work: 1048576, fractionBits: 128, atanTerms: 24, ratioReductions: 3 } as const);
 function fail(code: FormalPadMassCode, detail: string): never { throw kernelRefusal(SOURCE, code, `Formal pad mass: ${detail}`) as FormalPadMassError; }
 export function isFormalPadMassError(error: unknown): error is FormalPadMassError { try { return isFrom<FormalPadMassCode>(error, SOURCE); } catch { return false; } }
-function wrap(code: FormalPadMassCode, detail: string): never { return fail(code, detail); }
 function exactFailure(code: 'BUDGET' | 'REPRESENTABILITY', detail: string): never { return fail(code, detail); }
 const OWN: OwnSnapshotSpec<FormalPadMassCode> = standardOwnSpec(fail, isFormalPadMassError);
 
@@ -282,7 +281,7 @@ function axial(surface: Surface, v: number, ctx: Context): R {
   const lower = ctx.from(surface.knotsV[1]), span = ctx.sub(ctx.from(surface.knotsV[2]), lower), share = ctx.div(ctx.sub(ctx.from(v), lower), span);
   const z0 = ctx.from(surface.controlPoints[0][0][2]), dz = ctx.sub(ctx.from(surface.controlPoints[0][1][2]), z0); return ctx.add(z0, ctx.mul(share, dz));
 }
-function sourceChecks(source: CylindricalWrapUVSource, rectangle: FormalPadRectangle, ctx: Context): void {
+function sourceChecks(source: { readonly quarter: Surface; readonly radius: number; readonly z: readonly [number, number] }, rectangle: FormalPadRectangle, ctx: Context): void {
   const s = source.quarter, r = ctx.from(source.radius), limit = ctx.from(CadNumericPolicy.coordinateAbs);
   if (r.n <= 0n || ctx.compare(ctx.mul(r, ctx.rat(2n)), limit) > 0) fail('SUPPORT', 'source and twice-source radii must remain in the native coordinate range');
   if (s.degreeU !== 2 || s.degreeV !== 1 || s.controlPoints.length !== 3 || s.weights.length !== 3 || s.knotsU.length !== 6 || s.knotsV.length !== 4) fail('SUPPORT', 'one native quadratic by linear quarter is required');
@@ -294,7 +293,7 @@ function sourceChecks(source: CylindricalWrapUVSource, rectangle: FormalPadRecta
   if (!(rectangle.u[0] > s.knotsU[2] && rectangle.u[1] < s.knotsU[3] && rectangle.u[1] > rectangle.u[0] && rectangle.v[0] > s.knotsV[1] && rectangle.v[1] < s.knotsV[2] && rectangle.v[1] > rectangle.v[0])) fail('INPUT', 'one strict interior original-UV rectangle is required');
 }
 interface MomentData { readonly source: Interval[]; readonly pad: Interval[]; readonly total: Interval[]; readonly zCenter: R; readonly first: Endpoint; readonly last: Endpoint; readonly width: Interval; readonly pi: Interval }
-function moments(source: CylindricalWrapUVSource, rectangle: FormalPadRectangle, ctx: Context): MomentData {
+function moments(source: { readonly quarter: Surface; readonly radius: number; readonly z: readonly [number, number] }, rectangle: FormalPadRectangle, ctx: Context): MomentData {
   const constants = angleConstants(ctx), first = endpoint(source.quarter, rectangle.u[0], constants, ctx), last = endpoint(source.quarter, rectangle.u[1], constants, ctx);
   // Exact orientation and an outward positive width both hold before the closed forms are used.
   if (ctx.compare(ctx.mul(first.x, last.y), ctx.mul(first.y, last.x)) <= 0) fail('REPRESENTABILITY', 'endpoint rays do not have strict positive angular order');
@@ -339,6 +338,29 @@ function publicProperties(data: MomentData, density: number, ctx: Context): { pr
   for (let i = 0; i < 3; i++) if (!(properties.inertia[i][i] > 0) || !Number.isFinite(properties.inertia[i][i])) fail('REPRESENTABILITY', 'positive finite diagonal inertia is required without underflow');
   return { properties, centroid, inertia, mass, estimates };
 }
+/** Lightweight formal mass-property evaluator for canonical factor-2 cylindrical wrap without UV-source proof wrappers. */
+export function computeCylindricalWrapFormalMassProperties(
+  source: { readonly quarter: Surface; readonly radius: number; readonly z: readonly [number, number] },
+  rectangle: FormalPadRectangle,
+  density: number,
+  budgets: FormalPadBudgets,
+): MassProperties {
+  if (typeof density !== 'number' || !Number.isFinite(density) || !(density > 0)) {
+    fail('INPUT', 'a positive finite density is required');
+  }
+  const ctx = new Context(LIMITS.operations);
+  sourceChecks(source, rectangle, ctx);
+  const data = moments(source, rectangle, ctx);
+  const converted = publicProperties(data, density, ctx);
+  const properties = converted.properties;
+  audit(properties.volume, data.total[0], budgets.volume, ctx);
+  audit(properties.mass, converted.mass, budgets.mass, ctx);
+  const components = [properties.inertia[0][0], properties.inertia[1][1], properties.inertia[2][2], properties.inertia[0][1], properties.inertia[0][2], properties.inertia[1][2]];
+  for (let i = 0; i < 3; i++) audit(properties.centroid[i], converted.centroid[i], budgets.centroid[i], ctx);
+  for (let i = 0; i < 6; i++) audit(components[i], converted.inertia[i], budgets.inertia[i], ctx);
+  return properties;
+}
+
 /** Formal reference mathematics only. This function does not construct or qualify a wrapped physical solid. */
 export function certifyCylindricalWrapFormalPadMass(part: Part, rectangleInput: FormalPadRectangle, optionsInput: FormalPadMassOptions): CylindricalWrapFormalPadMass {
   const options = optionsSnapshot(optionsInput), rectangle = rectangleSnapshot(rectangleInput), ctx = new Context(options.maxOperations ?? LIMITS.operations);
