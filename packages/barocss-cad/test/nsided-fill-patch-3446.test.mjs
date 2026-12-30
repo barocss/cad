@@ -588,4 +588,60 @@ test('#4942/#3683-2 exact rational circular arc preservation on radial-star, sin
   });
   assert.equal(tiltedFill.strictCheck.valid, true, `tilted rational dome failed strictCheck: ${tiltedFill.strictCheck.issues.join('; ')}`);
   assert.ok(tiltedFill.edgeContinuity.every((c) => c.isG0 && c.isG1 && c.maxTangentAngleDeg < 0.5));
+
+  // 3. Wide-sweep 175° rational quad arcs (multiplicative Coons weights stay strictly > 0, zero rim gap, #6280 R2)
+  const sweepRad = (175 * Math.PI) / 180;
+  const halfSweep = sweepRad / 2;
+  const wWide = Math.cos(halfSweep); // ~0.0436 (additive Coons would go negative < -0.8!)
+  const bulgeH = (10 * Math.tan(halfSweep)) * 0.5; // middle pole offset for 175° circular arc on chord length 20
+  const makeWideArc = (idArc, a, b, outDir) => {
+    const mid = [(a[0] + b[0]) / 2 + outDir[0] * bulgeH, (a[1] + b[1]) / 2 + outDir[1] * bulgeH, (a[2] + b[2]) / 2 + outDir[2] * bulgeH];
+    return {
+      kind: 'curve',
+      id: idArc,
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: [a, mid, b],
+      weights: [1, wWide, 1],
+    };
+  };
+  const c0 = [-10, -10, 0], c1 = [10, -10, 0], c2 = [10, 10, 0], c3 = [-10, 10, 0];
+  const wideArcs = [
+    makeWideArc('wa0', c0, c1, [0, -1, 0]),
+    makeWideArc('wa1', c1, c2, [1, 0, 0]),
+    makeWideArc('wa2', c2, c3, [0, 1, 0]),
+    makeWideArc('wa3', c3, c0, [-1, 0, 0]),
+  ];
+  const wideQuad = createNSidedFillPatch({
+    id: 'rat_quad_175',
+    edges: wideArcs.map((curve, i) => ({ id: `we_${i}`, curve, continuity: 'G0' })),
+    topology: 'single-quad',
+  });
+  const ws = wideQuad.patches[0];
+  assert.ok(ws.weights.every((row) => row.every((val) => Number.isFinite(val) && val > 0)), 'all quad weights must be strictly positive');
+  let maxWideErr = 0;
+  for (let s = 0; s <= 16; s++) {
+    const t = s / 16;
+    const checks = [
+      [evaluateSurface(ws, t, 0), wideArcs[0], t],
+      [evaluateSurface(ws, 1, t), wideArcs[1], t],
+      [evaluateSurface(ws, 1 - t, 1), wideArcs[2], t],
+      [evaluateSurface(ws, 0, 1 - t), wideArcs[3], t],
+    ];
+    for (const [sp, arc, u] of checks) {
+      // Exact rational quadratic Bezier evaluation at u
+      const b0 = (1 - u) * (1 - u);
+      const b1 = 2 * u * (1 - u) * wWide;
+      const b2 = u * u;
+      const den = b0 + b1 + b2;
+      const cp = arc.controlPoints;
+      const ap = [
+        (b0 * cp[0][0] + b1 * cp[1][0] + b2 * cp[2][0]) / den,
+        (b0 * cp[0][1] + b1 * cp[1][1] + b2 * cp[2][1]) / den,
+        (b0 * cp[0][2] + b1 * cp[1][2] + b2 * cp[2][2]) / den,
+      ];
+      maxWideErr = Math.max(maxWideErr, Math.hypot(sp[0] - ap[0], sp[1] - ap[1], sp[2] - ap[2]));
+    }
+  }
+  assert.ok(maxWideErr < 1e-11, `175° quad rational rim gap must be < 1e-11 mm, got ${maxWideErr}`);
 });

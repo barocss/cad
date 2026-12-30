@@ -1725,7 +1725,21 @@ function detectNearCoplanarAffineMap(
       && canScaleBrepAlongAxis(b, grp.axis)
     ) {
       const c = lo.dA - s * lo.dB;
-      const allImproved = distinct.every(e => Math.abs((s * e.dB + c) - e.dA) <= Math.max(Math.abs(e.gap), 1e-9));
+      // Bound worst-case displacement across the full extent of `b` along `grp.axis` so axial
+      // snapping of a thin flange never distorts distant geometry (e.g. a 100 mm shaft, #6280 R2).
+      let bMin = Infinity;
+      let bMax = -Infinity;
+      for (let vi = 0; vi < b.vertices.length; vi++) {
+        const proj = dot3(b.vertices[vi].point, grp.axis);
+        if (proj < bMin) bMin = proj;
+        if (proj > bMax) bMax = proj;
+      }
+      const maxGlobalDisp = Number.isFinite(bMin) && Number.isFinite(bMax)
+        ? Math.max(Math.abs((s - 1) * bMin + c), Math.abs((s - 1) * bMax + c))
+        : Infinity;
+      const allImproved =
+        maxGlobalDisp <= snapTolMM * 2
+        && distinct.every(e => Math.abs((s * e.dB + c) - e.dA) <= Math.max(Math.abs(e.gap), 1e-9));
       if (allImproved) {
         axisOps.push({ axis: grp.axis, s, c });
         continue;

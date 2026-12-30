@@ -165,4 +165,20 @@ test('#4942: dual-ended & multi-axis near-coplanar overlap snap eliminates resid
     assert.equal(lu.shells.length, 1);
     assert.ok(Math.abs(brepMassProperties(lu, 1).volume - 10000) < 1e-6);
   }
+
+  // 5. Stepped-shaft global displacement bound (#6280 R2): thin 1mm plate unioned with flange(1 + 4e-5) U shaft(100 mm)
+  // MUST NOT scale the distant 100 mm shaft down by 0.004 mm (must keep shaft height === 100.000000 mm!).
+  {
+    const plate = makeBox(0, 0, 0, 40, 40, 1);
+    const flange = makeBox(5, 5, 0, 35, 35, 1 + 4e-5);
+    const shaft = makeBox(15, 15, 1 + 4e-5, 25, 25, 100);
+    const stepped = booleanAnalytic(flange, shaft, 'union');
+    const r = booleanTolerant(plate, stepped, 'union');
+    assert.equal(r.checkReport.valid, true);
+    const maxZ = Math.max(...r.brep.vertices.map(v => v.point[2]));
+    assert.ok(
+      Math.abs(maxZ - 100) <= 1e-4,
+      `100 mm shaft top must stay at 100 mm (no distant axial scale distortion), got maxZ=${maxZ}`,
+    );
+  }
 });

@@ -1,5 +1,5 @@
 import { BrepError, type Brep, type BrepCheckReport, brepInput, brepGeometry, checkBrepStrict } from '../../brep/brep-core.js';
-import { BarocssError, kernelDiagnosticOf, makeDiagnostic } from '../../core/barocss-error.js';
+import { BarocssError, type KernelDiagnostic, kernelDiagnosticOf, makeDiagnostic } from '../../core/barocss-error.js';
 import { isAbortError, withOperationDeadline, type OperationDeadline } from '../../core/cancel.js';
 import { transformBrep } from '../../brep/brep-transform.js';
 import { attachOperationLineage } from '../../brep/brep-lineage.js';
@@ -13,7 +13,7 @@ import {
   RESILIENT_FILLET_STRATEGY_BUDGET_MS,
   type ResilientFilletResult,
 } from './types.js';
-import { rolloverSafeVolume } from './topology.js';
+import { canonicalFacePairKey, rolloverSafeVolume } from './topology.js';
 import { healPostBooleanFilletChains } from './chain-heal.js';
 import { analyzeFilletOverflow } from './overflow-analysis.js';
 import {
@@ -135,11 +135,44 @@ export function filletEdgesResilientWithin(
               : {}),
           }
         : undefined;
-      const inner = filletEdgesResilient(scaledInputWithTol, edgeNames, radiusMM * normScale, {
-        ...options,
-        ...(scaledHealOpts ? { healOptions: scaledHealOpts } : {}),
-        __normalized: true,
-      } as ResilientFilletOptions);
+      const unscaleDiag = (d: KernelDiagnostic): KernelDiagnostic => {
+        const isMm = d.unit === 'mm';
+        const unscaledCtx =
+          isMm && d.context && typeof d.context.safeMax === 'number' && Number.isFinite(d.context.safeMax)
+            ? { ...d.context, safeMax: +(d.context.safeMax * invScale).toFixed(6) }
+            : d.context;
+        return {
+          ...d,
+          ...(isMm && d.measured !== undefined ? { measured: +(d.measured * invScale).toFixed(6) } : {}),
+          ...(isMm && d.limit !== undefined ? { limit: +(d.limit * invScale).toFixed(6) } : {}),
+          ...(d.location
+            ? {
+                location: [
+                  d.location[0] * invScale + cx,
+                  d.location[1] * invScale + cy,
+                  d.location[2] * invScale + cz,
+                ] as const,
+              }
+            : {}),
+          ...(unscaledCtx ? { context: unscaledCtx } : {}),
+        };
+      };
+      let inner: ResilientFilletResult;
+      try {
+        inner = filletEdgesResilient(scaledInputWithTol, edgeNames, radiusMM * normScale, {
+          ...options,
+          ...(scaledHealOpts ? { healOptions: scaledHealOpts } : {}),
+          __normalized: true,
+        } as ResilientFilletOptions);
+      } catch (err) {
+        if (err instanceof BrepError) {
+          const origDiag = kernelDiagnosticOf(err);
+          if (origDiag) {
+            throw new BrepError(err.code, err.message.replace(/^B-rep:\s*/, ''), err.report, err.reason, unscaleDiag(origDiag));
+          }
+        }
+        throw err;
+      }
       const unscaledRaw = transformBrep(inner.brep, {
         matrix: [invScale, 0, 0, 0, invScale, 0, 0, 0, invScale],
         offset: [cx, cy, cz],
@@ -151,10 +184,35 @@ export function filletEdgesResilientWithin(
         edges: unscaledRaw.edges.map(e => ({ ...e, tolerance: Math.max(outTol, e.tolerance * invScale) })),
       };
       const volFactor = invScale * invScale * invScale;
+      const unscaledSkipped = inner.skippedEdges?.map(s => ({
+        edgeName: s.edgeName,
+        diagnostic: unscaleDiag(s.diagnostic),
+      }));
+      const unscaledAnalysis = {
+        ...inner.analysis,
+        radiusMM,
+        maxDirectRadiusMM: Number.isFinite(inner.analysis.maxDirectRadiusMM)
+          ? +(inner.analysis.maxDirectRadiusMM * invScale).toFixed(6)
+          : inner.analysis.maxDirectRadiusMM,
+        edges: inner.analysis.edges.map(e => ({
+          ...e,
+          requiredSetbackMM: +(e.requiredSetbackMM * invScale).toFixed(6),
+          faceReachesMM: [
+            Number.isFinite(e.faceReachesMM[0]) ? +(e.faceReachesMM[0] * invScale).toFixed(6) : e.faceReachesMM[0],
+            Number.isFinite(e.faceReachesMM[1]) ? +(e.faceReachesMM[1] * invScale).toFixed(6) : e.faceReachesMM[1],
+          ] as readonly [number, number],
+          minReachMM: Number.isFinite(e.minReachMM) ? +(e.minReachMM * invScale).toFixed(6) : e.minReachMM,
+          maxDirectRadiusMM: Number.isFinite(e.maxDirectRadiusMM) ? +(e.maxDirectRadiusMM * invScale).toFixed(6) : e.maxDirectRadiusMM,
+          ...(e.diagnostic ? { diagnostic: unscaleDiag(e.diagnostic) } : {}),
+        })),
+        diagnostics: inner.analysis.diagnostics.map(unscaleDiag),
+      };
       return {
         ...inner,
         brep: unscaledBrep,
         radiusMM,
+        ...(unscaledSkipped ? { skippedEdges: unscaledSkipped } : {}),
+        analysis: unscaledAnalysis,
         volumeBeforeMM3: inner.volumeBeforeMM3 * volFactor,
         volumeAfterMM3: inner.volumeAfterMM3 * volFactor,
         volumeDeltaMM3: inner.volumeDeltaMM3 * volFactor,
@@ -433,6 +491,25 @@ export function filletEdgesResilientWithin(
         if (val.ok) {
           cur = nextBrep;
           for (const ename of liveEdges) appliedPartial.push(ename);
+          if (liveEdges.length < chainEdges.length) {
+            const liveSet = new Set(liveEdges);
+            const livePairSet = new Set(liveEdges.map(canonicalFacePairKey));
+            for (const ename of chainEdges) {
+              if (!liveSet.has(ename) && !livePairSet.has(canonicalFacePairKey(ename))) {
+                chainSkipped.push({
+                  edgeName: ename,
+                  diagnostic: makeDiagnostic(
+                    'CHAIN_WAVE_UNRESOLVED',
+                    [ename],
+                    `Edge ${ename} was consumed or invalidated by an earlier fillet chain.`,
+                    radiusMM,
+                    undefined,
+                    'mm',
+                  ),
+                });
+              }
+            }
+          }
         } else {
           for (const ename of chainEdges) {
             chainSkipped.push({

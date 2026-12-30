@@ -281,4 +281,49 @@ test('6. #4942: opt-in allowPartialSkip skips unfeasible narrow-face edge with e
     err => err instanceof BrepError && kernelDiagnosticOf(err)?.diagnosticCode === 'RADIUS_EXCEEDS_FACE',
     'unfeasible multi-edge fillet must preserve RADIUS_EXCEEDS_FACE diagnostic',
   );
+
+  // 6e. Macro (100x) and micro (0.01x) normalized solids must unscale skippedEdges diagnostics back to original mm (#6280 R2)!
+  for (const scaleFactor of [100, 0.01]) {
+    const sMain = makeBox(0, 0, 0, 40 * scaleFactor, 30 * scaleFactor, 20 * scaleFactor, 'ms');
+    const sCut = makeBox(0, 28 * scaleFactor, 2 * scaleFactor, 40 * scaleFactor, 30 * scaleFactor, 20 * scaleFactor, 'mc');
+    const sStepped = booleanAnalytic(sMain, sCut, 'difference', { id: 'mstep' });
+    const sTop = edgesMatching(sStepped, n => n.includes('ms.top') && n.includes('ms.side0'))[0];
+    const sShelf = edgesMatching(sStepped, n => n.includes('ms.bottom') && n.includes('ms.side1'))[0];
+    assert.ok(sTop && sShelf);
+    const reqR = 5 * scaleFactor;
+    const expectedLimit = 2 * scaleFactor;
+    const sPartial = filletEdgesResilient(sStepped, [sTop, sShelf], reqR, {
+      id: scaleFactor >= 1 ? 'f6e_macro' : 'f6e_micro',
+      allowOverflow: false,
+      allowPartialSkip: true,
+    });
+    assert.equal(sPartial.strategy, 'partial-skip');
+    assert.equal(sPartial.skippedEdges?.length, 1);
+    const diag = sPartial.skippedEdges[0].diagnostic;
+    assert.equal(diag.diagnosticCode, 'RADIUS_EXCEEDS_FACE');
+    assert.ok(
+      Math.abs((diag.measured ?? 0) - reqR) <= Math.max(1e-4, reqR * 1e-4),
+      `scale=${scaleFactor}: skipped diagnostic measured=${diag.measured} != ${reqR}`,
+    );
+    assert.ok(
+      Math.abs((diag.limit ?? 0) - expectedLimit) <= Math.max(1e-4, expectedLimit * 1e-4),
+      `scale=${scaleFactor}: skipped diagnostic limit=${diag.limit} != ${expectedLimit}`,
+    );
+    // Also verify thrown fail-closed diagnostics unscale cleanly on micro/macro solids!
+    assert.throws(
+      () => filletEdgesResilient(sStepped, [sTop, sShelf], reqR, {
+        id: scaleFactor >= 1 ? 'f6e_macro_fail' : 'f6e_micro_fail',
+        allowOverflow: false,
+        allowPartialSkip: false,
+      }),
+      err => {
+        const d = kernelDiagnosticOf(err);
+        return err instanceof BrepError
+          && d?.diagnosticCode === 'RADIUS_EXCEEDS_FACE'
+          && Math.abs((d.measured ?? 0) - reqR) <= Math.max(1e-4, reqR * 1e-4)
+          && Math.abs((d.limit ?? 0) - expectedLimit) <= Math.max(1e-4, expectedLimit * 1e-4);
+      },
+      `scale=${scaleFactor}: fail-closed diagnostic must unscale back to original mm units`,
+    );
+  }
 });

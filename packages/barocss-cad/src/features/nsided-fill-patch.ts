@@ -1036,14 +1036,16 @@ function nfillBuildSingleQuadPatch(
     || wLeft.some((w) => Math.abs(w - 1) > 1e-12)
     || wRight.some((w) => Math.abs(w - 1) > 1e-12);
   if (anyRationalQuad) {
+    // Multiplicative Coons weights: exact on all 4 boundaries (normalized corner weights === 1)
+    // and strictly positive everywhere for all positive boundary weights (including 175° arcs, #6280 R2).
     const candidate: number[][] = Array.from({ length: 7 }, (_, i) => {
       const u = i / 6;
       return Array.from({ length: 7 }, (_, j) => {
         const v = j / 6;
-        return (1 - v) * wBottom[i] + v * wTop[i] + (1 - u) * wLeft[j] + u * wRight[j] - 1;
+        return ((1 - v) * wBottom[i] + v * wTop[i]) * ((1 - u) * wLeft[j] + u * wRight[j]);
       });
     });
-    if (candidate.every((row) => row.every((w) => Number.isFinite(w) && w > 1e-4))) {
+    if (candidate.every((row) => row.every((w) => Number.isFinite(w) && w > 1e-12))) {
       quadWeights = candidate;
     }
   }
