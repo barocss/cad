@@ -469,6 +469,20 @@ function buildArbitraryAxisCylindricalWrap(
   return { solid: { kind: 'brep', brep }, brep, mass, cylindricalWrap: report };
 }
 
+/** Read rectangle u/v pairs once into a plain finite snapshot so mutating getters or non-finite values fail closed as INPUT. */
+export function snapshotWrapRectangle(rectangle: FormalPadRectangle, fail: Fail): FormalPadRectangle {
+  const u = rectangle?.u, v = rectangle?.v;
+  if (!Array.isArray(u) || u.length !== 2 || !Array.isArray(v) || v.length !== 2) {
+    fail('INPUT', 'cylindrical wrap: rectangle must provide finite u and v pairs');
+  }
+  const u0 = u[0], u1 = u[1], v0 = v[0], v1 = v[1];
+  if (typeof u0 !== 'number' || typeof u1 !== 'number' || typeof v0 !== 'number' || typeof v1 !== 'number'
+    || !Number.isFinite(u0) || !Number.isFinite(u1) || !Number.isFinite(v0) || !Number.isFinite(v1)) {
+    fail('INPUT', 'cylindrical wrap: rectangle u and v bounds must be finite numbers');
+  }
+  return { u: [u0, u1], v: [v0, v1] };
+}
+
 /** General off-axis and arbitrary-height cylindrical wrap builder with strict B-rep validation and exact closed-form mass. */
 export function buildGeneralCylindricalWrap(
   source: GeneralWrapSourcePart, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail,
@@ -479,8 +493,10 @@ export function buildGeneralCylindricalWrap(
   if (typeof height !== 'number' || !Number.isFinite(height) || !(height > 0) || height > CadNumericPolicy.coordinateAbs) {
     fail('INPUT', 'cylindrical wrap: positive height within the native CAD range is required');
   }
-  if (rectangle.u[1] >= 0.5 || !isCanonicalPositiveYUprightTarget(source, face)) {
-    return buildArbitraryAxisCylindricalWrap(source, face, rectangle, height, id, fail);
+  const snappedRect = snapshotWrapRectangle(rectangle, fail);
+  const [u0, u1] = snappedRect.u, [v0, v1] = snappedRect.v;
+  if (u1 >= 0.5 || !isCanonicalPositiveYUprightTarget(source, face)) {
+    return buildArbitraryAxisCylindricalWrap(source, face, snappedRect, height, id, fail);
   }
   const src = extractGeneralSource(source, id, fail);
   if (src.face.name !== face) {
@@ -500,7 +516,6 @@ export function buildGeneralCylindricalWrap(
   const margin = 4 * tolerance;
   if (!(height > margin)) fail('CAPABILITY', 'cylindrical wrap: height is below the native minimum thickness');
 
-  const u0 = rectangle.u[0], u1 = rectangle.u[1], v0 = rectangle.v[0], v1 = rectangle.v[1];
   const alpha = quarterAngle(src.quarter, cx, cy, u0), beta = quarterAngle(src.quarter, cx, cy, u1);
   const qAxial = new SectionRationalContext(() => { fail('GEOMETRY', 'cylindrical wrap: exact axial coordinate failed'); });
   const exactAxialEntry = (v: number): { readonly exact: { n: bigint; d: bigint }; readonly value: number } => {

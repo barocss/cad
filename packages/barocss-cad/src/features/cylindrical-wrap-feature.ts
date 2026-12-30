@@ -3,7 +3,7 @@ import { unsupportedSIInertia } from '../brep/mass-si.js';
 import type { MassProperties } from '../brep/solid-mass.js';
 import type { CadPartErrorCode, Part } from '../part/part-model.js';
 import { computeCylindricalWrapFormalMassProperties, type FormalPadBudgets, type FormalPadRectangle } from './cylindrical-wrap-formal-mass.js';
-import { buildGeneralCylindricalWrap, isCanonicalPositiveYUprightTarget, isOriginFactorTwoCandidate } from './cylindrical-wrap-general.js';
+import { buildGeneralCylindricalWrap, isCanonicalPositiveYUprightTarget, isOriginFactorTwoCandidate, snapshotWrapRectangle } from './cylindrical-wrap-general.js';
 
 /** A bounded reference feature. The stored surfaces approximate this closed reference. */
 export interface CylindricalWrapReport {
@@ -36,11 +36,13 @@ function publicReferenceMass(properties: MassProperties): MassProperties {
 }
 /** Only this fresh evaluation owns a provider. A serialized report supplies no mass authority. */
 export function cylindricalWrapFeature(source: Part, face: string, rectangle: FormalPadRectangle, height: number, id: string, fail: Fail): Part {
-  if (rectangle.u[1] >= 0.5 || !isOriginFactorTwoCandidate(source, height) || !isCanonicalPositiveYUprightTarget(source, face)) {
-    return buildGeneralCylindricalWrap(source, face, rectangle, height, id, fail);
+  const rect = snapshotWrapRectangle(rectangle, fail);
+  if (rect.u[1] >= 0.5 || !isOriginFactorTwoCandidate(source, height) || !isCanonicalPositiveYUprightTarget(source, face)) {
+    return buildGeneralCylindricalWrap(source, face, rect, height, id, fail);
   }
-  const built = buildGeneralCylindricalWrap(source, face, rectangle, height, id, fail);
-  const carrier = built.formalCarrier!;
+  const built = buildGeneralCylindricalWrap(source, face, rect, height, id, fail);
+  const carrier = built.formalCarrier;
+  if (!carrier) return built;
   const ownedRect = built.cylindricalWrap.rectangle;
   let initialProps: MassProperties;
   try { initialProps = computeCylindricalWrapFormalMassProperties(carrier, ownedRect, 1, BUDGETS); }

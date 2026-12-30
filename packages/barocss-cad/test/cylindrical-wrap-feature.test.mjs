@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { evaluateCadPart, massPropertiesOf, brepMassProperties, checkBrep, checkOutput, saveCadPart, loadCadPart, reevaluate, tessellateBrep, exportStep, exportStl, CadPartError, prismaticFromProfile, brepFromPrismatic, readNativeSIInertia } from '../dist/index.js';
 import { part, BarocssError } from '../dist/api/index.js';
 import { buildCylindricalWrapClosedReference } from '../dist/features/cylindrical-wrap-closed-reference.js';
+import { cylindricalWrapFeature } from '../dist/features/cylindrical-wrap-feature.js';
+import { buildGeneralCylindricalWrap } from '../dist/features/cylindrical-wrap-general.js';
 
 const bounds = { u: [0.1, 0.4], v: [0.2, 0.7] };
 const document = (edit = {}) => ({ format: 'barocss-cad-part', version: 1, units: 'mm', parameters: { Height: 10 }, features: [
@@ -548,4 +550,39 @@ test('#6049: cylindrical wrap supports wide-angle native UV spans 0 < u0 < u1 < 
       e => e instanceof BarocssError && e.code === 'VALUE',
     );
   }
+});
+
+test('cylindrical wrap: direct feature entry snapshots rectangle once and refuses non-finite u/v with INPUT', () => {
+  const solid = prismaticFromProfile({ outer: [{ kind: 'arc', start: [10, 0], center: [0, 0], direction: 'ccw' }], height: 30, from: -7, tag: 'post' });
+  const source = { solid: { kind: 'upright', solid }, brep: brepFromPrismatic(solid, { id: 'post' }) };
+  const fail = (code, detail) => { throw new CadPartError(code, 'wrap', detail); };
+
+  // Non-finite rectangle bounds must refuse with INPUT (never GEOMETRY) on both direct entrypoints
+  for (const badRect of [
+    { u: [NaN, 0.4], v: [0.2, 0.7] },
+    { u: [0.1, Infinity], v: [0.2, 0.7] },
+    { u: [0.1, 0.4], v: [-Infinity, 0.7] },
+    { u: [0.1, 0.4], v: [0.2, NaN] },
+  ]) {
+    assert.throws(
+      () => cylindricalWrapFeature(source, 'post.side0#2', badRect, 10, 'wrap', fail),
+      e => e instanceof CadPartError && e.code === 'INPUT',
+    );
+    assert.throws(
+      () => buildGeneralCylindricalWrap(source, 'post.side0#2', badRect, 10, 'wrap', fail),
+      e => e instanceof CadPartError && e.code === 'INPUT',
+    );
+  }
+
+  // Mutating getter on rectangle.u[1] (switching 0.4 -> 0.6 across reads) must be snapshotted once and never throw TypeError
+  let reads = 0;
+  const mutatingU = [0.1];
+  Object.defineProperty(mutatingU, 1, {
+    enumerable: true,
+    get() { return ++reads === 1 ? 0.4 : 0.6; },
+  });
+  const out = cylindricalWrapFeature(source, 'post.side0#2', { u: mutatingU, v: [0.2, 0.7] }, 10, 'wrap', fail);
+  assert.equal(reads, 1);
+  assert.equal(out.brep.faces.length, 9);
+  close(out.mass(1).volume, oracle(1).V);
 });
