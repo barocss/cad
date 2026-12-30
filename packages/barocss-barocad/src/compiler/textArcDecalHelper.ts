@@ -11,7 +11,6 @@ import {
   evalScalarExpr,
   parseQuotedString,
   parseStrictBool,
-  parseVec2,
   parseVec3,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
@@ -417,117 +416,12 @@ export function buildCurvedCustomLabelIndices(
   return out;
 }
 
-export interface PlanarOffsetHostLike extends PlanarTextHostLike {
-  readonly maxRadius: number;
-  readonly minRadius: number;
-  readonly boreCenterOffset?: readonly [number, number];
-  readonly innerBores?: readonly { readonly radius: number; readonly du: number; readonly dv: number }[];
-  readonly halfU: number;
-  readonly halfV: number;
-  readonly isCircular: boolean;
-  readonly bodyThickness: number;
-}
-
-/** Parses optional planar `scale_ticks at=[u, v]` 2D face-local offset in mm. */
-export function parsePlanarScaleTicksOffset(
-  rawAt: string | undefined,
-  env: Readonly<Record<string, number>>,
-  sideRaw: BarocadFaceDirection,
-): readonly [number, number] | undefined {
-  if (rawAt === undefined) return undefined;
-  let uv: [number, number];
-  try {
-    uv = parseVec2(rawAt, env, 'length', 'scale_ticks at');
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (/Expected 2 components|Expected \[u,v\]/i.test(msg)) {
-      throw new Error(
-        `Invalid scale_ticks at "${rawAt}" (expects face-local 2D [u, v] offset from the "${sideRaw}" face center, not 3D [x, y, z]; front/back uses u=±Y,v=Z, left/right uses u=∓X,v=Z, top/bottom uses u=X,v=±Y)`,
-      );
-    }
-    throw err;
-  }
-  if (!Number.isFinite(uv[0]) || !Number.isFinite(uv[1])) {
-    throw new Error(`Invalid scale_ticks at "${rawAt}" (must be finite [u, v] mm)`);
-  }
-  return [uv[0], uv[1]];
-}
-
-/** Applies a 2D face-local `at=[u, v]` offset to a planar `scale_ticks` host and validates face bounds. */
-export function applyPlanarScaleTicksOffset<T extends PlanarOffsetHostLike>(
-  host: T,
-  offset: readonly [number, number] | undefined,
-  sideRaw: BarocadFaceDirection,
-  targetId: string,
-): { readonly host: T; readonly boreOffset: number; readonly boreRadius: number; readonly hasNonZeroAt: boolean } {
-  const boreRadius = host.minRadius;
-  const rawBoreCenter = host.boreCenterOffset;
-  const boreDu = rawBoreCenter && Number.isFinite(rawBoreCenter[0]) ? rawBoreCenter[0] : 0;
-  const boreDv = rawBoreCenter && Number.isFinite(rawBoreCenter[1]) ? rawBoreCenter[1] : 0;
-  if (!offset) return { host, boreOffset: 0, boreRadius, hasNonZeroAt: false };
-  const [du, dv] = offset;
-  const dist = Math.hypot(du, dv);
-  if (dist <= 1e-6) return { host, boreOffset: 0, boreRadius, hasNonZeroAt: false };
-  const localMaxR = host.isCircular
-    ? host.maxRadius - dist
-    : Math.min(host.halfU - Math.abs(du), host.halfV - Math.abs(dv));
-  if (!Number.isFinite(localMaxR) || localMaxR <= 0.2) {
-    const scopeDesc = host.isCircular
-      ? `circular face maxRadius=${host.maxRadius.toFixed(3)} mm`
-      : `face half-extents ${host.halfU.toFixed(3)}×${host.halfV.toFixed(3)} mm`;
-    throw new Error(
-      `Invalid scale_ticks at "[${du}, ${dv}]" on "${targetId}" ${sideRaw} face: offset leaves insufficient room (${localMaxR.toFixed(3)} mm <= 0.2 mm within ${scopeDesc})`,
-    );
-  }
-  const shiftedCenter: [number, number, number] = [
-    host.center[0] + host.uAxis[0] * du + host.vAxis[0] * dv,
-    host.center[1] + host.uAxis[1] * du + host.vAxis[1] * dv,
-    host.center[2] + host.uAxis[2] * du + host.vAxis[2] * dv,
-  ];
-  let coaxialBoreRadius = 0;
-  const boreDist = Math.hypot(du - boreDu, dv - boreDv);
-  if (boreRadius > 0 && boreDist <= 1e-3) {
-    coaxialBoreRadius = boreRadius;
-  }
-  if (host.innerBores && host.innerBores.length > 0) {
-    for (const b of host.innerBores) {
-      if (!Number.isFinite(b.radius) || b.radius <= 0 || !Number.isFinite(b.du) || !Number.isFinite(b.dv)) continue;
-      if (Math.hypot(du - b.du, dv - b.dv) <= 1e-3 && b.radius > coaxialBoreRadius) {
-        coaxialBoreRadius = b.radius;
-      }
-    }
-  }
-  const coaxialWithPrimaryBore = boreRadius > 0 && boreDist <= 1e-3;
-  return {
-    host: {
-      ...host,
-      center: shiftedCenter,
-      maxRadius: localMaxR,
-      minRadius: coaxialBoreRadius,
-      halfU: Math.max(0, host.halfU - Math.abs(du)),
-      halfV: Math.max(0, host.halfV - Math.abs(dv)),
-    },
-    boreOffset: coaxialWithPrimaryBore ? 0 : boreDist,
-    boreRadius,
-    hasNonZeroAt: true,
-  };
-}
-
-/** Verifies an off-center planar dial does not overlap a concentric bore at the original face center. */
-export function assertOffCenterPlanarBoreClearance(
-  outerR: number,
-  h: number,
-  boreRadius: number,
-  boreOffset: number,
-  offset: readonly [number, number] | undefined,
-): void {
-  if (boreRadius <= 0 || boreOffset <= 1e-6) return;
-  if (boreOffset - outerR >= boreRadius - 1e-4 || (outerR - h) - boreOffset >= boreRadius - 1e-4) return;
-  const atStr = offset ? `[${offset[0]}, ${offset[1]}]` : '[0, 0]';
-  throw new Error(
-    `scale_ticks at=${atStr} (r=${outerR.toFixed(3)} mm, h=${h.toFixed(3)} mm) overlaps planar bore (minRadius=${boreRadius.toFixed(3)} mm at face center)`,
-  );
-}
+export {
+  applyPlanarScaleTicksOffset,
+  assertOffCenterPlanarBoreClearance,
+  parsePlanarScaleTicksOffset,
+  type PlanarOffsetHostLike,
+} from './planarBoreHelper.js';
 
 /**
  * Parses optional planar `scale_ticks` `label_up=[x,y,z]` and `label_r=<e>` overrides (#6121).
