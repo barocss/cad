@@ -652,22 +652,31 @@ export function emitPlanarScaleTicks(params: {
   const offset2D = parsePlanarScaleTicksOffset(kv.at, env, sideRaw);
   const hostRot = extractHostRotationMatrix(ctx.nodes, targetRec.nodeIdx);
   const rawHost = extractTargetPlanarHost(brep, targetId, sideRaw, hostRot);
-  const { host: pHost, boreOffset, boreRadius, hasNonZeroAt } = applyPlanarScaleTicksOffset(rawHost, offset2D, sideRaw, targetId);
+  const {
+    host: pHost,
+    boreOffset,
+    boreRadius,
+    boreCenter,
+    nonCoaxialBores,
+    minAllowedR,
+    hasNonZeroAt,
+  } = applyPlanarScaleTicksOffset(rawHost, offset2D, sideRaw, targetId, arc);
   const minR = pHost.minRadius;
-  const radialBand = pHost.maxRadius - minR;
-  if (minR > 0 && radialBand < 0.25) {
+  const floorR = Math.max(minR, minAllowedR);
+  const radialBand = pHost.maxRadius - floorR;
+  if (minR > 0 && pHost.maxRadius - minR < 0.25) {
     throw new Error(
-      `scale_ticks face=planar annular ring width (${radialBand.toFixed(3)} mm, inner ${minR.toFixed(3)} to outer ${pHost.maxRadius.toFixed(3)} mm) is too narrow for ticks (need >= 0.25 mm)`,
+      `scale_ticks face=planar annular ring width (${(pHost.maxRadius - minR).toFixed(3)} mm, inner ${minR.toFixed(3)} to outer ${pHost.maxRadius.toFixed(3)} mm) is too narrow for ticks (need >= 0.25 mm)`,
     );
   }
-  const margin = minR > 0 ? Math.min(0.15, radialBand * 0.12) : 0;
-  const minSafeInner = minR > 0 ? minR + margin : 0.1;
-  const maxSafeOuter = minR > 0 ? pHost.maxRadius - margin : pHost.maxRadius;
+  const margin = floorR > 0 ? Math.min(0.15, radialBand * 0.12) : 0;
+  const minSafeInner = floorR > 0 ? floorR + margin : 0.1;
+  const maxSafeOuter = floorR > 0 ? pHost.maxRadius - margin : pHost.maxRadius;
   const rRaw = kv.r ?? kv.radius;
   const defaultOuterR = Number((pHost.maxRadius * 0.92).toFixed(4));
   const defaultH0 = Math.min(defaultOuterR * 0.25, Math.max(1.0, defaultOuterR * 0.12));
   const needsAnnularAutoClamp =
-    minR > 0 && rRaw === undefined && (defaultOuterR - defaultH0 < minSafeInner || defaultOuterR <= minSafeInner + 0.05);
+    floorR > 0 && rRaw === undefined && (defaultOuterR - defaultH0 < minSafeInner || defaultOuterR <= minSafeInner + 0.05);
   const outerR = rRaw !== undefined
     ? evalLengthExpr(rRaw, env, 'scale_ticks r')
     : needsAnnularAutoClamp
@@ -681,10 +690,15 @@ export function emitPlanarScaleTicks(params: {
       `scale_ticks r (${outerR.toFixed(3)} mm) lies inside annular bore (minRadius = ${minR.toFixed(3)} mm; use r in (${(minR + 0.05).toFixed(3)}, ${pHost.maxRadius.toFixed(3)}])`,
     );
   }
+  if (minAllowedR > 0 && outerR <= minAllowedR + 0.05) {
+    throw new Error(
+      `scale_ticks r (${outerR.toFixed(3)} mm) lies outside planar face bounds for partial arc (use r in (${(minAllowedR + 0.05).toFixed(3)}, ${pHost.maxRadius.toFixed(3)}] mm)`,
+    );
+  }
   const rawAutoH = Math.min(outerR * 0.25, Math.max(1.0, outerR * 0.12));
   const availSpan = outerR - minSafeInner;
-  const autoH = minR > 0 && outerR - rawAutoH < minSafeInner
-    ? Math.min(rawAutoH, Math.max(0.1, Number(((availSpan > 0.05 ? availSpan : outerR - minR) * 0.85).toFixed(4))))
+  const autoH = floorR > 0 && outerR - rawAutoH < minSafeInner
+    ? Math.min(rawAutoH, Math.max(0.02, Number(((availSpan > 0.05 ? availSpan : outerR - floorR) * 0.85).toFixed(4))))
     : rawAutoH;
   const h = kv.h !== undefined ? evalLengthExpr(kv.h, env, 'scale_ticks h') : autoH;
   if (!Number.isFinite(h) || h <= 0 || h >= outerR - 0.1) {
@@ -695,7 +709,12 @@ export function emitPlanarScaleTicks(params: {
       `scale_ticks inner radius (r - h = ${(outerR - h).toFixed(3)} mm) extends into annular bore (minRadius = ${minR.toFixed(3)} mm; reduce h <= ${(outerR - minR).toFixed(3)} mm)`,
     );
   }
-  assertOffCenterPlanarBoreClearance(outerR, h, boreRadius, boreOffset, offset2D);
+  if (minAllowedR > 0 && outerR - h < minAllowedR - 1e-4) {
+    throw new Error(
+      `scale_ticks inner radius (r - h = ${(outerR - h).toFixed(3)} mm) extends outside planar face bounds (requires r - h >= ${minAllowedR.toFixed(3)} mm; reduce h <= ${(outerR - minAllowedR).toFixed(3)} mm)`,
+    );
+  }
+  assertOffCenterPlanarBoreClearance(outerR, h, boreRadius, boreOffset, offset2D, arc, boreCenter, nonCoaxialBores);
   const arcLen = ((arc.spanDeg / 360) * 2 * Math.PI) * (outerR - h);
   const width = kv.width !== undefined
     ? evalLengthExpr(kv.width, env, 'scale_ticks width')
