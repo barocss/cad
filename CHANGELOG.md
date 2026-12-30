@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.150] - 2026-12-30
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`, `@barocss/cad-projection`)
+- **Shelled Tapered `corner_r` Lofts (#6272, closes #6267)**: Added convex/smooth adjacent-face guard to the NURBS `Patch` branch of `thinCheck()` and replaced tangential corner-arc pinching in `prismOn()` with cross-boundary iso-ruling continuation so `loft(corner_r)` + `shell` succeeds without false `[WALL_TOO_THIN]` / `[OFFSET_FOLDS]`.
+- **CPU Studio Section Cap & Outline on Tilted Revolve Pockets (#6271, closes #6268)**: Replaced non-transitive greedy 2D section welding with order-independent 9-neighbor Union-Find spatial welding + tight-first tolerance progression and wired `--section-outline` / `section ... outline` into `studio-preview.ts`.
+- **Consistent Floating-Point Epsilon on `check >=/<=` (#6270, closes #6269)**: Unified `diff = lhs - rhs` relative tolerance (`1e-9`) across all 6 comparison operators in `expr.ts`, `geometryScopeEmitter.ts`, and `assemblyClearanceQueries.ts`.
+- **`sweep smooth=true` on Continuous Open Straight `move+line` Chains (#6275, closes #6273)**: Allowed `sweep smooth=true` on all-line open `move+line` chains while preserving refusals on mixed curve chains (`arc`/`bezier`) and discontinuous jumps.
+- **Shell & Blend Test Invariants (#6276, part of #4942)**: Updated and strengthened `#5488`, `#5486`, and `#5878` shell/blend test assertions.
+
+### Changed (SDK Workspace)
+- **SDK Legacy Code Hygiene Ratchet Completed (#6274, closes #3545)**: Hoisted remaining nested helpers in `chat/script.ts` (`26 -> 0`) and tightened `SDK_HYGIENE_CEILINGS` (`dupFn=290/295 < 300`, `nestedDecl=31/35 < 50`) so `pnpm check:hygiene` passes cleanly.
+
 ## [0.5.149] - 2026-12-30
 
 ### Added (`@barocss/gpu`, `@barocss/cad-cli`, `@barocss/cad-cae`, `@barocss/barocad`, `@barocss/cad-model`, `@barocss/physics`)
