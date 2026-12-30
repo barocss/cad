@@ -24,8 +24,13 @@ import { pointTriangleDistance2 } from '../mesh/triangle-bvh.js';
 const refuse = (detail: string): never => { brepGeometry(`CAPABILITY: shell: ${detail}`); };
 /** An entity's id as a curve's or surface's (an identifier: letters, digits, _ and -). */
 const ident = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, '_').replace(/^(?=[^A-Za-z_])/, '_');
-/** The kernel's most control points a surface direction (math.ts `validateSurface`). */
+/** Default per-cell pole cap in a surface direction; high-span source faces (e.g. rolling-ball fillets > 16 poles) scale up to 36 to avoid 10× cell explosion. */
 const MAX_POLES = 16;
+const HIGH_SPAN_MAX_POLES = 36;
+const fitPoleCap = (F: Patch): number => {
+  const cp = nurbsOf(F.face).controlPoints;
+  return cp.length > MAX_POLES || cp[0].length > MAX_POLES ? HIGH_SPAN_MAX_POLES : MAX_POLES;
+};
 /**
  * Below this angle (rad) between two faces' normals along their edge, the edge is smooth: a fitted fillet meets its faces
  * within 1.5e-5 (the pipe tee's rolling ball, at its edges' middles); the offsets' gap there, t times the angle, is
@@ -522,13 +527,19 @@ function offsetWall(body: Brep, t: number, id: string, label: string, open: Read
       for (let j = 1; j < nv; j++) for (let i = 0; i < nu; i++) gridEdges.push({ id: gid(`h${i}_${j}`), curve: fit.cells[i][j].iso('v', 0), a: node(i, j), b: node(i + 1, j) });
       for (let i = 1; i < nu; i++) for (let j = 0; j < nv; j++) gridEdges.push({ id: gid(`v${i}_${j}`), curve: fit.cells[i][j].iso('u', 0), a: node(i, j), b: node(i, j + 1) });
       const uses = sides.get(F)!;
+      const sidePieces: { a: number; b: number; id: string }[][] = [[], [], [], []];
+      for (const u of uses) {
+        for (const p of piecesOf.get(u.edge)!) {
+          sidePieces[u.side].push({ a: sideParam(F, u.side, p.from).s, b: sideParam(F, u.side, p.to).s, id: p.id });
+        }
+      }
       for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
         // Counter-clockwise in (u, v): along u at the bottom, along v at the right, back along u at the top, down at the left.
         const loop: Use[] = [];
         const along = (side: 0 | 1 | 2 | 3, s0: number, s1: number, inner: string | null) => {
           if (inner) { loop.push({ edge: inner, sense: side === 0 || side === 1 ? 'forward' : 'reversed' }); return; }
           if (isCollapsedSide(F, side, size)) return;
-          loop.push(...boundaryRun(F, uses, piecesOf, side, s0, s1));
+          loop.push(...boundaryRun(F, sidePieces[side], side, s0, s1));
         };
         along(0, fit.cu[i], fit.cu[i + 1], j > 0 ? gid(`h${i}_${j}`) : null);
         along(1, fit.cv[j], fit.cv[j + 1], i + 1 < nu ? gid(`v${i + 1}_${j}`) : null);
@@ -1066,16 +1077,51 @@ class Derivs {
   private readonly nu: number; private readonly nv: number;
   private readonly du: number[][] = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]; private readonly dv: number[][] = [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]];
   private readonly A: number[] = new Array<number>(4 * 9).fill(0);
+  private lastU = NaN; private lastOrderU = 0; private lastIu = 0;
+  private lastV = NaN; private lastOrderV = 0; private lastIv = 0;
   constructor(private readonly S: Surface) { this.nu = S.controlPoints.length - 1; this.nv = S.controlPoints[0].length - 1; }
   /** Fills P and the derivatives at (u, v); `order` 1 skips the second ones. */
   at(u: number, v: number, order: 1 | 2 = 2): void {
-    const S = this.S, pu = S.degreeU, pv = S.degreeV, iu = findSpan(this.nu, pu, u, S.knotsU), iv = findSpan(this.nv, pv, v, S.knotsV);
-    dersBasis(iu, u, pu, order, S.knotsU, this.du); dersBasis(iv, v, pv, order, S.knotsV, this.dv);
+    const S = this.S, pu = S.degreeU, pv = S.degreeV;
+    let iu: number, iv: number;
+    if (u === this.lastU && order <= this.lastOrderU) {
+      iu = this.lastIu;
+    } else {
+      iu = findSpan(this.nu, pu, u, S.knotsU);
+      dersBasis(iu, u, pu, order, S.knotsU, this.du);
+      this.lastU = u; this.lastOrderU = order; this.lastIu = iu;
+    }
+    if (v === this.lastV && order <= this.lastOrderV) {
+      iv = this.lastIv;
+    } else {
+      iv = findSpan(this.nv, pv, v, S.knotsV);
+      dersBasis(iv, v, pv, order, S.knotsV, this.dv);
+      this.lastV = v; this.lastOrderV = order; this.lastIv = iv;
+    }
+    if (order === 1) {
+      let a0 = 0, a1 = 0, a2 = 0, a3 = 0, u0 = 0, u1 = 0, u2 = 0, u3 = 0, v0 = 0, v1 = 0, v2 = 0, v3 = 0;
+      const du0 = this.du[0], du1 = this.du[1], dv0 = this.dv[0], dv1 = this.dv[1], cps = S.controlPoints, ws = S.weights;
+      for (let a = 0; a <= pu; a++) {
+        const cpRow = cps[iu - pu + a], wRow = ws[iu - pu + a], b0u = du0[a], b1u = du1[a];
+        for (let b = 0; b <= pv; b++) {
+          const cp = cpRow[iv - pv + b], w = wRow[iv - pv + b], X = cp[0] * w, Y = cp[1] * w, Z = cp[2] * w;
+          const b0v = dv0[b], b1v = dv1[b], f00 = b0u * b0v, f10 = b1u * b0v, f01 = b0u * b1v;
+          a0 += f00 * X; a1 += f00 * Y; a2 += f00 * Z; a3 += f00 * w;
+          u0 += f10 * X; u1 += f10 * Y; u2 += f10 * Z; u3 += f10 * w;
+          v0 += f01 * X; v1 += f01 * Y; v2 += f01 * Z; v3 += f01 * w;
+        }
+      }
+      const invW = 1 / a3, px = a0 * invW, py = a1 * invW, pz = a2 * invW;
+      this.P[0] = px; this.P[1] = py; this.P[2] = pz;
+      this.Su[0] = (u0 - u3 * px) * invW; this.Su[1] = (u1 - u3 * py) * invW; this.Su[2] = (u2 - u3 * pz) * invW;
+      this.Sv[0] = (v0 - v3 * px) * invW; this.Sv[1] = (v1 - v3 * py) * invW; this.Sv[2] = (v2 - v3 * pz) * invW;
+      return;
+    }
     // Homogeneous sums: A[(k·3 + l)·4 + c] for ∂^k u ∂^l v (k + l ≤ 2), c = x, y, z, w.
     const A = this.A; A.fill(0);
     for (let a = 0; a <= pu; a++) for (let b = 0; b <= pv; b++) {
       const cp = S.controlPoints[iu - pu + a][iv - pv + b], w = S.weights[iu - pu + a][iv - pv + b], X = cp[0] * w, Y = cp[1] * w, Z = cp[2] * w;
-      for (let k = 0; k <= order; k++) for (let l = 0; k + l <= order; l++) {
+      for (let k = 0; k <= 2; k++) for (let l = 0; k + l <= 2; l++) {
         const f = this.du[k][a] * this.dv[l][b], o = (k * 3 + l) * 4;
         A[o] += f * X; A[o + 1] += f * Y; A[o + 2] += f * Z; A[o + 3] += f * w;
       }
@@ -1084,12 +1130,10 @@ class Derivs {
     for (let c = 0; c < 3; c++) {
       const p = A[c] / w, su = (A[3 * 4 + c] - wu * p) / w, sv = (A[1 * 4 + c] - wv * p) / w;
       this.P[c] = p; this.Su[c] = su; this.Sv[c] = sv;
-      if (order === 2) {
-        const wuu = A[6 * 4 + 3], wuv = A[4 * 4 + 3], wvv = A[2 * 4 + 3];
-        this.Suu[c] = (A[6 * 4 + c] - 2 * wu * su - wuu * p) / w;
-        this.Suv[c] = (A[4 * 4 + c] - wu * sv - wv * su - wuv * p) / w;
-        this.Svv[c] = (A[2 * 4 + c] - 2 * wv * sv - wvv * p) / w;
-      }
+      const wuu = A[6 * 4 + 3], wuv = A[4 * 4 + 3], wvv = A[2 * 4 + 3];
+      this.Suu[c] = (A[6 * 4 + c] - 2 * wu * su - wuu * p) / w;
+      this.Suv[c] = (A[4 * 4 + c] - wu * sv - wv * su - wuv * p) / w;
+      this.Svv[c] = (A[2 * 4 + c] - 2 * wv * sv - wvv * p) / w;
     }
   }
 }
@@ -1189,14 +1233,22 @@ const sideUV = (F: Patch, side: number, s: number): [number, number] => side ===
 function minDistParam1D(a0: number, a1: number, N: number, maxIt: number, evalAt: (s: number) => Point, p: Point): { s: number; d: number } {
   let best = a0, bd = Infinity;
   for (let i = 0; i <= N; i++) { const s = a0 + (a1 - a0) * i / N, d = dist(evalAt(s), p); if (d < bd) { bd = d; best = s; } }
+  if (bd <= 1e-14) return { s: best, d: bd };
   let lo = Math.max(a0, best - (a1 - a0) / N), hi = Math.min(a1, best + (a1 - a0) / N);
-  const g = (Math.sqrt(5) - 1) / 2;
-  for (let it = 0; it < maxIt && hi - lo > 1e-15 * (a1 - a0); it++) {
-    const x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
-    if (dist(evalAt(x1), p) < dist(evalAt(x2), p)) hi = x2; else lo = x1;
+  const g = (Math.sqrt(5) - 1) / 2, tol = 1e-15 * (a1 - a0);
+  let x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo);
+  let f1 = dist(evalAt(x1), p), f2 = dist(evalAt(x2), p);
+  for (let it = 0; it < maxIt && hi - lo > tol; it++) {
+    if (f1 < f2) {
+      hi = x2; x2 = x1; f2 = f1;
+      x1 = hi - g * (hi - lo); f1 = dist(evalAt(x1), p);
+    } else {
+      lo = x1; x1 = x2; f1 = f2;
+      x2 = lo + g * (hi - lo); f2 = dist(evalAt(x2), p);
+    }
   }
-  const s = (lo + hi) / 2;
-  return { s, d: dist(evalAt(s), p) };
+  const s = (lo + hi) / 2, ds = dist(evalAt(s), p);
+  return bd < ds ? { s: best, d: bd } : { s, d: ds };
 }
 /** The parameter on a side of the face nearest a point (sampled, then golden section). */
 function sideParam(F: Patch, side: number, p: Point): { s: number; d: number } {
@@ -1260,15 +1312,12 @@ function curveParam(curve: Curve, p: Point): number {
  * The run of edge pieces along a side of the face from s0 to s1 (side parameters), as coedges going that way: the
  * pieces of the face's edges on that side whose ends lie within the run.
  */
-function boundaryRun(F: Patch, uses: readonly SideUse[], piecesOf: ReadonlyMap<string, readonly { id: string; from: Point; to: Point }[]>, side: 0 | 1 | 2 | 3, s0: number, s1: number): { edge: string; sense: 'forward' | 'reversed' }[] {
+function boundaryRun(F: Patch, sidePieces: readonly { readonly a: number; readonly b: number; readonly id: string }[], side: 0 | 1 | 2 | 3, s0: number, s1: number): { edge: string; sense: 'forward' | 'reversed' }[] {
   const lo = Math.min(s0, s1), hi = Math.max(s0, s1), eps = 1e-9 * Math.max(1, Math.abs(hi - lo)), up = s1 > s0, out: { at: number; edge: string; sense: 'forward' | 'reversed' }[] = [];
-  for (const u of uses) {
-    if (u.side !== side) continue;
-    for (const p of piecesOf.get(u.edge)!) {
-      const a = sideParam(F, side, p.from).s, b = sideParam(F, side, p.to).s;
-      if (Math.min(a, b) < lo - eps || Math.max(a, b) > hi + eps) continue;
-      out.push({ at: Math.min(a, b), edge: p.id, sense: (b > a) === up ? 'forward' : 'reversed' });
-    }
+  for (let i = 0; i < sidePieces.length; i++) {
+    const p = sidePieces[i], a = p.a, b = p.b;
+    if (Math.min(a, b) < lo - eps || Math.max(a, b) > hi + eps) continue;
+    out.push({ at: Math.min(a, b), edge: p.id, sense: (b > a) === up ? 'forward' : 'reversed' });
   }
   out.sort((x, y) => up ? x.at - y.at : y.at - x.at);
   if (!out.length) refuse(`face ${F.name}: no edge runs along its side ${side} between ${s0} and ${s1}`);
@@ -1348,15 +1397,31 @@ const inside = (x: number, lo: number, hi: number, k: Knots) => x === lo && lo >
  * turn, golden section, the step halving) to the local largest. The tightest radius.
  */
 function foldCheck(faces: readonly Patch[], t: number, sign: 1 | -1 = 1): number {
+  const climbSeed = (s: { F: Patch; k: number; u: number; v: number; u0: number; u1: number; v0: number; v1: number; sign: 1 | -1 }) => {
+    let { u, v } = s, h = Math.max(s.u1 - s.u0, s.v1 - s.v0) / 8;
+    for (let round = 0; round < 20; round++, h /= 2) {
+      u = climb(s.F, u, v, Math.max(s.u0, u - h), Math.min(s.u1, u + h), true, s);
+      v = climb(s.F, u, v, Math.max(s.v0, v - h), Math.min(s.v1, v + h), false, s);
+    }
+    const k = Math.max(s.k, convexCurvature(s.F, u, v, sign) || 0);
+    if (t * k >= 1) refuse(`[OFFSET_FOLDS] face ${s.F.name} curves more tightly than the wall at (${+u.toFixed(6)}, ${+v.toFixed(6)}): its radius there ${+(1 / k).toPrecision(6)} mm, the wall ${t} mm — the offset turns over`);
+    return k;
+  };
   const seeds: { F: Patch; k: number; u: number; v: number; u0: number; u1: number; v0: number; v1: number; sign: 1 | -1 }[] = [];
   for (const F of faces) {
     const [bU0, bU1, bV0, bV1] = F.uvBox ?? [F.U[0], F.U[1], F.V[0], F.V[1]];
+    const nSpan = Math.max(1, F.ku.at.length - 1) * Math.max(1, F.kv.at.length - 1);
+    const stepN = nSpan > 8 ? 4 : 8;
     for (let a = 0; a + 1 < F.ku.at.length; a++) for (let c = 0; c + 1 < F.kv.at.length; c++) {
       const u0 = Math.max(F.ku.at[a], bU0), u1 = Math.min(F.ku.at[a + 1], bU1), v0 = Math.max(F.kv.at[c], bV0), v1 = Math.min(F.kv.at[c + 1], bV1);
       if (!(u1 > u0 + 1e-12 && v1 > v0 + 1e-12)) continue;
-      for (let i = 0; i <= 8; i++) for (let j = 0; j <= 8; j++) {
-        const u = inside(u0 + (u1 - u0) * i / 8, u0, u1, F.ku), v = inside(v0 + (v1 - v0) * j / 8, v0, v1, F.kv), k = convexCurvature(F, u, v, sign);
-        if (k > 0) seeds.push({ F, k, u, v, u0, u1, v0, v1, sign });
+      for (let i = 0; i <= stepN; i++) for (let j = 0; j <= stepN; j++) {
+        const u = inside(u0 + (u1 - u0) * i / stepN, u0, u1, F.ku), v = inside(v0 + (v1 - v0) * j / stepN, v0, v1, F.kv), k = convexCurvature(F, u, v, sign);
+        if (k > 0) {
+          const seed = { F, k, u, v, u0, u1, v0, v1, sign };
+          if (t > 0 && t * k >= 1) climbSeed(seed);
+          seeds.push(seed);
+        }
       }
     }
   }
@@ -1364,14 +1429,8 @@ function foldCheck(faces: readonly Patch[], t: number, sign: 1 | -1 = 1): number
   seeds.sort((x, y) => y.k - x.k);
   let kmax = 0;
   for (const s of seeds.slice(0, 6)) {
-    let { u, v } = s, h = Math.max(s.u1 - s.u0, s.v1 - s.v0) / 8;
-    for (let round = 0; round < 20; round++, h /= 2) {
-      u = climb(s.F, u, v, Math.max(s.u0, u - h), Math.min(s.u1, u + h), true, s);
-      v = climb(s.F, u, v, Math.max(s.v0, v - h), Math.min(s.v1, v + h), false, s);
-    }
-    const k = Math.max(s.k, convexCurvature(s.F, u, v, sign) || 0);
+    const k = climbSeed(s);
     if (k > kmax) kmax = k;
-    if (t * k >= 1) refuse(`[OFFSET_FOLDS] face ${s.F.name} curves more tightly than the wall at (${+u.toFixed(6)}, ${+v.toFixed(6)}): its radius there ${+(1 / k).toPrecision(6)} mm, the wall ${t} mm — the offset turns over`);
   }
   return kmax > 0 ? 1 / kmax : Infinity;
 }
@@ -1471,15 +1530,20 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
   // (The tessellation's chord on a cylinder: a foot within it of a triangle lies on that face.)
   const chord = 2e-3 * Math.max(t, ...exacts.map(X => X.cylinder?.r ?? 0)), chord2 = chord * chord;
   const hitThresh = t * (1 - 1e-3), hitThresh2 = hitThresh * hitThresh, seenStamp = new Int32Array(nTri);
+  const faceFootStamp = new Int32Array(mesh.faces.length);
+  const faceFootX = new Float64Array(mesh.faces.length), faceFootY = new Float64Array(mesh.faces.length), faceFootZ = new Float64Array(mesh.faces.length);
+  const faceFootD2 = new Float64Array(mesh.faces.length);
+  const faceFootRad2 = 0.25 * t * t;
   const unitFromTo = (from: Point, to: Point): Point | null => { const dv = sub(from, to), l = len(dv); return l > 1e-12 ? div3(dv, l) : null; };
   let stamp = 0;
   {
     const visitTri = (i: number, Fid: string, Fname: string, srcP: Point | undefined, srcN: Point | undefined, q: Point): void => {
       if (seenStamp[i] === stamp) return;
       seenStamp[i] = stamp;
-      if (!(pointTriangleDistance2(P, I, i, q[0], q[1], q[2]) < hitThresh2)) return;
+      const triD2 = pointTriangleDistance2(P, I, i, q[0], q[1], q[2]);
+      if (!(triD2 < hitThresh2)) return;
       // The face's own surface there: the nearest point from the triangle's parameters.
-      const mf = mesh.faces[faceOfTri[i]], G = patchOfFace.get(mf.faceId), j0 = I[3 * i], X = exactOfFace.get(mf.faceId);
+      const fIdx = faceOfTri[i], mf = mesh.faces[fIdx], G = patchOfFace.get(mf.faceId), j0 = I[3 * i], X = exactOfFace.get(mf.faceId);
       if (X) {
         // An exact face: the foot of q on its surface, if that lies on this triangle (else another triangle's foot decides).
         if (X.face.id === Fid) return;
@@ -1528,8 +1592,17 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
         const nlT = Math.hypot(nxT, nyT, nzT);
         if (nlT > 1e-30 && (nxT * srcN[0] + nyT * srcN[1] + nzT * srcN[2]) > 0.2 * nlT) return;
       }
-      const d = surfaceDistance(G, q, uvOf[2 * j0], uvOf[2 * j0 + 1]);
+      if (faceFootStamp[fIdx] === stamp && triD2 >= faceFootD2[fIdx] * 0.998) {
+        const j0o = 3 * j0;
+        const fx = P[j0o] - faceFootX[fIdx], fy = P[j0o + 1] - faceFootY[fIdx], fz = P[j0o + 2] - faceFootZ[fIdx];
+        if (fx * fx + fy * fy + fz * fz <= faceFootRad2) return;
+      }
+      const [gu, gv] = nearestOn(G, q, uvOf[2 * j0], uvOf[2 * j0 + 1]);
+      const footG = G.at(gu, gv), d = dist(footG, q);
       if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${G.name}: the body is thinner than twice the wall there`);
+      faceFootStamp[fIdx] = stamp;
+      faceFootX[fIdx] = footG[0]; faceFootY[fIdx] = footG[1]; faceFootZ[fIdx] = footG[2];
+      faceFootD2[fIdx] = d * d;
     };
     for (const { faceId: Fid, name: Fname, p: srcP, n: srcN, q } of samples) {
       stamp++;
@@ -1544,18 +1617,20 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
     }
   }
 }
-/** The distance from q to the face's surface, by Newton from (u, v) (kept in the domain). */
-function surfaceDistance(F: Patch, q: Point, u0: number, v0: number): number { const [u, v] = nearestOn(F, q, u0, v0); return dist(F.at(u, v), q); }
 /** The face's nearest point to q, by Newton from (u, v) (kept in the domain). */
 function nearestOn(F: Patch, q: Point, u0: number, v0: number): [number, number] {
   let u = Math.min(F.U[1], Math.max(F.U[0], u0)), v = Math.min(F.V[1], Math.max(F.V[0], v0));
-  for (let it = 0; it < 40; it++) {
+  const stopTol = 1e-11 * (F.U[1] - F.U[0] + F.V[1] - F.V[0]);
+  for (let it = 0; it < 24; it++) {
     const d = F.d2; d.at(u, v, 1);
-    const r = sub(d.P, q), a = dot(d.Su, d.Su), b = dot(d.Su, d.Sv), c = dot(d.Sv, d.Sv), g1 = dot(r, d.Su), g2 = dot(r, d.Sv), det = a * c - b * b;
+    const rx = d.P[0] - q[0], ry = d.P[1] - q[1], rz = d.P[2] - q[2];
+    const sux = d.Su[0], suy = d.Su[1], suz = d.Su[2], svx = d.Sv[0], svy = d.Sv[1], svz = d.Sv[2];
+    const a = sux * sux + suy * suy + suz * suz, b = sux * svx + suy * svy + suz * svz, c = svx * svx + svy * svy + svz * svz;
+    const g1 = rx * sux + ry * suy + rz * suz, g2 = rx * svx + ry * svy + rz * svz, det = a * c - b * b;
     if (!(Math.abs(det) > 1e-300)) break;
     const du = (c * g1 - b * g2) / det, dv = (a * g2 - b * g1) / det;
     u = Math.min(F.U[1], Math.max(F.U[0], u - du)); v = Math.min(F.V[1], Math.max(F.V[0], v - dv));
-    if (Math.abs(du) + Math.abs(dv) < 1e-15 * (F.U[1] - F.U[0] + F.V[1] - F.V[0])) break;
+    if (Math.abs(du) + Math.abs(dv) < stopTol) break;
   }
   return [u, v];
 }
@@ -1621,24 +1696,37 @@ function fitCell(F: Patch, t: number, KU: number[], KV: number[], id: string, ea
   const exitD2 = earlyExitTarget !== undefined ? earlyExitTarget * earlyExitTarget : Infinity;
   let maxD2 = 0;
   const offPt: Point = [0, 0, 0];
-  outer: for (let i = 0; i < mu.length; i++) {
-    const u = mu[i], su = startU[i], bo = i * 4;
-    for (let j = 0; j < mv.length; j++) {
-      const sv = startV[j], vo = j * 4;
-      let cx = 0, cy = 0, cz = 0;
-      for (let a = 0; a < 4; a++) {
-        const row = cp[su + a], bua = buVals[bo + a];
-        for (let b = 0; b < 4; b++) {
-          const w = bua * bvVals[vo + b], p = row[sv + b];
-          cx += w * p[0]; cy += w * p[1]; cz += w * p[2];
-        }
+  const checkPt = (i: number, j: number): boolean => {
+    const su = startU[i], bo = i * 4, sv = startV[j], vo = j * 4;
+    let cx = 0, cy = 0, cz = 0;
+    for (let a = 0; a < 4; a++) {
+      const row = cp[su + a], bua = buVals[bo + a];
+      for (let b = 0; b < 4; b++) {
+        const w = bua * bvVals[vo + b], p = row[sv + b];
+        cx += w * p[0]; cy += w * p[1]; cz += w * p[2];
       }
-      offsetPointInto(F, t, u, mv[j], offPt);
-      const dx = offPt[0] - cx, dy = offPt[1] - cy, dz = offPt[2] - cz;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > maxD2) {
-        maxD2 = d2;
-        if (maxD2 > exitD2) break outer;
+    }
+    offsetPointInto(F, t, mu[i], mv[j], offPt);
+    const dx = offPt[0] - cx, dy = offPt[1] - cy, dz = offPt[2] - cz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > maxD2) {
+      maxD2 = d2;
+      if (maxD2 > exitD2) return false;
+    }
+    return true;
+  };
+  // Pass 1 (when early-exit is active): check span midpoints (1/9th of grid) first to reject coarse r quickly.
+  if (earlyExitTarget !== undefined) {
+    mid: for (let i = 1; i < mu.length; i += 3) {
+      for (let j = 1; j < mv.length; j += 3) if (!checkPt(i, j)) break mid;
+    }
+  }
+  if (maxD2 <= exitD2) {
+    outer: for (let i = 0; i < mu.length; i++) {
+      const iMid = earlyExitTarget !== undefined && (i % 3) === 1;
+      for (let j = 0; j < mv.length; j++) {
+        if (iMid && (j % 3) === 1) continue;
+        if (!checkPt(i, j)) break outer;
       }
     }
   }
@@ -1667,10 +1755,11 @@ function isoCurve(S: Surface, axis: 'u' | 'v', end: 0 | 1, id: string): Curve {
  * is reached first, the grid is cut through that cell's middle (both ways) and the face fitted again.
  */
 function fitFace(F: Patch, t: number, target: number, start?: { readonly cu: readonly number[]; readonly cv: readonly number[] }): FaceFit {
+  const maxP = fitPoleCap(F);
   const groups = (k: Knots, lo: number, hi: number) => {
     // Spans together while (the spans · 3 + 2) poles fit the cap at 2 a span.
     const cuts = [lo]; let n = 0;
-    for (let i = 1; i < k.at.length; i++) { n++; if (k.at[i] < hi && (n + 1) * 3 + 2 > MAX_POLES) { cuts.push(k.at[i]); n = 0; } }
+    for (let i = 1; i < k.at.length; i++) { n++; if (k.at[i] < hi && (n + 1) * 3 + 2 > maxP) { cuts.push(k.at[i]); n = 0; } }
     cuts.push(hi); return [...new Set(cuts)];
   };
   // (From a grid given — another offset's of the same face, so the two share their cuts — or the face's spans grouped.)
@@ -1683,11 +1772,34 @@ function fitFace(F: Patch, t: number, target: number, start?: { readonly cu: rea
       for (let j = 0; j + 1 < cv.length; j++) {
         const cid = ident(`${F.face.id}_c${i}_${j}`);
         let best: Cell | null = null;
-        for (let r = 2; ; r++) {
-          const KU = cellKnots(F.ku, cu[i], cu[i + 1], r), KV = cellKnots(F.kv, cv[j], cv[j + 1], r);
-          if (poles(KU) > MAX_POLES || poles(KV) > MAX_POLES) break;
+        // Clamp per-axis subdivision independently against maxP so anisotropic faces (e.g. rolling-ball
+        // fillets with 1 span across the circular arc in u and many spans along the sweep in v) refine u cleanly
+        // without aborting early on v's pole cap and triggering needless 2D cell splitting (#6231, #6232).
+        const maxRFor = (k: Knots, lo: number, hi: number): number => {
+          let mr = 0;
+          for (let rr = 1; rr <= maxP; rr++) {
+            if (poles(cellKnots(k, lo, hi, rr)) <= maxP) mr = rr; else break;
+          }
+          return mr;
+        };
+        const maxRu = maxRFor(F.ku, cu[i], cu[i + 1]), maxRv = maxRFor(F.kv, cv[j], cv[j + 1]);
+        const rCap = Math.max(maxRu, maxRv);
+        // When one axis is already densely knotted (maxR <= 2) while the other is coarse (e.g. rolling-ball fillet),
+        // try keeping the dense axis at r = 1 first to avoid doubling pole counts and downstream cell sample cost.
+        const denseV = maxRv <= 2 && maxRu > 2, denseU = maxRu <= 2 && maxRv > 2;
+        for (let r = 2; r <= rCap; ) {
+          const ru = denseU && r < rCap ? 1 : Math.min(r, maxRu);
+          const rv = denseV && r < rCap ? 1 : Math.min(r, maxRv);
+          if (ru < 1 || rv < 1) break;
+          const KU = cellKnots(F.ku, cu[i], cu[i + 1], ru), KV = cellKnots(F.kv, cv[j], cv[j + 1], rv);
           best = fitCell(F, t, KU, KV, cid, target);
           if (best.deviation <= target) break;
+          const nextR = r < 4 ? r + 1 : r < 8 ? Math.min(rCap, r + 2) : Math.min(rCap, r * 2);
+          if (nextR <= r) break;
+          r = nextR;
+        }
+        if (best && best.deviation > target && (denseU || denseV) && maxRu >= 1 && maxRv >= 1) {
+          best = fitCell(F, t, cellKnots(F.ku, cu[i], cu[i + 1], maxRu), cellKnots(F.kv, cv[j], cv[j + 1], maxRv), cid, target);
         }
         if (!best) best = fitCell(F, t, cellKnots(F.ku, cu[i], cu[i + 1], 1), cellKnots(F.kv, cv[j], cv[j + 1], 1), cid);
         if (best.deviation > target) worse.push([i, j]);
