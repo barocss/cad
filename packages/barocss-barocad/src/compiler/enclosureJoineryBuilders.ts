@@ -1,3 +1,5 @@
+import { faceCentroidOfMesh } from '../sharedHelpers.js';
+import { emitProbeAndPush, splitTargetAndAsAlias } from './builderSharedHelpers.js';
 import type { ConnectorRow, ConnectorSection } from '@barocss/cad';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import {
@@ -91,22 +93,7 @@ function defaultFaceCenter2D(face: { centroid: readonly [number, number, number]
   return [dot3(rel, uAxis), dot3(rel, vAxis)];
 }
 
-export function splitTargetAndAsAlias(
-  rawHeader: string,
-  construct: string,
-): { targetId: string; aliasId: string; rest: string } {
-  const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
-  if (!m) throw new Error(`${construct} requires a target body identifier`);
-  const targetId = m[1];
-  let rest = m[2].trim();
-  let aliasId = targetId;
-  const asTrailing = rest.match(/\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
-  if (asTrailing && asTrailing.index !== undefined) {
-    aliasId = asTrailing[1];
-    rest = rest.slice(0, asTrailing.index).trim();
-  }
-  return { targetId, aliasId, rest };
-}
+export { splitTargetAndAsAlias };
 
 export function parseOptionalAsId(
   kv: Record<string, string>,
@@ -224,22 +211,7 @@ export function parseCenter2D(
   return [u, v];
 }
 
-export function faceCentroidOfMesh(body: SliceBody, faceIdx: number): [number, number, number] {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  let sx = 0;
-  let sy = 0;
-  let sz = 0;
-  let count = 0;
-  for (let v = 0; v < fids.length; v++) {
-    if (fids[v] !== faceIdx) continue;
-    sx += pos[v * 3];
-    sy += pos[v * 3 + 1];
-    sz += pos[v * 3 + 2];
-    count++;
-  }
-  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
-}
+export { faceCentroidOfMesh };
 
 export function resolvePlanarSemanticFace(
   body: SliceBody,
@@ -348,16 +320,6 @@ function registerOrVerifyConnectorRow(
   }
   connectorRowsMap.set(row.id, row);
   return row;
-}
-
-function emitProbeAndPush(
-  ctx: SliceEvaluatorContext,
-  node: ModelNode,
-  construct: string,
-): number {
-  const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) throw new Error(`${construct} failed: ${probe.errorMessage}`);
-  return ctx.pushNode(node);
 }
 
 const VALID_CABLE_GROMMET_KEYS = new Set(['style', 'bore', 'span', 'flange_d', 'flange_depth', 'collar_h', 'collar_wall', 'depth', 'angle', 'at', 'face', 'as']);

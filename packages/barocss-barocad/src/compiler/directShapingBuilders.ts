@@ -1,3 +1,4 @@
+import { splitTargetAndAlias } from './builderSharedHelpers.js';
 import { type ModelNode, type Side, type SweepCurvePath } from '@barocss/cad-model/doc';
 import { signaturesOf, toSig, type Sig } from '@barocss/cad-model/engine';
 import {
@@ -479,19 +480,7 @@ export function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
 }
 
-export function splitTargetAndAlias(rawHeader: string, construct: string): { targetId: string; trailingAlias: string; rest: string } {
-  const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
-  if (!m) throw new Error(`${construct} requires a target body identifier`);
-  const targetId = m[1];
-  let rest = m[2].trim();
-  let trailingAlias = targetId;
-  const asTrailing = rest.match(/\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
-  if (asTrailing && asTrailing.index !== undefined) {
-    trailingAlias = asTrailing[1];
-    rest = rest.slice(0, asTrailing.index).trim();
-  }
-  return { targetId, trailingAlias, rest };
-}
+export { splitTargetAndAlias };
 
 export function resolveAlias(
   kv: Record<string, string>,

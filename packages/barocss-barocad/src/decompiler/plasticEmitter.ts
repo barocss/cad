@@ -1,8 +1,8 @@
+import { faceCentroidOfMesh as faceCentroid, unprojectEnclosureUVToWorld } from '../sharedHelpers.js';
 import { type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { cross3, dot3 } from '../compiler/parseHelpers.js';
 import { SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
-import type { SliceBody } from '../compiler/types.js';
 import { fmtNum, numDim } from './transformFolding.js';
 
 interface PlasticDecompileContext {
@@ -34,23 +34,6 @@ interface PlasticFaceEmission {
   readonly worldAt?: readonly [number, number, number];
 }
 
-function faceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  let sx = 0;
-  let sy = 0;
-  let sz = 0;
-  let count = 0;
-  for (let v = 0; v < fids.length; v++) {
-    if (fids[v] !== faceIdx) continue;
-    sx += pos[v * 3];
-    sy += pos[v * 3 + 1];
-    sz += pos[v * 3 + 2];
-    count++;
-  }
-  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
-}
-
 function projectWorldToEnclosureUV(
   world: readonly [number, number, number],
   normal: readonly [number, number, number],
@@ -65,28 +48,6 @@ function projectWorldToEnclosureUV(
   const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
   const vAxis = cross3(normal, uAxis);
   return [dot3(world, uAxis), dot3(world, vAxis)];
-}
-
-function unprojectEnclosureUVToWorld(
-  uv: readonly [number, number],
-  normal: readonly [number, number, number],
-  centroid: readonly [number, number, number],
-): [number, number, number] {
-  const ax = Math.abs(normal[0]);
-  const ay = Math.abs(normal[1]);
-  const az = Math.abs(normal[2]);
-  if (az >= 1 - 1e-6) return [uv[0], uv[1], centroid[2]];
-  if (ax >= 1 - 1e-6) return [centroid[0], uv[0], uv[1]];
-  if (ay >= 1 - 1e-6) return [uv[0], centroid[1], uv[1]];
-  const h = Math.hypot(normal[0], normal[1]);
-  const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-  const vAxis = cross3(normal, uAxis);
-  const d = dot3(centroid, normal);
-  return [
-    uv[0] * uAxis[0] + uv[1] * vAxis[0] + d * normal[0],
-    uv[0] * uAxis[1] + uv[1] * vAxis[1] + d * normal[1],
-    uv[0] * uAxis[2] + uv[1] * vAxis[2] + d * normal[2],
-  ];
 }
 
 function pickCandidateByExtreme(candidates: readonly PlanarCandidate[], extreme: 'outer' | 'inner'): PlanarCandidate {

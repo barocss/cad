@@ -1,3 +1,4 @@
+import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import { renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import type { BarocadMaterialDef } from '../types.js';
 import {
@@ -234,22 +235,6 @@ function resolveAndBuildSubpart(
   } finally {
     session.importStack.pop();
   }
-}
-
-function reduceBalancedUnion(ctx: SliceEvaluatorContext, indices: readonly number[]): number {
-  let layer = [...indices];
-  while (layer.length > 1) {
-    const next: number[] = [];
-    for (let i = 0; i < layer.length; i += 2) {
-      if (i + 1 < layer.length) {
-        next.push(ctx.pushNode({ kind: 'union', left: { node: layer[i], side: 'solid' }, right: { node: layer[i + 1], side: 'solid' } }));
-      } else {
-        next.push(layer[i]);
-      }
-    }
-    layer = next;
-  }
-  return layer[0];
 }
 
 function aabbDisjoint(

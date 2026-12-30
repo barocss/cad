@@ -1,3 +1,4 @@
+import { type BarocadDriveRow as DriveRow } from '../sharedHelpers.js';
 import { type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { composePlacementSuffix, fmtNum, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
@@ -28,8 +29,6 @@ interface DriveDecompileContext {
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
   readonly driveState: DriveDecompileState;
 }
-
-type DriveRow = NonNullable<StudioDoc['drives']>['rows'][number];
 
 function emitWheelOrCouplingPlacement(
   stmt: string,

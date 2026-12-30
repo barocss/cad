@@ -1,3 +1,4 @@
+import { applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
@@ -37,38 +38,8 @@ const VALID_ORING_GLAND_KEYS: ReadonlySet<string> = new Set([
   'd', 'w', 'at', 'depth', 'center', 'seal', 'face', 'seal_class', 'groove_class', 'as',
 ]);
 
-function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
-  if (localBodies.has(id)) {
-    throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-  }
-}
-
 function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
-}
-
-function parseAxisOpt(raw: string | undefined, construct: string): 'x' | 'y' | 'z' {
-  if (raw === undefined) return 'z';
-  const cleaned = unquote(raw).toLowerCase();
-  if (cleaned === 'x' || cleaned === 'y' || cleaned === 'z') return cleaned;
-  throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
-}
-
-function axisRotDeg(axis: 'x' | 'y' | 'z'): [number, number, number] {
-  if (axis === 'x') return [0, 90, 0];
-  if (axis === 'y') return [-90, 0, 0];
-  return [0, 0, 0];
-}
-
-function applyAxisAndTransforms(
-  ctx: SliceEvaluatorContext,
-  rootIdx: number,
-  axis: 'x' | 'y' | 'z',
-  rot: [number, number, number],
-  at: [number, number, number],
-): number {
-  const afterAxis = axis === 'z' ? rootIdx : ctx.applyTransforms(rootIdx, axisRotDeg(axis), [0, 0, 0]);
-  return ctx.applyTransforms(afterAxis, rot, at);
 }
 
 function optLen(

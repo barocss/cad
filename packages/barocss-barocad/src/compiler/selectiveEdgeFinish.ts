@@ -1,3 +1,4 @@
+import { nowMs } from '../sharedHelpers.js';
 /**
  * Connected-component and independent-set wave fallback for semantic edge filters
  * (`edges=concave | convex | top | bottom | vertical | outer | junction | all`)
@@ -14,11 +15,6 @@ const ENDPOINT_MATCH_TOL_SQ = 1e-6; // (1e-3 mm)^2
 const MAX_SUBDIVIDE_COMP_EDGES = 64;
 const MAX_SINGLE_EDGE_PROBES = 16;
 const FALLBACK_TIME_BUDGET_MS = 8_000;
-
-function nowMs(): number {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
-  return typeof perf?.now === 'function' ? perf.now() : Date.now();
-}
 
 function distSq3(a: Pt3, b: Pt3): number {
   const dx = a[0] - b[0];

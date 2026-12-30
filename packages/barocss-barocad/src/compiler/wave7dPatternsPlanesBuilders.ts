@@ -1,3 +1,4 @@
+import { parseOptNonNegLen, parsePosLen, parseIntInRange } from './builderSharedHelpers.js';
 import {
   bodyNodeOf,
   emptyDoc,
@@ -110,32 +111,8 @@ export function resolveSketchPlaneTarget(
   return { planeName, plane, ...(hasOffsetOrRot ? {} : { planeRef: rec.nodeIdx }) };
 }
 
-function parseIntInRange(raw: string | undefined, env: Readonly<Record<string, number>>, label: string, min: number, max: number): number {
-  if (raw === undefined) throw new Error(`${label} is required`);
-  const val = evalScalarExpr(raw, env, label);
-  const rounded = Math.round(val);
-  if (!Number.isFinite(val) || Math.abs(val - rounded) > 1e-6 || rounded < min || rounded > max) {
-    throw new Error(`Invalid ${label} "${raw}" (expected integer in ${min}..${max})`);
-  }
-  return rounded;
-}
-
-function parsePosLen(raw: string | undefined, env: Readonly<Record<string, number>>, label: string): number {
-  if (raw === undefined) throw new Error(`${label} is required`);
-  const val = evalLengthExpr(raw, env, label);
-  if (!Number.isFinite(val) || val <= 0) throw new Error(`Invalid ${label} "${raw}" (expected finite > 0)`);
-  return val;
-}
-
 function parseOptPosLen(raw: string | undefined, env: Readonly<Record<string, number>>, label: string): number | undefined {
   return raw === undefined ? undefined : parsePosLen(raw, env, label);
-}
-
-function parseOptNonNegLen(raw: string | undefined, env: Readonly<Record<string, number>>, label: string): number | undefined {
-  if (raw === undefined) return undefined;
-  const val = evalLengthExpr(raw, env, label);
-  if (!Number.isFinite(val) || val < 0) throw new Error(`Invalid ${label} "${raw}" (expected finite >= 0)`);
-  return val;
 }
 
 function parseFiniteVec3(raw: string, env: Readonly<Record<string, number>>, kind: 'length' | 'scalar', label: string): [number, number, number] {

@@ -1,3 +1,4 @@
+import { boxLInfDiff, type BoundsBox, type EvaluatedBodies, nowMs } from './sharedHelpers.js';
 import { classifyBarocadError } from './compiler/diagnostics.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { checkBrep, evaluateDoc } from '@barocss/cad-model/engine';
@@ -6,28 +7,6 @@ import { partBrepsBarocadDocCached } from './compiler/sliceEvalCache.js';
 import { decompileStudioDocToBarocad } from './decompiler.js';
 import { countWeldedMeshManifoldEdges } from './stepAndMeshManifold.js';
 import type { BarocadVerificationOptions, BarocadVerificationReport } from './types.js';
-
-function nowMs(): number {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
-  return typeof perf?.now === 'function' ? perf.now() : Date.now();
-}
-
-type EvaluatedBodies = Extract<ReturnType<typeof evaluateDoc>, { ok: true }>['bodies'];
-type BoundsBox = {
-  readonly min: readonly [number, number, number];
-  readonly max: readonly [number, number, number];
-};
-
-function boxLInfDiff(a: BoundsBox, b: BoundsBox): number {
-  return Math.max(
-    Math.abs(a.min[0] - b.min[0]),
-    Math.abs(a.min[1] - b.min[1]),
-    Math.abs(a.min[2] - b.min[2]),
-    Math.abs(a.max[0] - b.max[0]),
-    Math.abs(a.max[1] - b.max[1]),
-    Math.abs(a.max[2] - b.max[2]),
-  );
-}
 
 function sceneDiagonalMm(bodies: EvaluatedBodies): number {
   let min0 = Infinity, min1 = Infinity, min2 = Infinity;

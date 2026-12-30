@@ -1,3 +1,4 @@
+import { matMul3, type Mat3 } from '../sharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { filterTargetEdges } from './edgeFilterClassification.js';
 import {
@@ -15,30 +16,11 @@ const VALID_HOLLOW_FILL_KEYS: ReadonlySet<string> = new Set([
   'tank', 'wall', 'fill_ratio', 'clearance', 'corner_r', 'color', 'material',
 ]);
 
-type Mat3 = readonly [
-  number, number, number,
-  number, number, number,
-  number, number, number,
-];
 type Vec3 = readonly [number, number, number];
 
 const IDENTITY_MAT3: Mat3 = [1, 0, 0, 0, 1, 0, 0, 0, 1];
 const RAD_TO_DEG = 180 / Math.PI;
 const DEG_TO_RAD = Math.PI / 180;
-
-function matMul3(a: Mat3, b: Mat3): Mat3 {
-  return [
-    a[0] * b[0] + a[1] * b[3] + a[2] * b[6],
-    a[0] * b[1] + a[1] * b[4] + a[2] * b[7],
-    a[0] * b[2] + a[1] * b[5] + a[2] * b[8],
-    a[3] * b[0] + a[4] * b[3] + a[5] * b[6],
-    a[3] * b[1] + a[4] * b[4] + a[5] * b[7],
-    a[3] * b[2] + a[4] * b[5] + a[5] * b[8],
-    a[6] * b[0] + a[7] * b[3] + a[8] * b[6],
-    a[6] * b[1] + a[7] * b[4] + a[8] * b[7],
-    a[6] * b[2] + a[7] * b[5] + a[8] * b[8],
-  ];
-}
 
 function matVec3(m: Mat3, v: Vec3): [number, number, number] {
   return [

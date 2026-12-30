@@ -1,3 +1,5 @@
+import { type SharedDecompileContext as SheetMetalDecompileContext } from './decompilerSharedHelpers.js';
+import { faceMeshArea as sheetFaceArea, faceCentroidOfMesh as sheetFaceCentroid } from '../sharedHelpers.js';
 import { type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { cross3, dot3, normalize3 } from '../compiler/parseHelpers.js';
 import {
@@ -8,7 +10,6 @@ import {
 } from '../compiler/sheetEdgeFrame.js';
 import { resolveSheetThickness } from '../compiler/sheetMetalBuilders.js';
 import { evaluateNodeParentBodyCached, getNodeParentBrepCached } from '../compiler/sliceEvalCache.js';
-import type { SliceBody } from '../compiler/types.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
   detectPlaneSpec,
@@ -18,56 +19,6 @@ import {
   numDim,
   transformSuffix,
 } from './transformFolding.js';
-
-interface SheetMetalDecompileContext {
-  readonly doc: StudioDoc;
-  readonly nodes: readonly ModelNode[];
-  readonly params: Readonly<Record<string, number>>;
-  readonly bodyIdOfNode: Map<number, string>;
-  readonly foldTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
-  readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
-  readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
-  readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
-  readonly nextSketchId: () => string;
-}
-
-function sheetFaceCentroid(body: SliceBody, faceIdx: number): [number, number, number] {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  let sx = 0;
-  let sy = 0;
-  let sz = 0;
-  let count = 0;
-  for (let v = 0; v < fids.length; v++) {
-    if (fids[v] !== faceIdx) continue;
-    sx += pos[v * 3];
-    sy += pos[v * 3 + 1];
-    sz += pos[v * 3 + 2];
-    count++;
-  }
-  return count === 0 ? [0, 0, 0] : [sx / count, sy / count, sz / count];
-}
-
-function sheetFaceArea(body: SliceBody, faceIdx: number): number {
-  const pos = body.mesh.positions;
-  const fids = body.mesh.faceOfVertex;
-  const idx = body.mesh.indices;
-  let area = 0;
-  for (let t = 0; t + 2 < idx.length; t += 3) {
-    const a = idx[t];
-    if (fids[a] !== faceIdx) continue;
-    const b = idx[t + 1];
-    const c = idx[t + 2];
-    const abx = pos[b * 3] - pos[a * 3];
-    const aby = pos[b * 3 + 1] - pos[a * 3 + 1];
-    const abz = pos[b * 3 + 2] - pos[a * 3 + 2];
-    const acx = pos[c * 3] - pos[a * 3];
-    const acy = pos[c * 3 + 1] - pos[a * 3 + 1];
-    const acz = pos[c * 3 + 2] - pos[a * 3 + 2];
-    area += 0.5 * Math.hypot(aby * acz - abz * acy, abz * acx - abx * acz, abx * acy - aby * acx);
-  }
-  return area;
-}
 
 function formatSemanticSheetFaceArg(
   doc: StudioDoc,

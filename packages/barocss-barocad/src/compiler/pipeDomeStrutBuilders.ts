@@ -1,3 +1,4 @@
+import { assertUniqueBodyId, parseAxisOpt as parsePrincipalAxisOpt } from './builderSharedHelpers.js';
 import type { DocPlane, LoopSegment, SweepCurvePath } from '@barocss/cad-model/doc';
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
@@ -51,24 +52,11 @@ const VALID_HELIX_KEYS: ReadonlySet<string> = new Set([
   'r', 'R', 'radius', 'pitch', 'p', 'turns', 'n', 'wire', 'wire_r', 'left', 'at', 'rot', 'color', 'material',
 ]);
 
-function parsePrincipalAxisOpt(raw: string | undefined, construct: string): 'x' | 'y' | 'z' {
-  if (raw === undefined) return 'z';
-  const cleaned = raw.replace(/^["']|["']$/g, '').trim().toLowerCase();
-  if (cleaned === 'x' || cleaned === 'y' || cleaned === 'z') return cleaned;
-  throw new Error(`Invalid ${construct} axis "${raw}" (expected x | y | z)`);
-}
-
 function parseAnchorOpt(raw: string | undefined, construct: string): 'center' | 'base' {
   if (raw === undefined) return 'center';
   const cleaned = raw.replace(/^["']|["']$/g, '').trim().toLowerCase();
   if (cleaned === 'center' || cleaned === 'base') return cleaned;
   throw new Error(`Invalid ${construct} anchor "${raw}" (expected center | base)`);
-}
-
-function assertUniqueBodyId(localBodies: ReadonlyMap<string, BodyRecord>, id: string): void {
-  if (localBodies.has(id)) {
-    throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-  }
 }
 
 function approxSweepPathLength(path: SweepCurvePath): number {

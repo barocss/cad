@@ -1,3 +1,4 @@
+import { vec3Near, cross3, fmtCurveNum as fmtAngle } from '../sharedHelpers.js';
 import {
   bodyKey,
   type Dim,
@@ -68,11 +69,7 @@ export function fmtNum(n: number): string {
 }
 
 /** High-precision angle formatter (9 decimals) so compound 3-axis Euler + mirror poses round-trip cleanly (#6215). */
-export function fmtAngle(n: number): string {
-  if (!Number.isFinite(n)) return '0';
-  const r = Math.round(n * 1e9) / 1e9;
-  return Object.is(r, -0) ? '0' : String(r);
-}
+export { fmtAngle };
 export const fmtAngleVec3 = (v: readonly [number, number, number]): string =>
   `[${fmtAngle(v[0])}, ${fmtAngle(v[1])}, ${fmtAngle(v[2])}]`;
 export const isZeroAngleVec3 = (v: readonly [number, number, number]): boolean =>
@@ -99,24 +96,9 @@ export function dot3(a: readonly [number, number, number], b: readonly [number, 
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
-export function cross3(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
-}
+export { cross3 };
 
-export function vec3Near(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-  eps = 1e-5,
-): boolean {
-  return Math.abs(a[0] - b[0]) <= eps && Math.abs(a[1] - b[1]) <= eps && Math.abs(a[2] - b[2]) <= eps;
-}
+export { vec3Near };
 
 export function rotateVec3(
   v: readonly [number, number, number],

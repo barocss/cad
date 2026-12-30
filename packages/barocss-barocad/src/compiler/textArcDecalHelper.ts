@@ -1,3 +1,5 @@
+import { cross3 as cross3Arr } from '../sharedHelpers.js';
+import { reduceBalancedUnion as reduceBalancedUnionLocal, type ArcSweepSpec } from './builderSharedHelpers.js';
 import type { DocPlane, ModelNode } from '@barocss/cad-model/doc';
 import {
   layoutVectorTextCharGroups,
@@ -21,11 +23,7 @@ export interface ScaleTicksLabelsSpec {
   readonly customLabels?: readonly string[];
 }
 
-export interface ArcSweepSpec {
-  readonly startDeg: number;
-  readonly spanDeg: number;
-  readonly clockwise: boolean;
-}
+export type { ArcSweepSpec };
 
 export interface CurvedTextHostLike {
   readonly kind: 'cylinder' | 'cone';
@@ -46,17 +44,6 @@ export interface PlanarTextHostLike {
   readonly normal: readonly [number, number, number];
   readonly uAxis: readonly [number, number, number];
   readonly vAxis: readonly [number, number, number];
-}
-
-function cross3Arr(
-  a: readonly [number, number, number],
-  b: readonly [number, number, number],
-): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
 }
 
 function norm3Arr(v: readonly [number, number, number]): [number, number, number] {
@@ -85,22 +72,6 @@ function frameToEulerXYZDeg(
   }
   const toDeg = 180 / Math.PI;
   return [alpha * toDeg, beta * toDeg, gamma * toDeg];
-}
-
-function reduceBalancedUnionLocal(ctx: SliceEvaluatorContext, indices: readonly number[]): number {
-  let layer = [...indices];
-  while (layer.length > 1) {
-    const next: number[] = [];
-    for (let i = 0; i < layer.length; i += 2) {
-      if (i + 1 < layer.length) {
-        next.push(ctx.pushNode({ kind: 'union', left: { node: layer[i], side: 'solid' }, right: { node: layer[i + 1], side: 'solid' } }));
-      } else {
-        next.push(layer[i]);
-      }
-    }
-    layer = next;
-  }
-  return layer[0];
 }
 
 const CANONICAL_XY_PLANE: DocPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };

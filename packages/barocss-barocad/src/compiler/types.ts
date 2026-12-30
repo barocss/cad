@@ -1,3 +1,4 @@
+import { type Mat3 } from '../sharedHelpers.js';
 import type { DocPlane, ModelNode, Side, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
 import type { Brep, evaluateDoc } from '@barocss/cad-model/engine';
 import type {
@@ -374,11 +375,7 @@ export const GRAZING_MICRO_SHIFTS_MM: readonly [number, number, number][] = [
   [0, 0, -0.025],
 ];
 
-export type Mat3 = readonly [
-  number, number, number,
-  number, number, number,
-  number, number, number,
-];
+export type { Mat3 };
 
 export type AnalyticSectionSpec =
   | { readonly kind: 'circle'; readonly r: number; readonly cx: number; readonly cy: number }

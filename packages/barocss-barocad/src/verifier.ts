@@ -1,3 +1,4 @@
+import { boxLInfDiff, type BoundsBox, type EvaluatedBodies, nowMs } from './sharedHelpers.js';
 import { bodyKey, emptyDoc, prefixDoc, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { checkBrep, evaluateDoc, exportStep, exportStudioStep, type Brep } from '@barocss/cad-model/engine';
 import { compileBarocad, formatKernelEvalError } from './compiler.js';
@@ -17,11 +18,6 @@ import type {
 
 export { verifyStepClosedShellManifoldText };
 
-function nowMs(): number {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance;
-  return typeof perf?.now === 'function' ? perf.now() : Date.now();
-}
-
 function countActiveDslLines(source: string): number {
   return source
     .split(/\r?\n/)
@@ -29,12 +25,6 @@ function countActiveDslLines(source: string): number {
     .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//'))
     .length;
 }
-
-type EvaluatedBodies = Extract<ReturnType<typeof evaluateDoc>, { ok: true }>['bodies'];
-type BoundsBox = {
-  readonly min: readonly [number, number, number];
-  readonly max: readonly [number, number, number];
-};
 
 function unionAabb(bodies: EvaluatedBodies): BoundsBox {
   let min0 = Infinity, min1 = Infinity, min2 = Infinity;
@@ -49,17 +39,6 @@ function unionAabb(bodies: EvaluatedBodies): BoundsBox {
     if (bb.max[2] > max2) max2 = bb.max[2];
   }
   return { min: [min0, min1, min2], max: [max0, max1, max2] };
-}
-
-function boxLInfDiff(a: BoundsBox, b: BoundsBox): number {
-  return Math.max(
-    Math.abs(a.min[0] - b.min[0]),
-    Math.abs(a.min[1] - b.min[1]),
-    Math.abs(a.min[2] - b.min[2]),
-    Math.abs(a.max[0] - b.max[0]),
-    Math.abs(a.max[1] - b.max[1]),
-    Math.abs(a.max[2] - b.max[2]),
-  );
 }
 
 interface MatchedBodyComparison {

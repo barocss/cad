@@ -1,5 +1,7 @@
-import type { Dim, ModelNode, StudioDoc } from '@barocss/cad-model/doc';
-import { composePlacementSuffix, fmtNum, numDim, transformSuffix } from './transformFolding.js';
+import { type Mat3 } from '../sharedHelpers.js';
+import { placementSuffix, optDimArg } from './decompilerSharedHelpers.js';
+import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { fmtNum, numDim, transformSuffix } from './transformFolding.js';
 
 export interface Wave7bDecompileState {
   readonly emittedRingRows: Set<string>;
@@ -18,12 +20,6 @@ interface Wave7bDecompileContext {
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
   readonly wave7bState: Wave7bDecompileState;
 }
-
-type Mat3 = readonly [
-  number, number, number,
-  number, number, number,
-  number, number, number,
-];
 
 function eulerToMat3(rotDeg: readonly [number, number, number]): Mat3 {
   const rx = (rotDeg[0] * Math.PI) / 180;
@@ -110,27 +106,6 @@ function resolveRefId(
     return undefined;
   }
   return undefined;
-}
-
-function optDimArg(key: string, val: Dim | undefined, params: Readonly<Record<string, number>>): string {
-  return val !== undefined ? `${key}=${fmtNum(numDim(val, params, 0))}` : '';
-}
-
-function placementSuffix(
-  center: readonly [Dim, Dim] | undefined,
-  from: Dim | undefined,
-  rotation: number | undefined,
-  rot: [number, number, number],
-  at: [number, number, number],
-  params: Readonly<Record<string, number>>,
-): string {
-  const localAt: [number, number, number] = [
-    center ? numDim(center[0], params, 0) : 0,
-    center ? numDim(center[1], params, 0) : 0,
-    from !== undefined ? numDim(from, params, 0) : 0,
-  ];
-  const localRot: [number, number, number] = [0, 0, rotation ?? 0];
-  return composePlacementSuffix(rot, at, localRot, localAt);
 }
 
 /**

@@ -1,3 +1,4 @@
+import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import { layoutVectorTextStrokes } from '../glyphs.js';
@@ -590,28 +591,6 @@ function inspectExtremalPlanarFaceBounds(
     return { hasPlanarFace: false, minU: 0, maxU: 0, minV: 0, maxV: 0, faces: [] };
   }
   return { hasPlanarFace: true, minU, maxU, minV, maxV, faces };
-}
-
-function reduceBalancedUnion(ctx: SliceEvaluatorContext, bodyIndices: readonly number[]): number {
-  let layer = [...bodyIndices];
-  while (layer.length > 1) {
-    const next: number[] = [];
-    for (let i = 0; i < layer.length; i += 2) {
-      if (i + 1 < layer.length) {
-        next.push(
-          ctx.pushNode({
-            kind: 'union',
-            left: { node: layer[i], side: 'solid' },
-            right: { node: layer[i + 1], side: 'solid' },
-          }),
-        );
-      } else {
-        next.push(layer[i]);
-      }
-    }
-    layer = next;
-  }
-  return layer[0];
 }
 
 export function tryEmitThreadOrTextModifier(

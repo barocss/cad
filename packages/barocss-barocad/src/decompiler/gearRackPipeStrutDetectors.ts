@@ -1,3 +1,4 @@
+import { buildStrutXAxis as buildStrutXAxisDecomp } from '../sharedHelpers.js';
 import type { ModelNode, SketchNode } from '@barocss/cad-model/doc';
 import { eulerXYZToMat3, mat3ToEulerXYZ, mulMat3 } from '../compiler/parseHelpers.js';
 import {
@@ -791,13 +792,7 @@ export function tryDetectRackPolygon(
   return { teeth, mod, baseH, pressureAngleDeg: cleanPa, phaseMm };
 }
 
-export function buildStrutXAxisDecomp(u: readonly [number, number, number]): [number, number, number] {
-  const xy = Math.hypot(u[0], u[1]);
-  if (xy > 1e-6) {
-    return [-u[1] / xy, u[0] / xy, 0];
-  }
-  return [1, 0, 0];
-}
+export { buildStrutXAxisDecomp };
 
 export function tryDetectRectHoleWall(
   sk: Extract<SketchNode, { profile: 'rectangle' }>,

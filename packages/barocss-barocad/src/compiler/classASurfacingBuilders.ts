@@ -1,5 +1,6 @@
+import { buildFaceSigMap } from './builderSharedHelpers.js';
 import { bodyKey, type BandSide, type ModelNode, type Side } from '@barocss/cad-model/doc';
-import { partBreps, signaturesOf, toSig, type Brep, type Sig } from '@barocss/cad-model/engine';
+import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import {
   assertAllowedKvKeys,
   dot3,
@@ -219,16 +220,6 @@ function expandNativeFaceSelection(body: SliceBody, rawToken: string, targetId: 
   const faceRes = resolvePersistentFaceToken(cleaned, allCandidates);
   if (faceRes.match) return [faceRes.match];
   throw new Error(`${construct} could not find face "${cleaned}" on "${targetId}"${formatRefCandidatesSuffix(faceRes)}`);
-}
-
-function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {
-  const { faces: sigMap } = signaturesOf(body, 'individual');
-  const out: Record<string, Sig> = {};
-  for (const name of faceNames) {
-    const sig = sigMap.get(name) ?? sigMap.get(name.replace(/#\d+$/, ''));
-    if (sig) out[name] = toSig(sig);
-  }
-  return out;
 }
 
 function openBoundaryEdgesOnDirection(brep: Brep, dirVec: readonly [number, number, number]): string[] {

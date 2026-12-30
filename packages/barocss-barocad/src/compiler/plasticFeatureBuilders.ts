@@ -1,3 +1,5 @@
+import { unprojectEnclosureUVToWorld } from '../sharedHelpers.js';
+import { finalizeModifierBody as finalizePlasticModifier } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { emitHollowFillStatement } from './hollowFillBuilder.js';
 import {
@@ -224,28 +226,6 @@ function projectWorldToEnclosureUV(
   return [dot3(world, uAxis), dot3(world, vAxis)];
 }
 
-function unprojectEnclosureUVToWorld(
-  uv: readonly [number, number],
-  normal: readonly [number, number, number],
-  centroid: readonly [number, number, number],
-): [number, number, number] {
-  const ax = Math.abs(normal[0]);
-  const ay = Math.abs(normal[1]);
-  const az = Math.abs(normal[2]);
-  if (az >= 1 - 1e-6) return [uv[0], uv[1], centroid[2]];
-  if (ax >= 1 - 1e-6) return [centroid[0], uv[0], uv[1]];
-  if (ay >= 1 - 1e-6) return [uv[0], centroid[1], uv[1]];
-  const h = Math.hypot(normal[0], normal[1]);
-  const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-  const vAxis = cross3(normal, uAxis);
-  const d = dot3(centroid, normal);
-  return [
-    uv[0] * uAxis[0] + uv[1] * vAxis[0] + d * normal[0],
-    uv[0] * uAxis[1] + uv[1] * vAxis[1] + d * normal[1],
-    uv[0] * uAxis[2] + uv[1] * vAxis[2] + d * normal[2],
-  ];
-}
-
 function orientedRibAabb(
   from: readonly [number, number, number],
   to: readonly [number, number, number],
@@ -271,21 +251,6 @@ function orientedRibAabb(
     }
   }
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
-}
-
-function finalizePlasticModifier(
-  localBodies: Map<string, BodyRecord>,
-  targetId: string,
-  aliasId: string,
-  target: BodyRecord,
-  newNodeIdx: number,
-): void {
-  if (aliasId === targetId) {
-    localBodies.set(targetId, { ...target, nodeIdx: newNodeIdx, loftMeta: undefined });
-  } else {
-    target.consumed = true;
-    localBodies.set(aliasId, { ...target, nodeIdx: newNodeIdx, rootIdx: newNodeIdx, consumed: false, loftMeta: undefined });
-  }
 }
 
 export function tryEmitPlasticFeatureStatement(
