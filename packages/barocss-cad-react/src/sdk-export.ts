@@ -4,6 +4,7 @@
  * directly from a `@barocss/cad` snapshot, B-rep, or projection item list (#3362).
  */
 import * as React from 'react';
+import { toError } from './internal-helpers.js';
 import { tessellateBrep, type Brep } from '@barocss/cad/brep';
 import {
   encodeBinaryStl,
@@ -476,10 +477,6 @@ export function triggerCadExportDownload(artifact: CadExportArtifact): boolean {
       }
     }
   }
-}
-
-function toError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
 }
 
 /**

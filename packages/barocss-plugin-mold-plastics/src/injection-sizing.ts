@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export interface ClampForceInput {
   /** Total projected cavity + runner area perpendicular to mold opening in mm^2 (must be > 0). */
   projectedAreaMm2: number;
@@ -33,12 +35,6 @@ export interface CoolingTimeInput {
 
 const STANDARD_GRAVITY = 9.80665;
 const DEFAULT_SAFETY_FACTOR = 1.15;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
 
 /**
  * Estimates injection-molding press clamping force from projected area and cavity pressure.

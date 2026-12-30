@@ -1,6 +1,7 @@
 // Non-destructive per-process manufacturing intent setups (FDM sacrificial bridges, 3MF modifier volumes,
 // export-only STL/3MF synthesis, laser overlays, and 3D PMI callout orchestration) (#3901).
 import { encodeBinaryStl, faceGeometry, type Brep } from '@barocss/cad';
+import { escXml } from '../util/guards';
 import type {
   ManufacturingCallout,
   ManufacturingDiagnostic,
@@ -145,9 +146,6 @@ const MODIFIER_COLORS: Readonly<Record<ManufacturingModifierKind, string>> = {
   'laser-engrave': '#EC4899',
   'laser-kerf': '#06B6D4',
 };
-
-const escXml = (s: string): string =>
-  s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const isVec3 = (v: unknown): v is Vec3 =>
   Array.isArray(v) && v.length === 3 && v.every(x => typeof x === 'number' && Number.isFinite(x));

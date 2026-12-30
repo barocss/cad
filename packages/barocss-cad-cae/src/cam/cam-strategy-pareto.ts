@@ -9,6 +9,7 @@
  *   weighted Utopia knee-point selection (`../analysis/design-sweep.js`)
  */
 
+import { isPlainObjectRecord as isPlainObject } from '../internal/validation.js';
 import {
   MACHINING_WORKPIECE_MATERIALS,
   analyzeMillingCuttingPhysics,
@@ -392,10 +393,6 @@ const HARD_MAX_CANDIDATES = 5000;
 function round6(v: number): number {
   const r = Math.round(v * 1e6) / 1e6;
   return Object.is(r, -0) ? 0 : r;
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function requirePositiveFinite(value: unknown, field: string, code: CamStrategyErrorCode = 'CAM_STRATEGY_INVALID_INPUT'): number {

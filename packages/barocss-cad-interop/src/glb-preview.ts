@@ -215,6 +215,38 @@ function encodeUint32Bytes(values: Uint32Array): Uint8Array {
   return bytes;
 }
 
+interface GlbBinaryState {
+  readonly chunks: Uint8Array[];
+  readonly bufferViews: BufferView[];
+  readonly accessors: Accessor[];
+  binaryLength: number;
+}
+
+function glbAppendBytes(st: GlbBinaryState, bytes: Uint8Array, target: number): number {
+  const padding = align4(st.binaryLength) - st.binaryLength;
+  if (padding) {
+    st.chunks.push(new Uint8Array(padding));
+    st.binaryLength += padding;
+  }
+  const view = st.bufferViews.length;
+  st.bufferViews.push({ buffer: 0, byteOffset: st.binaryLength, byteLength: bytes.byteLength, target });
+  st.chunks.push(bytes);
+  st.binaryLength += bytes.byteLength;
+  return view;
+}
+
+function glbAddAttribute(st: GlbBinaryState, values: Float32Array, type: 'VEC2' | 'VEC3' | 'VEC4'): number {
+  const accessor = st.accessors.length;
+  const width = type === 'VEC4' ? 4 : type === 'VEC3' ? 3 : 2;
+  st.accessors.push({
+    bufferView: glbAppendBytes(st, encodeFloat32Bytes(values), ARRAY_BUFFER),
+    componentType: FLOAT,
+    count: values.length / width,
+    type,
+  });
+  return accessor;
+}
+
 function encodeMeshes(
   meshes: PreparedCadMesh[], metadata: Record<string, unknown>[],
   native?: { curves: NativeGlbCurve[]; assetMetadata: Record<string, unknown>; maxBytes: number },
@@ -225,37 +257,18 @@ function encodeMeshes(
   readonly uvReport?: GlbUvReport;
   readonly materials: GlbPbrMaterialOutput[];
 } {
-  const chunks: Uint8Array[] = [];
-  const bufferViews: BufferView[] = [];
-  const accessors: Accessor[] = [];
-  let binaryLength = 0;
+  const bin: GlbBinaryState = {
+    chunks: [],
+    bufferViews: [],
+    accessors: [],
+    binaryLength: 0,
+  };
+  const { chunks, bufferViews, accessors } = bin;
 
   const enableUv = uvPbr?.textureUv === true;
   const hasCustomMaterials = uvPbr?.materials !== undefined;
   const hasCustomColors = uvPbr?.vertexColors !== undefined;
   const enhancedMode = enableUv || hasCustomMaterials || hasCustomColors;
-
-  function append(bytes: Uint8Array, target: number): number {
-    const padding = align4(binaryLength) - binaryLength;
-    if (padding) { chunks.push(new Uint8Array(padding)); binaryLength += padding; }
-    const view = bufferViews.length;
-    bufferViews.push({ buffer: 0, byteOffset: binaryLength, byteLength: bytes.byteLength, target });
-    chunks.push(bytes);
-    binaryLength += bytes.byteLength;
-    return view;
-  }
-
-  function attribute(values: Float32Array, type: 'VEC2' | 'VEC3' | 'VEC4'): number {
-    const accessor = accessors.length;
-    const width = type === 'VEC4' ? 4 : type === 'VEC3' ? 3 : 2;
-    accessors.push({
-      bufferView: append(encodeFloat32Bytes(values), ARRAY_BUFFER),
-      componentType: FLOAT,
-      count: values.length / width,
-      type,
-    });
-    return accessor;
-  }
 
   const surfaceMaterials: GlbPbrMaterialOutput[] = [];
   const surfaceReports: CadPreviewGlbSurfaceReport[] = [];
@@ -332,7 +345,7 @@ function encodeMeshes(
       });
     }
 
-    const position = attribute(posF32, 'VEC3');
+    const position = glbAddAttribute(bin, posF32, 'VEC3');
     const boundsMin = [Infinity, Infinity, Infinity], boundsMax = [-Infinity, -Infinity, -Infinity];
     for (let index = 0; index < posF32.length; index += 3) {
       for (let axis = 0; axis < 3; axis++) {
@@ -342,35 +355,35 @@ function encodeMeshes(
     }
     accessors[position].min = boundsMin;
     accessors[position].max = boundsMax;
-    const normal = attribute(normF32, 'VEC3');
+    const normal = glbAddAttribute(bin, normF32, 'VEC3');
     // CAD parameters are application data. They are kept strictly separate from normalized TEXCOORD_0 UVs.
-    const parameter = attribute(cadUvF32, 'VEC2');
+    const parameter = glbAddAttribute(bin, cadUvF32, 'VEC2');
     const attributes: Record<string, number> = {
       POSITION: position,
       NORMAL: normal,
       _CAD_UV: parameter,
     };
     if (texUvF32 && uvMin && uvMax) {
-      const texCoord = attribute(texUvF32, 'VEC2');
+      const texCoord = glbAddAttribute(bin, texUvF32, 'VEC2');
       accessors[texCoord].min = [uvMin[0], uvMin[1]];
       accessors[texCoord].max = [uvMax[0], uvMax[1]];
       attributes.TEXCOORD_0 = texCoord;
     }
     if (colorF32) {
-      attributes.COLOR_0 = attribute(colorF32, 'VEC4');
+      attributes.COLOR_0 = glbAddAttribute(bin, colorF32, 'VEC4');
     }
 
     const indices = accessors.length;
     if (idxBuf instanceof Uint32Array) {
       accessors.push({
-        bufferView: append(encodeUint32Bytes(idxBuf), ELEMENT_ARRAY_BUFFER),
+        bufferView: glbAppendBytes(bin, encodeUint32Bytes(idxBuf), ELEMENT_ARRAY_BUFFER),
         componentType: UNSIGNED_INT,
         count: idxBuf.length,
         type: 'SCALAR',
       });
     } else {
       accessors.push({
-        bufferView: append(encodeUint16Bytes(idxBuf), ELEMENT_ARRAY_BUFFER),
+        bufferView: glbAppendBytes(bin, encodeUint16Bytes(idxBuf), ELEMENT_ARRAY_BUFFER),
         componentType: UNSIGNED_SHORT,
         count: idxBuf.length,
         type: 'SCALAR',
@@ -414,7 +427,7 @@ function encodeMeshes(
       if (curve.positions[a] === curve.positions[b] && curve.positions[a + 1] === curve.positions[b + 1] &&
           curve.positions[a + 2] === curve.positions[b + 2]) throw new RangeError('GLB Curve has a collapsed segment');
     }
-    const position = attribute(curve.positions, 'VEC3');
+    const position = glbAddAttribute(bin, curve.positions, 'VEC3');
     const boundsMin = [Infinity, Infinity, Infinity], boundsMax = [-Infinity, -Infinity, -Infinity];
     for (let index = 0; index < curve.positions.length; index += 3) {
       for (let axis = 0; axis < 3; axis++) {
@@ -425,7 +438,7 @@ function encodeMeshes(
     accessors[position].min = boundsMin;
     accessors[position].max = boundsMax;
     const indices = accessors.length;
-    accessors.push({ bufferView: append(encodeUint16Bytes(Uint16Array.from({ length: pointCount }, (_, index) => index)),
+    accessors.push({ bufferView: glbAppendBytes(bin, encodeUint16Bytes(Uint16Array.from({ length: pointCount }, (_, index) => index)),
       ELEMENT_ARRAY_BUFFER), componentType: UNSIGNED_SHORT, count: pointCount, type: 'SCALAR' });
     return { name: curve.curveId, primitives: [{ attributes: { POSITION: position }, indices, material: curveMaterialIndex, mode: 3 }] };
   });
@@ -457,7 +470,7 @@ function encodeMeshes(
       ? { barocss: { uvReport: combinedUvReport } }
       : undefined;
 
-  const paddedBinaryLength = align4(binaryLength);
+  const paddedBinaryLength = align4(bin.binaryLength);
   const document = {
     asset: {
       version: '2.0',

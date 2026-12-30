@@ -1,3 +1,5 @@
+import { isFiniteVec3 } from './internal-helpers.js';
+
 export type AssemblyVec3 = readonly [number, number, number];
 
 export interface AssemblyTransform {
@@ -73,15 +75,6 @@ export interface AssemblyDslSummary {
   readonly maxDepth: number;
 }
 
-function isFiniteVec3(v: unknown): v is AssemblyVec3 {
-  return (
-    Array.isArray(v) &&
-    v.length === 3 &&
-    Number.isFinite(v[0]) &&
-    Number.isFinite(v[1]) &&
-    Number.isFinite(v[2])
-  );
-}
 
 function assertUniqueId(seen: Set<string>, id: string, label: string): void {
   if (typeof id !== 'string' || id.trim().length === 0) {

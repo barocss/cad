@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export interface BeltDriveInput {
   /** Driver pulley pitch diameter in millimetres (must be > 0). */
   driverPitchDiameterMm: number;
@@ -20,12 +22,6 @@ export interface BeltDriveGeometry {
   driverWrapAngleDeg: number;
   /** Belt wrap angle on the driven pulley in degrees. */
   drivenWrapAngleDeg: number;
-}
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
 }
 
 function validateBeltDriveInput(input: BeltDriveInput): void {

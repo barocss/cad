@@ -7,6 +7,7 @@
 // and flat 2D boundary contour extraction.
 
 import type { Brep } from '@barocss/cad';
+import { cross3 } from '../internal/validation.js';
 import { tessellateBrep } from '@barocss/cad/brep';
 import type { BrepTessellationOptions } from '@barocss/cad';
 
@@ -65,14 +66,6 @@ function sub3(a: readonly [number, number, number], b: readonly [number, number,
 
 function dot3(a: readonly [number, number, number], b: readonly [number, number, number]): number {
   return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-function cross3(a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] {
-  return [
-    a[1] * b[2] - a[2] * b[1],
-    a[2] * b[0] - a[0] * b[2],
-    a[0] * b[1] - a[1] * b[0],
-  ];
 }
 
 function norm3(a: readonly [number, number, number]): number {

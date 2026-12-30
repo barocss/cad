@@ -256,6 +256,52 @@ function transformedBounds(geometry: PreparedTriangleGeometry, world: Matrix4, n
   Object.freeze(min); Object.freeze(max); return Object.freeze({ min, max });
 }
 
+function resolveSceneNodeDepth(
+  source: EngineSceneNodeV0,
+  nodeMap: ReadonlyMap<string, EngineSceneNodeV0>,
+  depths: Map<string, number>,
+  visiting: Set<string>,
+): number {
+  const known = depths.get(source.id);
+  if (known !== undefined) return known;
+  check(!visiting.has(source.id), CODE.REFERENCE, 'Node parent graph contains a cycle');
+  visiting.add(source.id);
+  const count = source.parentId === null ? 1 : resolveSceneNodeDepth(nodeMap.get(source.parentId)!, nodeMap, depths, visiting) + 1;
+  check(count <= 16, CODE.BUDGET, 'Node hierarchy exceeds depth16');
+  visiting.delete(source.id);
+  depths.set(source.id, count);
+  return count;
+}
+
+function buildPreparedSceneNode(
+  source: EngineSceneNodeV0,
+  nodeMap: ReadonlyMap<string, EngineSceneNodeV0>,
+  resources: ReadonlyMap<string, PreparedTriangleGeometry>,
+  preparedMap: Map<string, PreparedEngineSceneNode>,
+): PreparedEngineSceneNode {
+  const existing = preparedMap.get(source.id);
+  if (existing) return existing;
+  const parent = source.parentId === null ? null : buildPreparedSceneNode(nodeMap.get(source.parentId)!, nodeMap, resources, preparedMap);
+  const local = localMatrix(source), worldMatrix = parent ? multiply(parent.worldMatrix, local) : local;
+  const normal = normalMatrix(worldMatrix, CODE.TRANSFORM), worldMatrixF32 = floatMatrix(worldMatrix), normalMatrixF32 = floatMatrix(normal);
+  normalMatrix(worldMatrixF32, CODE.REPRESENTATION);
+  const bounds = source.type === 'mesh' ? transformedBounds(resources.get(source.geometryId)!, worldMatrix, normal, worldMatrixF32, normalMatrixF32) : null;
+  Object.freeze(worldMatrix); Object.freeze(normal);
+  const prepared = Object.freeze({
+    id: source.id,
+    type: source.type,
+    parentId: source.parentId,
+    effectiveVisible: source.visible && (parent === null || parent.effectiveVisible),
+    worldMatrix,
+    normalMatrix: normal,
+    worldMatrixF32,
+    normalMatrixF32,
+    bounds,
+  });
+  preparedMap.set(source.id, prepared);
+  return prepared;
+}
+
 /** Prepare one independent engine scene0, including hidden resources and mesh instances. */
 export function prepareEngineScene(input: unknown): PreparedEngineScene {
   return guard(CODE.INPUT, 'Own scene reflection refused', () => {
@@ -283,33 +329,14 @@ export function prepareEngineScene(input: unknown): PreparedEngineScene {
       vertexWork += geometry.vertexCount; check(vertexWork <= 524288, CODE.BUDGET, 'Mesh vertex work including hidden exceeds524288');
     }
     const depths = new Map<string, number>(), visiting = new Set<string>();
-    function depth(source: EngineSceneNodeV0): number {
-      const known = depths.get(source.id); if (known !== undefined) return known;
-      check(!visiting.has(source.id), CODE.REFERENCE, 'Node parent graph contains a cycle'); visiting.add(source.id);
-      const count = source.parentId === null ? 1 : depth(nodeMap.get(source.parentId)!) + 1;
-      check(count <= 16, CODE.BUDGET, 'Node hierarchy exceeds depth16'); visiting.delete(source.id); depths.set(source.id, count); return count;
-    }
-    for (const source of nodes) depth(source);
+    for (const source of nodes) resolveSceneNodeDepth(source, nodeMap, depths, visiting);
     const background = rgb(data.background, 'background'), camera = guard(CODE.CAMERA, 'Actual camera admission refused', () => validateMeshCamera(data.camera));
     const geometries = geometryRows.map(row => prepareGeometry(row.input));
     const resources = new Map(geometries.map(value => [value.geometry.id, value]));
     const bufferBytes = geometries.reduce((sum, value) => sum + value.bufferBytes, 0);
     check(bufferBytes <= 11534336, CODE.BUDGET, 'Unique geometry execution buffers exceed11534336 bytes');
     const preparedMap = new Map<string, PreparedEngineSceneNode>();
-    function prepareNode(source: EngineSceneNodeV0): PreparedEngineSceneNode {
-      const existing = preparedMap.get(source.id); if (existing) return existing;
-      const parent = source.parentId === null ? null : prepareNode(nodeMap.get(source.parentId)!);
-      const local = localMatrix(source), worldMatrix = parent ? multiply(parent.worldMatrix, local) : local;
-      const normal = normalMatrix(worldMatrix, CODE.TRANSFORM), worldMatrixF32 = floatMatrix(worldMatrix), normalMatrixF32 = floatMatrix(normal);
-      normalMatrix(worldMatrixF32, CODE.REPRESENTATION);
-      const bounds = source.type === 'mesh' ? transformedBounds(resources.get(source.geometryId)!, worldMatrix, normal, worldMatrixF32, normalMatrixF32) : null;
-      Object.freeze(worldMatrix); Object.freeze(normal);
-      const prepared = Object.freeze({ id: source.id, type: source.type, parentId: source.parentId,
-        effectiveVisible: source.visible && (parent === null || parent.effectiveVisible), worldMatrix,
-        normalMatrix: normal, worldMatrixF32, normalMatrixF32, bounds });
-      preparedMap.set(source.id, prepared); return prepared;
-    }
-    const preparedNodes = nodes.map(prepareNode);
+    const preparedNodes = nodes.map(source => buildPreparedSceneNode(source, nodeMap, resources, preparedMap));
     const draws: PreparedEngineSceneDraw[] = meshes.filter(source => preparedMap.get(source.id)!.effectiveVisible).map(source => Object.freeze({
       id: source.id, geometryId: source.geometryId, materialId: source.materialId,
       geometry: resources.get(source.geometryId)!, material: materialMap.get(source.materialId)!, node: preparedMap.get(source.id)!,

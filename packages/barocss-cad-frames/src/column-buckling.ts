@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export type ColumnEndCondition =
   | 'pinned-pinned'
   | 'fixed-free'
@@ -40,12 +42,6 @@ export const EFFECTIVE_LENGTH_FACTORS: Readonly<Record<ColumnEndCondition, numbe
     'fixed-pinned': 0.7,
     'fixed-fixed': 0.5,
   });
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
 
 /**
  * Computes the column slenderness ratio lambda = effectiveLengthMm / radiusOfGyrationMm.

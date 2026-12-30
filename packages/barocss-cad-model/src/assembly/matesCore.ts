@@ -321,8 +321,13 @@ export interface MatesFlexDeps {
   }) => FlexibleSolveOutput;
 }
 
-export function createMatesSolver({ isFlexibleChildPart, reposeFlexibleFace, unposeFlexibleFace, subassemblyTreeOf, solveFlexibleOccurrenceMates }: MatesFlexDeps) {
-  function solveAssembly(instances: readonly PartInstance[], mates: readonly Mate[], tables: (part: string) => FaceTable | undefined, before?: readonly PartInstance[]): Solved {
+function solveAssemblyImpl(
+  { isFlexibleChildPart, reposeFlexibleFace, unposeFlexibleFace, subassemblyTreeOf, solveFlexibleOccurrenceMates }: MatesFlexDeps,
+  instances: readonly PartInstance[],
+  mates: readonly Mate[],
+  tables: (part: string) => FaceTable | undefined,
+  before?: readonly PartInstance[],
+): Solved {
     const problems: Problem[] = [];
     const byId = new Map(instances.map(i => [i.id, i]));
     const name = (part: string) => part === BASE ? 'the base part' : part.includes('/') ? part : byId.get(part)?.name ?? part;
@@ -732,33 +737,33 @@ export function createMatesSolver({ isFlexibleChildPart, reposeFlexibleFace, unp
         turnAxis: f.turns === 1 ? (hinges.get(id) ?? null) : null,
       };
     }
-    return { instances: instances.map(i => out.get(i.id)!), problems, pending: false, freedom, freedomAxes };
-  }
-  
-  /** Capture immutable initial `{ a, b }` home offsets for Gear, Rack-and-Pinion, or Screw mates. */
-  function captureLinkHome(
+  return { instances: instances.map(i => out.get(i.id)!), problems, pending: false, freedom, freedomAxes };
+}
+
+export function createMatesSolver(deps: MatesFlexDeps) {
+  const solveAssembly = (
     instances: readonly PartInstance[],
-    matesBefore: readonly Mate[],
-    mate: Mate,
+    mates: readonly Mate[],
     tables: (part: string) => FaceTable | undefined,
-  ): { a: number; b: number } | undefined {
-    return captureLinkHomeImpl(instances, matesBefore, mate, tables, mateFacesOf, solveAssembly);
-  }
-  
-  /** Handle viewport gizmo drag on any instance connected to Gear, Rack-and-Pinion, or Screw mates. */
-  function solveMechanicalLinkDrag(params: {
-    instances: readonly PartInstance[];
-    mates: readonly Mate[];
-    draggedId: string;
-    candidatePose: { position: Vec3; rotation: Vec3 };
-    tables: (part: string) => FaceTable | undefined;
-    before?: readonly PartInstance[];
-  }): { instances: PartInstance[]; mates: Mate[]; problems: Problem[] } | null {
-    return solveMechanicalLinkDragImpl({ ...params, facesOfFn: mateFacesOf, solveFn: solveAssembly });
-  }
-  
-  /** What a lock keeps: b's placement in a's own coordinates (a: the base part at the origin, or an instance). */
-  return { solveAssembly, captureLinkHome, solveMechanicalLinkDrag };
+    before?: readonly PartInstance[],
+  ): Solved => solveAssemblyImpl(deps, instances, mates, tables, before);
+  return {
+    solveAssembly,
+    captureLinkHome: (
+      instances: readonly PartInstance[],
+      matesBefore: readonly Mate[],
+      mate: Mate,
+      tables: (part: string) => FaceTable | undefined,
+    ) => captureLinkHomeImpl(instances, matesBefore, mate, tables, mateFacesOf, solveAssembly),
+    solveMechanicalLinkDrag: (params: {
+      instances: readonly PartInstance[];
+      mates: readonly Mate[];
+      draggedId: string;
+      candidatePose: { position: Vec3; rotation: Vec3 };
+      tables: (part: string) => FaceTable | undefined;
+      before?: readonly PartInstance[];
+    }) => solveMechanicalLinkDragImpl({ ...params, facesOfFn: mateFacesOf, solveFn: solveAssembly }),
+  };
 }
 
 export function lockRel(a: { position: readonly number[]; rotation: readonly number[] } | null, b: { position: readonly number[]; rotation: readonly number[] }): { position: Vec3; rotation: Vec3 } {

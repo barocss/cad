@@ -2,6 +2,7 @@
 // Converts assembly contact-stop and cam-follower joint/contact reaction force vectors
 // into ready-to-run `@barocss/cad-cae` 3D structural FEA (`FeaSolveInput`) and
 // variable-amplitude Rainflow/Palmgren-Miner fatigue (`VariableAmplitudeFatigueSpec`) cases.
+import { isPlainObjectRecord as isPlainRecord } from '../internal/validation.js';
 import {
   FEA_MATERIALS,
   solveStructuralFea3D,
@@ -152,10 +153,6 @@ function isFiniteVec3(v: unknown): v is FeaVec3 {
     && typeof v[1] === 'number' && Number.isFinite(v[1])
     && typeof v[2] === 'number' && Number.isFinite(v[2])
   );
-}
-
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function solveSymmetric3x3(

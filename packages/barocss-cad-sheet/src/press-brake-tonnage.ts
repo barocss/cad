@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export interface PressBrakeInput {
   /** Sheet material thickness t in millimetres (must be > 0). */
   thicknessMm: number;
@@ -29,12 +31,6 @@ const DEFAULT_AIR_BEND_FACTOR = 1.42;
 const STANDARD_GRAVITY = 9.80665;
 const AIR_BEND_RADIUS_RATIO = 0.16;
 const MIN_FLANGE_RATIO = 0.7;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number greater than 0, received ${value}`);
-  }
-}
 
 /**
  * Recommends a standard V-die opening width for air bending sheet metal.

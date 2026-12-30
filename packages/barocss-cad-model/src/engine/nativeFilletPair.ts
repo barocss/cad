@@ -1,4 +1,5 @@
 import { CadNumericPolicy, checkBrep, evaluateCurve, faceGeometry, type Brep, type BrepEdge, type BrepFace, type CadPartOutput, type Curve } from '@barocss/cad';
+import { nearNumberArray as near, sameNumberArray as same } from '../util/math-helpers-internal';
 import type { Vec3 } from './vec3';
 
 /** Resolved targets and outward cylinders of a constant two-edge Fillet on the unplaced body. */
@@ -14,9 +15,6 @@ export interface NativeFilletPair {
 
 type Cylinder = Extract<ReturnType<typeof faceGeometry>, { kind: 'cylinder' }>;
 const byId = <T extends { readonly id: string }>(items: readonly T[]) => new Map(items.map(item => [item.id, item]));
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
-const near = (a: readonly number[], b: readonly number[], tolerance: number) => a.length === b.length
-  && a.every((value, i) => Number.isFinite(value) && Math.abs(value - b[i]) <= tolerance);
 const lineKnots = [0, 0, 1, 1], quarterKnots = [0, 0, 0, 1, 1, 1];
 const weightRoundoff = 64 * Number.EPSILON;
 

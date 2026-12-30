@@ -1,5 +1,6 @@
 // Deterministic procurement tracking & plain-text manifest round-trip (JSON / CSV / Markdown, #4915).
 import type { StudioDoc } from '../doc/types';
+import { isPlainRecord as isPlainObject } from '../util/guards';
 import {
   PROCUREMENT_MANIFEST_SCHEMA,
   PROCUREMENT_MANIFEST_VERSION,
@@ -313,10 +314,6 @@ export interface ProcurementSyncResult {
 const compareAscii = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const normalizeZero = (n: number): number => (Object.is(n, -0) ? 0 : n);
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 function assertNoForbiddenKeys(value: unknown, path = 'manifest', depth = 0): void {
   if (depth > MAX_JSON_DEPTH) {

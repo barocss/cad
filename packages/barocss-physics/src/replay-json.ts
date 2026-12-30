@@ -92,6 +92,62 @@ export function encodeRecordingData(input: unknown): Uint8Array {
   return bytes;
 }
 
+interface RecordingDecodeState {
+  readonly bytes: Uint8Array;
+  readonly view: DataView;
+  readonly decoder: TextDecoder;
+  offset: number;
+  nodes: number;
+}
+
+function recordingTake(st: RecordingDecodeState, length: number): number {
+  if (length > st.bytes.length - st.offset) replayError('INVALID_SNAPSHOT', 'truncated recording');
+  const start = st.offset;
+  st.offset += length;
+  return start;
+}
+
+function recordingUint32(st: RecordingDecodeState): number {
+  return st.view.getUint32(recordingTake(st, 4), true);
+}
+
+function recordingReadValue(st: RecordingDecodeState, depth: number): unknown {
+  if (++st.nodes > 50000 || depth > 32) replayError('INVALID_SNAPSHOT', 'recording exceeds node or depth limit');
+  const tag = st.bytes[recordingTake(st, 1)];
+  if (tag === 0) return null;
+  if (tag === 1 || tag === 2) return tag === 2;
+  if (tag === 3) {
+    const length = recordingUint32(st), start = recordingTake(st, length);
+    return st.decoder.decode(st.bytes.subarray(start, start + length));
+  }
+  if (tag === 4) {
+    const value = st.view.getFloat64(recordingTake(st, 8), true);
+    if (!Number.isFinite(value)) replayError('INVALID_SNAPSHOT', 'recording contains nonfinite number');
+    return value;
+  }
+  if (tag === 5) {
+    const length = recordingUint32(st);
+    if (length > 4096) replayError('INVALID_SNAPSHOT', 'recording array exceeds limit');
+    return Array.from({ length }, () => recordingReadValue(st, depth + 1));
+  }
+  if (tag === 6) {
+    const length = recordingUint32(st);
+    if (length > 64) replayError('INVALID_SNAPSHOT', 'recording record exceeds limit');
+    const result: Record<string, unknown> = {};
+    let previous: string | undefined;
+    for (let i = 0; i < length; i++) {
+      const key = recordingReadValue(st, depth + 1);
+      if (typeof key !== 'string' || !/^[\x20-\x7e]+$/.test(key) || (previous !== undefined && key <= previous)) {
+        replayError('INVALID_SNAPSHOT', 'recording record keys must be unique canonical ASCII');
+      }
+      Object.defineProperty(result, key, { value: recordingReadValue(st, depth + 1), enumerable: true, writable: true, configurable: true });
+      previous = key;
+    }
+    return result;
+  }
+  replayError('INVALID_SNAPSHOT', 'unknown recording data tag');
+}
+
 export function decodeRecordingData(input: Uint8Array): unknown {
   if (!(input instanceof Uint8Array) || input.length > MAX_RECORDING_BYTES ||
     input.length <= RECORDING_MAGIC.length || !RECORDING_MAGIC.every((byte, index) => input[index] === byte)) {
@@ -99,53 +155,16 @@ export function decodeRecordingData(input: Uint8Array): unknown {
   }
   // Own the bytes: decoder must never depend on caller mutations.
   const bytes = Uint8Array.from(input);
-  const view = new DataView(bytes.buffer);
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-  let offset = RECORDING_MAGIC.length, nodes = 0;
-  function take(length: number): number {
-    if (length > bytes.length - offset) replayError('INVALID_SNAPSHOT', 'truncated recording');
-    const start = offset; offset += length; return start;
-  }
-  function uint32(): number { return view.getUint32(take(4), true); }
-  function read(depth: number): unknown {
-    if (++nodes > 50000 || depth > 32) replayError('INVALID_SNAPSHOT', 'recording exceeds node or depth limit');
-    const tag = bytes[take(1)];
-    if (tag === 0) return null;
-    if (tag === 1 || tag === 2) return tag === 2;
-    if (tag === 3) {
-      const length = uint32(), start = take(length);
-      return decoder.decode(bytes.subarray(start, start + length));
-    }
-    if (tag === 4) {
-      const value = view.getFloat64(take(8), true);
-      if (!Number.isFinite(value)) replayError('INVALID_SNAPSHOT', 'recording contains nonfinite number');
-      return value;
-    }
-    if (tag === 5) {
-      const length = uint32();
-      if (length > 4096) replayError('INVALID_SNAPSHOT', 'recording array exceeds limit');
-      return Array.from({ length }, () => read(depth + 1));
-    }
-    if (tag === 6) {
-      const length = uint32();
-      if (length > 64) replayError('INVALID_SNAPSHOT', 'recording record exceeds limit');
-      const result: Record<string, unknown> = {};
-      let previous: string | undefined;
-      for (let i = 0; i < length; i++) {
-        const key = read(depth + 1);
-        if (typeof key !== 'string' || !/^[\x20-\x7e]+$/.test(key) || (previous !== undefined && key <= previous)) {
-          replayError('INVALID_SNAPSHOT', 'recording record keys must be unique canonical ASCII');
-        }
-        Object.defineProperty(result, key, { value: read(depth + 1), enumerable: true, writable: true, configurable: true });
-        previous = key;
-      }
-      return result;
-    }
-    replayError('INVALID_SNAPSHOT', 'unknown recording data tag');
-  }
+  const st: RecordingDecodeState = {
+    bytes,
+    view: new DataView(bytes.buffer),
+    decoder: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }),
+    offset: RECORDING_MAGIC.length,
+    nodes: 0,
+  };
   try {
-    const result = read(0);
-    if (offset !== bytes.length) replayError('INVALID_SNAPSHOT', 'recording has trailing bytes');
+    const result = recordingReadValue(st, 0);
+    if (st.offset !== bytes.length) replayError('INVALID_SNAPSHOT', 'recording has trailing bytes');
     return result;
   } catch (error) {
     if (error instanceof PhysicsError) throw error;

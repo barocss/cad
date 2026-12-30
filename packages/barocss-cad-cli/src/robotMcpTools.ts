@@ -2,6 +2,7 @@
 // Mirrors all 15 robot tools from @barocss/cad-model chat/robot.ts without pulling heavy kernel runtime modules
 // into lightweight CLI/MCP checks.
 import { createHash } from 'node:crypto';
+import { isPlainRecord as isPlainObject } from './pathGuard.ts';
 
 export const ROBOT_MCP_REPORT_SCHEMA = 'barocss-robot-mcp-report' as const;
 export const ROBOT_MCP_REPORT_VERSION = '1.0' as const;
@@ -366,10 +367,6 @@ const MAX_ARG_DEPTH = 32;
 
 function sha256Hex(input: string | Uint8Array): string {
   return createHash('sha256').update(input).digest('hex');
-}
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function isFiniteNumericRecord(v: unknown): boolean {

@@ -1,4 +1,5 @@
 import type { StudioDoc } from '../doc/types';
+import { r6 as round6 } from '../util/round';
 import type { BodyResult } from '../engine/evaluate';
 import { isRefusal } from '../engine/refusal';
 
@@ -122,11 +123,6 @@ export interface CadCommandMetadata {
 export const EMPTY_WARNINGS: readonly string[] = Object.freeze([]);
 export const EMPTY_INDICES: readonly number[] = Object.freeze([]);
 export const EMPTY_IDS: readonly string[] = Object.freeze([]);
-
-function round6(x: number): number {
-  const r = Math.round(x * 1e6) / 1e6;
-  return Object.is(r, -0) ? 0 : r;
-}
 
 export function totalSolidVolume(bodies: readonly BodyResult[]): number | null {
   let sum = 0;

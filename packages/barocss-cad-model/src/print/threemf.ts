@@ -1,4 +1,5 @@
 import { hasExportTriangles } from '../engine/exportMeshAdmission';
+import { escXml as esc } from '../util/guards';
 // AM5 (D76): 3MF, the printing package — objects (meshes, welded, or multi-material component hierarchies),
 // build items with their transforms, base materials with display colours, face colours, optional embedded PNG
 // thumbnail, and Production extension UUIDs. Written by our own code: the model XML deflated by CompressionStream,
@@ -93,7 +94,6 @@ const CONTENT_TYPES_WITH_PNG = '<?xml version="1.0" encoding="UTF-8"?>\n<Types x
 const RELS = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 const RELS_WITH_THUMBNAIL = '<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/></Relationships>';
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 /** A colour as 3MF's #RRGGBB, or null when it is not #rgb / #rrggbb. */
 export function colorOf(c: string): string | null {
   const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(c.trim());

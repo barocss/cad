@@ -19,34 +19,44 @@ const preparedResults=new WeakSet<object>();
 function requireValue(condition:unknown,message:string):asserts condition {
   if(!condition)throw new RangeError('Native face preview: '+message);
 }
-/** Copy bounded own data before accessing fields; reject accessors, cycles and non-JSON shapes. */
-function snapshot(input:unknown):unknown {
-  let remaining=131072;const active=new Set<object>();
-  function copy(value:unknown,depth:number):unknown {
-    requireValue(--remaining>=0&&depth<=12,'own-data value/depth budget exceeded');
-    if(typeof value==='number'){requireValue(Number.isFinite(value),'finite numbers required');return value;}
-    if(typeof value==='string'){requireValue(value.length<=512,'string budget exceeded');return value;}
-    requireValue(value!==null&&typeof value==='object','numeric/string/record data required');
-    requireValue(!active.has(value),'cyclic data unsupported');
-    const array=Array.isArray(value),prototype=Object.getPrototypeOf(value);
-    requireValue(array?prototype===Array.prototype:prototype===Object.prototype||prototype===null,'foreign prototype unsupported');
-    const keys=Reflect.ownKeys(value);
-    requireValue(keys.length<=(array?23815:16),'own field budget exceeded');
-    const descriptors=Object.getOwnPropertyDescriptors(value) as Record<string,PropertyDescriptor>;
-    requireValue(keys.every(key=>typeof key==='string'&&key.length<=512&&'value'in descriptors[key]&&(array&&key==='length'||descriptors[key].enumerable)),'getters, symbols and hidden fields unsupported');
-    active.add(value);
-    try {
-      if(array){
-        const length=descriptors.length.value as number;
-        requireValue(Number.isInteger(length)&&length>=0&&length<=23814&&keys.length===length+1,'bounded dense array required');
-        const result:unknown[]=[];
-        for(let i=0;i<length;i++){requireValue(Object.hasOwn(descriptors,String(i)),'sparse or extra array fields unsupported');result.push(copy(descriptors[String(i)].value,depth+1));}
-        return result;
+function copyFacePreviewValue(
+  value: unknown,
+  depth: number,
+  state: { remaining: number; readonly active: Set<object> },
+): unknown {
+  requireValue(--state.remaining >= 0 && depth <= 12, 'own-data value/depth budget exceeded');
+  if (typeof value === 'number') { requireValue(Number.isFinite(value), 'finite numbers required'); return value; }
+  if (typeof value === 'string') { requireValue(value.length <= 512, 'string budget exceeded'); return value; }
+  requireValue(value !== null && typeof value === 'object', 'numeric/string/record data required');
+  requireValue(!state.active.has(value), 'cyclic data unsupported');
+  const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
+  requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
+  const keys = Reflect.ownKeys(value);
+  requireValue(keys.length <= (array ? 23815 : 16), 'own field budget exceeded');
+  const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+  requireValue(
+    keys.every(key => typeof key === 'string' && key.length <= 512 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)),
+    'getters, symbols and hidden fields unsupported',
+  );
+  state.active.add(value);
+  try {
+    if (array) {
+      const length = descriptors.length.value as number;
+      requireValue(Number.isInteger(length) && length >= 0 && length <= 23814 && keys.length === length + 1, 'bounded dense array required');
+      const result: unknown[] = [];
+      for (let i = 0; i < length; i++) {
+        requireValue(Object.hasOwn(descriptors, String(i)), 'sparse or extra array fields unsupported');
+        result.push(copyFacePreviewValue(descriptors[String(i)].value, depth + 1, state));
       }
-      return Object.fromEntries((keys as string[]).map(key=>[key,copy(descriptors[key].value,depth+1)]));
-    }finally{active.delete(value);}
-  }
-  return copy(input,0);
+      return result;
+    }
+    return Object.fromEntries((keys as string[]).map(key => [key, copyFacePreviewValue(descriptors[key].value, depth + 1, state)]));
+  } finally { state.active.delete(value); }
+}
+
+/** Copy bounded own data before accessing fields; reject accessors, cycles and non-JSON shapes. */
+function snapshot(input: unknown): unknown {
+  return copyFacePreviewValue(input, 0, { remaining: 131072, active: new Set<object>() });
 }
 function ascii(value:unknown,maximum:number,label:string):string {
   requireValue(typeof value==='string'&&value.length>=1&&value.length<=maximum&&/^[\x21-\x7e]+$/.test(value),label+' requires a bounded opaque ASCII token');return value;

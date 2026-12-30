@@ -1,3 +1,26 @@
+function appendCylinderCap(
+  positions: number[],
+  normals: number[],
+  uvs: number[],
+  s: number,
+  sideRow: number,
+  normalY: number,
+): { rim: number; centre: number } {
+  const rim = positions.length / 3;
+  for (let i = 0; i <= s; i++) {
+    const side = (sideRow + i) * 3;
+    // Separate flat vertices copy the actual side endpoint geometry, including its seam.
+    positions.push(positions[side], positions[side + 1], positions[side + 2]);
+    uvs.push((normals[side] + 1) / 2, (normals[side + 2] + 1) / 2);
+    normals.push(0, normalY, 0);
+  }
+  const centre = positions.length / 3;
+  positions.push(0, positions[sideRow * 3 + 1], 0);
+  normals.push(0, normalY, 0);
+  uvs.push(0.5, 0.5);
+  return { rim, centre };
+}
+
 /** Fixed closed cylinder from already admitted original parameters. Internal only. */
 export function buildCylinderAttributes(
   radius: number,
@@ -27,23 +50,9 @@ export function buildCylinderAttributes(
     normals.push(normals[rowStart], normals[rowStart + 1], normals[rowStart + 2]);
     uvs.push(1, j / h);
   }
-  function appendCap(sideRow: number, normalY: number): { rim: number; centre: number } {
-    const rim = positions.length / 3;
-    for (let i = 0; i <= s; i++) {
-      const side = (sideRow + i) * 3;
-      // Separate flat vertices copy the actual side endpoint geometry, including its seam.
-      positions.push(positions[side], positions[side + 1], positions[side + 2]);
-      uvs.push((normals[side] + 1) / 2, (normals[side + 2] + 1) / 2);
-      normals.push(0, normalY, 0);
-    }
-    const centre = positions.length / 3;
-    positions.push(0, positions[sideRow * 3 + 1], 0);
-    normals.push(0, normalY, 0);
-    uvs.push(0.5, 0.5);
-    return { rim, centre };
-  }
   // Vertex order is all sides, top rim/centre, then bottom rim/centre.
-  const top = appendCap(h * stride, 1), bottom = appendCap(0, -1);
+  const top = appendCylinderCap(positions, normals, uvs, s, h * stride, 1);
+  const bottom = appendCylinderCap(positions, normals, uvs, s, 0, -1);
   for (let j = 0; j < h; j++) {
     for (let i = 0; i < s; i++) {
       const a = j * stride + i, b = a + 1, c = a + stride, d = c + 1;

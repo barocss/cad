@@ -164,6 +164,106 @@ interface VrmlNode {
   readonly fields: Record<string, VrmlValue>;
 }
 
+interface VrmlParseState {
+  readonly tokens: readonly VrmlToken[];
+  readonly defs: Map<string, VrmlNode>;
+  readonly maxDepth: number;
+  pos: number;
+}
+
+function vrmlParseNodeOrRef(st: VrmlParseState, depth = 0): VrmlNode | null {
+  if (depth > st.maxDepth) {
+    throw new RangeError(`VRML nesting depth exceeded maximum (${st.maxDepth}).`);
+  }
+  const t = st.tokens[st.pos];
+  if (!t || t.t !== 'id') return null;
+  if (t.v === 'DEF') {
+    st.pos++;
+    const nameTok = st.tokens[st.pos++];
+    const name = nameTok?.t === 'id' ? nameTok.v : '';
+    const node = vrmlParseNodeBody(st, depth + 1);
+    if (node && name) st.defs.set(name, node);
+    return node;
+  }
+  if (t.v === 'USE') {
+    st.pos++;
+    const nameTok = st.tokens[st.pos++];
+    const name = nameTok?.t === 'id' ? nameTok.v : '';
+    return st.defs.get(name) ?? { kind: 'Group', fields: {} };
+  }
+  return vrmlParseNodeBody(st, depth + 1);
+}
+
+function vrmlParseValue(st: VrmlParseState, depth = 0): VrmlValue {
+  if (depth > st.maxDepth) {
+    throw new RangeError(`VRML value nesting depth exceeded maximum (${st.maxDepth}).`);
+  }
+  const t = st.tokens[st.pos];
+  if (!t) return [];
+  if (t.t === 'sym' && t.v === '[') {
+    st.pos++;
+    const list: VrmlValue[] = [];
+    while (st.pos < st.tokens.length) {
+      const cur = st.tokens[st.pos];
+      if (cur && cur.t === 'sym' && cur.v === ']') { st.pos++; break; }
+      list.push(vrmlParseValue(st, depth + 1));
+    }
+    return list;
+  }
+  if (t.t === 'num' || t.t === 'str') { st.pos++; return t.v; }
+  if (t.t === 'id') {
+    if (t.v === 'TRUE' || t.v === 'FALSE') { st.pos++; return t.v === 'TRUE' ? 1 : 0; }
+    if (t.v === 'NULL') { st.pos++; return 0; }
+    const nxt = st.tokens[st.pos + 1];
+    if (t.v === 'DEF' || t.v === 'USE' || (nxt && nxt.t === 'sym' && nxt.v === '{')) {
+      return vrmlParseNodeOrRef(st, depth + 1) ?? { kind: 'Group', fields: {} };
+    }
+    st.pos++;
+    return t.v;
+  }
+  st.pos++;
+  return 0;
+}
+
+function vrmlParseNodeBody(st: VrmlParseState, depth = 0): VrmlNode | null {
+  if (depth > st.maxDepth) {
+    throw new RangeError(`VRML node nesting depth exceeded maximum (${st.maxDepth}).`);
+  }
+  const kindTok = st.tokens[st.pos];
+  if (!kindTok || kindTok.t !== 'id') return null;
+  st.pos++;
+  const open = st.tokens[st.pos];
+  if (!open || open.t !== 'sym' || open.v !== '{') return { kind: kindTok.v, fields: {} };
+  st.pos++;
+  const fields: Record<string, VrmlValue> = {};
+  while (st.pos < st.tokens.length) {
+    const cur = st.tokens[st.pos];
+    if (!cur) break;
+    if (cur.t === 'sym' && cur.v === '}') { st.pos++; break; }
+    if (cur.t !== 'id') { st.pos++; continue; }
+    const fieldName = cur.v;
+    if (fieldName === 'PROTO' || fieldName === 'EXTERNPROTO' || fieldName === 'ROUTE') {
+      st.pos++;
+      continue;
+    }
+    st.pos++;
+    const first = vrmlParseValue(st, depth + 1);
+    const vecCount = fieldName === 'translation' || fieldName === 'center' || fieldName === 'scale' || fieldName === 'size' || fieldName === 'diffuseColor' || fieldName === 'emissiveColor' || fieldName === 'specularColor'
+      ? 3 : (fieldName === 'rotation' || fieldName === 'scaleOrientation' ? 4 : 1);
+    if (vecCount > 1 && typeof first === 'number') {
+      const arr: number[] = [first];
+      for (let k = 1; k < vecCount; k++) {
+        const item = st.tokens[st.pos];
+        if (item && item.t === 'num') { st.pos++; arr.push(item.v); }
+      }
+      fields[fieldName] = arr;
+    } else {
+      fields[fieldName] = first;
+    }
+  }
+  return { kind: kindTok.v, fields };
+}
+
 /**
  * Parse a VRML 2.0 source string and emit triangle buffers scaled cleanly in millimetres.
  * Auto-detects KiCad library `.wrl` files (or obeys explicit `unitScaleMM`).
@@ -184,113 +284,21 @@ export function parseVrmlModel(source: string, options: VrmlParseOptions = {}): 
   const MAX_WALK_NODES = 100_000;
   const MAX_TRIANGLES = 500_000;
 
-  let pos = 0;
-  const defs = new Map<string, VrmlNode>();
-
-  const peek = () => tokens[pos];
-  const next = () => tokens[pos++];
-
-  function parseNodeOrRef(depth = 0): VrmlNode | null {
-    if (depth > MAX_PARSE_DEPTH) {
-      throw new RangeError(`VRML nesting depth exceeded maximum (${MAX_PARSE_DEPTH}).`);
-    }
-    const t = peek();
-    if (!t || t.t !== 'id') return null;
-    if (t.v === 'DEF') {
-      next();
-      const nameTok = next();
-      const name = nameTok?.t === 'id' ? nameTok.v : '';
-      const node = parseNodeBody(depth + 1);
-      if (node && name) defs.set(name, node);
-      return node;
-    }
-    if (t.v === 'USE') {
-      next();
-      const nameTok = next();
-      const name = nameTok?.t === 'id' ? nameTok.v : '';
-      return defs.get(name) ?? { kind: 'Group', fields: {} };
-    }
-    return parseNodeBody(depth + 1);
-  }
-
-  function parseValue(depth = 0): VrmlValue {
-    if (depth > MAX_PARSE_DEPTH) {
-      throw new RangeError(`VRML value nesting depth exceeded maximum (${MAX_PARSE_DEPTH}).`);
-    }
-    const t = peek();
-    if (!t) return [];
-    if (t.t === 'sym' && t.v === '[') {
-      next();
-      const list: VrmlValue[] = [];
-      while (pos < tokens.length) {
-        const cur = peek();
-        if (cur && cur.t === 'sym' && cur.v === ']') { next(); break; }
-        list.push(parseValue(depth + 1));
-      }
-      return list;
-    }
-    if (t.t === 'num' || t.t === 'str') { next(); return t.v; }
-    if (t.t === 'id') {
-      if (t.v === 'TRUE' || t.v === 'FALSE') { next(); return t.v === 'TRUE' ? 1 : 0; }
-      if (t.v === 'NULL') { next(); return 0; }
-      const nxt = tokens[pos + 1];
-      if (t.v === 'DEF' || t.v === 'USE' || (nxt && nxt.t === 'sym' && nxt.v === '{')) {
-        return parseNodeOrRef(depth + 1) ?? { kind: 'Group', fields: {} };
-      }
-      next();
-      return t.v;
-    }
-    next();
-    return 0;
-  }
-
-  function parseNodeBody(depth = 0): VrmlNode | null {
-    if (depth > MAX_PARSE_DEPTH) {
-      throw new RangeError(`VRML node nesting depth exceeded maximum (${MAX_PARSE_DEPTH}).`);
-    }
-    const kindTok = peek();
-    if (!kindTok || kindTok.t !== 'id') return null;
-    next();
-    const open = peek();
-    if (!open || open.t !== 'sym' || open.v !== '{') return { kind: kindTok.v, fields: {} };
-    next();
-    const fields: Record<string, VrmlValue> = {};
-    while (pos < tokens.length) {
-      const cur = peek();
-      if (!cur) break;
-      if (cur.t === 'sym' && cur.v === '}') { next(); break; }
-      if (cur.t !== 'id') { next(); continue; }
-      const fieldName = cur.v;
-      if (fieldName === 'PROTO' || fieldName === 'EXTERNPROTO' || fieldName === 'ROUTE') {
-        next();
-        continue;
-      }
-      next();
-      const first = parseValue(depth + 1);
-      const vecCount = fieldName === 'translation' || fieldName === 'center' || fieldName === 'scale' || fieldName === 'size' || fieldName === 'diffuseColor' || fieldName === 'emissiveColor' || fieldName === 'specularColor'
-        ? 3 : (fieldName === 'rotation' || fieldName === 'scaleOrientation' ? 4 : 1);
-      if (vecCount > 1 && typeof first === 'number') {
-        const arr: number[] = [first];
-        for (let k = 1; k < vecCount; k++) {
-          const item = peek();
-          if (item && item.t === 'num') { next(); arr.push(item.v); }
-        }
-        fields[fieldName] = arr;
-      } else {
-        fields[fieldName] = first;
-      }
-    }
-    return { kind: kindTok.v, fields };
-  }
+  const parseState: VrmlParseState = {
+    tokens,
+    defs: new Map<string, VrmlNode>(),
+    maxDepth: MAX_PARSE_DEPTH,
+    pos: 0,
+  };
 
   const topNodes: VrmlNode[] = [];
-  while (pos < tokens.length) {
-    const cur = peek();
+  while (parseState.pos < tokens.length) {
+    const cur = tokens[parseState.pos];
     if (cur && cur.t === 'id') {
-      const node = parseNodeOrRef();
+      const node = vrmlParseNodeOrRef(parseState);
       if (node) topNodes.push(node);
     } else {
-      pos++;
+      parseState.pos++;
     }
   }
   if (!topNodes.length) return null;

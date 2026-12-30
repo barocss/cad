@@ -16,6 +16,8 @@
  * and a `MotionCaeLoadCase`-compatible peak dynamic load handoff for FEA.
  */
 
+import { assertFiniteNumber as assertFinite } from '../internal/validation.js';
+
 export type MultiDofPunchDriveMode = 'stroke' | 'force';
 
 export interface MultiDofPunchSpec {
@@ -244,13 +246,6 @@ const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
 const MAX_TOTAL_SUBSTEPS = 2_000_000;
 const BAUMGARTE_BETA = 0.2;
-
-function assertFinite(value: number, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new RangeError(`${name} must be a finite number`);
-  }
-  return value;
-}
 
 function assertPositive(value: number, name: string): number {
   assertFinite(value, name);

@@ -1,3 +1,5 @@
+import { assertFiniteNonNegative, assertFinitePositive } from './internal/validation.js';
+
 export interface PrincipalInertia {
   readonly ixx: number;
   readonly iyy: number;
@@ -8,18 +10,6 @@ export interface SymmetricInertiaTensor extends PrincipalInertia {
   readonly ixy: number;
   readonly iyz: number;
   readonly izx: number;
-}
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
-
-function assertFiniteNonNegative(name: string, value: number): void {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`${name} must be a finite number >= 0, received ${value}`);
-  }
 }
 
 function assertFinite(name: string, value: number): void {

@@ -1,3 +1,38 @@
+interface CapsuleRingState {
+  readonly s: number;
+  readonly topY: number;
+  readonly positions: number[];
+  readonly normals: number[];
+  readonly uvs: number[];
+  previousY: number;
+}
+
+function appendCapsuleRing(
+  st: CapsuleRingState,
+  rho: number,
+  y: number,
+  radialNormal: number,
+  normalY: number,
+  v: number,
+): void {
+  if (!(y > st.previousY && y < st.topY)) {
+    throw new RangeError('Capsule original axial levels must remain strictly increasing');
+  }
+  st.previousY = y;
+  const { s, positions, normals, uvs } = st;
+  const rowStart = positions.length;
+  for (let i = 0; i < s; i++) {
+    const phi = (2 * Math.PI) * (i / s);
+    const cosPhi = Math.cos(phi), sinPhi = Math.sin(phi);
+    positions.push(rho * cosPhi, y, rho * sinPhi);
+    normals.push(radialNormal * cosPhi, normalY, radialNormal * sinPhi);
+    uvs.push(i / s, v);
+  }
+  positions.push(positions[rowStart], positions[rowStart + 1], positions[rowStart + 2]);
+  normals.push(normals[rowStart], normals[rowStart + 1], normals[rowStart + 2]);
+  uvs.push(1, v);
+}
+
 /** Fixed closed capsule from admitted original parameters. Internal only. */
 export function buildCapsuleAttributes(
   radius: number,
@@ -15,38 +50,21 @@ export function buildCapsuleAttributes(
   const ringCount = b + 2 * c - 1, denominator = b + 2 * c;
   const extent = halfLength + radius, bottomY = -extent, topY = extent;
   const positions: number[] = [], normals: number[] = [], uvs: number[] = [], indices: number[] = [];
-  let previousY = bottomY;
-  function appendRing(rho: number, y: number, radialNormal: number, normalY: number, v: number): void {
-    if (!(y > previousY && y < topY)) {
-      throw new RangeError('Capsule original axial levels must remain strictly increasing');
-    }
-    previousY = y;
-    const rowStart = positions.length;
-    for (let i = 0; i < s; i++) {
-      const phi = (2 * Math.PI) * (i / s);
-      const cosPhi = Math.cos(phi), sinPhi = Math.sin(phi);
-      positions.push(rho * cosPhi, y, rho * sinPhi);
-      normals.push(radialNormal * cosPhi, normalY, radialNormal * sinPhi);
-      uvs.push(i / s, v);
-    }
-    positions.push(positions[rowStart], positions[rowStart + 1], positions[rowStart + 2]);
-    normals.push(normals[rowStart], normals[rowStart + 1], normals[rowStart + 2]);
-    uvs.push(1, v);
-  }
+  const ringState: CapsuleRingState = { s, topY, positions, normals, uvs, previousY: bottomY };
   for (let j = 1; j < c; j++) {
     const theta = (Math.PI / 2) * (j / c);
     const a = Math.sin(theta), normal = Math.cos(theta);
-    appendRing(radius * a, -halfLength - radius * normal, a, -normal, j / denominator);
+    appendCapsuleRing(ringState, radius * a, -halfLength - radius * normal, a, -normal, j / denominator);
   }
   // The two equators are exact body endpoints, not hemispherical trig samples.
   for (let k = 0; k <= b; k++) {
     const y = k === 0 ? -halfLength : k === b ? halfLength : halfLength * (2 * (k / b) - 1);
-    appendRing(radius, y, 1, 0, (c + k) / denominator);
+    appendCapsuleRing(ringState, radius, y, 1, 0, (c + k) / denominator);
   }
   for (let j = 1; j < c; j++) {
     const theta = (Math.PI / 2) * (j / c);
     const a = Math.cos(theta), normal = Math.sin(theta);
-    appendRing(radius * a, halfLength + radius * normal, a, normal, (c + b + j) / denominator);
+    appendCapsuleRing(ringState, radius * a, halfLength + radius * normal, a, normal, (c + b + j) / denominator);
   }
   const bottomPoleStart = positions.length / 3;
   for (let i = 0; i < s; i++) {

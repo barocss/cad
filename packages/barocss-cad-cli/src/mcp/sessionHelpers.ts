@@ -1,5 +1,6 @@
 import { appendFileSync, lstatSync, mkdirSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, relative } from 'node:path';
+import { dirname } from 'node:path';
+import { isInsideRoot } from '../pathGuard.ts';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import type { CommandStackState } from '@barocss/cad-model/history/commandStack';
 import type { Vec3 } from '@barocss/cad-model/doc/refTypes';
@@ -431,10 +432,7 @@ export function isAllowedLoopbackBridgeUrl(rawUrl: string): boolean {
   }
 }
 
-export function isInsideRootDir(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
+export { isInsideRoot as isInsideRootDir };
 
 export const MAX_MCP_PLUGIN_ENTRY_BYTES = 16 * 1024 * 1024; // 16 MiB per entry (#4073)
 export const MAX_MCP_PLUGIN_BASE64_CHARS = Math.ceil(MAX_MCP_PLUGIN_ENTRY_BYTES / 3) * 4;

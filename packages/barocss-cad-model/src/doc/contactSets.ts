@@ -1,6 +1,7 @@
 // Layer-0 validation for assembly Contact Sets (`StudioDoc.contactSets`, #3862).
 // Pure schema/integrity checks with zero imports from `engine` or `assembly`.
 import type { ContactSetPair, ContactSetsConfig, StudioDoc } from './types';
+import { isPlainRecord } from '../util/guards';
 
 export type ContactSetValidationCode =
   | 'CONTACT_SET_INVALID'
@@ -19,10 +20,6 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const ALLOWED_CONTACT_SET_KEYS = new Set(['enabled', 'allComponents', 'pairs', 'clearanceMm', 'frictionCoefficient']);
 /** Upper bound matching `PATTERN_MAX` in `assembly/patternCheck.ts` to prevent untrusted `.bcad` CPU/OOM DoS (#4041). */
 const MAX_INSTANCE_PATTERN_COUNT = 64;
-
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 function isValidOccurrenceId(v: unknown): v is string {
   return typeof v === 'string' && v.trim().length > 0 && !FORBIDDEN_KEYS.has(v.trim());

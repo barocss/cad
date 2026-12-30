@@ -15,6 +15,7 @@
  * and returns a structured, machine-verifiable receipt (or refusal) with exact volume/history deltas.
  */
 import { withNode } from '../doc/graph';
+import { r6 as round6 } from '../util/round';
 import { featureId } from '../doc/ids';
 import type {
   BodyRef,
@@ -280,11 +281,6 @@ const EMPTY_WARNINGS: readonly string[] = Object.freeze([]);
 const EMPTY_INDICES: readonly number[] = Object.freeze([]);
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
 const EMPTY_CANDIDATES: readonly InverseEditCandidateSummary[] = Object.freeze([]);
-
-function round6(x: number): number {
-  const r = Math.round(x * 1e6) / 1e6;
-  return Object.is(r, -0) ? 0 : r;
-}
 
 function totalSolidVolume(bodies: readonly BodyResult[]): number | null {
   let sum = 0;

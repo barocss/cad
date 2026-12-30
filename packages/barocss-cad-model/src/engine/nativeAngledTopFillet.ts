@@ -1,4 +1,5 @@
 import { CadNumericPolicy, checkBrep, faceGeometry, type BrepFace, type CadPartOutput } from '@barocss/cad';
+import { nearNumberArray as near, sameNumberArray as same } from '../util/math-helpers-internal';
 import type { ModelNode } from '../doc/types';
 import { featureId } from '../doc/ids';
 import { nativeFilletCurveMatches, nativeFilletQuarterNet } from './nativeFilletPair';
@@ -13,9 +14,6 @@ export interface NativeAngledTopFillet {
   radius: number;
 }
 
-const same = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, i) => value === b[i]);
-const near = (a: readonly number[], b: readonly number[], tolerance: number) => a.length === b.length
-  && a.every((value, i) => Number.isFinite(value) && Math.abs(value - b[i]) <= tolerance);
 const keys = (value: object, allowed: readonly string[]) => Object.keys(value).every(key => allowed.includes(key));
 const point = (value: readonly unknown[], count: number): boolean => value.length === count
   && value.every(coordinate => typeof coordinate === 'number' && Number.isFinite(coordinate));

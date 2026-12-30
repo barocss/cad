@@ -3,6 +3,7 @@ import type { CoplanarFaceBooleanExtrusionMeshResult } from '@barocss/cad';
 import { DRAW_MODES } from 'pixi.js';
 import { Color, Container3D, Mesh3D, MeshGeometry3D, StandardMaterial } from 'pixi3d/pixi7';
 
+import { float32PositionBounds as bounds } from './internal/mesh-helpers.js';
 import type { BooleanExtrusionEdgePath as EdgePath, BooleanExtrusionFaceRange as FaceRange } from './internal/record-utils.js';
 
 export interface BaroCadBooleanExtrusionPixi3DMeshOptions {
@@ -78,18 +79,6 @@ function floatValues(values: ReadonlyArray<number>, scale: number, label: string
     output[index] = rounded;
   }
   return output;
-}
-
-function bounds(positions: Float32Array): { min: number[]; max: number[] } {
-  const min = [Infinity, Infinity, Infinity];
-  const max = [-Infinity, -Infinity, -Infinity];
-  for (let index = 0; index < positions.length; index += 3) {
-    for (let axis = 0; axis < 3; axis++) {
-      min[axis] = Math.min(min[axis], positions[index + axis]);
-      max[axis] = Math.max(max[axis], positions[index + axis]);
-    }
-  }
-  return { min, max };
 }
 
 function assertTriangles(positions: Float32Array, normals: Float32Array, indices: ReadonlyArray<number>): void {

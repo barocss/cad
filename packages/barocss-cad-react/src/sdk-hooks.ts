@@ -2,6 +2,7 @@
  * Embeddable React CAD hooks for document state/history/evaluation and entity selection.
  */
 import * as React from 'react';
+import { toError } from './internal-helpers.js';
 import {
   emptyCadPart,
   evaluateCadPart,
@@ -87,10 +88,6 @@ function resolveInitialDocument(initial?: CadPartDocument | (() => CadPartDocume
 }
 
 const EMPTY_OUTPUTS: readonly CadPartOutput[] = [];
-
-function toError(cause: unknown): Error {
-  return cause instanceof Error ? cause : new Error(String(cause));
-}
 
 /**
  * Manages a `@barocss/cad` `CadPartDocument` with immutable edits, undo/redo

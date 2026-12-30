@@ -5,40 +5,43 @@ import type { CoplanarBooleanBufferOptions } from '../boolean/coplanar-boolean-b
 export function requireValue(condition: unknown, message: string): asserts condition {
   if (!condition) throw new RangeError('Boolean buffers: ' + message);
 }
+function copyNativeMeshValue(
+  value: unknown,
+  depth: number,
+  state: { remaining: number; readonly ancestors: Set<object> },
+): unknown {
+  requireValue(--state.remaining >= 0 && depth <= 40, 'own-value/depth budget exceeded');
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') { requireValue(Number.isFinite(value), 'finite numbers required'); return value; }
+  if (typeof value === 'string') { requireValue(value.length <= 262144, 'string budget exceeded'); return value; }
+  requireValue(value !== null && typeof value === 'object', 'plain own data required');
+  requireValue(!state.ancestors.has(value), 'ancestor cycles refused');
+  const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
+  requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype refused');
+  const keys = Reflect.ownKeys(value);
+  requireValue(keys.length <= (array ? 8193 : 64), 'field/array budget exceeded');
+  const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+  requireValue(keys.every(key => typeof key === 'string' && 'value' in descriptors[key] &&
+    (array && key === 'length' || descriptors[key].enumerable)), 'accessors/symbols/hidden fields refused');
+  state.ancestors.add(value);
+  try {
+    if (array) {
+      const length = descriptors.length.value as number;
+      requireValue(Number.isInteger(length) && length >= 0 && length <= 8192 && keys.length === length + 1, 'bounded dense array required');
+      const result: unknown[] = [];
+      for (let i = 0; i < length; i++) {
+        requireValue(Object.hasOwn(descriptors, String(i)), 'sparse/extra array fields refused');
+        result.push(copyNativeMeshValue(descriptors[String(i)].value, depth + 1, state));
+      }
+      return result;
+    }
+    return Object.fromEntries((keys as string[]).map(key => [key, copyNativeMeshValue(descriptors[key].value, depth + 1, state)]));
+  } finally { state.ancestors.delete(value); }
+}
+
 /** Match the producer's bounded own-data envelope before reading authored fields. */
 export function snapshotNativeMesh(input: unknown): unknown {
-  let remaining = 1048576;
-  const ancestors = new Set<object>();
-  function copy(value: unknown, depth: number): unknown {
-    requireValue(--remaining >= 0 && depth <= 40, 'own-value/depth budget exceeded');
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') { requireValue(Number.isFinite(value), 'finite numbers required'); return value; }
-    if (typeof value === 'string') { requireValue(value.length <= 262144, 'string budget exceeded'); return value; }
-    requireValue(value !== null && typeof value === 'object', 'plain own data required');
-    requireValue(!ancestors.has(value), 'ancestor cycles refused');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype refused');
-    const keys = Reflect.ownKeys(value);
-    requireValue(keys.length <= (array ? 8193 : 64), 'field/array budget exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
-    requireValue(keys.every(key => typeof key === 'string' && 'value' in descriptors[key] &&
-      (array && key === 'length' || descriptors[key].enumerable)), 'accessors/symbols/hidden fields refused');
-    ancestors.add(value);
-    try {
-      if (array) {
-        const length = descriptors.length.value as number;
-        requireValue(Number.isInteger(length) && length >= 0 && length <= 8192 && keys.length === length + 1, 'bounded dense array required');
-        const result: unknown[] = [];
-        for (let i = 0; i < length; i++) {
-          requireValue(Object.hasOwn(descriptors, String(i)), 'sparse/extra array fields refused');
-          result.push(copy(descriptors[String(i)].value, depth + 1));
-        }
-        return result;
-      }
-      return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    } finally { ancestors.delete(value); }
-  }
-  return copy(input, 0);
+  return copyNativeMeshValue(input, 0, { remaining: 1048576, ancestors: new Set<object>() });
 }
 export function nativeMeshBufferOptions(input: unknown): CoplanarBooleanBufferOptions {
   let data: Record<string, unknown>;

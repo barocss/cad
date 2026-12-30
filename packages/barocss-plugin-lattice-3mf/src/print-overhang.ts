@@ -1,3 +1,5 @@
+import { assertFinitePositive } from './internal/validation.js';
+
 export interface OverhangAssessment {
   /** Angle between a downward-facing surface and the vertical build axis (degrees, 0 = vertical, 90 = horizontal ceiling). */
   overhangAngleFromVerticalDeg: number;
@@ -12,12 +14,6 @@ export interface OverhangAssessment {
 const DEFAULT_MAX_SELF_SUPPORTING_ANGLE_DEG = 45;
 const ANGLE_EPS_DEG = 1e-9;
 const RAD_TO_DEG = 180 / Math.PI;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
 
 function assertNormalZ(normalZ: number): void {
   if (!Number.isFinite(normalZ) || normalZ < -1 || normalZ > 1) {

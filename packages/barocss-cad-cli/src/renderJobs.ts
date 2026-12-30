@@ -10,7 +10,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
+import { isInsideRoot as isInsideDir } from './pathGuard.ts';
 import { renderViews } from '@barocss/cad-agent/views';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc, type EvalResult } from '@barocss/cad-model/engine/evaluate';
@@ -105,11 +106,6 @@ export const MAX_CONCURRENT_RENDER_JOBS = 4;
 const JOB_ID_RE = /^rj_[a-f0-9]{16}$/;
 const activePromises = new Map<string, Promise<RenderJobRecord>>();
 const cancelledIds = new Set<string>();
-
-function isInsideDir(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-}
 
 function assertContainedRegularFile(dirReal: string, filePath: string, label: string): string {
   let st;

@@ -1,3 +1,5 @@
+import { assertFiniteGreaterThanZero as assertFinitePositive } from './internal/validation.js';
+
 export interface SpurGearMeshInput {
   /** Metric gear module m in millimetres (must be > 0). */
   moduleMm: number;
@@ -27,12 +29,6 @@ export interface SpurGearMeshSpec {
 }
 
 const DEFAULT_PRESSURE_ANGLE_DEG = 20;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number greater than 0, received ${value}`);
-  }
-}
 
 function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isInteger(value) || value <= 0) {

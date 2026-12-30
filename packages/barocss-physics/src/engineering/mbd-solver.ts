@@ -4,6 +4,8 @@
  * and Peak-Load Timestep → FEA boundary-load export (#1593).
  */
 
+import { assertFiniteNumber as assertFinite } from '../internal/validation.js';
+
 export type MbdCamLaw = 'harmonic' | 'cycloidal' | 'polynomial-345' | 'modified-trapezoid';
 
 export interface MbdCamSegment {
@@ -146,13 +148,6 @@ const VALID_CAM_LAWS: ReadonlySet<MbdCamLaw> = new Set<MbdCamLaw>([
   'polynomial-345',
   'modified-trapezoid',
 ]);
-
-function assertFinite(value: number, name: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new RangeError(`${name} must be a finite number`);
-  }
-  return value;
-}
 
 function assertPositiveFinite(value: number, name: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
@@ -478,6 +473,87 @@ export function simulateHarmonicOscillatorRk4(input: HarmonicOscillatorInput): H
   };
 }
 
+interface MbdCamContactParams {
+  readonly compiled: readonly CompiledSegment[];
+  readonly omega: number;
+  readonly offsetM: number;
+  readonly dPrimeM: number;
+  readonly kHertz: number;
+  readonly cContact: number;
+  readonly mu: number;
+  readonly fPreload: number;
+  readonly kSpring: number;
+}
+
+interface MbdCamContactEval {
+  readonly camLiftM: number;
+  readonly camVelMPerS: number;
+  readonly camAccMPerS2: number;
+  readonly phiRad: number;
+  readonly cosPhi: number;
+  readonly contactVerticalN: number;
+  readonly normalForceN: number;
+  readonly frictionForceN: number;
+  readonly springForceN: number;
+  readonly jumpM: number;
+}
+
+function evalMbdCamContact(
+  params: MbdCamContactParams,
+  theta: number,
+  posY: number,
+  velY: number,
+): MbdCamContactEval {
+  const [s, sp, spp] = sampleCamProfileMeters(params.compiled, theta);
+  const camVel = sp * params.omega;
+  const camAcc = spp * params.omega * params.omega;
+  const phiRad = Math.atan2(sp - params.offsetM, params.dPrimeM + s);
+  const cosPhi = Math.max(0.25, Math.cos(phiRad));
+  const delta = s - posY; // positive = penetration into cam (in contact), negative = jump separation
+  let contactVert = 0;
+  if (delta > 0) {
+    const relVel = camVel - velY;
+    contactVert = Math.max(0, params.kHertz * Math.pow(delta, 1.5) + params.cContact * relVel);
+  }
+  const normalForceN = contactVert / cosPhi;
+  const frictionForceN = params.mu * normalForceN;
+  const springForceN = Math.max(0, params.fPreload + params.kSpring * posY);
+  return {
+    camLiftM: s,
+    camVelMPerS: camVel,
+    camAccMPerS2: camAcc,
+    phiRad,
+    cosPhi,
+    contactVerticalN: contactVert,
+    normalForceN,
+    frictionForceN,
+    springForceN,
+    jumpM: delta < 0 ? -delta : 0,
+  };
+}
+
+function mbdSpringPotentialEnergyJ(kSpring: number, fPreload: number, posY: number): number {
+  if (kSpring <= 0) {
+    return fPreload * posY;
+  }
+  const yFree = -fPreload / kSpring;
+  if (posY <= yFree) {
+    return (-0.5 * fPreload * fPreload) / kSpring;
+  }
+  return 0.5 * kSpring * posY * posY + fPreload * posY;
+}
+
+function mbdHertzPotentialEnergyJ(
+  compiled: readonly CompiledSegment[],
+  kHertz: number,
+  theta: number,
+  posY: number,
+): number {
+  const [s] = sampleCamProfileMeters(compiled, theta);
+  const delta = s - posY;
+  return delta > 0 ? 0.4 * kHertz * Math.pow(delta, 2.5) : 0;
+}
+
 /**
  * Simulates a cam-follower valvetrain MBD system with Hertzian contact stiffness,
  * Coulomb friction, return spring preload & viscous damping, and automatic
@@ -588,46 +664,9 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   let y = -initIndent;
   let v = 0;
 
-  // Contact vertical force and normal force helper
-  function evalContact(theta: number, posY: number, velY: number): {
-    readonly camLiftM: number;
-    readonly camVelMPerS: number;
-    readonly camAccMPerS2: number;
-    readonly phiRad: number;
-    readonly cosPhi: number;
-    readonly contactVerticalN: number;
-    readonly normalForceN: number;
-    readonly frictionForceN: number;
-    readonly springForceN: number;
-    readonly jumpM: number;
-  } {
-    const [s, sp, spp] = sampleCamProfileMeters(compiled, theta);
-    const camVel = sp * omega;
-    const camAcc = spp * omega * omega;
-    const phiRad = Math.atan2(sp - offsetM, dPrimeM + s);
-    const cosPhi = Math.max(0.25, Math.cos(phiRad));
-    const delta = s - posY; // positive = penetration into cam (in contact), negative = jump separation
-    let contactVert = 0;
-    if (delta > 0) {
-      const relVel = camVel - velY;
-      contactVert = Math.max(0, kHertz * Math.pow(delta, 1.5) + cContact * relVel);
-    }
-    const normalForceN = contactVert / cosPhi;
-    const frictionForceN = mu * normalForceN;
-    const springForceN = Math.max(0, fPreload + kSpring * posY);
-    return {
-      camLiftM: s,
-      camVelMPerS: camVel,
-      camAccMPerS2: camAcc,
-      phiRad,
-      cosPhi,
-      contactVerticalN: contactVert,
-      normalForceN,
-      frictionForceN,
-      springForceN,
-      jumpM: delta < 0 ? -delta : 0,
-    };
-  }
+  const contactParams: MbdCamContactParams = {
+    compiled, omega, offsetM, dPrimeM, kHertz, cContact, mu, fPreload, kSpring,
+  };
 
   const samples: MbdCamSample[] = [];
   let maxContactForceN = 0;
@@ -649,23 +688,6 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   let guideDissipatedJ = 0;
   let contactDissipatedJ = 0;
 
-  function springPotentialEnergyJ(posY: number): number {
-    if (kSpring <= 0) {
-      return fPreload * posY;
-    }
-    const yFree = -fPreload / kSpring;
-    if (posY <= yFree) {
-      return (-0.5 * fPreload * fPreload) / kSpring;
-    }
-    return 0.5 * kSpring * posY * posY + fPreload * posY;
-  }
-
-  function hertzPotentialEnergyJ(theta: number, posY: number): number {
-    const [s] = sampleCamProfileMeters(compiled, theta);
-    const delta = s - posY;
-    return delta > 0 ? 0.4 * kHertz * Math.pow(delta, 2.5) : 0;
-  }
-
   const recordStart = (revolutions - 1) * outputSamples;
   let t = 0;
 
@@ -673,7 +695,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
     const recording = outIdx >= recordStart;
     if (outIdx === recordStart) {
       const s0 = y;
-      const pe0 = springPotentialEnergyJ(s0) + m * g * s0 + hertzPotentialEnergyJ(omega * t, s0);
+      const pe0 = mbdSpringPotentialEnergyJ(kSpring, fPreload, s0) + m * g * s0 + mbdHertzPotentialEnergyJ(compiled, kHertz, omega * t, s0);
       const ke0 = 0.5 * m * v * v;
       startMechEnergyJ = ke0 + pe0;
     }
@@ -683,7 +705,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       const localIdx = outIdx - recordStart;
       const theta = omega * t;
       const angleDeg = (((theta * 180) / Math.PI) % 360 + 360) % 360;
-      const c = evalContact(theta, y, v);
+      const c = evalMbdCamContact(contactParams, theta, y, v);
       const aY = (c.contactVerticalN - c.springForceN - cGuide * v - m * g) / m;
 
       // Exact closed-form rigid-body analytical contact normal force (for benchmark parity check)
@@ -696,7 +718,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       const camTorqueNm = c.contactVerticalN * sp + c.frictionForceN * contactArmM;
 
       const ke = 0.5 * m * v * v;
-      const pe = springPotentialEnergyJ(y) + m * g * y + hertzPotentialEnergyJ(theta, y);
+      const pe = mbdSpringPotentialEnergyJ(kSpring, fPreload, y) + m * g * y + mbdHertzPotentialEnergyJ(compiled, kHertz, theta, y);
       if (ke + Math.abs(pe) > peakMechEnergyJ) peakMechEnergyJ = ke + Math.abs(pe);
 
       const sample: MbdCamSample = {
@@ -746,25 +768,25 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
       const thMid = omega * (t + 0.5 * dt);
       const th1 = omega * (t + dt);
 
-      const c1 = evalContact(th0, y, v);
+      const c1 = evalMbdCamContact(contactParams, th0, y, v);
       const k1y = v;
       const k1v = (c1.contactVerticalN - c1.springForceN - cGuide * v - m * g) / m;
 
       const y2 = y + 0.5 * dt * k1y;
       const v2 = v + 0.5 * dt * k1v;
-      const c2 = evalContact(thMid, y2, v2);
+      const c2 = evalMbdCamContact(contactParams, thMid, y2, v2);
       const k2y = v2;
       const k2v = (c2.contactVerticalN - c2.springForceN - cGuide * v2 - m * g) / m;
 
       const y3 = y + 0.5 * dt * k2y;
       const v3 = v + 0.5 * dt * k2v;
-      const c3 = evalContact(thMid, y3, v3);
+      const c3 = evalMbdCamContact(contactParams, thMid, y3, v3);
       const k3y = v3;
       const k3v = (c3.contactVerticalN - c3.springForceN - cGuide * v3 - m * g) / m;
 
       const y4 = y + dt * k3y;
       const v4 = v + dt * k3v;
-      const c4 = evalContact(th1, y4, v4);
+      const c4 = evalMbdCamContact(contactParams, th1, y4, v4);
       const k4y = v4;
       const k4v = (c4.contactVerticalN - c4.springForceN - cGuide * v4 - m * g) / m;
 
@@ -801,7 +823,7 @@ export function simulateCamFollowerMbd(input: MbdCamFollowerInput): MbdCamFollow
   }
 
   const endMechEnergyJ =
-    0.5 * m * v * v + springPotentialEnergyJ(y) + m * g * y + hertzPotentialEnergyJ(omega * t, y);
+    0.5 * m * v * v + mbdSpringPotentialEnergyJ(kSpring, fPreload, y) + m * g * y + mbdHertzPotentialEnergyJ(compiled, kHertz, omega * t, y);
   const energyResidualJ = Math.abs(
     (endMechEnergyJ - startMechEnergyJ) - (camInputWorkJ - guideDissipatedJ - contactDissipatedJ),
   );

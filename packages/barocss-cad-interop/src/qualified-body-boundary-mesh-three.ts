@@ -1,7 +1,6 @@
-import { isRecord } from './internal/record-utils.js';
+import { qualifiedBodyBoundaryMeshOptionsSnapshot as optionsSnapshot } from './internal/mesh-helpers.js';
 import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, MeshNormalMaterial } from 'three';
 import {
-  BaroCadQualifiedBodyBoundaryMeshReadError,
   parseBaroCadQualifiedBodyBoundaryMesh,
   readBaroCadQualifiedBodyBoundaryMesh,
 } from './qualified-body-boundary-mesh.js';
@@ -9,7 +8,6 @@ import type {
   BaroCadQualifiedBodyBoundaryMeshOptions,
   BaroCadQualifiedBodyBoundaryMeshRead,
 } from './qualified-body-boundary-mesh.js';
-import { copyQualifiedBodyBoundaryMeshOwnData } from './qualified-body-boundary-mesh-json.js';
 
 export {
   BaroCadQualifiedBodyBoundaryMeshReadError,
@@ -42,16 +40,27 @@ export interface BaroCadQualifiedBodyBoundaryMeshThreeResult {
   dispose(): void;
 }
 
-function optionsSnapshot(input: BaroCadQualifiedBodyBoundaryMeshOptions): BaroCadQualifiedBodyBoundaryMeshOptions {
-  if (!isRecord(input)) {
-    throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Explicit boundary mesh options must be a record');
-  }
-  const copied = copyQualifiedBodyBoundaryMeshOwnData(input).value;
-  if (!isRecord(copied) || Object.keys(copied).length !== 1 ||
-      !Object.hasOwn(copied, 'unitsPerMillimeter') || copied.unitsPerMillimeter !== 0.001) {
-    throw new BaroCadQualifiedBodyBoundaryMeshReadError('INPUT', 'Boundary mesh options require only unitsPerMillimeter 0.001');
-  }
-  return { unitsPerMillimeter: 0.001 };
+function releaseThreeResources(
+  group: Group,
+  meshes: readonly Mesh<BufferGeometry, MeshNormalMaterial>[],
+  geometries: readonly BufferGeometry[],
+  materials: readonly MeshNormalMaterial[],
+): void {
+  let failed = false;
+  let firstError: unknown;
+  const runCleanup = (action: () => void): void => {
+    try { action(); }
+    catch (error) {
+      if (!failed) { failed = true; firstError = error; }
+    }
+  };
+  for (const mesh of meshes) runCleanup(() => mesh.removeFromParent());
+  runCleanup(() => group.removeFromParent());
+  runCleanup(() => group.clear());
+  // These lists capture the originals; mutable current Mesh pointers are not ownership evidence.
+  for (const geometry of geometries) runCleanup(() => geometry.dispose());
+  for (const material of materials) runCleanup(() => material.dispose());
+  if (failed) throw firstError;
 }
 
 /** Build only after the complete native receipt and all neutral chunks have been admitted. */
@@ -62,24 +71,6 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead): BaroCadQualif
   const geometries: BufferGeometry[] = [];
   const materials: MeshNormalMaterial[] = [];
   const bindings: BaroCadQualifiedBodyBoundaryMeshThreeFaceBinding[] = [];
-
-  function release(): void {
-    let failed = false;
-    let firstError: unknown;
-    const attempt = (action: () => void): void => {
-      try { action(); }
-      catch (error) {
-        if (!failed) { failed = true; firstError = error; }
-      }
-    };
-    for (const mesh of meshes) attempt(() => mesh.removeFromParent());
-    attempt(() => group.removeFromParent());
-    attempt(() => group.clear());
-    // These lists capture the originals; mutable current Mesh pointers are not ownership evidence.
-    for (const geometry of geometries) attempt(() => geometry.dispose());
-    for (const material of materials) attempt(() => material.dispose());
-    if (failed) throw firstError;
-  }
 
   try {
     for (const chunk of data.projection.chunks) {
@@ -105,7 +96,7 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead): BaroCadQualif
       }));
     }
   } catch (error) {
-    try { release(); } catch { /* Keep the original construction error after attempting every cleanup. */ }
+    try { releaseThreeResources(group, meshes, geometries, materials); } catch { /* Keep the original construction error after attempting every cleanup. */ }
     throw error;
   }
 
@@ -117,7 +108,7 @@ function createTarget(data: BaroCadQualifiedBodyBoundaryMeshRead): BaroCadQualif
     dispose() {
       if (disposed) return;
       disposed = true;
-      release();
+      releaseThreeResources(group, meshes, geometries, materials);
     },
   };
 }

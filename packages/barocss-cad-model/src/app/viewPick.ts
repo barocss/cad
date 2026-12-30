@@ -7,6 +7,7 @@
  * persistent face name, `TopoKey v2` identifier & semantic signature, exact surface normal, and depth.
  */
 import type { SemanticEntityInvariantSignature } from '@barocss/cad';
+import { r6 as round6 } from '../util/round';
 import type { BodyRef, StudioDoc } from '../doc/types';
 import { evaluateDoc, type BodyResult } from '../engine/evaluate';
 import { buildTopoKeyV2Signatures } from '../engine/rematch';
@@ -111,11 +112,6 @@ const ALLOWED_VIEW_PRESETS: ReadonlySet<string> = new Set<ViewPickPreset>([
   'iso',
   'iso-opposite',
 ]);
-
-function round6(x: number): number {
-  const r = Math.round(x * 1e6) / 1e6;
-  return Object.is(r, -0) ? 0 : r;
-}
 
 function roundVec3(v: Vec3): readonly [number, number, number] {
   return [round6(v[0]), round6(v[1]), round6(v[2])];

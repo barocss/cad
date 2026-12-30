@@ -10,7 +10,8 @@
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path';
+import { isInsideRoot } from './pathGuard.ts';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   brepMassProperties,
@@ -138,11 +139,6 @@ function resolveCadPackageUrls(baseDir: string): {
     }
   }
   return null;
-}
-
-function isInsideRoot(rootReal: string, candidateReal: string): boolean {
-  const rel = relative(rootReal, candidateReal);
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function resolveEntryInDirectory(dir: string): string | null {

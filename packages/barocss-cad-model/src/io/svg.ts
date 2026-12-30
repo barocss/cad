@@ -1,4 +1,5 @@
 import { subtractHatchText } from '../drawing/hatchClearance';
+import { escXml as esc } from '../util/guards';
 import { hatchSectionCircles } from '../drawing/svgCircleHatch';
 // The sheet as SVG: one user unit per millimetre, so the file prints at the drawing's scale. Arcs are
 // exact SVG elliptical arcs (a projected circle's principal axes from its conjugate semi-diameters).
@@ -6,7 +7,6 @@ import { refusal } from '../engine/refusal';
 import { PENS, hatch, type Mark, type Sheet } from '../drawing/sheet';
 
 const n = (v: number) => { const r = Math.round(v * 1e4) / 1e4; return Object.is(r, -0) ? '0' : String(r); };
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 /** The SVG path data of an arc `center + u·cos t + v·sin t` (t0 to t1). */
 export function arcPath(center: readonly number[], u: readonly number[], v: readonly number[], t0: number, t1: number): string {

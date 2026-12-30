@@ -1,16 +1,6 @@
+import { assertFiniteNonNegative, assertFinitePositive } from './internal/validation.js';
+
 const DEG_TO_RAD = Math.PI / 180;
-
-function assertFinitePositive(name: string, value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new RangeError(`${name} must be a finite number > 0, received ${value}`);
-  }
-}
-
-function assertFiniteNonNegative(name: string, value: number): void {
-  if (!Number.isFinite(value) || value < 0) {
-    throw new RangeError(`${name} must be a finite number >= 0, received ${value}`);
-  }
-}
 
 function halfAngleTan(includedAngleDeg: number): number {
   if (!Number.isFinite(includedAngleDeg) || includedAngleDeg <= 0 || includedAngleDeg >= 180) {

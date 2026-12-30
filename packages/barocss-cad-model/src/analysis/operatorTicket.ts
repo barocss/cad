@@ -8,6 +8,7 @@
  * measurement point.
  */
 import type { StudioDoc } from '../doc/types';
+import { isPlainRecord } from '../util/guards';
 import {
   OPERATOR_ATTACHMENT_KINDS,
   OPERATOR_TICKET_ACTION_KINDS,
@@ -430,10 +431,6 @@ const UNIT_DEFS: Readonly<Record<string, UnitDefinition>> = {
 
 function normalizeZero(n: number): number {
   return Object.is(n, -0) || n === 0 ? 0 : n;
-}
-
-function isPlainRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
 function parseIsoTimestamp(raw: unknown, label: string): { ok: true; iso: string; ms: number } | { ok: false; message: string } {
