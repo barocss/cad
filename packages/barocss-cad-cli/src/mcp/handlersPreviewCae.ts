@@ -453,10 +453,31 @@ export async function handlePreviewCaeTool(
       ...(typeof args.partName === 'string' && args.partName.trim() ? { partName: args.partName.trim() } : {}),
     };
 
+    // Strip all path, workpiece, and internal runtime keys before spreading into CAM engines
+    // so raw unscoped paths or injected objects can never overwrite sandboxed paths.
+    const restArgs: Record<string, unknown> = {};
+    const strippedKeys = new Set([
+      'action',
+      'path',
+      'docPath',
+      'doc',
+      'source',
+      'body',
+      'partName',
+      'stepOut',
+      'htmlOut',
+      'gcodePath',
+      'out',
+      'barocadRuntime',
+    ]);
+    for (const [k, v] of Object.entries(args)) {
+      if (!strippedKeys.has(k)) restArgs[k] = v;
+    }
+
     if (rawAction === 'cam_plan' || rawAction === 'plan') {
       const report = await runCamPlanForWorkpiece({
+        ...(restArgs as Omit<CamPlanInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName'>),
         ...baseWorkpiece,
-        ...(args as unknown as Omit<CamPlanInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName'>),
       });
       return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
     }
@@ -470,8 +491,8 @@ export async function handlePreviewCaeTool(
           ? scopePath(session, args.htmlOut.trim())
           : undefined;
       const report = await runCamSoftJawForWorkpiece({
+        ...(restArgs as Omit<CamSoftJawInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'stepOut' | 'htmlOut'>),
         ...baseWorkpiece,
-        ...(args as unknown as Omit<CamSoftJawInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'stepOut' | 'htmlOut'>),
         ...(scopedStepOut ? { stepOut: scopedStepOut } : {}),
         ...(scopedHtmlOut ? { htmlOut: scopedHtmlOut } : {}),
       });
@@ -479,8 +500,8 @@ export async function handlePreviewCaeTool(
     }
     if (rawAction === 'cam_simulate_stock' || rawAction === 'simulate_stock') {
       const report = await runCamSimulateStockForWorkpiece({
+        ...(restArgs as Omit<CamSimulateStockInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName'>),
         ...baseWorkpiece,
-        ...(args as unknown as Omit<CamSimulateStockInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName'>),
       });
       return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
     }
@@ -490,8 +511,8 @@ export async function handlePreviewCaeTool(
           ? scopePath(session, args.gcodePath.trim())
           : undefined;
       const report = await runCamBackplot({
+        ...(restArgs as Omit<CamBackplotInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'gcodePath'>),
         ...baseWorkpiece,
-        ...(args as unknown as Omit<CamBackplotInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'gcodePath'>),
         ...(scopedGcodePath ? { gcodePath: scopedGcodePath } : {}),
       });
       return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });
@@ -502,8 +523,8 @@ export async function handlePreviewCaeTool(
           ? scopePath(session, args.out.trim())
           : undefined;
       const report = await runCamEmitGCodeForWorkpiece({
+        ...(restArgs as Omit<CamEmitGCodeInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'out'>),
         ...baseWorkpiece,
-        ...(args as unknown as Omit<CamEmitGCodeInput, 'source' | 'docPath' | 'doc' | 'body' | 'partName' | 'out'>),
         ...(scopedOut ? { out: scopedOut } : {}),
       });
       return toolOk({ action: rawAction, ...(report as unknown as Record<string, unknown>) });

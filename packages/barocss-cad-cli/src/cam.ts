@@ -1136,6 +1136,10 @@ export async function runCamBackplot(input: CamBackplotInput): Promise<CamBackpl
       ...input,
       releaseTier: 'preview',
       mode: 'preview',
+      verify: false,
+      requireDeclaredOffsets: false,
+      bypass: undefined,
+      out: undefined,
     });
     gcodeText = emitted.gcode;
     source = 'workpiece-preview';

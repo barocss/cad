@@ -806,6 +806,54 @@ test('#4712/#3463/#3464 MCP & CLI end-to-end CAM pipeline (.barocad -> plan -> s
     });
     assert.equal(escapeRes.isError, true);
 
+    // 5h. Security R2 regression #1: cam_backplot with `out` outside workspaceDir MUST NOT write any file
+    const outsideDir = mkdtempSync(join(tmpdir(), 'barocss-cam-outside-'));
+    try {
+      const outsideNc = join(outsideDir, 'pwned.nc');
+      const bpWithOut = await callCam(120, {
+        action: 'cam_backplot',
+        source: barocadSource,
+        out: outsideNc,
+      });
+      assert.equal(bpWithOut.isError, false, JSON.stringify(bpWithOut.data));
+      assert.equal(existsSync(outsideNc), false, 'cam_backplot MUST NEVER write `out` outside workspaceDir');
+
+      // Also verify backplot with relative docPath + outside `out` never writes `out`
+      const bpWithOutDirect = await callCam(121, {
+        action: 'backplot',
+        docPath: 'bracket.barocad',
+        out: join(outsideDir, 'pwned2.nc'),
+      });
+      assert.equal(bpWithOutDirect.isError, false, JSON.stringify(bpWithOutDirect.data));
+      assert.equal(existsSync(join(outsideDir, 'pwned2.nc')), false);
+
+      // 5i. Security R2 regression #2: relative `docPath` resolves strictly inside workspaceDir (never process.cwd())
+      // Valid relative docPath inside workspaceDir succeeds:
+      const relWsPlan = await callCam(122, {
+        action: 'cam_plan',
+        docPath: 'bracket.barocad',
+      });
+      assert.equal(relWsPlan.isError, false, JSON.stringify(relWsPlan.data));
+      assert.equal(relWsPlan.data.sourceKind, 'barocad');
+
+      // Relative docPath pointing to a file that exists ONLY in process.cwd() (outside workspaceDir) MUST fail cleanly:
+      const cwdOnlyName = `cam-cwd-only-${process.pid}.barocad`;
+      const cwdOnlyPath = join(process.cwd(), cwdOnlyName);
+      writeFileSync(cwdOnlyPath, barocadSource, 'utf8');
+      try {
+        const relCwdPlan = await callCam(123, {
+          action: 'cam_plan',
+          docPath: cwdOnlyName,
+        });
+        assert.equal(relCwdPlan.isError, true, 'relative docPath must NOT resolve against process.cwd() outside workspaceDir');
+        assert.equal((relCwdPlan.data.refusal as { code: string }).code, 'FILE_NOT_FOUND');
+      } finally {
+        rmSync(cwdOnlyPath, { force: true });
+      }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
+
     // 6. Active session StudioDoc works directly without source/path
     assert.equal((await dispatcher.handleMessage({
       jsonrpc: '2.0',
