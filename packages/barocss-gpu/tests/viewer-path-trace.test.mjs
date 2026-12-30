@@ -918,7 +918,7 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   const paramsBuf = createdBuffers.find((b) => b.label === 'trace camera');
   assert.ok(paramsBuf, 'expected trace camera uniform buffer');
   const pf = new Float32Array(paramsBuf.data);
-  assert.equal(pf.length, 92, 'trace camera uniform block must pack 92 floats including catcherNormal');
+  assert.equal(pf.length, 96, 'trace camera uniform block must pack 96 floats including catcherNormal and backdrop');
   // catcherNormal at floats [88..90] must be world [0, 0, 1] despite tilted camera.up = [0, 0.719, 0.695]!
   assert.ok(Math.abs(pf[88]) < 1e-6 && Math.abs(pf[89]) < 1e-6 && Math.abs(pf[90] - 1) < 1e-6, `expected world +Z catcherNormal, got [${pf[88]}, ${pf[89]}, ${pf[90]}]`);
   assert.ok(pf[91] >= 4.0, `expected contactCoreDist >= 4.0 mm, got ${pf[91]}`);
@@ -1454,4 +1454,138 @@ test('WebGPU PT planar tilted-glass anti-glare scrim & RT nested double-transmis
   const beer002 = coffeeLin.map((c) => Math.exp(Math.log(Math.max(0.002, c)) * (20 / 36)));
   assert.ok(beer002[0] > beer002[1] * 1.25 && beer002[1] > beer002[2] * 1.2,
     `expected warm espresso R>G>B Beer-Lambert decay at 0.002 floor, got ${beer002.map((v) => v.toFixed(4))}`);
+});
+
+test('dual studio glass transmission backdrop lobe and 3D concentric cathedral wood_grain albedo veins', async (t) => {
+  // 1. Storage binding ceiling (WebGPU <= 8) preserved on pathTraceWGSL.
+  const ptStorage = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(ptStorage <= 8, `PT storage bindings must stay <= 8, got ${ptStorage}`);
+
+  // 2. Dual studio backdrop uniform packing in PathTraceSession:
+  //    - studio-warm HDR + light #F4F3EF backdrop packs warm AgX-calibrated radiance & brightGate == 1.
+  //    - studio-warm HDR + dark #111318 backdrop keeps backdrop.w == 0 (no false white glass glow).
+  //    - Non-HDR (white furnace / standard studio) keeps backdrop == [0, 0, 0, 0].
+  const createdBuffers = [];
+  const fakeDevice = {
+    limits: { maxTextureDimension2D: 2048, maxTextureArrayLayers: 16, maxBufferSize: 1e8, maxStorageBufferBindingSize: 1e8 },
+    pushErrorScope() {},
+    async popErrorScope() { return null; },
+    createShaderModule() { return { async getCompilationInfo() { return { messages: [] }; } }; },
+    async createComputePipelineAsync() { return { getBindGroupLayout() { return {}; } }; },
+    createBuffer(desc) {
+      const b = { ...desc, data: new ArrayBuffer(desc.size), destroy() {} };
+      createdBuffers.push(b);
+      return b;
+    },
+    createTexture() { return { createView() { return {}; }, destroy() {} }; },
+    createBindGroup() { return {}; },
+    queue: {
+      writeBuffer(buf, offset, data) {
+        const src = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        new Uint8Array(buf.data).set(src, offset);
+      },
+      writeTexture() {},
+      submit() {},
+    },
+  };
+  const baseSnap = {
+    meshes: [mesh()],
+    camera: new Camera({ projection: 'perspective', position: [0, -100, 40], target: [0, 0, 0], up: [0, 0, 1], fovY: 35 }),
+    environment: { renderStyle: 'studio-warm', toneMapping: 'agx', exposure: 0.78 },
+    lights: [],
+    background: { top: [0.957, 0.953, 0.937], bottom: [0.957, 0.953, 0.937] },
+    width: 4,
+    height: 4,
+    clipped: false,
+  };
+  const hdrMini = studioEnvironmentHdr('studio-warm', 32);
+
+  createdBuffers.length = 0;
+  const sLight = await PathTraceSession.create(fakeDevice, baseSnap, { hdrEnvironment: hdrMini }, () => {});
+  t.after(() => sLight.dispose());
+  const pfLight = new Float32Array(createdBuffers.find((b) => b.label === 'trace camera').data);
+  assert.equal(pfLight.length, 96);
+  assert.equal(pfLight[95], 1, 'light #F4F3EF studio-warm backdrop must enable brightGate=1');
+  assert.ok(pfLight[92] > 2.5 && pfLight[92] >= pfLight[93] && pfLight[93] > pfLight[94],
+    `expected warm-neutral AgX-calibrated backdrop radiance R>=G>B > 2.5, got [${pfLight[92].toFixed(2)}, ${pfLight[93].toFixed(2)}, ${pfLight[94].toFixed(2)}]`);
+
+  createdBuffers.length = 0;
+  const sDark = await PathTraceSession.create(
+    fakeDevice,
+    { ...baseSnap, background: { top: [0.067, 0.075, 0.094], bottom: [0.067, 0.075, 0.094] } },
+    { hdrEnvironment: hdrMini },
+    () => {},
+  );
+  t.after(() => sDark.dispose());
+  const pfDark = new Float32Array(createdBuffers.find((b) => b.label === 'trace camera').data);
+  assert.equal(pfDark[95], 0, 'dark backdrop must keep transmission backdrop lobe disabled (w=0)');
+
+  createdBuffers.length = 0;
+  const sNonHdr = await PathTraceSession.create(fakeDevice, baseSnap, {}, () => {});
+  t.after(() => sNonHdr.dispose());
+  const pfNonHdr = new Float32Array(createdBuffers.find((b) => b.label === 'trace camera').data);
+  assert.deepEqual([...pfNonHdr.slice(92, 96)], [0, 0, 0, 0], 'non-HDR (e.g. white furnace) leaves backdrop uniform zeroed');
+
+  // 3. Path-trace WGSL contract: dual backdrop lobe strictly applies to HDR studio-warm forward refracted
+  //    escape (hadGlassRefract && !hadGlassRefl && bounce == 0u), preserving flatGlassKnee, TIR rims, and opaque metals.
+  assert.match(pathTraceWGSL, /backdrop: vec4f,/);
+  assert.match(pathTraceWGSL, /let primaryDir = d;/);
+  assert.match(pathTraceWGSL, /var hadGlassRefract = false;/);
+  assert.match(pathTraceWGSL, /var hadGlassRefl = false;/);
+  assert.match(pathTraceWGSL, /else if \(params\.env\.x < -0\.5 && params\.backdrop\.w > 0\.0 && hadGlassRefract && !hadGlassRefl && bounce == 0u\)/);
+  assert.match(pathTraceWGSL, /let forwardAlign = dot\(d, primaryDir\);/);
+  assert.match(pathTraceWGSL, /let backdropW = smoothstep\(0\.22, 0\.78, forwardAlign\) \* params\.backdrop\.w;/);
+  assert.match(pathTraceWGSL, /missEnv = mix\(missEnv, max\(missEnv, studioBg\), backdropW\);/);
+
+  // 4. 3D concentric cathedral wood_grain contract across shared materialLayerWGSL (both RT surfaceWGSL and PT pathTraceWGSL):
+  assert.match(materialLayerWGSL, /let c = q \* 0\.135;/);
+  assert.match(materialLayerWGSL, /let uBow = 1\.15 \* sin\(c\.z \* 0\.22 \+ 0\.65\) \+ 0\.18 \* c\.z;/);
+  assert.match(materialLayerWGSL, /let ringBand = band\(0\.18, fp\);/);
+  assert.match(materialLayerWGSL, /let fade = select\(select\(select\(band\(1\.0, fp\), band\(0\.45, fp\), kind == 11u\), band\(0\.18, fp\), kind == 15u\), 1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
+  assert.match(materialLayerWGSL, /let veinDepth = mix\(0\.72, 1\.14, wd\.x\);/);
+  assert.match(materialLayerWGSL, /layer\.specOcc = mix\(1\.0, 1\.0 - wd\.y \* 0\.48, fade \* k\);/);
+  const rtWgsl = surfaceWGSL();
+  assert.match(rtWgsl, /let uBow = 1\.15 \* sin\(c\.z \* 0\.22 \+ 0\.65\) \+ 0\.18 \* c\.z;/);
+  assert.match(rtWgsl, /layer\.specOcc = mix\(1\.0, 1\.0 - wd\.y \* 0\.48, fade \* k\);/);
+
+  // 5. Numerical verification of 3D cathedral growth-ring dynamic range & finish_scale monotonicity:
+  //    On a 160x116 mm walnut top deck at typical hero footprint (0.65 mm), albedoScale spans strong
+  //    heartwood (< 0.62) to springwood (> 1.12) contrast, and ring count scales inversely with finish_scale.
+  const smoothstep = (e0, e1, x) => { const u = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return u * u * (3 - 2 * u); };
+  const bandCpu = (f, fp) => 1 - smoothstep(0.3, 0.8, fp * f);
+  const evalRingContrast = (scale, footprint) => {
+    const fp = (footprint * 0.42) / scale;
+    const fade = bandCpu(0.18, fp);
+    const ringBand = bandCpu(0.18, fp);
+    let minAlb = Infinity, maxAlb = -Infinity, transitions = 0, prevAbove = null;
+    for (let yi = -50; yi <= 50; yi += 1) {
+      const qx = 9 / scale, qy = yi / scale, qz = 0;
+      const cx = qx * 0.135, cy = qy * 0.135, cz = qz * 0.135;
+      const uBow = 1.15 * Math.sin(cz * 0.22 + 0.65) + 0.18 * cz;
+      const vBow = 0.45 * Math.cos(cz * 0.17 - 0.40);
+      const radial = Math.hypot(cx + uBow + 2.35, cy + vBow - 1.15) + 0.95;
+      const ph = radial - Math.floor(radial);
+      const lateBand = Math.pow(smoothstep(0.0, 0.28, ph) * (1 - smoothstep(0.68, 0.97, ph)), 1.35);
+      const rawRing = Math.min(1, Math.max(0, lateBand * 0.93));
+      const wdX = 0.5 * (1 - ringBand) + smoothstep(0.04, 0.92, rawRing) * ringBand;
+      const woodAlb = (0.54 + (1.18 - 0.54) * wdX) * (0.72 + (1.14 - 0.72) * wdX);
+      const albScale = 1 + (woodAlb - 1) * fade * 0.75;
+      if (albScale < minAlb) minAlb = albScale;
+      if (albScale > maxAlb) maxAlb = albScale;
+      const above = wdX > 0.5;
+      if (prevAbove !== null && above !== prevAbove) transitions++;
+      prevAbove = above;
+    }
+    return { minAlb, maxAlb, transitions };
+  };
+  const defWood = evalRingContrast(0.8, 0.65);
+  assert.ok(defWood.minAlb <= 0.62 && defWood.maxAlb >= 1.12,
+    `expected strong heartwood..springwood albedo range at default s=0.8, got [${defWood.minAlb.toFixed(3)}, ${defWood.maxAlb.toFixed(3)}]`);
+  const wideWood = evalRingContrast(1.5, 0.65);
+  const fineWood = evalRingContrast(0.4, 0.65);
+  assert.ok(wideWood.transitions > 4 && fineWood.transitions > wideWood.transitions * 2,
+    `expected finish_scale monotonicity (wide transitions=${wideWood.transitions} < fine transitions=${fineWood.transitions})`);
+  const farWood = evalRingContrast(0.8, 12.0);
+  assert.ok(Math.abs(farWood.maxAlb - farWood.minAlb) < 0.05,
+    `expected wood_grain to filter cleanly at extreme zoom-out, got span ${(farWood.maxAlb - farWood.minAlb).toFixed(4)}`);
 });
