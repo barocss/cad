@@ -11,21 +11,19 @@ import {
   parseQuotedString,
 } from './parseHelpers.js';
 import {
+  applyPlanarScaleTicksOffset,
+  assertOffCenterPlanarBoreClearance,
   buildPlanarCustomLabelIndices,
   computeCustomLabelAnglesDeg,
   computePlanarLabelRadius,
   formatScaleNumericLabel,
   normalizePlanarSideToken,
   parsePlanarLabelOverrides,
+  parsePlanarScaleTicksOffset,
   resolvePlanarUprightXAxis,
   type ScaleTicksLabelsSpec,
 } from './textArcDecalHelper.js';
-import {
-  type BodyRecord,
-  type GeometryScopeSpec,
-  type Mat3,
-  type SliceEvaluatorContext,
-} from './types.js';
+import { type BodyRecord, type GeometryScopeSpec, type Mat3, type SliceEvaluatorContext } from './types.js';
 
 export interface PlanarHostSpec {
   readonly center: readonly [number, number, number];
@@ -34,6 +32,9 @@ export interface PlanarHostSpec {
   readonly vAxis: readonly [number, number, number];
   readonly maxRadius: number;
   readonly minRadius: number;
+  readonly halfU: number;
+  readonly halfV: number;
+  readonly isCircular: boolean;
   readonly bodyThickness: number;
 }
 
@@ -333,7 +334,7 @@ function collectCoplanarFacesExtentInfo(
   normal: readonly [number, number, number],
   uAxis: readonly [number, number, number],
   vAxis: readonly [number, number, number],
-): { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number } | null {
+): { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number; halfU: number; halfV: number; isCircular: boolean } | null {
   const loopById = new Map(brep.loops.map((l) => [l.id, l]));
   const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
@@ -377,11 +378,9 @@ function collectCoplanarFacesExtentInfo(
     const cv = dot3Arr(c, vAxis);
     const maxR = fullCircles[0].radius;
     return {
-      avgProj: dot3Arr(c, normal),
-      centerU: cu,
-      centerV: cv,
-      maxRadius: maxR,
-      minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      avgProj: dot3Arr(c, normal), centerU: cu, centerV: cv,
+      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
 
@@ -424,33 +423,27 @@ function collectCoplanarFacesExtentInfo(
     }
   }
   if (bestCenteredCircle && bestCenteredCircle.radius >= polyMaxR - 1e-2) {
-    const cu = dot3Arr(bestCenteredCircle.center, uAxis);
-    const cv = dot3Arr(bestCenteredCircle.center, vAxis);
+    const cu = dot3Arr(bestCenteredCircle.center, uAxis), cv = dot3Arr(bestCenteredCircle.center, vAxis);
+    const maxR = bestCenteredCircle.radius;
     return {
-      avgProj: dot3Arr(bestCenteredCircle.center, normal),
-      centerU: cu,
-      centerV: cv,
-      maxRadius: bestCenteredCircle.radius,
-      minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, bestCenteredCircle.radius),
+      avgProj: dot3Arr(bestCenteredCircle.center, normal), centerU: cu, centerV: cv,
+      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
   if (fullCircles.length > 0 && fullCircles[0].radius > polyMaxR + 1e-3) {
-    const cu = dot3Arr(fullCircles[0].center, uAxis);
-    const cv = dot3Arr(fullCircles[0].center, vAxis);
+    const cu = dot3Arr(fullCircles[0].center, uAxis), cv = dot3Arr(fullCircles[0].center, vAxis);
+    const maxR = fullCircles[0].radius;
     return {
-      avgProj: dot3Arr(fullCircles[0].center, normal),
-      centerU: cu,
-      centerV: cv,
-      maxRadius: fullCircles[0].radius,
-      minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, fullCircles[0].radius),
+      avgProj: dot3Arr(fullCircles[0].center, normal), centerU: cu, centerV: cv,
+      maxRadius: maxR, minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, cu, cv, maxR),
+      halfU: maxR, halfV: maxR, isCircular: true,
     };
   }
   return {
-    avgProj,
-    centerU,
-    centerV,
-    maxRadius: polyMaxR,
+    avgProj, centerU, centerV, maxRadius: polyMaxR,
     minRadius: findConcentricInnerRadius(circles, uAxis, vAxis, centerU, centerV, polyMaxR),
+    halfU, halfV, isCircular: false,
   };
 }
 
@@ -501,7 +494,7 @@ export function extractTargetPlanarHost(
   let bestNormal: [number, number, number] = [worldSideVec[0], worldSideVec[1], worldSideVec[2]];
   let bestUAxis: [number, number, number] = [1, 0, 0];
   let bestVAxis: [number, number, number] = [0, 1, 0];
-  let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number } | null = null;
+  let bestInfo: { avgProj: number; centerU: number; centerV: number; maxRadius: number; minRadius: number; halfU: number; halfV: number; isCircular: boolean } | null = null;
 
   for (const sideVec of candidateSideVecs) {
     // Group coplanar faces sharing normal (align >= 0.98, mutual dot >= 0.9999) and plane offset (<= 1e-4 mm) (#6032).
@@ -568,7 +561,11 @@ export function extractTargetPlanarHost(
     bestNormal[2] * bestInfo.avgProj + bestUAxis[2] * bestInfo.centerU + bestVAxis[2] * bestInfo.centerV,
   ];
   const bodyThickness = Number.isFinite(maxAlong - minAlong) && maxAlong > minAlong ? maxAlong - minAlong : 1e6;
-  return { center, normal: bestNormal, uAxis: bestUAxis, vAxis: bestVAxis, maxRadius, minRadius: bestInfo.minRadius, bodyThickness };
+  return {
+    center, normal: bestNormal, uAxis: bestUAxis, vAxis: bestVAxis,
+    maxRadius, minRadius: bestInfo.minRadius, halfU: bestInfo.halfU, halfV: bestInfo.halfV,
+    isCircular: bestInfo.isCircular, bodyThickness,
+  };
 }
 
 function factorCopiesWithinLimit(total: number, limit: number): number[] | null {
@@ -793,8 +790,10 @@ export function emitPlanarScaleTicks(params: {
   } = params;
   const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
   const sideRaw = normalizePlanarSideToken(kv.side);
+  const offset2D = parsePlanarScaleTicksOffset(kv.at, env, sideRaw);
   const hostRot = extractHostRotationMatrix(ctx.nodes, targetRec.nodeIdx);
-  const pHost = extractTargetPlanarHost(brep, targetId, sideRaw, hostRot);
+  const rawHost = extractTargetPlanarHost(brep, targetId, sideRaw, hostRot);
+  const { host: pHost, boreOffset, boreRadius, hasNonZeroAt } = applyPlanarScaleTicksOffset(rawHost, offset2D, sideRaw, targetId);
   const minR = pHost.minRadius;
   const radialBand = pHost.maxRadius - minR;
   if (minR > 0 && radialBand < 0.25) {
@@ -837,6 +836,7 @@ export function emitPlanarScaleTicks(params: {
       `scale_ticks inner radius (r - h = ${(outerR - h).toFixed(3)} mm) extends into annular bore (minRadius = ${minR.toFixed(3)} mm; reduce h <= ${(outerR - minR).toFixed(3)} mm)`,
     );
   }
+  assertOffCenterPlanarBoreClearance(outerR, h, boreRadius, boreOffset, offset2D);
   const arcLen = ((arc.spanDeg / 360) * 2 * Math.PI) * (outerR - h);
   const width = kv.width !== undefined
     ? evalLengthExpr(kv.width, env, 'scale_ticks width')
@@ -911,6 +911,7 @@ export function emitPlanarScaleTicks(params: {
       decalScaleTicks: {
         face: 'planar',
         ...(sideRaw !== 'top' ? { side: sideRaw } : {}),
+        ...(hasNonZeroAt && offset2D ? { at: [offset2D[0], offset2D[1]] as const } : {}),
         ...(rRaw !== undefined ? { r: outerR } : {}),
         count,
         majorEvery,
@@ -948,6 +949,7 @@ export function emitPlanarScaleTicks(params: {
       values: {
         face: 'planar',
         ...(sideRaw !== 'top' ? { side: sideRaw } : {}),
+        ...(hasNonZeroAt && offset2D ? { atJson: JSON.stringify([offset2D[0], offset2D[1]]) } : {}),
         ...(rRaw !== undefined ? { r: outerR } : {}),
         count,
         majorEvery,

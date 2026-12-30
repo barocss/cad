@@ -774,6 +774,9 @@ export function tryEmitScaleTicksStatement(
     return true;
   }
 
+  if (kv.at !== undefined) {
+    throw new Error(`Invalid scale_ticks at "${kv.at}" (at=[u, v] is only supported with face=planar)`);
+  }
   if (kv.label_up !== undefined) {
     throw new Error(`Invalid scale_ticks label_up "${kv.label_up}" (expected face=planar with label_orientation=upright)`);
   }

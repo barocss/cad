@@ -266,7 +266,7 @@ BaroCAD v10 DSL Grammar:
     [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [len=<e> start_offset=<e> end=+|-] [as <id>]
   face_thread <targetId> face=<name|curved|outer|inner> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
     [hand=left|right] [as <id>]
-  scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [r=<e>] count=<4..360> [major_every=<M>]
+  scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [at=[u,v]] [r=<e>] count=<4..360> [major_every=<M>]
     [h=<e>] [width=<e>] [depth=<e>] [start=<deg>] [span=<deg>] [clockwise=true] [mode=decal|engrave] [axis=x|y|z]
     [labels=none|deg|[...]] [label_every=<N>] [label_size=<e>] [label_min=<e> label_max=<e>] [label_decimals=<0..3>] [label_orientation=upright|radial] [color=...] [material=...]  # labels=deg requires mode=decal; 0°:+Z(x|y),-Y(z)
   surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face

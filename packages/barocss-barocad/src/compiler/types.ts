@@ -299,6 +299,7 @@ export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
 export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
   'face',
   'side',
+  'at',
   'r',
   'radius',
   'count',
@@ -479,6 +480,7 @@ export interface ScopedMateLine {
 export interface DecalScaleTicksMeta {
   readonly face?: 'curved' | 'conical' | 'planar';
   readonly side?: BarocadFaceDirection | 'inward' | 'outward';
+  readonly at?: readonly [number, number];
   readonly r?: number;
   readonly count: number;
   readonly majorEvery: number;

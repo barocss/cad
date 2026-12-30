@@ -3064,3 +3064,162 @@ test('#6214 material finish=wire_mesh open_area & alpha_cutout compile, persist 
     assert.match(r.errors.join(' '), pattern);
   }
 });
+
+test('scale_ticks face=planar at=[u,v]: all 6 cardinal faces, dual-dial decal/engrave panels, tilted/placed rotations, and lossless round-trip', () => {
+  const maxAabbDiff = (
+    a: readonly { readonly mesh: { readonly bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] } } }[],
+    b: readonly { readonly mesh: { readonly bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] } } }[],
+  ): number => {
+    assert.equal(a.length, b.length, `body count mismatch: ${a.length} vs ${b.length}`);
+    let maxD = 0;
+    for (let i = 0; i < a.length; i++) {
+      for (let k = 0; k < 3; k++) {
+        maxD = Math.max(
+          maxD,
+          Math.abs(a[i].mesh.bounds.min[k] - b[i].mesh.bounds.min[k]),
+          Math.abs(a[i].mesh.bounds.max[k] - b[i].mesh.bounds.max[k]),
+        );
+      }
+    }
+    return maxD;
+  };
+
+  // 1. All 6 cardinal faces with positive/negative at=[20, -15]
+  const expectedCenters: Record<string, readonly [number, number, number]> = {
+    top: [20, -15, 60.08],
+    bottom: [20, 15, -60.08],
+    front: [60.08, 20, -15],
+    back: [-60.08, -20, -15],
+    left: [-20, 60.08, -15],
+    right: [20, -60.08, -15],
+  };
+  for (const side of ['top', 'bottom', 'front', 'back', 'left', 'right'] as const) {
+    const src = `box cube size=[120, 120, 120] at=[0, 0, 0]\nscale_ticks cube face=planar side=${side} at=[20, -15] r=14 count=12 major_every=3`;
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${side}: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    const ev1 = evaluateDoc(c1.doc, 1);
+    assert.equal(ev1.ok, true);
+    if (!ev1.ok) continue;
+    assert.equal(ev1.bodies.length, 2);
+    const tb = ev1.bodies[1].mesh.bounds;
+    const center: [number, number, number] = [
+      (tb.min[0] + tb.max[0]) / 2,
+      (tb.min[1] + tb.max[1]) / 2,
+      (tb.min[2] + tb.max[2]) / 2,
+    ];
+    const exp = expectedCenters[side];
+    const err = Math.hypot(center[0] - exp[0], center[1] - exp[1], center[2] - exp[2]);
+    assert.ok(err < 1e-2, `${side} dial center [${center.join(', ')}] vs expected [${exp.join(', ')}] (err=${err})`);
+
+    const fp = verifyBarocadRoundTripFixedPoint(src, {
+      strictBrep: true,
+      maxVolumeRelErr: 1e-6,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(fp.ok, true, `${side} RT failed: ${fp.errors.join('; ')}\n${fp.decompiled1}`);
+    assert.ok(fp.volRelErr <= 1e-6, `${side} volRelErr=${fp.volRelErr}`);
+    assert.match(fp.decompiled1, /\bat=\[20, -15\]/, fp.decompiled1);
+    const c2 = compileBarocad(fp.decompiled1);
+    assert.equal(c2.ok, true);
+    if (c2.ok) {
+      const ev2 = evaluateDoc(c2.doc, 1);
+      assert.equal(ev2.ok, true);
+      if (ev2.ok) assert.ok(maxAabbDiff(ev1.bodies, ev2.bodies) <= 1e-6, `${side} AABB drift`);
+    }
+  }
+
+  // 2. Dual-dial dashboard front plate (two gauges side-by-side with arcs, deg labels, custom labels)
+  const dualFrontPanel = `
+param dx = 30
+box panel size=[8, 120, 60] at=[0, 0, 30]
+scale_ticks panel face=planar side=front at=[-dx, 2] r=20 count=24 major_every=4 start=225 span=270 clockwise=true labels=deg label_min=0 label_max=100 label_every=4 label_size=3.0 label_orientation=upright color="#f5f5f5"
+scale_ticks panel face=planar side=front at=[dx, -2] r=20 count=12 major_every=3 start=210 span=240 clockwise=true labels=["0", "50", "100", "150", "200"] label_size=2.8 color="#ffe082"
+`.trim();
+  const fpDual = verifyBarocadRoundTripFixedPoint(dualFrontPanel, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpDual.ok, true, `dualFrontPanel failed: ${fpDual.errors.join('; ')}\n${fpDual.decompiled1}`);
+  assert.ok(fpDual.volRelErr <= 1e-6, `dualFrontPanel volRelErr=${fpDual.volRelErr}`);
+  assert.match(fpDual.decompiled1, /\bat=\[-30, 2\]/, fpDual.decompiled1);
+  assert.match(fpDual.decompiled1, /\bat=\[30, -2\]/, fpDual.decompiled1);
+
+  // 3. Dual-dial engraved panel (two mode=engrave dials at distinct at=[u,v] offsets)
+  const dualEngrave = `
+box panel size=[120, 60, 8] at=[0, 0, 4]
+scale_ticks panel face=planar side=top at=[-30, 0] r=18 count=12 major_every=3 mode=engrave depth=0.4
+scale_ticks panel face=planar side=top at=[30, 0] r=18 count=12 major_every=3 mode=engrave depth=0.4
+`.trim();
+  const fpEng = verifyBarocadRoundTripFixedPoint(dualEngrave, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpEng.ok, true, `dualEngrave failed: ${fpEng.errors.join('; ')}\n${fpEng.decompiled1}`);
+  assert.ok(fpEng.volRelErr <= 1e-6, `dualEngrave volRelErr=${fpEng.volRelErr}`);
+  assert.match(fpEng.decompiled1, /at=\[-30, 0\].*mode=engrave/, fpEng.decompiled1);
+  assert.match(fpEng.decompiled1, /at=\[30, 0\].*mode=engrave/, fpEng.decompiled1);
+
+  // 4. Tilted host body + rotated part placement (place ... rot=[...])
+  const tiltedHost = `
+box panel size=[120, 60, 8] at=[0, 0, 4] rot=[0, -25, 0]
+scale_ticks panel face=planar side=top at=[-28, 6] r=16 count=16 major_every=4
+`.trim();
+  const fpTilt = verifyBarocadRoundTripFixedPoint(tiltedHost, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpTilt.ok, true, `tiltedHost failed: ${fpTilt.errors.join('; ')}\n${fpTilt.decompiled1}`);
+  assert.ok(fpTilt.volRelErr <= 1e-6, `tiltedHost volRelErr=${fpTilt.volRelErr}`);
+  assert.match(fpTilt.decompiled1, /\bat=\[-28, 6\]/, fpTilt.decompiled1);
+
+  const placedRot = `
+part dash:
+  box panel size=[120, 60, 8] at=[0, 0, 4]
+  scale_ticks panel face=planar side=top at=[-30, 4] r=16 count=12 major_every=3
+  scale_ticks panel face=planar side=top at=[30, -4] r=16 count=12 major_every=3
+place dash as d1 at=[10, 20, 0] rot=[12, -18, 25]
+`.trim();
+  const cPR1 = compileBarocad(placedRot);
+  assert.equal(cPR1.ok, true, cPR1.ok ? '' : cPR1.errors.join('; '));
+  if (cPR1.ok) {
+    const evPR1 = evaluateDoc(cPR1.doc, 1);
+    assert.equal(evPR1.ok, true);
+    const vPR = verifyBarocadScript(placedRot, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vPR.ok, true, vPR.errors.join('; '));
+    assert.ok((vPR.roundTripVolRelErr ?? Infinity) <= 1e-6, `placedRot rtErr=${vPR.roundTripVolRelErr}`);
+    const cPR2 = compileBarocad(decompileStudioDocToBarocad(cPR1.doc));
+    assert.equal(cPR2.ok, true);
+    if (cPR2.ok && evPR1.ok) {
+      const evPR2 = evaluateDoc(cPR2.doc, 1);
+      assert.equal(evPR2.ok, true);
+      if (evPR2.ok) assert.ok(maxAabbDiff(evPR1.bodies, evPR2.bodies) <= 1e-6, 'placedRot AABB drift');
+    }
+  }
+
+  // 5. Off-center sub-dial on annular ring (clears bore) + at=[0, 0] canonicalizes without breaking centered planar dials
+  const subDialAnnulus = `
+tube ring od=80 id=20 h=4
+scale_ticks ring face=planar side=top at=[25, 0] r=10 count=12 major_every=3
+`.trim();
+  const fpAnn = verifyBarocadRoundTripFixedPoint(subDialAnnulus, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpAnn.ok, true, `subDialAnnulus failed: ${fpAnn.errors.join('; ')}\n${fpAnn.decompiled1}`);
+  assert.ok(fpAnn.volRelErr <= 1e-6);
+  assert.match(fpAnn.decompiled1, /\bat=\[25, 0\]/, fpAnn.decompiled1);
+
+  const zeroOffset = 'cylinder dial r=20 h=3\nscale_ticks dial face=planar side=top at=[0, 0] r=16 count=12';
+  const fpZero = verifyBarocadRoundTripFixedPoint(zeroOffset, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpZero.ok, true, `zeroOffset failed: ${fpZero.errors.join('; ')}`);
+  assert.doesNotMatch(fpZero.decompiled1, /\bat=\[0, 0\]/, 'at=[0, 0] omits redundant zero offset');
+});

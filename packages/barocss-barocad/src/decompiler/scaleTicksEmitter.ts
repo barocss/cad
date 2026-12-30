@@ -8,6 +8,7 @@ interface DecalScaleTickEntry {
   readonly targetNodeIdx?: number;
   readonly face?: 'curved' | 'conical' | 'planar';
   readonly side?: 'top' | 'bottom' | 'front' | 'back' | 'left' | 'right' | 'inward' | 'outward';
+  readonly at?: readonly [number, number];
   readonly r?: number;
   readonly count: number;
   readonly majorEvery: number;
@@ -98,6 +99,9 @@ function hasRotateTransform(nodes: readonly ModelNode[], rootIdx: number): boole
 
 function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode: 'decal' | 'engrave'): string {
   const sideArg = spec.side ? ` side=${spec.side}` : '';
+  const atArg = spec.at && (Math.abs(spec.at[0]) > 1e-6 || Math.abs(spec.at[1]) > 1e-6)
+    ? ` at=[${fmtNum(spec.at[0])}, ${fmtNum(spec.at[1])}]`
+    : '';
   const rArg = spec.r !== undefined ? ` r=${fmtNum(spec.r)}` : '';
   const omitMajor = spec.majorEvery === 5 && defaultScaleTicksMajorEvery(spec.count) === 5;
   const majorArg = omitMajor ? '' : ` major_every=${spec.majorEvery}`;
@@ -118,7 +122,7 @@ function formatScaleTicksLine(targetId: string, spec: DecalScaleTickEntry, mode:
     : spec.customLabels && spec.customLabels.length > 0
       ? ` labels=[${spec.customLabels.map((s) => JSON.stringify(s)).join(', ')}]${spec.labelEvery !== undefined ? ` label_every=${spec.labelEvery}` : ''}${spec.labelSize !== undefined ? ` label_size=${fmtNum(spec.labelSize)}` : ''}${spec.labelOrientation ? ` label_orientation=${spec.labelOrientation}` : ''}${labelUpArg}${labelRArg}`
       : '';
-  return `scale_ticks ${targetId} face=${spec.face ?? 'curved'}${sideArg}${rArg} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${startArg}${spanArg}${cwArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
+  return `scale_ticks ${targetId} face=${spec.face ?? 'curved'}${sideArg}${atArg}${rArg} count=${spec.count}${majorArg}${hArg}${widthArg}${depthArg}${startArg}${spanArg}${cwArg}${modeArg}${axisArg}${labelsArg}${colorArg}${matArg}`;
 }
 
 function formatTextDecalLine(targetId: string, spec: DecalTextEntry): string {
@@ -248,6 +252,10 @@ export function prepareDecompiledScaleTicks(
         const side = typeof parsed.side === 'string' && validSides.has(parsed.side)
           ? parsed.side as DecalScaleTickEntry['side']
           : undefined;
+        const rawAt = Array.isArray(parsed.at) && parsed.at.length === 2
+          ? [Number(parsed.at[0]), Number(parsed.at[1])] as const
+          : undefined;
+        const at = rawAt && Number.isFinite(rawAt[0]) && Number.isFinite(rawAt[1]) ? rawAt : undefined;
         const rRaw = parsed.r !== undefined ? Number(parsed.r) : undefined;
         const r = rRaw !== undefined && Number.isFinite(rRaw) ? rRaw : undefined;
         const axis = parsed.axis === 'x' || parsed.axis === 'y' || parsed.axis === 'z' ? parsed.axis : undefined;
@@ -290,6 +298,7 @@ export function prepareDecompiledScaleTicks(
           targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
           ...(face ? { face } : {}),
           ...(side ? { side } : {}),
+          ...(at ? { at } : {}),
           ...(r !== undefined ? { r } : {}),
           count,
           majorEvery,
@@ -343,6 +352,15 @@ export function prepareDecompiledScaleTicks(
     const side = typeof v.side === 'string' && validSides.has(v.side)
       ? v.side as DecalScaleTickEntry['side']
       : undefined;
+    let at: readonly [number, number] | undefined;
+    if (typeof v.atJson === 'string') {
+      try {
+        const arr = JSON.parse(v.atJson) as unknown;
+        if (Array.isArray(arr) && arr.length === 2 && arr.every((x) => typeof x === 'number' && Number.isFinite(x))) {
+          at = [arr[0], arr[1]];
+        }
+      } catch { /* ignore malformed */ }
+    }
     const rVal = v.r !== undefined ? Number(v.r) : undefined;
     const r = rVal !== undefined && Number.isFinite(rVal) ? rVal : undefined;
     const startVal = v.start !== undefined ? Number(v.start) : undefined;
@@ -377,6 +395,7 @@ export function prepareDecompiledScaleTicks(
     engraveOpByNodeIdx.set(i, {
       ...(face ? { face } : {}),
       ...(side ? { side } : {}),
+      ...(at ? { at } : {}),
       ...(r !== undefined ? { r } : {}),
       count,
       majorEvery,
