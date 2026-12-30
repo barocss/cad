@@ -2251,3 +2251,150 @@ test('#5852 sheet_perforate + sheet_knockout (centered, explicit at=[u,v], shift
     }
   }
 });
+
+test('#6223: decompile preserves boss face=floor, explicit Z disambiguation on multi-face shells, and oriented 3D rib with <= 1e-6 round-trip parity', () => {
+  // 1. Exact #6223 repro: shelled + filleted enclosure with two floor bosses, an oriented floor rib, and draft
+  const exactRepro = `
+param wall = 3
+
+box case_b size=[80, 60, 32] at=[0, 0, 16]
+fillet case_b r=4 edges=vertical
+shell case_b t=wall open=top
+
+boss case_b od=10 id=4 h=12 at=[-22, -16, wall] face=floor
+boss case_b od=10 id=4 h=12 at=[ 22,  16, wall] face=floor
+
+rib case_b from=[-22, -16, wall] to=[-22, 0, wall] t=2 h=8 face=floor
+
+draft case_b angle=2 axis=z
+`.trim();
+  const fpRepro = verifyBarocadRoundTripFixedPoint(exactRepro, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpRepro.ok, true, `#6223 exact repro failed: ${fpRepro.errors.join('; ')}\n${fpRepro.decompiled1}`);
+  assert.ok(fpRepro.volRelErr <= 1e-6, `expected volRelErr <= 1e-6 (was 6.068e-4), got ${fpRepro.volRelErr}`);
+  assert.ok(fpRepro.fixedPointVolRelErr <= 1e-6, `fixedPointVolRelErr=${fpRepro.fixedPointVolRelErr}`);
+  assert.equal(fpRepro.exactTextFixedPoint, true);
+  const bossLines = fpRepro.decompiled1.split('\n').filter((l) => l.trim().startsWith('boss '));
+  assert.equal(bossLines.length, 2, `expected 2 boss lines:\n${fpRepro.decompiled1}`);
+  for (const line of bossLines) {
+    assert.match(line, /\bface=floor\b/, `boss must preserve face=floor, got: ${line}`);
+    assert.doesNotMatch(line, /\bface=top\b/, `boss must not flip to face=top, got: ${line}`);
+  }
+  const ribLines = fpRepro.decompiled1.split('\n').filter((l) => l.trim().startsWith('rib '));
+  assert.equal(ribLines.length, 1, `expected 1 rib line:\n${fpRepro.decompiled1}`);
+  assert.match(ribLines[0], /\bdir=\[0, 0, 1\]/, `oriented 3D rib must preserve dir=[0, 0, 1], got: ${ribLines[0]}`);
+  assert.doesNotMatch(ribLines[0], /\bat_z=/, `oriented 3D rib must not downgrade to 2D at_z=, got: ${ribLines[0]}`);
+
+  // 2. Shelled enclosure with boss on outer top rim (explicit Z) + boss on inner floor (face=floor)
+  const rimAndFloor = `
+box case_b size=[80, 60, 32] at=[0, 0, 16]
+shell case_b t=4 open=top
+boss case_b od=3 id=1.2 h=6 at=[38, 0, 32] face=top
+boss case_b od=10 id=4 h=10 at=[-20, 0, 4] face=floor
+`.trim();
+  const fpRim = verifyBarocadRoundTripFixedPoint(rimAndFloor, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpRim.ok, true, `rim+floor failed: ${fpRim.errors.join('; ')}\n${fpRim.decompiled1}`);
+  assert.ok(fpRim.volRelErr <= 1e-6, `rim+floor volRelErr=${fpRim.volRelErr}`);
+  assert.match(fpRim.decompiled1, /boss case_b od=3 h=6 at=\[38, 0, 32\] face=top/, fpRim.decompiled1);
+  assert.match(fpRim.decompiled1, /boss case_b od=10 h=10 at=\[-20, 0\] face=floor/, fpRim.decompiled1);
+
+  // 3. face=bottom parity on both shell open=top (single -Z face) and shell open=front (outer bottom vs inner ceiling)
+  for (const [label, src] of [
+    [
+      'shell open=top bottom+floor',
+      [
+        'box case_b size=[80, 60, 32] at=[0, 0, 16]',
+        'shell case_b t=3 open=top',
+        'boss case_b od=10 id=4 h=8 at=[0, 0, 0] face=bottom',
+        'boss case_b od=10 id=4 h=10 at=[0, 0, 3] face=floor',
+      ].join('\n'),
+    ],
+    [
+      'shell open=front outer bottom vs inner ceiling',
+      [
+        'box case_b size=[60, 50, 30] at=[0, 0, 15]',
+        'shell case_b t=3 open=front',
+        'boss case_b od=8 id=3 h=6 at=[0, 0, 0] face=bottom',
+        'boss case_b od=8 id=3 h=6 at=[0, 0, 27] face=bottom',
+      ].join('\n'),
+    ],
+  ] as const) {
+    const fp = verifyBarocadRoundTripFixedPoint(src, {
+      strictBrep: true,
+      maxVolumeRelErr: 1e-6,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(fp.ok, true, `${label} failed: ${fp.errors.join('; ')}\n${fp.decompiled1}`);
+    assert.ok(fp.volRelErr <= 1e-6, `${label} volRelErr=${fp.volRelErr}`);
+    assert.match(fp.decompiled1, /\bface=bottom\b/, fp.decompiled1);
+  }
+
+  // 4. Multi-level floors: recessed pocket floor (z=2 vs z=4) and raised stepped shelf (z=10 vs z=3)
+  const recessedFloor = `
+box case_b size=[80, 60, 32] at=[0, 0, 16]
+shell case_b t=4 open=top
+box pocket size=[30, 30, 2] at=[-15, 0, 3]
+subtract case_b pocket
+boss case_b od=8 id=3 h=8 at=[-15, 0, 2] face=floor
+boss case_b od=8 id=3 h=8 at=[ 20, 0, 4] face=floor
+`.trim();
+  const fpRecessed = verifyBarocadRoundTripFixedPoint(recessedFloor, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpRecessed.ok, true, `recessed floor failed: ${fpRecessed.errors.join('; ')}\n${fpRecessed.decompiled1}`);
+  assert.ok(fpRecessed.volRelErr <= 1e-6, `recessed floor volRelErr=${fpRecessed.volRelErr}`);
+  assert.match(fpRecessed.decompiled1, /at=\[20, 0, 4\] face=floor/, fpRecessed.decompiled1);
+
+  const raisedShelf = `
+box case_b size=[80, 60, 32] at=[0, 0, 16]
+shell case_b t=3 open=top
+box shelf size=[30, 50, 7] at=[-20, 0, 6.5]
+union case_b shelf
+boss case_b od=8 id=3 h=8 at=[-20, 0, 10] face=floor
+boss case_b od=8 id=3 h=8 at=[ 20, 0, 3] face=floor
+`.trim();
+  const fpShelf = verifyBarocadRoundTripFixedPoint(raisedShelf, {
+    strictBrep: true,
+    maxVolumeRelErr: 1e-6,
+    requireExactTextFixedPoint: true,
+  });
+  assert.equal(fpShelf.ok, true, `raised shelf failed: ${fpShelf.errors.join('; ')}\n${fpShelf.decompiled1}`);
+  assert.ok(fpShelf.volRelErr <= 1e-6, `raised shelf volRelErr=${fpShelf.volRelErr}`);
+  assert.match(fpShelf.decompiled1, /at=\[-20, 0, 10\]/, fpShelf.decompiled1);
+  assert.match(fpShelf.decompiled1, /at=\[20, 0\] face=floor/, fpShelf.decompiled1);
+
+  // 5. Varying wall thicknesses (2 mm and 5 mm) + boss draft/ribs/hole_depth + both oriented 3D rib and legacy 2D rib
+  for (const wall of [2, 5]) {
+    const multiBossSrc = `
+box enc size=[90, 64, 34] at=[0, 0, 17]
+shell enc t=${wall} open=top
+boss enc od=10 id=4 hole_depth=9 h=12 draft=1.5 ribs=4 at=[-26, -16, ${wall}] face=floor
+boss enc od=10 id=4 hole_depth=9 h=12 draft=1.5 ribs=4 at=[ 26,  16, ${wall}] face=floor
+rib enc from=[-26, -16, ${wall}] to=[-26, 0, ${wall}] t=2 h=8 face=floor
+rib enc from=[0, -18] to=[0, 18] t=1.8 h=6 at_z=${wall}
+`.trim();
+    const fpWall = verifyBarocadRoundTripFixedPoint(multiBossSrc, {
+      strictBrep: true,
+      maxVolumeRelErr: 1e-6,
+      requireExactTextFixedPoint: true,
+    });
+    assert.equal(fpWall.ok, true, `wall=${wall} failed: ${fpWall.errors.join('; ')}\n${fpWall.decompiled1}`);
+    assert.ok(fpWall.volRelErr <= 1e-6, `wall=${wall} volRelErr=${fpWall.volRelErr}`);
+    const wallBossLines = fpWall.decompiled1.split('\n').filter((l) => l.trim().startsWith('boss '));
+    assert.equal(wallBossLines.length, 2);
+    for (const bl of wallBossLines) {
+      assert.match(bl, /\bface=floor\b/, bl);
+    }
+    assert.match(fpWall.decompiled1, /rib enc from=\[-26, -16, \d+\] to=\[-26, 0, \d+\].*dir=\[0, 0, 1\]/, fpWall.decompiled1);
+    assert.match(fpWall.decompiled1, /rib enc from=\[0, -18\] to=\[0, 18\].*at_z=/, fpWall.decompiled1);
+  }
+});
