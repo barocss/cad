@@ -92,13 +92,11 @@ interface NFillOrientedEdge {
   readonly startPoint: Point;
   readonly endPoint: Point;
   readonly bezier5: readonly Point[];
+  readonly bezier5Weights: readonly number[];
   readonly tangentScale: number;
 }
 
 const NFILL_CUBIC_KNOTS_6: readonly number[] = Object.freeze([0, 0, 0, 0, 1 / 3, 2 / 3, 1, 1, 1, 1]);
-const NFILL_UNIT_WEIGHTS_6X6: readonly (readonly number[])[] = Object.freeze(
-  Array.from({ length: 6 }, () => Object.freeze([1, 1, 1, 1, 1, 1])),
-);
 
 function nfillInputError(detail: string): BrepError {
   return new BrepError('INPUT', `[INVALID_INPUT] N-sided fill patch: ${detail}`);
@@ -162,11 +160,122 @@ function nfillSolveLinear6(A: number[][], b: number[]): number[] {
 }
 
 /**
- * Fits a degree-5 Bézier curve (6 control points) that interpolates a boundary curve exactly
- * at endpoints (t=0,1) and at 4 interior Chebyshev-like stations (0.2, 0.4, 0.6, 0.8),
- * preserving exact degree-1..5 polynomial curves to machine precision.
+ * Exact homogeneous 4D degree elevation + Böhm knot insertion for a single-span rational clamped Bézier
+ * curve (degree 1..3, equal positive endpoint weights) onto a cubic B-spline knot vector on [0, 1] (#3683-2).
+ * Returns null if the curve is non-rational or not a single-span degree <= 3 clamped Bézier.
  */
-function nfillFitCurveToBezier5(curve: Curve, reversed: boolean): Point[] {
+function nfillExactRationalToCubicKnots(
+  curve: Curve,
+  reversed: boolean,
+  targetKnots: readonly number[],
+): { readonly points: Point[]; readonly weights: number[] } | null {
+  const p = curve.degree;
+  if (p < 1 || p > 3) return null;
+  const nCtrl = curve.controlPoints.length;
+  if (nCtrl !== p + 1 || curve.knots.length !== 2 * (p + 1)) return null;
+  const wRaw = curve.weights;
+  if (!wRaw || wRaw.length !== nCtrl) return null;
+  let hasNonUnit = false;
+  for (let i = 0; i < nCtrl; i++) {
+    const wi = wRaw[i];
+    if (!Number.isFinite(wi) || !(wi > 1e-12)) return null;
+    if (Math.abs(wi - 1) > 1e-12) hasNonUnit = true;
+  }
+  if (!hasNonUnit) return null;
+  const [t0, t1] = curveDomain(curve);
+  if (!(t1 > t0)) return null;
+  for (let i = 0; i <= p; i++) {
+    if (Math.abs(curve.knots[i] - t0) > 1e-12 || Math.abs(curve.knots[p + 1 + i] - t1) > 1e-12) {
+      return null;
+    }
+  }
+  // Endpoints must share a common positive weight so normalizing by 1/w0 sets both endpoint weights to 1
+  // (preserving bit-identical spoke weights across adjacent radial-star / single-quad seams).
+  const w0 = wRaw[0];
+  const wEnd = wRaw[nCtrl - 1];
+  if (Math.abs(w0 - wEnd) > 1e-12 * Math.max(w0, wEnd)) return null;
+
+  let H: [number, number, number, number][] = [];
+  for (let i = 0; i < nCtrl; i++) {
+    const src = reversed ? nCtrl - 1 - i : i;
+    const pt = curve.controlPoints[src];
+    const wi = wRaw[src] / w0;
+    H.push([pt[0] * wi, pt[1] * wi, pt[2] * wi, wi]);
+  }
+  // Exact homogeneous Bézier degree elevation from p -> 3
+  for (let deg = p; deg < 3; deg++) {
+    const next: [number, number, number, number][] = new Array(deg + 2);
+    next[0] = H[0];
+    for (let i = 1; i <= deg; i++) {
+      const a = i / (deg + 1);
+      const b = 1 - a;
+      next[i] = [
+        a * H[i - 1][0] + b * H[i][0],
+        a * H[i - 1][1] + b * H[i][1],
+        a * H[i - 1][2] + b * H[i][2],
+        a * H[i - 1][3] + b * H[i][3],
+      ];
+    }
+    next[deg + 1] = H[deg];
+    H = next;
+  }
+
+  // Exact Böhm knot insertion in 4D for every interior knot of targetKnots ([0,0,0,0, ..., 1,1,1,1])
+  let U: number[] = [0, 0, 0, 0, 1, 1, 1, 1];
+  const interiorKnots = targetKnots.slice(4, targetKnots.length - 4);
+  for (let ki = 0; ki < interiorKnots.length; ki++) {
+    const uBar = interiorKnots[ki];
+    let kSpan = 3;
+    for (let s = 3; s < U.length - 4; s++) {
+      if (uBar >= U[s] && uBar < U[s + 1]) {
+        kSpan = s;
+        break;
+      }
+    }
+    const nextH: [number, number, number, number][] = new Array(H.length + 1);
+    for (let i = 0; i <= kSpan - 3; i++) nextH[i] = H[i];
+    for (let i = kSpan - 2; i <= kSpan; i++) {
+      const denom = U[i + 3] - U[i];
+      const alpha = denom > 1e-15 ? (uBar - U[i]) / denom : 0;
+      const beta = 1 - alpha;
+      nextH[i] = [
+        alpha * H[i][0] + beta * H[i - 1][0],
+        alpha * H[i][1] + beta * H[i - 1][1],
+        alpha * H[i][2] + beta * H[i - 1][2],
+        alpha * H[i][3] + beta * H[i - 1][3],
+      ];
+    }
+    for (let i = kSpan + 1; i < nextH.length; i++) nextH[i] = H[i - 1];
+    H = nextH;
+    U = [...U.slice(0, kSpan + 1), uBar, ...U.slice(kSpan + 1)];
+  }
+
+  const points: Point[] = [];
+  const weights: number[] = [];
+  for (let i = 0; i < H.length; i++) {
+    const wi = H[i][3];
+    if (!Number.isFinite(wi) || !(wi > 1e-12)) return null;
+    points.push([H[i][0] / wi, H[i][1] / wi, H[i][2] / wi]);
+    weights.push(wi);
+  }
+  const pStart = evaluateCurve(curve, reversed ? t1 : t0);
+  const pEnd = evaluateCurve(curve, reversed ? t0 : t1);
+  points[0] = [pStart[0], pStart[1], pStart[2]];
+  points[points.length - 1] = [pEnd[0], pEnd[1], pEnd[2]];
+  weights[0] = 1;
+  weights[weights.length - 1] = 1;
+  return { points, weights };
+}
+
+/**
+ * Fits a cubic B-spline curve on `NFILL_CUBIC_KNOTS_6` (6 control points), preserving exact rational
+ * degree-1..3 Bézier boundary arcs via homogeneous degree elevation + Böhm knot insertion (#3683-2),
+ * and interpolating general curves at 6 stations.
+ */
+function nfillFitCurveToBezier5(curve: Curve, reversed: boolean): { readonly points: Point[]; readonly weights: number[] } {
+  const exactRational = nfillExactRationalToCubicKnots(curve, reversed, NFILL_CUBIC_KNOTS_6);
+  if (exactRational) return exactRational;
+
   const [t0, t1] = curveDomain(curve);
   const evalAt = (s: number): Point => {
     const u = reversed ? t1 - (t1 - t0) * s : t0 + (t1 - t0) * s;
@@ -195,7 +304,7 @@ function nfillFitCurveToBezier5(curve: Curve, reversed: boolean): Point[] {
   // Pin exact endpoints
   ctrl[0] = [samples[0][0], samples[0][1], samples[0][2]];
   ctrl[5] = [samples[5][0], samples[5][1], samples[5][2]];
-  return ctrl;
+  return { points: ctrl, weights: [1, 1, 1, 1, 1, 1] };
 }
 
 function nfillProjectPointOnSurface(surface: Surface, target: Point): readonly [number, number] {
@@ -343,7 +452,7 @@ function nfillOrientLoopEdges(edges: readonly NSidedBoundaryEdgeInput[], tol: nu
   const oriented: NFillOrientedEdge[] = [];
   for (let i = 0; i < n; i++) {
     const e = edges[i];
-    const bezier5 = nfillFitCurveToBezier5(e.curve, rev[i]);
+    const fitted = nfillFitCurveToBezier5(e.curve, rev[i]);
     oriented.push({
       index: i,
       input: e,
@@ -351,9 +460,10 @@ function nfillOrientLoopEdges(edges: readonly NSidedBoundaryEdgeInput[], tol: nu
       reversed: rev[i],
       t0: rawEnds[i].t0,
       t1: rawEnds[i].t1,
-      startPoint: bezier5[0],
-      endPoint: bezier5[5],
-      bezier5,
+      startPoint: fitted.points[0],
+      endPoint: fitted.points[5],
+      bezier5: fitted.points,
+      bezier5Weights: fitted.weights,
       tangentScale:
         isFiniteNum(e.tangentScale) && e.tangentScale > 0
           ? e.tangentScale
@@ -714,6 +824,13 @@ function nfillBuildRadialStarPatches(
       Q[i][3] = nfillLerp3(Q[i][2], Q[i][4], 0.5);
     }
 
+    // Preserve exact rational boundary weights along u with zero v-derivative (dw/dv === 0, d2w/dv2 === 0)
+    // so rational circular arcs match to machine precision (<1e-14 mm) while keeping G1/G2 & spoke seams exact (#3683-2).
+    const patchWeights: number[][] = Array.from({ length: 6 }, (_, i) => {
+      const wi = edge.bezier5Weights[i] ?? 1;
+      return [wi, wi, wi, wi, wi, wi];
+    });
+
     // Refine row j = 3 (interior free control points Q[1..4][3]) toward any internal passing points
     // or guide curve samples lying over this sector (preserving j=0,1,2 and spokes i=0,5!).
     if (targets.length > 0) {
@@ -726,7 +843,7 @@ function nfillBuildRadialStarPatches(
           knotsU: [...NFILL_CUBIC_KNOTS_6],
           knotsV: [...NFILL_CUBIC_KNOTS_6],
           controlPoints: Q,
-          weights: NFILL_UNIT_WEIGHTS_6X6.map((r) => [...r]),
+          weights: patchWeights.map((r) => [...r]),
         };
 
         for (let ti = 0; ti < targets.length; ti++) {
@@ -763,7 +880,7 @@ function nfillBuildRadialStarPatches(
       knotsU: [...NFILL_CUBIC_KNOTS_6],
       knotsV: [...NFILL_CUBIC_KNOTS_6],
       controlPoints: Q,
-      weights: NFILL_UNIT_WEIGHTS_6X6.map((r) => [...r]),
+      weights: patchWeights,
     });
   }
 
@@ -828,7 +945,10 @@ function nfillSolveLinearN(A: number[][], b: number[]): number[] {
   return M.map((row) => row[n]);
 }
 
-function nfillFitCurveToCubic7(curve: Curve, reversed: boolean): Point[] {
+function nfillFitCurveToCubic7(curve: Curve, reversed: boolean): { readonly points: Point[]; readonly weights: number[] } {
+  const exactRational = nfillExactRationalToCubicKnots(curve, reversed, NFILL_CUBIC_KNOTS_7);
+  if (exactRational) return exactRational;
+
   const [t0, t1] = curveDomain(curve);
   const stations = [0, 1 / 6, 2 / 6, 3 / 6, 4 / 6, 5 / 6, 1];
   const samples = stations.map((s) => {
@@ -851,7 +971,7 @@ function nfillFitCurveToCubic7(curve: Curve, reversed: boolean): Point[] {
   for (let i = 0; i < 7; i++) ctrl.push([cx[i], cy[i], cz[i]]);
   ctrl[0] = [samples[0][0], samples[0][1], samples[0][2]];
   ctrl[6] = [samples[6][0], samples[6][1], samples[6][2]];
-  return ctrl;
+  return { points: ctrl, weights: [1, 1, 1, 1, 1, 1, 1] };
 }
 
 interface NFillPlaneConstraint {
@@ -896,10 +1016,37 @@ function nfillBuildSingleQuadPatch(
   centerNormal: Point,
   targets: readonly Point[],
 ): Surface {
-  const eBottom = nfillFitCurveToCubic7(edges[0].input.curve, edges[0].reversed);
-  const eRight = nfillFitCurveToCubic7(edges[1].input.curve, edges[1].reversed);
-  const eTop = nfillFitCurveToCubic7(edges[2].input.curve, edges[2].reversed).reverse();
-  const eLeft = nfillFitCurveToCubic7(edges[3].input.curve, edges[3].reversed).reverse();
+  const fitBot = nfillFitCurveToCubic7(edges[0].input.curve, edges[0].reversed);
+  const fitRight = nfillFitCurveToCubic7(edges[1].input.curve, edges[1].reversed);
+  const fitTop = nfillFitCurveToCubic7(edges[2].input.curve, edges[2].reversed);
+  const fitLeft = nfillFitCurveToCubic7(edges[3].input.curve, edges[3].reversed);
+  const eBottom = fitBot.points;
+  const eRight = fitRight.points;
+  const eTop = [...fitTop.points].reverse();
+  const eLeft = [...fitLeft.points].reverse();
+  const wBottom = fitBot.weights;
+  const wRight = fitRight.weights;
+  const wTop = [...fitTop.weights].reverse();
+  const wLeft = [...fitLeft.weights].reverse();
+
+  let quadWeights: number[][] = NFILL_UNIT_WEIGHTS_7X7.map((r) => [...r]);
+  const anyRationalQuad =
+    wBottom.some((w) => Math.abs(w - 1) > 1e-12)
+    || wTop.some((w) => Math.abs(w - 1) > 1e-12)
+    || wLeft.some((w) => Math.abs(w - 1) > 1e-12)
+    || wRight.some((w) => Math.abs(w - 1) > 1e-12);
+  if (anyRationalQuad) {
+    const candidate: number[][] = Array.from({ length: 7 }, (_, i) => {
+      const u = i / 6;
+      return Array.from({ length: 7 }, (_, j) => {
+        const v = j / 6;
+        return (1 - v) * wBottom[i] + v * wTop[i] + (1 - u) * wLeft[j] + u * wRight[j] - 1;
+      });
+    });
+    if (candidate.every((row) => row.every((w) => Number.isFinite(w) && w > 1e-4))) {
+      quadWeights = candidate;
+    }
+  }
 
   const Q: Point[][] = Array.from({ length: 7 }, () => new Array<Point>(7));
 
@@ -1114,7 +1261,7 @@ function nfillBuildSingleQuadPatch(
       knotsU: [...NFILL_CUBIC_KNOTS_7],
       knotsV: [...NFILL_CUBIC_KNOTS_7],
       controlPoints: Q,
-      weights: NFILL_UNIT_WEIGHTS_7X7.map((r) => [...r]),
+      weights: quadWeights.map((r) => [...r]),
     };
     let maxTargetOffset = 0;
     for (let ti = 0; ti < targets.length; ti++) {
@@ -1133,7 +1280,7 @@ function nfillBuildSingleQuadPatch(
         knotsU: [...NFILL_CUBIC_KNOTS_7],
         knotsV: [...NFILL_CUBIC_KNOTS_7],
         controlPoints: Q,
-        weights: NFILL_UNIT_WEIGHTS_7X7.map((r) => [...r]),
+        weights: quadWeights.map((r) => [...r]),
       };
       const A: number[][] = Array.from({ length: F }, () => new Array<number>(F).fill(0));
       const bx = new Array<number>(F).fill(0);
@@ -1195,7 +1342,7 @@ function nfillBuildSingleQuadPatch(
     knotsU: [...NFILL_CUBIC_KNOTS_7],
     knotsV: [...NFILL_CUBIC_KNOTS_7],
     controlPoints: Q,
-    weights: NFILL_UNIT_WEIGHTS_7X7.map((r) => [...r]),
+    weights: quadWeights,
   };
 }
 

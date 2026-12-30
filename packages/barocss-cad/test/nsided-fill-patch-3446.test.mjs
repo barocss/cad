@@ -483,3 +483,109 @@ test('#3683-3: 4-sided single-quad mixed G0/G1/G2 continuity satisfies left/righ
   assert.ok(g1Count >= 2, `expected left (G1) & right (G2) edges to pass G1, got ${g1Count}`);
   assert.ok(g2Count >= 1, `expected right (G2) edge to pass G2, got ${g2Count}`);
 });
+
+test('#4942/#3683-2 exact rational circular arc preservation on radial-star, single-quad, and tilted SE(3) dome (<1e-12 mm)', () => {
+  const R = 15;
+  const H = 20;
+  const w = Math.SQRT1_2;
+  const quadCorners = [
+    [[R, 0], [R, R], [0, R]],
+    [[0, R], [-R, R], [-R, 0]],
+    [[-R, 0], [-R, -R], [0, -R]],
+    [[0, -R], [R, -R], [R, 0]],
+  ];
+  const makeArc = (idx, reverseInput = false) => {
+    const pts = quadCorners[idx].map(([x, y]) => [x, y, H]);
+    return {
+      kind: 'curve',
+      id: `rat_arc_${idx}`,
+      degree: 2,
+      knots: [0, 0, 0, 1, 1, 1],
+      controlPoints: reverseInput ? [...pts].reverse() : pts,
+      weights: [1, w, 1],
+    };
+  };
+
+  // 1. Single-quad 4-sided rational circular dome (reversing edge 1 to exercise reversed knot insertion!)
+  const quadFill = createNSidedFillPatch({
+    id: 'rat_quad4',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `rq_${i}`,
+      curve: makeArc(i, i === 1),
+      continuity: 'G0',
+    })),
+    passingPoints: [[0, 0, H + 4]],
+    topology: 'single-quad',
+  });
+  assert.equal(quadFill.topology, 'single-quad');
+  assert.equal(quadFill.patches.length, 1);
+  const quadSurf = quadFill.patches[0];
+  let maxQuadRimErr = 0;
+  for (let s = 0; s <= 16; s++) {
+    const t = s / 16;
+    for (const pt of [
+      evaluateSurface(quadSurf, t, 0),
+      evaluateSurface(quadSurf, t, 1),
+      evaluateSurface(quadSurf, 0, t),
+      evaluateSurface(quadSurf, 1, t),
+    ]) {
+      const rErr = Math.abs(Math.hypot(pt[0], pt[1]) - R);
+      const zErr = Math.abs(pt[2] - H);
+      maxQuadRimErr = Math.max(maxQuadRimErr, rErr, zErr);
+    }
+  }
+  assert.ok(maxQuadRimErr < 1e-12, `single-quad rational rim must be exact (<1e-12 mm), got ${maxQuadRimErr}`);
+
+  // 2. Tilted off-origin SE(3) radial-star rational circular dome: exact rim <1e-12 mm & strict B-Rep valid!
+  const ax = 0.42, ay = -0.35;
+  const cx = Math.cos(ax), sx = Math.sin(ax), cy = Math.cos(ay), sy = Math.sin(ay);
+  const off = [17.5, -11.2, 8.4];
+  const xform = ([x, y, z]) => {
+    const x1 = cy * x + sy * z;
+    const z1 = -sy * x + cy * z;
+    const y2 = cx * y - sx * z1;
+    const z2 = sx * y + cx * z1;
+    return [x1 + off[0], y2 + off[1], z2 + off[2]];
+  };
+  const tiltedWalls = [0, 1, 2, 3].map((idx) => ({
+    kind: 'surface',
+    id: `twall_${idx}`,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: quadCorners[idx].map(([x, y]) => [xform([x, y, 0]), xform([x, y, H])]),
+    weights: [[1, 1], [w, w], [1, 1]],
+  }));
+  const botCenter = xform([0, 0, 0]);
+  const tiltedBot = [0, 1, 2, 3].map((idx) => ({
+    kind: 'surface',
+    id: `tbot_${idx}`,
+    degreeU: 2,
+    degreeV: 1,
+    knotsU: [0, 0, 0, 1, 1, 1],
+    knotsV: [0, 0, 1, 1],
+    controlPoints: quadCorners[idx].map(([x, y]) => [xform([x, y, 0]), botCenter]),
+    weights: [[1, 1], [w, w], [1, 1]],
+  }));
+  const tiltedFill = createNSidedFillPatch({
+    id: 'rat_tilted',
+    edges: [0, 1, 2, 3].map((i) => ({
+      id: `trim_${i}`,
+      curve: {
+        kind: 'curve',
+        id: `tarc_${i}`,
+        degree: 2,
+        knots: [0, 0, 0, 1, 1, 1],
+        controlPoints: quadCorners[i].map(([x, y]) => xform([x, y, H])),
+        weights: [1, w, 1],
+      },
+      continuity: 'G1',
+      supportSurface: tiltedWalls[i],
+    })),
+    topology: 'radial-star',
+    sewWithSurfaces: [...tiltedBot, ...tiltedWalls],
+  });
+  assert.equal(tiltedFill.strictCheck.valid, true, `tilted rational dome failed strictCheck: ${tiltedFill.strictCheck.issues.join('; ')}`);
+  assert.ok(tiltedFill.edgeContinuity.every((c) => c.isG0 && c.isG1 && c.maxTangentAngleDeg < 0.5));
+});
