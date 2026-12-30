@@ -15,6 +15,7 @@ import {
   REFRACT_PARAMS_BYTES,
   REFRACT_PARAMS_STRIDE,
   computeSceneAttenuationDistance,
+  computeTransmissiveNestRoles,
   isTransmissiveSurface,
   packRefractParams,
   planTransmissiveLayers,
@@ -930,4 +931,26 @@ test('multi-layer RT transmissive refraction layer planner, packing, WGSL, and O
   assert.equal(createCalls, 3);
   assert.equal(mockViewer.refraction, null);
   assert.deepEqual(destroyed, ['viewer refraction backdrop', 'viewer refraction depth']);
+
+  // 10) Nesting role classification (standalone=0, enclosed=1, outerShell=2, middle-nested=3) & boundsMax.w packing
+  assert.equal(computeTransmissiveNestRoles([]).size, 0);
+  assert.equal(computeTransmissiveNestRoles([clearGlass]).size, 0);
+  const rolesSingle = computeTransmissiveNestRoles([clearGlass, amberTea]);
+  assert.equal(rolesSingle.get(amberTea.id), 1, 'enclosed inner liquid gets bit 0 (1)');
+  assert.equal(rolesSingle.get(clearGlass.id), 2, 'outer enclosing glass gets bit 1 (2)');
+  const rolesTriple = computeTransmissiveNestRoles([outerJacket, clearGlass, amberTea]);
+  assert.equal(rolesTriple.get(amberTea.id), 1);
+  assert.equal(rolesTriple.get(clearGlass.id), 3, 'middle nested glass wall gets both bits (3)');
+  assert.equal(rolesTriple.get(outerJacket.id), 2);
+  const rolesDual = computeTransmissiveNestRoles([cupL, cupR, teaL, waterR, frosted]);
+  assert.equal(rolesDual.get(teaL.id), 1);
+  assert.equal(rolesDual.get(waterR.id), 1);
+  assert.equal(rolesDual.get(cupL.id), 2);
+  assert.equal(rolesDual.get(cupR.id), 2);
+  assert.equal(rolesDual.get(frosted.id), undefined, 'non-nested standalone glass stays role 0');
+  const roleBuf = new Float32Array((2 * REFRACT_PARAMS_STRIDE) / 4);
+  packRefractParams(roleBuf, 0, amberTea, null, { exposure: 1.0 }, 24.0, 200.0, 0, [0, 0, 0], 1);
+  packRefractParams(roleBuf, 1, clearGlass, null, { exposure: 1.0 }, 24.0, 200.0, 1, [0, 0, 0], 2);
+  assert.equal(roleBuf[19], 1);
+  assert.equal(roleBuf[REFRACT_PARAMS_STRIDE / 4 + 19], 2);
 });

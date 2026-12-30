@@ -182,6 +182,34 @@ export function planTransmissiveLayers(
   return layers;
 }
 
+/**
+ * Classifies each transmissive mesh's nesting role using the same AABB enclosure relation as
+ * `planTransmissiveLayers`: bit 0 (`1`) = enclosed inside an outer transmissive volume (e.g. liquid
+ * inside a glass vessel); bit 1 (`2`) = encloses at least one inner transmissive volume (e.g. outer
+ * glass vessel). Standalone surfaces receive `0`.
+ */
+export function computeTransmissiveNestRoles(meshes: readonly Mesh[]): Map<number, number> {
+  const roles = new Map<number, number>();
+  const n = meshes.length;
+  if (n === 0) return roles;
+  const entries = meshes.map(mesh => {
+    const box = mesh.bounds;
+    return { mesh, box, volume: boxVolume(box), diag: boxDiag(box), depth: 0, nestDepth: 0, rect: [-1, -1, 1, 1] as [number, number, number, number] };
+  });
+  entries.sort((a, b) => a.volume - b.volume || a.mesh.id - b.mesh.id);
+  for (let i = 0; i < n; i++) {
+    const inner = entries[i];
+    for (let j = i + 1; j < n; j++) {
+      const outer = entries[j];
+      if (isBoxEnclosed(inner, outer)) {
+        roles.set(inner.mesh.id, (roles.get(inner.mesh.id) ?? 0) | 1);
+        roles.set(outer.mesh.id, (roles.get(outer.mesh.id) ?? 0) | 2);
+      }
+    }
+  }
+  return roles;
+}
+
 /** Packs one mesh's `RefractParams` uniform block at byte offset `slotIndex * REFRACT_PARAMS_STRIDE`. */
 export function packRefractParams(
   into: Float32Array,
@@ -193,6 +221,7 @@ export function packRefractParams(
   sceneDiag: number,
   layerIndex: number,
   rasterOrigin: Vec3,
+  nestRole = 0,
 ): void {
   const o = (slotIndex * REFRACT_PARAMS_STRIDE) / 4;
   if (background) {
@@ -222,10 +251,10 @@ export function packRefractParams(
     into[o + 16] = b.max[0] - rasterOrigin[0];
     into[o + 17] = b.max[1] - rasterOrigin[1];
     into[o + 18] = b.max[2] - rasterOrigin[2];
-    into[o + 19] = 1;
+    into[o + 19] = nestRole;
   } else {
     const r = Math.max(1, sceneDiag * 0.5);
     into[o + 12] = -r; into[o + 13] = -r; into[o + 14] = -r; into[o + 15] = Math.max(1e-3, sceneDiag);
-    into[o + 16] = r; into[o + 17] = r; into[o + 18] = r; into[o + 19] = 1;
+    into[o + 16] = r; into[o + 17] = r; into[o + 18] = r; into[o + 19] = nestRole;
   }
 }

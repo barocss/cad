@@ -866,8 +866,15 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
   let trans = clamp(object.meshOrigin.w, 0.0, 1.0) * (1.0 - metallic);
   let ior = clamp(refractParams.optics.x, 1.0, 2.5);
   let attenDist = max(refractParams.optics.y, 1e-3);
+  let nestRole = u32(max(refractParams.boundsMax.w, 0.0) + 0.5);
+  let isEnclosed = (nestRole & 1u) != 0u;
+  let isOuterShell = (nestRole & 2u) != 0u;
+  let meniscusAir = smoothstep(0.65, 0.92, dot(cn, normalize(frame.up.xyz)));
   let frost = smoothstep(0.08, 0.55, roughness) * trans;
-  let gr = glassReflectance(nov, ior, layer.film, 0.90);
+  // Enclosed liquid sidewalls contact outer glass (n_glass ~ 1.47) rather than air, so their
+  // interface Fresnel is ~0.25% instead of full air-liquid Fresnel; only the open top meniscus sees air.
+  let ifaceIor = select(ior, mix(1.0 + abs(ior - 1.47) * 0.55, ior, meniscusAir), isEnclosed);
+  let gr = glassReflectance(nov, ifaceIor, layer.film, 0.90);
   let glassF = gr.w;
   let glassRefl = clamp(gr.rgb, vec3f(0.0), vec3f(0.92));
   var rDir = refract(-v, cn, 1.0 / ior);
@@ -877,26 +884,45 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
   let rawExit = max(0.0, min(tFarV.x, min(tFarV.y, tFarV.z)));
   let bExt = refractParams.boundsMax.xyz - refractParams.boundsMin.xyz;
   let minDim = max(min(bExt.x, min(bExt.y, bExt.z)), 1e-3);
-  let effPath = clamp(rawExit * mix(0.45, 0.85, nov), minDim * 0.14, max(minDim * 2.4, attenDist * 2.8)) * mix(1.0, 0.30, smoothstep(0.90, 0.98, trans));
+  let bHalf = max(bExt * 0.5, vec3f(1e-3));
+  let bCenter = (refractParams.boundsMin.xyz + refractParams.boundsMax.xyz) * 0.5;
+  let eq = (in.world - bCenter) / bHalf;
+  let erd = rDir / bHalf;
+  let eqa = max(dot(erd, erd), 1e-6);
+  let eqb = dot(eq, erd);
+  let eqc = dot(eq, eq) - 1.0;
+  let ellipExit = max(0.0, (-eqb + sqrt(max(eqb * eqb - eqa * eqc, 0.0))) / eqa);
+  let smoothExit = select(rawExit * mix(0.45, 0.85, nov), min(rawExit, ellipExit) * mix(0.90, 1.12, nov), isEnclosed);
+  let minPathFrac = select(0.14, 0.48, isEnclosed);
+  let shellThinScale = select(1.0, 0.35, isOuterShell && trans > 0.85);
+  let effPath = clamp(smoothExit, minDim * minPathFrac, max(minDim * 2.4, attenDist * 2.8)) * mix(1.0, 0.30, smoothstep(0.90, 0.98, trans)) * shellThinScale;
   let baseLum = dot(base, vec3f(0.2126, 0.7152, 0.0722));
   let basePeakRaw = max(max(base.r, base.g), base.b);
   let baseMinRaw = min(min(base.r, base.g), base.b);
   let baseSat = (basePeakRaw - baseMinRaw) / max(basePeakRaw, 1e-4);
   let darkTint = (1.0 - smoothstep(0.01, 0.12, baseLum)) * (1.0 - smoothstep(0.35, 0.65, baseSat));
   let smoked = darkTint * (1.0 - smoothstep(0.90, 0.98, trans));
-  let effAtten = mix(attenDist, min(attenDist, max(minDim * 4.8, 2.4)), smoked);
-  let sigmaA = -log(clamp(base, vec3f(0.01), vec3f(0.999)));
+  let darkLiquid = select(0.0, 1.0 - smoothstep(0.008, 0.045, baseLum), isEnclosed);
+  let baseEffAtten = mix(attenDist, min(attenDist, max(minDim * 4.8, 2.4)), smoked);
+  let effAtten = mix(baseEffAtten, min(baseEffAtten, max(minDim * 1.10, 14.0)), darkLiquid);
+  let sigmaA = -log(clamp(base, vec3f(0.002), vec3f(0.999)));
   let beer = exp(-sigmaA * (effPath / effAtten));
   let screenUv = in.clip.xy / max(frame.viewport.xy, vec2f(1.0));
-  let refrClip = frame.viewProj * vec4f(in.world + rDir * min(effPath * 0.16, attenDist * 0.40), 1.0);
+  let refrStep = select(min(effPath * 0.16, attenDist * 0.40), min(minDim * 0.04, 2.8), isOuterShell);
+  let refrClip = frame.viewProj * vec4f(in.world + rDir * refrStep, 1.0);
   var refrUv = screenUv;
   if (refrClip.w > 1e-5) {
     let delta = vec2f(refrClip.x / refrClip.w * 0.5 + 0.5, 0.5 - refrClip.y / refrClip.w * 0.5) - screenUv;
     let dLen = length(delta);
-    let maxDelta = 0.032 * clamp((ior - 1.0) * 2.0, 0.0, 1.5);
+    let maxDelta = select(0.032, 0.0055, isOuterShell) * clamp((ior - 1.0) * 2.0, 0.0, 1.5);
     refrUv = clamp(screenUv + delta * select(1.0, maxDelta / max(dLen, 1e-6), dLen > maxDelta), vec2f(0.001), vec2f(0.999));
   }
+  let screenSample = sampleRefractionBackdrop(screenUv);
   var bgSample = sampleRefractionBackdrop(refrUv);
+  // Guard outer glass layers from bleeding empty studio background over enclosed/overlapping inner liquids.
+  if ((isOuterShell || refractParams.optics.w > 0.5) && screenSample.a > 0.5 && bgSample.a < 0.5) {
+    bgSample = screenSample;
+  }
   if (frost > 1e-4) {
     let br = frost * 0.012;
     bgSample = bgSample * 0.36 + (sampleRefractionBackdrop(refrUv + vec2f(br, 0.0)) + sampleRefractionBackdrop(refrUv - vec2f(br, 0.0)) + sampleRefractionBackdrop(refrUv + vec2f(0.0, br)) + sampleRefractionBackdrop(refrUv - vec2f(0.0, br))) * 0.16;
@@ -908,9 +934,28 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
     crGlass = productStudioEnv(reflDir, roughness);
     envRefr = productStudioEnv(rDir, max(roughness, 0.12)) * 0.68;
     if (warmStudioStyle()) {
+      let rawCrLum = dot(crGlass, vec3f(0.2126, 0.7152, 0.0722));
       let arScale = mix(0.24, 1.05, smoothstep(0.35, 0.68, layer.film));
       let uncoatedScale = mix(0.62, 0.14, darkTint);
       crGlass *= select(mix(uncoatedScale, 1.0, frost), mix(arScale, 1.0, frost), layer.film > 0.01);
+      if (isEnclosed && layer.film <= 0.01) {
+        // Enclosed inner liquid: outer glass shell supplies primary studio reflection; keep only subtle meniscus glint.
+        crGlass *= mix(0.06, 0.34, meniscusAir);
+      } else if (layer.film <= 0.01 && frost < 0.15) {
+        // Match studio-warm HDR negative-fill contrast on smooth uncoated glass:
+        // deep dark studio walls (< 0.65) + crisp bright softbox specular strips (> 1.45) on curved vessels.
+        let crispStrip = smoothstep(0.65, 1.65, rawCrLum);
+        let stripGain = select(1.0, 2.2, isOuterShell);
+        crGlass *= mix(0.10, stripGain, crispStrip);
+        let bgBackLum = dot(bgSample.rgb, vec3f(0.2126, 0.7152, 0.0722));
+        let darkBacking = select(0.0, 1.0 - smoothstep(0.015, 0.10, bgBackLum), !isOuterShell && bgSample.a > 0.5);
+        if (darkBacking > 0.01) {
+          let gGrazing = pow(1.0 - nov, 3.0);
+          let cLum = max(dot(crGlass, vec3f(0.2126, 0.7152, 0.0722)), 1e-5);
+          let cKnee = mix(0.24, 3.2, gGrazing);
+          crGlass *= mix(1.0, mix(cKnee / (cLum + cKnee), 1.0, gGrazing), darkBacking);
+        }
+      }
     }
   } else if (frame.up.w > 0.0) {
     crGlass = envReflect(reflDir, roughness) * frame.up.w;
@@ -944,7 +989,12 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
   let emMask = smoothstep(0.18, 0.65, bgLum);
   let effBeer = mix(beer, mix(beer * beer * 0.32, beer, emMask), smoked);
   let frostScatter = base * glassFrostScatter(cn, frost) * 0.62;
-  let transmitted = backdropRgb * effBeer * mix(1.0, 0.72, pow(1.0 - nov, 2.8) * smoothstep(1.15, 1.50, ior));
+  let grazingRim = select(
+    mix(1.0, 0.72, pow(1.0 - nov, 2.8) * smoothstep(1.15, 1.50, ior)),
+    mix(1.0, 0.16, pow(1.0 - nov, 1.75) * smoothstep(1.10, 1.42, ior)),
+    isOuterShell || isEnclosed,
+  );
+  let transmitted = backdropRgb * effBeer * grazingRim;
   let bodyCol = mix(transmitted, transmitted * 0.45 + frostScatter, frost * 0.72);
   let outRgb = bodyCol * (vec3f(1.0) - glassRefl) + (crGlass + arDirect) * arRefl + object.emissive.rgb;
   let outAlpha = select(clamp(max(bgSample.a, max(glassF, (1.0 - trans) + frost * 0.65)), 0.08, 1.0), 1.0, refractParams.bgTop.w > 0.5);

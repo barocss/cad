@@ -1416,3 +1416,42 @@ test('WebGPU RT/PT dark leather_grain Toksvig specular AA & wire_mesh open-back 
   assert.ok(Math.abs(ts.materials[38] - 0.48) < 1e-6, `PT material[0] tex.z == 0.48, got ${ts.materials[38]}`);
   assert.equal(ts.materials[52 + 38], 0, 'PT opaque material[1] tex.z == 0');
 });
+
+test('WebGPU PT planar tilted-glass anti-glare scrim & RT nested double-transmission liquid fidelity', () => {
+  // 1. Storage binding ceiling (WebGPU <= 8) preserved on both PT and RT refraction shaders
+  const ptStorage = (pathTraceWGSL.match(/var<storage,/g) ?? []).length;
+  assert.ok(ptStorage <= 8, `PT storage bindings must stay <= 8, got ${ptStorage}`);
+
+  // 2. PT planar glass anti-glare compression applies strictly to HDR studio-warm (params.env.x < -0.5),
+  //    smooth uncoated planar faces (isFlatGlass, film <= 0.01, rough < 0.08), and both front reflection split
+  //    and back-face internal reflection exit (flatGlassKnee && prevWasDelta), while keeping curved vessels
+  //    and white-furnace uniform environments untouched.
+  assert.match(pathTraceWGSL, /var flatGlassKnee = 0\.0;/);
+  assert.match(pathTraceWGSL, /isFlatGlass = dot\(n0u, n1u\) > 0\.9999 && dot\(n1u, n2u\) > 0\.9999;/);
+  assert.match(pathTraceWGSL, /if \(params\.env\.x < -0\.5 && isFlatGlass\)/);
+  assert.match(pathTraceWGSL, /if \(params\.env\.x < -0\.5 && flatGlassKnee > 0\.0 && prevWasDelta\)/);
+  assert.match(pathTraceWGSL, /let baseClamped = clamp\(base, vec3f\(0\.002\), vec3f\(0\.999\)\);/);
+
+  // 3. RT fsLitRefract decodes nesting roles (isEnclosed / isOuterShell), applies glass-liquid interface IOR
+  //    along enclosed sidewalls while preserving meniscus air Fresnel, uses smooth ray-ellipsoid chords
+  //    (ellipExit) to eliminate AABB corner creases, guards outer glass shells from bleeding uncovered studio
+  //    background over inner liquids (screenSample), preserves dark chromatic Beer-Lambert floor (0.002),
+  //    and compresses standalone dark-backing display glare in studio-warm.
+  const rtRefract = surfaceWGSL(undefined, false, true);
+  assert.match(rtRefract, /let nestRole = u32\(max\(refractParams\.boundsMax\.w, 0\.0\) \+ 0\.5\);/);
+  assert.match(rtRefract, /let isEnclosed = \(nestRole & 1u\) != 0u;/);
+  assert.match(rtRefract, /let isOuterShell = \(nestRole & 2u\) != 0u;/);
+  assert.match(rtRefract, /let ifaceIor = select\(ior, mix\(1\.0 \+ abs\(ior - 1\.47\) \* 0\.55, ior, meniscusAir\), isEnclosed\);/);
+  assert.match(rtRefract, /let ellipExit = max\(0\.0, \(-eqb \+ sqrt\(max\(eqb \* eqb - eqa \* eqc, 0\.0\)\)\) \/ eqa\);/);
+  assert.match(rtRefract, /if \(\(isOuterShell \|\| refractParams\.optics\.w > 0\.5\) && screenSample\.a > 0\.5 && bgSample\.a < 0\.5\)/);
+  assert.match(rtRefract, /let sigmaA = -log\(clamp\(base, vec3f\(0\.002\), vec3f\(0\.999\)\)\);/);
+  assert.match(rtRefract, /let darkBacking = select\(0\.0, 1\.0 - smoothstep\(0\.015, 0\.10, bgBackLum\), !isOuterShell && bgSample\.a > 0\.5\);/);
+
+  // 4. Quantitative Beer-Lambert dark-coffee chromaticity check: floor 0.002 preserves warm #1C1008 R>G>B ratio
+  //    whereas legacy 0.01 collapsed G & B identically to neutral grey.
+  const srgbToLin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const coffeeLin = [28, 16, 8].map((u) => srgbToLin(u / 255));
+  const beer002 = coffeeLin.map((c) => Math.exp(Math.log(Math.max(0.002, c)) * (20 / 36)));
+  assert.ok(beer002[0] > beer002[1] * 1.25 && beer002[1] > beer002[2] * 1.2,
+    `expected warm espresso R>G>B Beer-Lambert decay at 0.002 floor, got ${beer002.map((v) => v.toFixed(4))}`);
+});

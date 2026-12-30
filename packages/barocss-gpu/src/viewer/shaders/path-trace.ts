@@ -669,6 +669,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
   var bounce = 0u;
   var lastBrdfPdf = 0.0;
   var prevWasDelta = true;
+  var flatGlassKnee = 0.0;
   for (var iter = 0u; iter < 32u; iter++) {
     if (bounce >= params.size.w) { break; }
     let h = surfaceSkipGhost(o, d, primaryPass);
@@ -728,7 +729,12 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
         if (!prevWasDelta && params.clipMeta.z > 0u && abs(params.env.x) > 0.5) {
           envMis = misBalance(lastBrdfPdf, envImportancePdf(d));
         }
-        var envContrib = throughput * environment(d) * envMis;
+        var missEnv = environment(d);
+        if (params.env.x < -0.5 && flatGlassKnee > 0.0 && prevWasDelta) {
+          let missLum = max(dot(missEnv, vec3f(0.2126, 0.7152, 0.0722)), 1e-5);
+          missEnv *= (flatGlassKnee / (missLum + flatGlassKnee));
+        }
+        var envContrib = throughput * missEnv * envMis;
         if (params.env.x < -0.5 && bounce >= 1u) { envContrib = min(envContrib, vec3f(10.0)); }
         radiance += envContrib;
       }
@@ -796,7 +802,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let epsilon = max(1e-4, max(max(max(abs(world.x), abs(world.y)), abs(world.z)), abs(h.t)) * 4e-6);
     let transmission = clamp(object.normalScale.z, 0.0, 1.0) * (1.0 - metal);
     if (transmission > 0.0 && !entering) {
-      let baseClamped = clamp(base, vec3f(0.01), vec3f(0.999));
+      let baseClamped = clamp(base, vec3f(0.002), vec3f(0.999));
       let sigmaA = -log(baseClamped);
       let baseAtten = max(params.env.w, 1e-3);
       let baseLum = dot(base, vec3f(0.2126, 0.7152, 0.0722));
@@ -833,11 +839,28 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
           reflRgb = mix(vec3f(fresnel) * airyNorm, airyR, filmChroma);
         }
       }
+      let n0Len2 = dot(attr.n0.xyz, attr.n0.xyz);
+      let n1Len2 = dot(attr.n1.xyz, attr.n1.xyz);
+      let n2Len2 = dot(attr.n2.xyz, attr.n2.xyz);
+      var isFlatGlass = false;
+      if (transmission >= 0.5 && layer.rough < 0.08 && layer.film <= 0.01 && n0Len2 > 1e-12 && n1Len2 > 1e-12 && n2Len2 > 1e-12) {
+        let n0u = attr.n0.xyz * inverseSqrt(n0Len2);
+        let n1u = attr.n1.xyz * inverseSqrt(n1Len2);
+        let n2u = attr.n2.xyz * inverseSqrt(n2Len2);
+        isFlatGlass = dot(n0u, n1u) > 0.9999 && dot(n1u, n2u) > 0.9999;
+      }
       if (sin2T < 1.0 && transmission >= 0.5 && layer.rough < 0.08) {
         var reflSplit = reflect(d, hVec);
         if (dot(gn, reflSplit) <= 0.0) { reflSplit = reflect(d, gn); }
         if (dot(gn, reflSplit) > 0.0 && surface(world + gn * epsilon, reflSplit).index == 0xffffffffu) {
-          var glassEnv = throughput * reflRgb * environment(reflSplit);
+          var envReflVal = environment(reflSplit);
+          if (params.env.x < -0.5 && isFlatGlass) {
+            let flatGrazing = pow(1.0 - cosI, 3.0);
+            let envLum = max(dot(envReflVal, vec3f(0.2126, 0.7152, 0.0722)), 1e-5);
+            let knee = mix(0.22, 3.2, flatGrazing);
+            envReflVal *= mix(knee / (envLum + knee), 1.0, flatGrazing);
+          }
+          var glassEnv = throughput * reflRgb * envReflVal;
           if (params.env.x < -0.5) { glassEnv = min(glassEnv, vec3f(6.0)); }
           radiance += glassEnv;
           var refrSplit = refract(d, hVec, eta);
@@ -856,6 +879,11 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       var didClearRefract = false;
       if (sin2T >= 1.0 || random() < meanRefl) {
         if (sin2T < 1.0 && meanRefl > 1e-5) { throughput *= reflRgb / meanRefl; }
+        if (params.env.x < -0.5 && isFlatGlass && sin2T < 1.0) {
+          let flatGrazing = pow(1.0 - cosI, 3.0);
+          let knee = mix(0.22, 3.2, flatGrazing);
+          flatGlassKnee = select(knee, min(flatGlassKnee, knee), flatGlassKnee > 0.0);
+        }
         var refl = reflect(d, hVec);
         if (dot(gn, refl) <= 0.0) { refl = reflect(d, gn); }
         if (dot(gn, refl) <= 0.0) { break; }
@@ -873,6 +901,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
       if (bounce >= 2u) { let minSurv = select(0.05, 0.25, params.env.x < -0.5); let survive = clamp(max(max(throughput.x, throughput.y), throughput.z), minSurv, 0.95); if (random() > survive) { break; } throughput /= survive; }
       continue;
     }
+    flatGlassKnee = 0.0;
     let tint = filmTint(max(dot(n, v), 0.0), layer.film, world);
     let origin = world + gn * epsilon;
     let isEmissiveHit = (object.emissive.w > 0.0 && any(emRgb > vec3f(0.0))) || object.params.z > 0.0;

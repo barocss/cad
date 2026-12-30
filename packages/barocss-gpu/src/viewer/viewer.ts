@@ -51,6 +51,7 @@ import {
   REFRACT_PARAMS_BYTES,
   REFRACT_PARAMS_STRIDE,
   computeSceneAttenuationDistance,
+  computeTransmissiveNestRoles,
   isTransmissiveSurface,
   packRefractParams,
   planTransmissiveLayers,
@@ -1795,6 +1796,7 @@ export class Viewer {
     if (hasTrans) {
       const eye = this.camera.position, forward = this.camera.basis().forward;
       const transLayers = planTransmissiveLayers(transmissive, eye, forward, vp);
+      const nestRoles = computeTransmissiveNestRoles(transmissive);
       const refr = this.ensureRefraction(width, height, transmissive.length, targets);
       // Seed scratch depth from pure opaque depth so transmissive layers occlude inner back walls
       // cleanly while keeping targets.depth untouched for SSAO / contact shadows in the output pass.
@@ -1814,7 +1816,7 @@ export class Viewer {
       let totalSlots = 0;
       for (let li = 0; li < transLayers.length; li++) {
         for (const m of transLayers[li]) {
-          packRefractParams(refr.data, totalSlots++, m, this.background, this.environment, attenDist, sceneDiag, li, rOrigin);
+          packRefractParams(refr.data, totalSlots++, m, this.background, this.environment, attenDist, sceneDiag, li, rOrigin, nestRoles.get(m.id) ?? 0);
         }
       }
       this.device.queue.writeBuffer(refr.buffer, 0, refr.data, 0, (totalSlots * REFRACT_PARAMS_STRIDE) / 4);
