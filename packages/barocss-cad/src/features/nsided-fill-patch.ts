@@ -1,3 +1,4 @@
+import { unitSafe3 as nfillUnitSafe } from '../core/internal-hygiene.js';
 // N-Sided (3, 5, 6+ Edge) G0/G1/G2 Fill / Patch Surface with Internal Guide Curves & Point Constraints (#3446).
 // Constructs exact biquintic (degree 5x5) NURBS patches:
 // - For N = 4 (single-quad): a single biquintic Hermite-Coons patch matching all 4 boundary curves
@@ -6,21 +7,13 @@
 //   spoke curves and central tangent plane, each carrying one undivided boundary edge at v=0 so
 //   sewSolid() sews directly into surrounding shells with 0 edge-splitting, exact G0/G1/G2 continuity
 //   (verified by checkEdgeContinuity()), and strict checkBrep({ strict: true }) compliance.
-import {
-  checkEdgeContinuity,
-  type EdgeContinuityCheckResult,
-} from '../analysis/surface-diagnostics.js';
-import {
-  BrepError,
-  checkBrep,
-  type Brep,
-  type BrepCheckReport,
-} from '../brep/brep-core.js';
+import { checkEdgeContinuity, type EdgeContinuityCheckResult } from '../analysis/surface-diagnostics.js';
+import { BrepError, checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
 import { sewSolid } from '../brep/sew-solid.js';
 import { curveD1Evaluator, surfaceD1Evaluator } from '../core/derivatives.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../core/math.js';
 import { evaluateSurfaceD2 } from '../core/second-derivatives.js';
-import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, clamp, neg, lerp, div3 } from '../core/vec3.js';
+import { add, cross, dist, dot, len, scale, sub, addScaled, subScaled, clamp, neg, lerp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
@@ -111,11 +104,7 @@ function nfillInputError(detail: string): BrepError {
   return new BrepError('INPUT', `[INVALID_INPUT] N-sided fill patch: ${detail}`);
 }
 
-function nfillUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
-  const m = len(v);
-  if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return div3(v, m);
-}
+
 
 function nfillLerp3(a: Point, b: Point, t: number): Point {
   return lerp(a, b, t);

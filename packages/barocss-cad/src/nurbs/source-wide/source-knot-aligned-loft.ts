@@ -1,3 +1,4 @@
+import { curveCoefficientBits as coefficientBits } from '../../core/internal-hygiene.js';
 import { makeBoundedSourceSizeChecker } from '../../core/own-data.js';
 import { compileCadModel } from '../../model-compiler.js';
 import type { CadCompileResult } from '../../model-compiler.js';
@@ -280,10 +281,7 @@ function selectedCurve(context: SourceContext, curveId: string): { curve: Curve;
     'Selected original ID must identify an actual literal Curve');
   return { curve, objectIndex };
 }
-function coefficientBits(curve: Curve): unknown {
-  return { kind: curve.kind, degree: curve.degree, knots: curve.knots,
-    controlPoints: curve.controlPoints, weights: curve.weights };
-}
+
 function preflightWriterArrays(source: string, declaration: CadAstDeclaration, curve: Curve): void {
   for (const field of ['knots', 'control-points', 'weights']) {
     const fields = declaration.fields.filter(value => value.name === field);

@@ -1,3 +1,4 @@
+import { stripFaceSplitSuffix as baseFaceName } from '../core/internal-hygiene.js';
 // 3D Feature Expressiveness (#2173 Part 7):
 // 1. Dome on planar faces (exact spherical & rational elliptical caps, convex or concave, circular & polygonal)
 // 2. Split Line (projection of 2D sketch curves, plane intersection, and silhouette isocline face partitioning)
@@ -131,10 +132,7 @@ function basisForNormal(n: Point): readonly [Point, Point] {
   return [b.u as Point, b.v as Point];
 }
 
-function baseFaceName(name: string): string {
-  const h = name.lastIndexOf('#');
-  return h >= 0 && /^\d+$/.test(name.slice(h + 1)) ? name.slice(0, h) : name;
-}
+
 
 function findNamedFace(brep: Brep, name: string): BrepFace {
   const exact = brep.faces.find(f => f.name === name || f.id === name);

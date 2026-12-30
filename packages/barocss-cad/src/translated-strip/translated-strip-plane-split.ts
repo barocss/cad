@@ -1,3 +1,6 @@
+import { curveCoefficientBits as geometry } from '../core/internal-hygiene.js';
+import { collectTranslatedStripRecipeIds as recipeIds } from './translated-strip-shared.js';
+import { makeStatefulIdAssert, makeStatefulOwnSnapshot } from '../core/proof-own-helpers.js';
 import { compileCadModel } from '../model-compiler.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
 import type { SectionRational } from '../section-rational-internal.js';
@@ -11,7 +14,8 @@ import { buildTranslatedSurfaceEndFaces } from './translated-surface-end-faces.j
 import { measureTranslatedSurfaceStripVolume } from './translated-surface-strip-volume.js';
 import { parseCadDocumentOwnJson, cadDocumentOwnUtf8Bytes } from '../cad-document.js';
 
-import type { Model, Point, Curve, Surface } from '../types.js';
+import type { Model, Point, Surface } from '../types.js';
+
 import type { SectionFraction } from '../section-rational-internal.js';
 import type { QualifiedTranslatedStripBodyResult,QualifiedTranslatedStripBodyOptions }
   from './qualified-translated-strip-body.js';
@@ -258,43 +262,8 @@ function record(state: Context, value: unknown, fields: string[], code: Diagnost
     'Exact own record fields are required');
   return data;
 }
-function snapshot(state: Context, input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT, budget = owned ? CODE.OWNED : CODE.BUDGET;
-  let remaining = 4194304;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(state, --remaining >= 0 && depth <= 64, budget, 'Own value or depth cap exceeded');
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') { check(state, Number.isFinite(value), code, 'Finite own numbers are required'); return value; }
-    if (typeof value === 'string') { check(state, value.length <= 262144, budget, 'Own source string cap exceeded'); return value; }
-    check(state, typeof value === 'object' && !ancestors.has(value), code, 'Acyclic own data is required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    check(state, array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      code, 'Plain own-data prototypes are required');
-    const keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(state, keys.length <= (array ? 8193 : 64), budget, 'Own field cap exceeded');
-    check(state, keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] &&
-      (array && key === 'length' || descriptors[key].enumerable)), code, 'Getters, symbols and hidden fields are refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(state, Number.isInteger(length) && length >= 0 && length <= 8192, budget, 'Own array element cap exceeded');
-      check(state, keys.length === length + 1, code, 'Dense arrays without extra fields are required');
-      result = Array.from({ length }, (_, index) => {
-        check(state, Object.hasOwn(descriptors, String(index)), code, 'Sparse arrays are refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else result = Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    ancestors.delete(value);
-    return result;
-  };
-  return copy(input, 0);
-}
-function id(state: Context, value: unknown, maximum = 48): asserts value is string {
-  check(state, typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'A bounded supported ASCII identity is required');
-}
+const snapshot = makeStatefulOwnSnapshot(check, CODE);
+const id: (state: Context, value: unknown, maximum?: number) => asserts value is string = makeStatefulIdAssert(check, CODE.IDENTITY);
 function sourceSize(state: Context, text: string): Size {
   const size = { utf16: text.length, utf8: new TextEncoder().encode(text).length };
   check(state, size.utf16 <= 262144 && size.utf8 <= 262144, CODE.BUDGET, 'Complete source exceeds262144 UTF16 or UTF8 units');
@@ -367,15 +336,7 @@ function admitRecipe(state: Context, value: unknown): Recipe {
   recipeIds(r).forEach(value => id(state, value));
   return r;
 }
-function recipeIds(r:Recipe):string[] {
- const result:string[]=[],push=(value:string)=>result.push(value),group=(prefix:string,suffixes:string[])=>suffixes.forEach(suffix=>push(prefix+'_'+suffix)),range=(prefix:string,tag:string,n:number)=>{for(let i=0;i<n;i++)push(prefix+'_'+tag+i)};
- for(const section of [r.lowerSection,r.upperSection]){push(section.evaluationId);push(section.curveId);push(section.surfacePcurveId);push(section.planePcurveId)}for(const binding of [r.lowerBinding,r.upperBinding]){push(binding.evaluationId);push(binding.pcurveId)}
- for(const wall of [r.lowerWall,r.upperWall]){push(wall.evaluationId);group(wall.resultIdPrefix,['bottom','right','left','bottom_uv','right_uv','left_uv']);for(const tag of ['v','e','use'])range(wall.resultIdPrefix,tag,4);group(wall.resultIdPrefix,['loop','face'])}
- push(r.cap.evaluationId);group(r.cap.resultIdPrefix,['right','left','right_uv','left_uv']);for(const tag of ['v','e','use'])range(r.cap.resultIdPrefix,tag,4);group(r.cap.resultIdPrefix,['loop','face']);
- push(r.base.evaluationId);push(r.base.baseLeftCurveId);push(r.base.baseRightCurveId);group(r.base.resultIdPrefix,['surface']);for(const tag of ['uv','v','e','use'])range(r.base.resultIdPrefix,tag,4);group(r.base.resultIdPrefix,['loop','face']);
- push(r.ends.evaluationId);for(const tag of ['s','f','l'])range(r.ends.resultIdPrefix,tag,2);for(let i=0;i<2;i++)for(const tag of ['v','e','use','uv'])range(r.ends.resultIdPrefix+'_f'+i,tag,4);
- push(r.volume.evaluationId);push(r.body.evaluationId);for(const [tag,n]of [['v',8],['e',12],['f',6],['l',6],['use',24]] as const)range(r.body.resultIdPrefix,tag,n);group(r.body.resultIdPrefix,['shell','body','body_material','m0','m1','source0','source1']);return result;
-}
+
 
 type ProducerKey = 'sectionBuildCount'|'bindingBuildCount'|'wallBuildCount'|'capBuildCount'|
   'baseBuildCount'|'endBuildCount'|'volumeBuildCount'|'qualifiedBodyBuildCount';
@@ -440,9 +401,7 @@ function vertexRef(body: QualifiedTranslatedStripBodyResult, componentIndex: 0|1
   vertex: QualifiedTranslatedStripBodyResult['vertices'][number]): VertexRef {
   return { componentIndex, bodyId: body.body.id, vertexId: vertex.id, world: vertex.world };
 }
-function geometry(curve: Curve): Omit<Curve, 'id'> {
-  return { kind: curve.kind, degree: curve.degree, knots: curve.knots, controlPoints: curve.controlPoints, weights: curve.weights };
-}
+
 function basis(surface: Surface): unknown {
   return { degreeU: surface.degreeU, degreeV: surface.degreeV, knotsU: surface.knotsU,
     knotsV: surface.knotsV, weights: surface.weights };

@@ -1,13 +1,11 @@
+import { safeEvaluateSurfaceD1 } from './geometry-pattern-shared.js';
+import { surfaceKnotDomain as surfaceDomain, curveKnotDomain as curveDomain } from '../core/internal-hygiene.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { evaluateCurve, evaluateSurface } from '../core/math.js';
-import { evaluateCurveD1, evaluateSurfaceD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
+import { evaluateCurveD1, nudgeOffSingularInteriorKnot } from '../core/derivatives.js';
 import { evaluateCurveD2, evaluateSurfaceD2 } from '../core/second-derivatives.js';
 import { closestPointOnSurface } from '../nurbs/surfaces/surface-closest.js';
-import {
-  intersectPatches,
-  fitSynchronizedIntersectionCurve,
-  type Patch,
-} from '../intersect/surface-intersection.js';
+import { intersectPatches, fitSynchronizedIntersectionCurve, type Patch } from '../intersect/surface-intersection.js';
 import { averagedKnots, interpolateCurvePlain } from './fit-plain.js';
 import { dist, clamp, midpoint3, add, sub, dot, div3 } from '../core/vec3.js';
 
@@ -276,21 +274,13 @@ function checkPoint(p: unknown, label: string): Point {
   return [x, y, z];
 }
 
-function surfaceDomain(surface: Surface): { u0: number; u1: number; v0: number; v1: number } {
-  const u0 = surface.knotsU[surface.degreeU];
-  const u1 = surface.knotsU[surface.controlPoints.length];
-  const v0 = surface.knotsV[surface.degreeV];
-  const v1 = surface.knotsV[surface.controlPoints[0].length];
-  return { u0, u1, v0, v1 };
-}
+
 
 function clampVal(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-function curveDomain(curve: Curve): [number, number] {
-  return [curve.knots[curve.degree], curve.knots[curve.controlPoints.length]];
-}
+
 
 function estimateCurveLength(curve: Curve, samples = 48): number {
   const [u0, u1] = curveDomain(curve);
@@ -891,11 +881,7 @@ export function buildSketch3DSplineCurve(spec: Sketch3DSplineSpec): Curve {
   return deg === 2 && controlPoints.length === 3 ? elevateBezierToCubic(solved) : solved;
 }
 
-function safeEvaluateSurfaceD1(surface: Surface, u: number, v: number) {
-  const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, surface.degreeU);
-  const sv = nudgeOffSingularInteriorKnot(surface.knotsV, surface.degreeV, v, surface.degreeV);
-  return evaluateSurfaceD1(surface, su, sv);
-}
+
 
 function safeEvaluateSurfaceD2(surface: Surface, u: number, v: number) {
   const su = nudgeOffSingularInteriorKnot(surface.knotsU, surface.degreeU, u, Math.max(1, surface.degreeU - 1));

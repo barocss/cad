@@ -6,7 +6,7 @@ import { createNativeMeshPreparationAccount, NativeMeshPreparationCapacity } fro
 import { curveEvaluator } from '../core/math.js';
 import { dot, dist } from '../core/vec3.js';
 import { createRectangularIsoBinder, NativeIsoBudgetError, type NativeIsoJoin, type NativeRectangle } from './brep-hidden-native-iso-binding.js';
-import { createNativeProbeBudget, maximumNativeProbeQueries, NativeProbeInvariantError, NativeProbePreparationCapacity, type NativeProbeQueryLease } from './brep-hidden-native-probe-budget.js';
+import { createNativeProbeBudget, maximumNativeProbeQueries, NativeProbePreparationCapacity, type NativeProbeQueryLease, assertProbeInvariant as source } from './brep-hidden-native-probe-budget.js';
 import { indexById, appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 const NATIVE_SEAM_LIMITS = Object.freeze({ bodies: 64, topologyRecords: 16384, meshBytes: 16 * 1024 * 1024, segments: 65536, candidateAttempts: 4096, descriptors: 64 });
@@ -22,7 +22,7 @@ export interface NativeSeamDescriptor { readonly kind: 'native-seam-source'; rea
 export type NativeSeamBindResult = { readonly kind: 'ready'; readonly descriptor: NativeSeamDescriptor } | { readonly kind: 'declined'; readonly reason: string };
 export type NativeSeamActivation = { readonly kind: 'active'; readonly probe: (s: number) => Point; readonly finish: () => void; readonly maximumQueries: number; readonly recordCut?: (cut: number, a: number, b: number, visibleAtA: boolean) => void }
   | { readonly kind: 'declined'; readonly reason: string };
-function source(condition: unknown, detail: string): asserts condition { if (!condition) throw new NativeProbeInvariantError(detail); }
+
 function charge(s: GeometryContext, count: number): void { s.budget.chargePreparation(count); }
 
 const fields = ['faceId', 'kind', 'vertexOffset', 'vertexCount', 'indexOffset', 'indexCount'] as const;

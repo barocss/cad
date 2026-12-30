@@ -1,6 +1,8 @@
+import type { SimpleD1State } from '../../core/internal-hygiene.js';
+import { makeNativeBindingDistance, evaluateNativeCurveD1State as d1 } from '../nurbs-proof-shared.js';
+import { makeBoundedCodedId, makeCodedOwnRecord } from '../../core/proof-own-helpers.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
-import { evaluateCurveD1 } from '../../core/derivatives.js';
 import type { CurveD1Result } from '../../core/derivatives.js';
 import { splitCurveAtParameter } from './curve-parameter-split.js';
 import type { CurveParameterSplitResult } from './curve-parameter-split.js';
@@ -34,8 +36,7 @@ export interface CurveIntervalExtractionOptions {
   interval: [number, number];
   resultIdPrefix: string;
 }
-export type CurveIntervalExtractionD1State =
-  { status: 'evaluated'; value: CurveD1Result } | { status: 'native-refused'; reason: string };
+export type CurveIntervalExtractionD1State = SimpleD1State<CurveD1Result>;
 export interface CurveIntervalBoundaryChoice {
   boundary: 'start' | 'end';
   requested: number;
@@ -162,18 +163,8 @@ function snapshot(input: unknown, result = false, code: CurveIntervalExtractionD
   };
   return copy(input, 0);
 }
-function record(value: unknown, fields: string[]): Record<string, unknown> {
-  requireValue(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'own record required');
-  const data = value as Record<string, unknown>;
-  requireValue(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    CODE.INPUT, 'exact fields required: ' + fields.join(','));
-  return data;
-}
-function id(value: unknown): string {
-  requireValue(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..48 required');
-  return value;
-}
+const record = makeCodedOwnRecord(requireValue, CODE.INPUT);
+const id = makeBoundedCodedId(requireValue, CODE.IDENTITY, 'ASCII ID1..48 required');
 function native<T>(operation: () => T, detail: string, code: CurveIntervalExtractionDiagnosticCode = CODE.NATIVE): T {
   try { return operation(); } catch (cause) {
     if (cause instanceof CurveIntervalExtractionError) throw cause;
@@ -181,20 +172,13 @@ function native<T>(operation: () => T, detail: string, code: CurveIntervalExtrac
       + (cause instanceof Error ? cause.message : 'native operation refused'), cause);
   }
 }
-function d1(curve: Curve, parameter: number): CurveIntervalExtractionD1State {
-  try { return { status: 'evaluated', value: evaluateCurveD1(curve, parameter) }; } catch (cause) {
-    return { status: 'native-refused', reason: (cause instanceof Error ? cause.message : 'native D1 refused').slice(0, 1024) };
-  }
-}
+
 function point(curve: Curve, parameter: number): Point {
   const value = native(() => evaluateCurve(curve, parameter), 'native Curve point evaluation');
   requireValue(value.every(Number.isFinite), CODE.NATIVE, 'native Curve point must be finite');
   return value;
 }
-function distance(a: Point, b: Point): number {
-  return finite(Math.hypot(...a.map((value, index) => finite(value - b[index], CODE.BINDING,
-    'native binding subtraction overflow'))), CODE.BINDING, 'native binding norm overflow');
-}
+const distance = makeNativeBindingDistance(finite, CODE.BINDING);
 function sourceCurve(curve: Curve, name: string): { curve: Curve; source: string; model: Model } {
   const decimal = (value: number) => native(() => curveDecimal(value, 'Curve interval extraction'), 'native source decimal');
   const list = (values: number[]) => '[' + values.map(decimal).join(',') + ']';

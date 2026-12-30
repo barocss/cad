@@ -1,3 +1,4 @@
+import { makeAdjacencyBoxSnapshot } from './proof-own-helpers.js';
 import { validateAxisBoxShell } from './box-shell.js';
 import type { AxisBoxShell } from './box-shell.js';
 import type { Point } from '../types.js';
@@ -13,33 +14,7 @@ export interface AxisBoxSolidValidationReport {
 }
 
 function requireValue(condition: boolean, message: string): asserts condition { if (!condition) throw new Error('Axis box solid gate: '+message); }
-function snapshot(input: unknown): unknown {
-  let remaining = 32768;
-  const copy = (value: unknown, depth: number): unknown => {
-    requireValue(--remaining >= 0 && depth <= 18,'bounded structure exceeded');
-    if (typeof value === 'number') { requireValue(Number.isFinite(value),'finite numbers required'); return value; }
-    if (typeof value === 'string') { requireValue(value.length <= 128,'string exceeds128'); return value; }
-    if (typeof value === 'boolean') return value;
-    requireValue(value !== null && typeof value === 'object','plain values required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,'plain data required');
-    const keys = Reflect.ownKeys(value);
-    requireValue(keys.length <= (array ? 129 : 16),'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    requireValue(keys.every(key => typeof key === 'string' && 'value' in descriptors[key] && (array && key==='length' || descriptors[key].enumerable===true)),'accessors, symbols or nonenumerable fields');
-    if (array) {
-      const length = descriptors.length.value as number;
-      requireValue(Number.isInteger(length) && length <= 128 && keys.length===length+1,'bounded dense array required');
-      const result: unknown[] = [];
-      for (let i=0;i<length;i++) { requireValue(Object.hasOwn(descriptors,String(i)),'sparse or foreign array field'); result.push(copy(descriptors[String(i)].value,depth+1)); }
-      return result;
-    }
-    const result: Record<string,unknown> = {};
-    for (const key of keys as string[]) Object.defineProperty(result,key,{value:copy(descriptors[key].value,depth+1),enumerable:true,writable:true,configurable:true});
-    return result;
-  };
-  return copy(input,0);
-}
+const snapshot = makeAdjacencyBoxSnapshot((detail: string): never => { throw new Error('Axis box solid gate: ' + detail); }, { nonfiniteDetail: 'finite numbers required', stringDetail: 'string exceeds128', fieldsDetail: 'own field bound exceeded', symbolsDetail: 'accessors, symbols or nonenumerable fields', denseDetail: 'bounded dense array required', sparseDetail: 'sparse or foreign array field' });
 
 /** One caller snapshot, actual shell validation, then calculation from that same copy. */
 export function validateAxisBoxSolid(input: unknown): AxisBoxSolidValidationReport {

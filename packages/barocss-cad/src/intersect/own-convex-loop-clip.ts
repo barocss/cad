@@ -1,14 +1,14 @@
+import { evaluateOriginalCurveD1State as d1, isUVInAffineRectangle as inRectangle, makeAffinePlaneUVMapper, makeMapAffineParameter, makeCurveDomainRestrictor, toUVSplitProvenance as uvProvenance } from './own-plane-clip-shared.js';
 import { isDeepSame as same, makeCheckedDot } from '../core/internal-hygiene.js';
 import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
 import { admitConvexNativeLineLoop } from './own-affine-plane-loop-internal.js';
 import { validateCurve, curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
-import { evaluateCurveD1 } from '../core/derivatives.js';
-import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
 import type { CurveParameterSplitProvenance } from '../nurbs/curves/curve-parameter-split.js';
 import { intersectCoplanarCurveWithLineSegment } from './own-curve-line-intersection.js';
 import type { CoplanarCurveLineIntersectionResult, CurveLinePointEvent, CurveLineOverlapContact, CurveLineBinding } from './own-curve-line-intersection.js';
 import type { PlaneClipUVSplitProvenance } from './own-coincident-plane-clip.js';
-import type { CurveAffinePlaneAxes, CurvePlaneD1State } from './own-curve-plane-intersection.js';
+import type { CurvePlaneD1State } from './own-curve-plane-intersection.js';
+
 import { compileCadModel } from '../model-compiler.js';
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { copyCadData } from '../data-copy.js';
@@ -74,26 +74,12 @@ const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
 const dot = makeCheckedDot(finite, check);
-function mapParameter(d:[number,number],t:number):number {if(t===0)return d[0];if(t===1)return d[1];return finite(d[0]+(d[1]-d[0])*t);}
-function inRectangle(uv:Point,axes:CurveAffinePlaneAxes):boolean{return uv[2]===0&&uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];}
-function uvOf(point:Point,axes:CurveAffinePlaneAxes):Point {
-  const d=delta(point,axes.originMM),du=dot(d,axes.uDirectionMM),dv=dot(d,axes.vDirectionMM),g=axes.gram;
-  const u=finite(finite(du*g.vv-dv*g.uv)/g.determinant),v=finite(finite(dv*g.uu-du*g.uv)/g.determinant);
-  return[mapParameter(axes.domains.u,u),mapParameter(axes.domains.v,v),0];
-}
-function d1(curve:Curve,t:number):CurvePlaneD1State {try{return{status:'evaluated',value:evaluateCurveD1(curve,t)};}catch(e){return{status:'native-refused',reason:(e instanceof Error?e.message:'original native D1 refused').slice(0,1024)};}}
-function restrict(curve:Curve,domain:[number,number],outputId:string,temporary:()=>string):{curve:Curve;provenance:CurveParameterSplitProvenance[]} {
-  let current=copyCadData(curve);const provenance:CurveParameterSplitProvenance[]=[];
-  if(domain[0]>curveDomain(current)[0]){const split=splitCurveAtParameter(current,{parameter:domain[0],lowerCurveId:temporary(),upperCurveId:temporary()});check(split.refined.controlPoints.length<=16,'inherited temporary pole bound');provenance.push(split.provenance);current=split.upper;}
-  if(domain[1]<curveDomain(current)[1]){const split=splitCurveAtParameter(current,{parameter:domain[1],lowerCurveId:temporary(),upperCurveId:temporary()});check(split.refined.controlPoints.length<=16,'inherited temporary pole bound');provenance.push(split.provenance);current=split.lower;}
-  current.id=outputId;check(same(curveDomain(current),domain),'actual restriction must retain the represented interval bits');validateCurve(current);return{curve:current,provenance};
-}
-function uvProvenance(provenance:CurveParameterSplitProvenance[]):ConvexLoopUVSplitProvenance[] {
-  // Retain coefficient maps only. The inherited splitter's temporary mm source/report is not UV authority.
-  return provenance.map(p=>({sourceCurveId:p.sourceCurveId,parameter:p.parameter,firstRefinedKnotIndex:p.firstRefinedKnotIndex,
-    refinement:{kind:p.refinement.kind,insertions:p.refinement.insertions},lower:p.lower,upper:p.upper,
-    shared:{refinedPoleIndex:p.shared.refinedPoleIndex,lowerPoleIndex:p.shared.lowerPoleIndex,upperPoleIndex:p.shared.upperPoleIndex,pointUV:p.shared.point,weight:p.shared.weight}}));
-}
+const mapParameter = makeMapAffineParameter(finite);
+
+const uvOf = makeAffinePlaneUVMapper(delta, dot, finite);
+
+const restrict = makeCurveDomainRestrictor(check);
+
 
 function multiply(a:number,b:number):number {const value=finite(a*b);check(a===0||b===0||value!==0,'nonzero determinant product underflowed to zero');return value;}
 function determinant(direction:Point,relative:Point):{value:number;threshold:number} {

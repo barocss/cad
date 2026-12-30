@@ -1,3 +1,5 @@
+import type { SignedEdgeUse as Use, QuadUseLoop } from '../core/internal-hygiene.js';
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateSectionExactSurfaceBinding } from '../features/section-exact-surface-binding.js';
 import type { SectionExactSurfaceBindingResult } from '../features/section-exact-surface-binding.js';
@@ -30,9 +32,7 @@ export interface ExactSurfaceBandTrimEdge {
   origin:{kind:'bound-section'|'connector';sourceId:string;surfaceId:string;
     bindingEvaluationId:string|null};
 }
-type Use={id:string;edgeId:string;vertexIds:[string,string];
-  sense:'forward'|'reverse';interval:[number,number];pcurveId:string};
-type Loop={id:string;uses:[Use,Use,Use,Use]};
+type Loop = QuadUseLoop<Use>;
 type Face={id:string;sourceId:string;surfaceId:string;outerLoopId:string;
   orientation:'forward'|'reverse'};
 
@@ -78,8 +78,8 @@ const OWN: OwnSnapshotSpec<ExactSurfaceBandTrimDiagnosticCode> = { input: CODE.I
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
 
-function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
-function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Native comparison arithmetic must be finite');
+const gap = makeFiniteDistance(finite);
 /** Measure exact native JSON size, including its final newline and original negative zero. */
 function fileSize(input:unknown):{utf16:number;utf8:number} {
   let utf16=0,utf8=0;const encoder=new TextEncoder();

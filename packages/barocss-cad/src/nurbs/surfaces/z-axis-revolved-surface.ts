@@ -1,3 +1,5 @@
+import { sampleCurveBreaksAndMidpoints as samples } from '../nurbs-proof-shared.js';
+import { makeSmallLabelSnapshot } from '../../core/proof-own-helpers.js';
 import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { buildXYArc } from '../../xy-arc.js';
@@ -35,44 +37,10 @@ export interface ZAxisRevolvedSurfaceResult {
 const LABEL = 'Z-axis revolved surface';
 const OBSERVATION_MM = CadNumericPolicy.linearTolerance;
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 1024;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 6, 'input exceeds1024 own values/depth6');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
+const snapshot = makeSmallLabelSnapshot(check, 1024, 6, 'input exceeds1024 own values/depth6');
 const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
-function samples(curve: Curve): number[] {
-  const [min, max] = curveDomain(curve), values = new Set<number>([min, max]);
-  const breaks = [...new Set(curve.knots)].filter(k => k >= min && k <= max);
-  for (let i = 0; i < breaks.length; i++) {
-    values.add(breaks[i]);
-    if (i + 1 < breaks.length) {
-      const a = breaks[i], b = breaks[i + 1], delta = b - a, mid = Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
-      // Adjacent binary64 knots may have no representable interior sample.
-      if (mid > a && mid < b) values.add(mid);
-    }
-  }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
+
 /** Full global +Z revolution from actual original meridian and circle bases. */
 export function buildZAxisRevolvedSurface(meridianInput: Curve, options: ZAxisRevolvedSurfaceOptions): ZAxisRevolvedSurfaceResult {
   try {

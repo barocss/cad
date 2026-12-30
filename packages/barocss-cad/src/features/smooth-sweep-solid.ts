@@ -1,3 +1,4 @@
+import { unitSweepTangent as unit } from '../brep/brep-hygiene-internal.js';
 import { assertSweepNoFoldOver, resolveSweepProfilePlacement, resolveSweepStartX, stepRmfX } from '../brep/sweep-solid.js';
 export { stepRmfX };
 // Smooth tensor-product NURBS B-rep skinning for open 3D `sweep-curve` paths (issue #1068).
@@ -239,11 +240,7 @@ const LINE_KNOTS: readonly number[] = Object.freeze([0, 0, 1, 1]);
 export const QUAD_KNOTS: readonly number[] = Object.freeze([0, 0, 0, 1, 1, 1]);
 const MAX_SURFACE_V_POLES = 16;
 
-const unit = (a: readonly number[]): Point => {
-  const l = len(a);
-  if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)');
-  return div3(a, l);
-};
+
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => addScaled(a, b, k);
 
 export const mapSweepPoint = (p: Point, x: Point, y: Point, q: XY): Point => addScaled(addScaled(p, x, q[0]), y, q[1]);

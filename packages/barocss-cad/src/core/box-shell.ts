@@ -1,3 +1,4 @@
+import { makeAdjacencyBoxSnapshot } from './proof-own-helpers.js';
 import { validateFaceBundle } from './face.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from './derivatives.js';
 import type { FaceBundle } from './face.js';
@@ -17,33 +18,7 @@ const faceCorners = [[0,4,6,2],[1,3,7,5],[0,1,5,4],[2,6,7,3],[0,2,3,1],[4,5,7,6]
 const edgeCorners = [[0,1],[0,2],[0,4],[1,3],[1,5],[2,3],[2,6],[3,7],[4,5],[4,6],[5,7],[6,7]];
 const outward = [[-1,0,0],[1,0,0],[0,-1,0],[0,1,0],[0,0,-1],[0,0,1]];
 function requireValue(condition: boolean, message: string): asserts condition { if (!condition) throw new Error('Axis box shell gate: '+message); }
-function snapshot(input: unknown): unknown {
-  let remaining = 32768;
-  const copy = (value: unknown, depth: number): unknown => {
-    requireValue(--remaining >= 0 && depth <= 18,'bounded structure exceeded');
-    if (typeof value === 'number') { requireValue(Number.isFinite(value),'finite numbers required'); return value; }
-    if (typeof value === 'string') { requireValue(value.length <= 128,'string exceeds128'); return value; }
-    if (typeof value === 'boolean') return value;
-    requireValue(value !== null && typeof value === 'object','plain values required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    requireValue(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,'plain data required');
-    const keys = Reflect.ownKeys(value);
-    requireValue(keys.length <= (array ? 129 : 16),'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    requireValue(keys.every(key => typeof key === 'string' && 'value' in descriptors[key] && (array && key==='length' || descriptors[key].enumerable===true)),'accessors, symbols or nonenumerable fields');
-    if (array) {
-      const length = descriptors.length.value as number;
-      requireValue(Number.isInteger(length) && length <= 128 && keys.length===length+1,'bounded dense array required');
-      const result: unknown[] = [];
-      for (let i=0;i<length;i++) { requireValue(Object.hasOwn(descriptors,String(i)),'sparse or foreign array field'); result.push(copy(descriptors[String(i)].value,depth+1)); }
-      return result;
-    }
-    const result: Record<string,unknown> = {};
-    for (const key of keys as string[]) Object.defineProperty(result,key,{value:copy(descriptors[key].value,depth+1),enumerable:true,writable:true,configurable:true});
-    return result;
-  };
-  return copy(input,0);
-}
+const snapshot = makeAdjacencyBoxSnapshot((detail: string): never => { throw new Error('Axis box shell gate: ' + detail); }, { nonfiniteDetail: 'finite numbers required', stringDetail: 'string exceeds128', fieldsDetail: 'own field bound exceeded', symbolsDetail: 'accessors, symbols or nonenumerable fields', denseDetail: 'bounded dense array required', sparseDetail: 'sparse or foreign array field' });
 function record(value: unknown, keys: string[]): Record<string,unknown> {
   requireValue(value!==null && typeof value==='object' && !Array.isArray(value),'record required');
   requireValue(Object.keys(value).length===keys.length && keys.every(key=>Object.hasOwn(value,key)),'fixed record fields required'); return value as Record<string,unknown>;

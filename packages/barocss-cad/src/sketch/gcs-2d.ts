@@ -1,3 +1,4 @@
+import { solveDenseLinearSystem as solveDense } from '../core/internal-hygiene.js';
 // 2D Geometric Constraint Solver (GCS) — #1546.
 //
 // Provides analytic-Jacobian Levenberg-Marquardt solving across 19 standard CAD 2D sketch
@@ -196,38 +197,7 @@ function qrRank(rows: readonly (readonly number[])[], cols: number, relTol = 1e-
 }
 
 /** Solves symmetric positive-definite or general dense linear system A x = b via Gaussian elimination with partial pivoting. */
-function solveDense(A: Float64Array[], b: Float64Array, n: number): Float64Array | null {
-  const M = A.map(row => row.slice());
-  const rhs = b.slice();
-  for (let c = 0; c < n; c++) {
-    let piv = c, best = Math.abs(M[c][c]);
-    for (let r = c + 1; r < n; r++) {
-      const v = Math.abs(M[r][c]);
-      if (v > best) { best = v; piv = r; }
-    }
-    if (!(best > 1e-30)) return null;
-    if (piv !== c) {
-      const tmp = M[c]; M[c] = M[piv]; M[piv] = tmp;
-      const tb = rhs[c]; rhs[c] = rhs[piv]; rhs[piv] = tb;
-    }
-    const mc = M[c], diag = mc[c], rc = rhs[c];
-    for (let r = c + 1; r < n; r++) {
-      const mr = M[r], f = mr[c] / diag;
-      if (f === 0) continue;
-      for (let k = c + 1; k < n; k++) mr[k] -= f * mc[k];
-      rhs[r] -= f * rc;
-    }
-  }
-  const x = new Float64Array(n);
-  for (let r = n - 1; r >= 0; r--) {
-    const mr = M[r];
-    let s = rhs[r];
-    for (let k = r + 1; k < n; k++) s -= mr[k] * x[k];
-    x[r] = s / mr[r];
-    if (!Number.isFinite(x[r])) return null;
-  }
-  return x;
-}
+
 
 interface VarLayout {
   readonly varCount: number;

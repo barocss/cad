@@ -1,3 +1,4 @@
+import { unitSweepTangent as unit } from './brep-hygiene-internal.js';
 // A profile swept along a curve (a path in 3D) as a faceted solid: the profile's middle starts on the
 // path's start, square to it, and is carried along with a rotation-minimising frame (double reflection),
 // so it does not twist about the path; the ends are capped flat. Holes in the profile run through as
@@ -25,7 +26,7 @@ export interface SweepSolidRequest {
   readonly samples?: number;
 }
 
-const unit = (a: readonly number[]): Point => { const l = len(a); if (!(l > 0)) throw new RangeError('the path stops (a zero tangent)'); return div3(a, l); };
+
 const along = (a: readonly number[], k: number, b: readonly number[]): Point => addScaled(a, b, k);
 
 const isFiniteVec3 = (v: unknown): v is Point =>

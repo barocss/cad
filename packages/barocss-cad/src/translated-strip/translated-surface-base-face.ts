@@ -1,4 +1,6 @@
-import { curveKnotDomain as domain, type EvaluatedD1State as D1, isDeepSame as same } from '../core/internal-hygiene.js';
+import type { SignedEdgeUse as Use, QuadUseLoop } from '../core/internal-hygiene.js';
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
+import { curveKnotDomain as domain, type EvaluatedD1State as D1, isDeepSame as same, collectIdentityContexts as contexts } from '../core/internal-hygiene.js';
 import { validateExactSurfaceLowerTrim } from '../exact-proof/exact-surface-lower-trim.js';
 import type { ExactSurfaceLowerTrimResult } from '../exact-proof/exact-surface-lower-trim.js';
 import { buildCompatibleRuledSurface } from '../nurbs/surfaces/compatible-ruled-surface.js';
@@ -9,7 +11,7 @@ import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import type { Curve, Model, Point } from '../types.js';
 import { KernelError } from '../core/barocss-error.js';
 
@@ -20,15 +22,13 @@ export class TranslatedSurfaceBaseFaceError extends KernelError {
   constructor(code: TranslatedSurfaceBaseFaceDiagnosticCode, detail: string, cause?: unknown) { super(('Translated original Surface base Face: '+detail).slice(0,1024),cause===undefined?undefined:{cause});this.name='TranslatedSurfaceBaseFaceError';this.code=code; }
 }
 export interface TranslatedSurfaceBaseFaceOptions { evaluationId:string;resultIdPrefix:string;baseLeftCurveId:string;baseRightCurveId:string;maximumParents:2;maximumObservations:40 }
-type Bound={exact:SectionFraction;upper:number};
 type Role='lower'|'right'|'upper'|'left';
 type Vertex={id:string;world:Point;uv:Point};
 export interface TranslatedSurfaceBaseFaceEdge {
   id:string;role:Role;curve:Curve;vertexIds:[string,string];pcurve:{coordinateSystem:'native-surface-uv';lengthUnit:'dimensionless';curve:Curve};
   origin:{kind:'original-wall-boundary'|'base-line';lowerSourceId:string;upperSourceId:string;lowerSurfaceId:string;upperSurfaceId:string;wallFaceId:string|null};
 }
-type Use={id:string;edgeId:string;vertexIds:[string,string];sense:'forward'|'reverse';interval:[number,number];pcurveId:string};
-type Loop={id:string;uses:[Use,Use,Use,Use]};
+type Loop = QuadUseLoop<Use>;
 type Face={id:string;surfaceId:string;outerLoopId:string;orientation:'reverse'};
 type Translation={lowerSourceId:string;upperSourceId:string;lowerSurfaceId:string;upperSurfaceId:string;nativeDomains:ExactSurfaceLowerTrimResult['binding']['section']['report']['surfaceDomains'];degreeU:number;degreeV:1;knotsU:number[];knotsV:number[];uniformWeight:SectionFraction;h:SectionFraction;differences:SectionFraction[][][];residuals:SectionFraction[][][]};
 type SurfaceMapping={lowerBottomCurveId:string;upperBottomCurveId:string;surfaceId:string;originalCartesian:SectionFraction[][][];storedCartesian:SectionFraction[][][];originalWeights:number[][];storedWeights:number[][];residuals:SectionFraction[][][]};
@@ -75,10 +75,10 @@ function snapshot(input:unknown,owned=false):unknown {
   try{return copy(input,0)}catch(cause){if(cause instanceof TranslatedSurfaceBaseFaceError)throw cause;throw new TranslatedSurfaceBaseFaceError(code,'Own snapshot failed',cause)}
 }
 
-function contexts(input:unknown):Set<string>{const result=new Set<string>();const visit=(value:unknown,key=''):void=>{if(typeof value==='string'){if(key==='id'||key==='name'||/Ids?$/.test(key)||key==='resultIdPrefix')result.add(value);return}if(Array.isArray(value)){value.forEach(item=>visit(item,key));return}if(value&&typeof value==='object')for(const[field,item]of Object.entries(value))visit(item,field)};visit(input);return result}
 
-function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Finite native comparison arithmetic required');return value}
-function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((value,i)=>finite(value-b[i]))))}
+
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Finite native comparison arithmetic required');
+const gap = makeFiniteDistance(finite);
 
 /** A real reverse-oriented base Face from two complete exact translated wall operands. */
 export function buildTranslatedSurfaceBaseFace(lowerInput:ExactSurfaceLowerTrimResult,upperInput:ExactSurfaceLowerTrimResult,optionsInput:TranslatedSurfaceBaseFaceOptions):TranslatedSurfaceBaseFaceResult {

@@ -1,3 +1,5 @@
+import type { C0RefusedD1State } from '../../core/internal-hygiene.js';
+import { makeCodedJsonFileSize } from '../../core/proof-own-helpers.js';
 import { makeBoundedSourceSizeChecker, makeSourceWideOwnSnapshot } from '../../core/own-data.js';
 import { compileCadModel } from '../../model-compiler.js';
 import type { CadCompileResult } from '../../model-compiler.js';
@@ -46,8 +48,7 @@ export interface SourceCurveKnotInsertionPatch {
   replacementText: string;
 }
 type Size = { utf16: number; utf8: number };
-type D1State = { status: 'evaluated'; value: CurveD1Result } |
-  { status: 'refused-c0'; name: string; reason: string; value: null };
+type D1State = C0RefusedD1State<CurveD1Result>;
 type Observation = {
   parameter: number;
   originalPoint: Point;
@@ -164,41 +165,7 @@ function record(input: unknown, fields: string[],
 const snapshot = makeSourceWideOwnSnapshot(check, CODE);
 const sourceSize = makeBoundedSourceSizeChecker(check, CODE.BUDGET);
 /** Count compact native JSON with original signed zeros and exactly one newline. */
-function fileSize(input: unknown): Size {
-  let utf16 = 0, utf8 = 0;
-  const encoder = new TextEncoder();
-  const append = (text: string): void => {
-    utf16 += text.length;
-    utf8 += encoder.encode(text).length;
-    check(utf16 <= 2097152 && utf8 <= 2097152, CODE.FILE,
-      'Complete JSON exceeds2097152 UTF16 units or UTF8 bytes');
-  };
-  const visit = (value: unknown): void => {
-    if (value === null || typeof value === 'boolean' || typeof value === 'string') {
-      append(JSON.stringify(value));
-    } else if (typeof value === 'number') {
-      check(Number.isFinite(value), CODE.FILE, 'Finite JSON numbers are required');
-      append(Object.is(value, -0) ? '-0' : JSON.stringify(value));
-    } else if (Array.isArray(value)) {
-      append('[');
-      value.forEach((item, index) => { if (index) append(','); visit(item); });
-      append(']');
-    } else {
-      check(value !== null && typeof value === 'object', CODE.FILE, 'Complete own JSON data is required');
-      append('{');
-      Object.entries(value).forEach(([key, item], index) => {
-        if (index) append(',');
-        append(JSON.stringify(key));
-        append(':');
-        visit(item);
-      });
-      append('}');
-    }
-  };
-  visit(input);
-  append('\n');
-  return { utf16, utf8 };
-}
+const fileSize = makeCodedJsonFileSize(check, CODE.FILE, 2097152, 'Complete JSON exceeds2097152 UTF16 units or UTF8 bytes');
 function compile(source: string, stage: string): Extract<CadCompileResult, { ok: true }> {
   const result = delegated(() => compileCadModel(source, { sourceVersion: 0 }), CODE.SOURCE,
     'Actual ' + stage + ' complete Source0 compilation failed');

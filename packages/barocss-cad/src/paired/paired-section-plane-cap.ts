@@ -1,8 +1,10 @@
+import type { SignedEdgeUse as Use, QuadUseLoop } from '../core/internal-hygiene.js';
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateMultiSpanVLinearSurfacePlaneSection } from '../intersect/multispan-vlinear-plane-section.js';
 import type { MultiSpanVLinearSurfacePlaneSectionResult } from '../intersect/multispan-vlinear-plane-section.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import { compileCadModel } from '../model-compiler.js';
 import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
@@ -20,11 +22,9 @@ export class PairedSectionPlaneCapError extends KernelError {
   constructor(code: PairedSectionPlaneCapDiagnosticCode, detail: string, cause?: unknown) { super(('Paired section Plane cap: '+detail).slice(0,1024), cause===undefined?undefined:{cause}); this.name='PairedSectionPlaneCapError';this.code=code; }
 }
 export interface PairedSectionPlaneCapOptions { evaluationId:string; resultIdPrefix:string; maximumSections:number; maximumConnectors:number; maximumObservations:number }
-type Bound={exact:SectionFraction;upper:number};
 type Vertex={id:string;sourceId:string;planeId:string;world:Point;uv:Point};
 export interface PairedSectionPlaneCapEdge { id:string;role:'lower'|'right'|'upper'|'left';curve:Curve;vertexIds:[string,string];pcurve:{coordinateSystem:'native-plane-uv';lengthUnit:'dimensionless';curve:Curve};origin:{kind:'original-section'|'connector';section:'lower'|'upper'|null} }
-type Use={id:string;edgeId:string;vertexIds:[string,string];sense:'forward'|'reverse';interval:[number,number];pcurveId:string};
-type Loop={id:string;uses:[Use,Use,Use,Use]};
+type Loop = QuadUseLoop<Use>;
 type Face={id:string;sourceId:string;planeId:string;outerLoopId:string;orientation:'forward'};
 type Monotonic={degree:number;coefficients:SectionFraction[];minimumCoefficient:SectionFraction};
 type SpanProof={index:number;domain:[number,number];lowerPoleIndices:number[];upperPoleIndices:number[];homogeneous:{lower:SectionFraction[][];upper:SectionFraction[][]};minimumWeights:{lower:SectionFraction;upper:SectionFraction};maximumWeights:{lower:SectionFraction;upper:SectionFraction};uMonotonicity:{lower:Monotonic;upper:Monotonic};commonU:{degree:number;method:'identical-homogeneous-u-and-weights'|'expanded-cross-product';coefficients:SectionFraction[]};separation:{degree:number;method:'shared-weight-difference-product'|'expanded-cross-product';coefficients:SectionFraction[];minimumCoefficient:SectionFraction;minimumGapUV:SectionFraction}};
@@ -54,8 +54,8 @@ const OWN: OwnSnapshotSpec<PairedSectionPlaneCapDiagnosticCode> = { input: CODE.
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
 
-function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
-function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Native comparison arithmetic must be finite');
+const gap = makeFiniteDistance(finite);
 /** Construct an exact original-Plane Face from two proved stored UV graphs and two real connectors. */
 export function buildPairedSectionPlaneCap(lowerInput:MultiSpanVLinearSurfacePlaneSectionResult,upperInput:MultiSpanVLinearSurfacePlaneSectionResult,optionsInput:PairedSectionPlaneCapOptions):PairedSectionPlaneCapResult {
  const data=record(snapshot({lower:lowerInput,upper:upperInput,options:optionsInput}),['lower','upper','options']),settings=record(data.options,['evaluationId','resultIdPrefix','maximumSections','maximumConnectors','maximumObservations']);

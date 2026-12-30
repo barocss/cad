@@ -1,5 +1,6 @@
+import { unitSafe3 } from '../../core/internal-hygiene.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain } from '../../core/math.js';
-import { add, cross, dist, dot, len, sub, addScaled, triCross, div3 } from '../../core/vec3.js';
+import { add, cross, dist, dot, len, sub, addScaled, triCross } from '../../core/vec3.js';
 import { BrepError, type Brep, isLineCurve, flipSense } from '../brep-core.js';
 import type { Curve, Point, Surface } from '../../types.js';
 import { indexById } from '../../core/kernel-ssot-utils.js';
@@ -9,11 +10,7 @@ export function reInputError(detail: string): BrepError {
   return new BrepError('INPUT', `[INVALID_INPUT] Radial-edge cellular topology: ${detail}`);
 }
 
-export function reUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
-  const m = len(v);
-  if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return div3(v, m);
-}
+export const reUnitSafe = unitSafe3;
 
 export function reOrthoBasis(axis: Point): readonly [Point, Point] {
   const t = reUnitSafe(axis, [1, 0, 0]);

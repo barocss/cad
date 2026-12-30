@@ -1,4 +1,7 @@
-import { curveKnotDomain as nativeDomain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
+import type { PairedUVSplitEdgeRole as Role, PairedUVSplitVertexRole as VertexRole } from './paired-uv-split-shared.js';
+import { createPairedUVSplitContext as context, makePairedLineCurve as line, pairedUVSplitLimits as limits } from './paired-uv-split-shared.js';
+import { makeStatefulDistance, makeStatefulFiniteGuard, makeStatefulFiveStations, makeStatefulIdAssert, makeStatefulJsonSerializer, makeStatefulOwnRecord, makeStatefulOwnSnapshot, makeStatefulOwnValuesCounter, makeStatefulSourceSize } from '../core/proof-own-helpers.js';
+import { curveKnotDomain as nativeDomain, type EvaluatedD1State as D1, collectIdSuffixFields as contexts } from '../core/internal-hygiene.js';
 import { validateExactPairedVLinearSurfaceIntersection } from '../exact-proof/exact-paired-vlinear-surface-intersection.js';
 import { extractSurfaceIsoCurve } from '../nurbs/surfaces/surface-isocurve.js';
 import { extractSourceCurveInterval } from '../nurbs/source-wide/source-curve-interval-extraction.js';
@@ -19,8 +22,6 @@ import type { SectionFraction } from '../section-rational-internal.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
 type F = SectionFraction;
-type Role = 'bottom'|'rightLow'|'rightHigh'|'top'|'leftLow'|'leftHigh'|'sharedCut';
-type VertexRole = 'bottomLeft'|'bottomRight'|'topRight'|'topLeft'|'cutLeft'|'cutRight';
 type Sense = 'forward'|'reverse';
 type Size = {utf16:number;utf8:number};
 export interface PairedSurfaceUVSplitFacesOptions { // EXACT6
@@ -122,14 +123,7 @@ export class PairedSurfaceUVSplitFacesError extends KernelError {
 }
 const CODE = PairedSurfaceUVSplitFacesDiagnosticCode;
 const REQUEST_LIMIT = 4194304, RESULT_LIMIT = 16777216;
-function context(): ErrorContext {
-  return { phase: 'input', edgeIndex: null, observationIndex: null, directCounts: {
-    parentValidationCount: 0, isoCurveExtractionCount: 0, sourceIntervalExtractionCount: 0,
-    sideWorldValidationCount: 0, newUVValidationCount: 0, worldModelAdoptionCount: 0,
-    observationCount: 0, curveD0Count: 0, curveD1AttemptCount: 0,
-    surfaceD0Count: 0, surfaceD1AttemptCount: 0, rationalFloatConversionCount: 0,
-  } };
-}
+
 
 function fail(state: ErrorContext, code: DiagnosticCode, detail: string, cause?: unknown): never {
   throw new PairedSurfaceUVSplitFacesError(code, detail, state, cause);
@@ -137,125 +131,23 @@ function fail(state: ErrorContext, code: DiagnosticCode, detail: string, cause?:
 function check(state: ErrorContext, value: boolean, code: DiagnosticCode, detail: string): asserts value {
   if (!value) fail(state, code, detail);
 }
-function record(state: ErrorContext, value: unknown, fields: string[], code: DiagnosticCode = CODE.INPUT): Record<string, unknown> {
-  check(state, value !== null && typeof value === 'object' && !Array.isArray(value), code, 'An own record is required');
-  const data = value as Record<string, unknown>;
-  check(state, Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    code, 'Exact own fields are required');
-  return data;
-}
-function snapshot(state: ErrorContext, input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT, budget = owned ? CODE.OWNED : CODE.BUDGET;
-  let remaining = 4194304;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(state, --remaining >= 0 && depth <= 64, budget, 'Own value or depth cap exceeded');
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') { check(state, Number.isFinite(value), code, 'Finite own numbers are required'); return value; }
-    if (typeof value === 'string') { check(state, value.length <= 262144, budget, 'Own source string cap exceeded'); return value; }
-    check(state, typeof value === 'object' && !ancestors.has(value), code, 'Acyclic own data is required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    check(state, array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      code, 'Plain own-data prototypes are required');
-    const keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(state, keys.length <= (array ? 8193 : 64), budget, 'Own field cap exceeded');
-    check(state, keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] &&
-      (array && key === 'length' || descriptors[key].enumerable)), code, 'Getters, symbols and hidden fields are refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(state, Number.isInteger(length) && length >= 0 && length <= 8192, budget, 'Own array element cap exceeded');
-      check(state, keys.length === length + 1, code, 'Dense arrays without extra fields are required');
-      result = Array.from({ length }, (_, index) => {
-        check(state, Object.hasOwn(descriptors, String(index)), code, 'Sparse arrays are refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else result = Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    ancestors.delete(value);
-    return result;
-  };
-  return copy(input, 0);
-}
-function id(state: ErrorContext, value: unknown, maximum = 48): asserts value is string {
-  check(state, typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'A bounded supported ASCII identity is required');
-}
-function size(state: ErrorContext, value: string, limit = 262144): Size {
-  const measured = { utf16: value.length, utf8: new TextEncoder().encode(value).length };
-  check(state, measured.utf16 <= limit && measured.utf8 <= limit, CODE.BUDGET, 'Complete source exceeds its UTF16 or UTF8 cap');
-  return measured;
-}
-function json(state: ErrorContext, input: unknown, limit: number, retain = false): { text: string; size: Size } {
-  const previousPhase = state.phase;
-  const previousEdge = state.edgeIndex;
-  state.phase = 'file'; state.edgeIndex = null;
-  let utf16 = 0, utf8 = 0;
-  const parts: string[] = [], encoder = new TextEncoder();
-  const append = (text: string): void => {
-    utf16 += text.length; utf8 += encoder.encode(text).length;
-    check(state, utf16 <= limit && utf8 <= limit, CODE.FILE, 'Complete JSON exceeds its full UTF16 or UTF8 envelope');
-    if (retain) parts.push(text);
-  };
-  const visit = (value: unknown): void => {
-    if (value === null || typeof value === 'string' || typeof value === 'boolean') append(JSON.stringify(value));
-    else if (typeof value === 'number') { check(state, Number.isFinite(value), CODE.FILE, 'Finite JSON numbers are required'); append(Object.is(value, -0) ? '-0' : String(value)); }
-    else if (Array.isArray(value)) { append('['); value.forEach((item, index) => { if (index) append(','); visit(item); }); append(']'); }
-    else {
-      check(state, value !== null && typeof value === 'object', CODE.FILE, 'Complete own JSON data is required');
-      append('{'); Object.entries(value).forEach(([key, item], index) => { if (index) append(','); append(JSON.stringify(key)); append(':'); visit(item); }); append('}');
-    }
-  };
-  visit(input); append('\n');
-  state.phase = previousPhase; state.edgeIndex = previousEdge;
-  return { text: retain ? parts.join('') : '', size: { utf16, utf8 } };
-}
+const record = makeStatefulOwnRecord(check, CODE.INPUT);
+const snapshot = makeStatefulOwnSnapshot(check, CODE);
+const id: (state: ErrorContext, value: unknown, maximum?: number) => asserts value is string = makeStatefulIdAssert(check, CODE.IDENTITY);
+const size = makeStatefulSourceSize(check, CODE.BUDGET);
+const json = makeStatefulJsonSerializer(check, CODE.FILE);
 function delegated<T>(state: ErrorContext, code: DiagnosticCode, detail: string, action: () => T): T {
   try { return action(); } catch (cause) {
     if (cause instanceof PairedSurfaceUVSplitFacesError) throw cause;
     fail(state, code, detail, cause);
   }
 }
-function finite(state: ErrorContext, value: number, detail: string,
-  code: DiagnosticCode = CODE.REPRESENTABILITY): number {
-  check(state, Number.isFinite(value), code, detail); return value;
-}
-function ownValues(state: ErrorContext, input: unknown): number {
-  let count = 0;
-  const visit = (value: unknown, depth: number): void => {
-    check(state, ++count <= 4194304 && depth <= 64, CODE.BUDGET, 'Complete retained own-value/depth budget exceeded');
-    if (value !== null && typeof value === 'object') Object.values(value).forEach(item => visit(item, depth + 1));
-  };
-  visit(input, 0); return count;
-}
+const finite = makeStatefulFiniteGuard(check, CODE.REPRESENTABILITY);
+const ownValues = makeStatefulOwnValuesCounter(check, CODE.BUDGET);
 
-function line(curveId: string, points: [Point, Point], domain: [number, number] = [0, 1]): Curve {
-  return { kind: 'curve', id: curveId, degree: 1,
-    knots: [domain[0], domain[0], domain[1], domain[1]],
-    controlPoints: points.map(point => point.slice() as Point), weights: [1, 1] };
-}
-function stations(state: ErrorContext, domain: [number, number]): [number, number, number, number, number] {
-  const width = finite(state, domain[1] - domain[0], 'Native edge span overflow');
-  check(state, width > 0, CODE.DOMAIN, 'Positive native edge span required');
-  const inner = [.25, .5, .75].map(factor => finite(state,
-    domain[0] + finite(state, width * factor, 'Edge station multiplication overflow'), 'Edge station addition overflow'));
-  const values: [number, number, number, number, number] = [domain[0], inner[0], inner[1], inner[2], domain[1]];
-  check(state, values.every((value, index) => index === 0 || value > values[index - 1]), CODE.REPRESENTABILITY,
-    'Five strictly ordered represented edge stations required');
-  return values;
-}
-function contexts(input: unknown): Set<string> {
-  const ids = new Set<string>();
-  const visit = (value: unknown, key = ''): void => {
-    if (typeof value === 'string') {
-      if (key === 'id' || /Ids?$/.test(key)) ids.add(value);
-    } else if (Array.isArray(value)) value.forEach(item => visit(item, key));
-    else if (value !== null && typeof value === 'object') {
-      for (const [field, item] of Object.entries(value)) visit(item, field);
-    }
-  };
-  visit(input); return ids;
-}
+
+const stations = makeStatefulFiveStations(check, finite, CODE);
+
 function reserveRoles(state: ErrorContext, section: ExactPairedVLinearSurfaceIntersectionResult,
   options: PairedSurfaceUVSplitFacesOptions): string[] {
   const existing = contexts(section), roles: string[] = [];
@@ -276,23 +168,8 @@ function reserveRoles(state: ErrorContext, section: ExactPairedVLinearSurfaceInt
   check(state, roles.length === 38, CODE.IDENTITY, 'Exact38 fresh role inventory required');
   return roles;
 }
-function distance(state: ErrorContext, a: Point, b: Point): number {
-  return finite(state, Math.hypot(...a.map((value, axis) =>
-    finite(state, value - b[axis], 'Point/vector difference overflow', CODE.BINDING))),
-  'Point/vector norm overflow', CODE.BINDING);
-}
-function limits(): PairedSurfaceUVSplitFacesReport['limits'] {
-  return { maximumIsoCurves: 2, maximumIntervals: 2, maximumSideLines: 4,
-    maximumVertices: 6, maximumEdges: 7, maximumFaces: 2, maximumUses: 8, maximumWorldObjects: 8,
-    maximumUDegree: 2, vDegree: 1, maximumCutDegree: 4, maximumProofDegree: 4,
-    maximumObservations: 35, maximumNativeObservationAttempts: 210,
-    sourceCharacters: 262144, sourceUTF8Bytes: 262144, maximumOriginalModelObjects: 16,
-    requestBytes: 4194304, resultBytes: 16777216, ownValues: 4194304, ownDepth: 64,
-    arrayElements: 8192, recordFields: 64, keyCharacters: 128, stringCharacters: 262144,
-    prefixCharacters: 12, identityCharacters: 48, rationalOperations: 200000,
-    gcdSteps: 200000, rationalIntegerBits: 8192, fractionIntegerCharacters: 5000,
-    maximumRationalFloatConversions: 0, maximumSettlePasses: 8 };
-}
+const distance = makeStatefulDistance(finite, CODE.BINDING);
+
 /** Two complementary embedded strips in the unchanged original-A selected UV window. */
 export function buildPairedSurfaceUVSplitFaces(input: PairedSurfaceUVSplitFacesRequest): PairedSurfaceUVSplitFacesResult {
   const state = context();

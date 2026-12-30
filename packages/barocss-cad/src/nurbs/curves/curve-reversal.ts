@@ -1,3 +1,4 @@
+import type { SimpleD1State } from '../../core/internal-hygiene.js';
 import { isDeepSame as same } from '../../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
@@ -18,7 +19,7 @@ export class CurveReversalError extends KernelError {
   constructor(code:CurveReversalDiagnosticCode,detail:string){super(('Curve reversal: '+detail).slice(0,1024));this.name='CurveReversalError';this.code=code;}
 }
 export interface CurveReversalOptions {curveId:string}
-export type CurveReversalD1State={status:'evaluated';value:CurveD1Result}|{status:'native-refused';reason:string};
+export type CurveReversalD1State = SimpleD1State<CurveD1Result>;
 export interface CurveReversalKnotMapping {originalIndex:number;reversedIndex:number;originalValue:number;reversedValue:number;origin:'copied-domain-min'|'copied-domain-max'|'generated-reflection'}
 export interface CurveReversalProvenance {
   originalCurveId:string;reversedCurveId:string;domain:[number,number];

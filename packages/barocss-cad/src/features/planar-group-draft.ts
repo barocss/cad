@@ -1,14 +1,17 @@
+import type { DraftFailFn as Fail } from './geometry-pattern-shared.js';
 // Surface-turning planar wall group Draft: turns any subset of planar side walls perpendicular to
 // an arbitrary unit pull direction about a body-end or interior neutral plane, mitres adjacent
 // planar walls along exact shared edges, preserves holed caps and native entity identities, and
 // refuses collapse, self-intersection or hole collisions with DRAFT_TOPOLOGY_CHANGE.
-import { buildBrep, checkBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, lineCurve, type Brep, type BrepEdge, type BrepFace, type BrepLoop, isLineCurve, isSingleClosedSolid, brepMaps, coedgeStartVertex, coedgeEndVertex, checkBrepStrict, brepSolidBody } from '../brep/brep-core.js';
+
 import { faceGeometry } from '../brep/analytic-boolean.js';
 import { planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { evaluateCurve } from '../core/math.js';
-import { add, cardinalOrthonormalBasis as pullBasis, cross, dist, dot, len, scale, sub, unit, addScaled, subScaled, dotSub, reject3 } from '../core/vec3.js';
+import { add, cardinalOrthonormalBasis as pullBasis, dist, dot, len, scale, sub, unit, addScaled, dotSub, reject3 } from '../core/vec3.js';
+
+
 import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import type { KernelDiagnostic } from '../core/barocss-error.js';
 import type { Point } from '../types.js';
 import { buildProfileLoop, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
 import { loopDistance2D as loopDist2D, pointInLoop2D } from './drafted-extrusion.js';
@@ -17,11 +20,6 @@ import { indexById, indexFieldById } from '../core/kernel-ssot-utils.js';
 
 import { makeDiagnostic } from '../core/barocss-error.js';
 
-type Fail = (
-  code: 'INPUT' | 'CAPABILITY' | 'REFERENCE' | 'SELECTION' | 'GEOMETRY' | 'PARAMETER',
-  detail: string,
-  diagnostic?: KernelDiagnostic,
-) => never;
 
 type Chart = NonNullable<ReturnType<typeof affineChart>>;
 

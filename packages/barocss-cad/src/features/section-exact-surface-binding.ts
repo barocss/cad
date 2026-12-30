@@ -1,3 +1,4 @@
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { collectIdentityContexts as contexts, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
@@ -5,7 +6,7 @@ import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { validateMultiSpanVLinearSurfacePlaneSection } from '../intersect/multispan-vlinear-plane-section.js';
 import type { MultiSpanVLinearSurfacePlaneSectionResult } from '../intersect/multispan-vlinear-plane-section.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import type { Curve, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -20,7 +21,6 @@ export class SectionExactSurfaceBindingError extends KernelError {
 import type { SectionExactSurfaceBindingOptions } from '../core/section-binding-types.js';
 
 export type { SectionExactSurfaceBindingOptions };
-type Bound={exact:SectionFraction;upper:number};
 
 export interface SectionExactSurfaceBindingSpanProof {
  index:number;domain:[number,number];originalPoleIndices:number[];worldPoleIndices:number[];pcurvePoleIndices:number[];
@@ -54,8 +54,8 @@ const OWN: OwnSnapshotSpec<SectionExactSurfaceBindingDiagnosticCode> = { input: 
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
 
-function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Finite native comparison arithmetic required');return value}
-function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Finite native comparison arithmetic required');
+const gap = makeFiniteDistance(finite);
 /** Build a real degree2 UV Curve and certify its exact original-Surface position binding. */
 export function buildSectionExactSurfaceBinding(sectionInput:MultiSpanVLinearSurfacePlaneSectionResult,optionsInput:SectionExactSurfaceBindingOptions):SectionExactSurfaceBindingResult {
  const data=record(snapshot({section:sectionInput,options:optionsInput}),['section','options']),settings=record(data.options,['evaluationId','pcurveId','maximumObservations']);

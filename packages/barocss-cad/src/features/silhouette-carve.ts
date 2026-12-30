@@ -1,3 +1,4 @@
+import { isFinitePoint3 } from '../core/internal-hygiene.js';
 // Multi-View Silhouette Carving (`carveSolidFromViews`) & 2-View 3D Projected Curves (`projectedCurveFromViews`) (#3560).
 //
 // Sculpting a watertight parametric B-Rep solid from 2 or 3 directional 2D sketches (Front XZ, Side YZ,
@@ -5,7 +6,8 @@
 // #3559 Cubic Bézier / NURBS edges) is extruded symmetrically through the shared 3D bounding volume and
 // intersected via exact analytic/NURBS B-Rep Booleans, with optional center auto-alignment, explainable
 // non-overlap `KernelDiagnostic` refusals, and resilient "Soft Carve" ridge-edge filleting.
-import { BrepError, checkBrep, type Brep, type BrepCheckReport, brepInput, brepGeometry, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, type Brep, type BrepCheckReport, brepInput, brepGeometry, checkBrepStrict } from '../brep/brep-core.js';
+
 import { booleanAnalytic } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { transformBrep } from '../brep/brep-transform.js';
@@ -167,10 +169,7 @@ function cleanUnit3(v: Point): Point {
   return [cleanAxisComponent(u[0]), cleanAxisComponent(u[1]), cleanAxisComponent(u[2])];
 }
 
-function isFinitePoint3(v: unknown): v is Point {
-  return Array.isArray(v) && v.length === 3
-    && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]);
-}
+
 
 function resolveViewPlane(plane: NamedViewPlane | SilhouetteViewPlane, label: string): ResolvedFrame {
   if (typeof plane === 'string') {

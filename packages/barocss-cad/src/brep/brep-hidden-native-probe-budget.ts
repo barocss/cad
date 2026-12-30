@@ -17,7 +17,7 @@ export function maximumNativeProbeQueries(sampleCount: number): number | undefin
   const maximum = 31 * sampleCount - 30;
   return Number.isSafeInteger(maximum) ? maximum : undefined;
 }
-function assertProbeInvariant(condition: unknown, detail: string): asserts condition {
+export function assertProbeInvariant(condition: unknown, detail: string): asserts condition {
   if (!condition) throw new NativeProbeInvariantError(detail);
 }
 

@@ -1,4 +1,5 @@
-import type { XYPoint } from './xy-profile.js';
+import { makeSketchIdentifier, makeSketchList, makeSketchRecord, makeSketchXY } from './xy-admission-shared.js';
+import { isDeepSame } from '../core/internal-hygiene.js';
 import type { XYNumericalSketchDocumentV0, XYNumericalSketchConstraint, XYNumericalSketchBranchGuard } from './xy-numerical-sketch.js';
 import { KernelError } from '../core/barocss-error.js';
 export const XYNumericalSketchDiagnosticCode = Object.freeze({ INVALID_DOCUMENT: 'INVALID_DOCUMENT', UNSUPPORTED: 'UNSUPPORTED', LIMIT: 'LIMIT', REFERENCE: 'REFERENCE', NONCONVERGENCE: 'NONCONVERGENCE', NUMERICAL: 'NUMERICAL', BUDGET: 'BUDGET', BRANCH: 'BRANCH', DEGENERATE_GEOMETRY: 'DEGENERATE_GEOMETRY', COMPILATION: 'COMPILATION', OWNED: 'OWNED' } as const);
@@ -43,31 +44,11 @@ export function snapshot(input: unknown, owned = false): unknown {
     } finally { ancestors.delete(value); }
   }; return copy(input, 0, '$');
 }
-export function exact(a: unknown, b: unknown): boolean {
-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => exact(v, b[i]));
-  if (a && b && typeof a === 'object' && typeof b === 'object') {
-    const x = a as Record<string, unknown>, y = b as Record<string, unknown>;
-    return Object.keys(x).length === Object.keys(y).length && Object.keys(x).every(k => Object.hasOwn(y, k) && exact(x[k], y[k]));
-  } return Object.is(a, b);
-}
-function record(value: unknown, fields: string[], path: string): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), 'INVALID_DOCUMENT', 'Own record required', path);
-  const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(key => Object.hasOwn(data, key)), 'INVALID_DOCUMENT', 'Exact fields required: ' + fields.join(','), path); return data;
-}
-function identifier(value: unknown, path: string): string {
-  check(typeof value === 'string' && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), 'INVALID_DOCUMENT', 'Nonempty ASCII identifier required', path);
-  check(value.length <= 48, 'LIMIT', 'Identifier exceeds 48 characters', path); return value;
-}
-function xy(value: unknown, path: string): XYPoint {
-  check(Array.isArray(value) && value.length === 2 && value.every(n => typeof n === 'number'), 'INVALID_DOCUMENT', 'Two numeric coordinates required', path);
-  check(value.every(n => Math.abs(n) <= 10000), 'UNSUPPORTED', 'Coordinate or dimensionless direction exceeds +/-10000', path); return [value[0], value[1]];
-}
-function list(value: unknown, min: number, max: number, path: string): unknown[] {
-  check(Array.isArray(value), 'INVALID_DOCUMENT', 'Array required', path);
-  check(value.length >= min, 'INVALID_DOCUMENT', 'At least ' + min + ' items required', path);
-  check(value.length <= max, 'LIMIT', 'At most ' + max + ' items supported', path); return value;
-}
+export const exact = isDeepSame;
+const record = makeSketchRecord(check);
+const identifier = makeSketchIdentifier(check);
+const xy = makeSketchXY(check);
+const list = makeSketchList(check);
 export function admit(input: unknown): XYNumericalSketchDocumentV0 {
   const d = record(snapshot(input), ['format', 'version', 'profile', 'id', 'lengthUnit', 'angleUnit', 'points', 'segments', 'constraints', 'branchGuards'], '$');
   check(d.format === 'barocss-xy-numerical-sketch' && d.version === 0 && (d.profile === 'bounded-length-angle-v0' || d.profile === 'bounded-length-angle-v1') && d.lengthUnit === 'mm' && d.angleUnit === 'rad', 'UNSUPPORTED', 'Numerical sketch v0 bounded-length-angle-v0 (or -v1)/mm/rad required');

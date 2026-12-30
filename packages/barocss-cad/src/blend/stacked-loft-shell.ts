@@ -1,7 +1,7 @@
+import { extractFacePlaneInfo as planeInfo } from '../brep/brep-hygiene-internal.js';
 // Direct topological offset shelling for stacked multi-section lofts (2+ sections, homogeneous or heterogeneous
 // profiles, convex or concave inter-span rings, open top/bottom/both or closed cavity) without 3D NURBS slab unions.
 import { buildBrep, nurbsOf, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepInput, senseSign, coedgeStartVertex, coedgeEndVertex, isForward, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
-import { faceGeometry } from '../brep/analytic-boolean.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { brepMassProperties } from '../brep/solid-mass.js';
 import { basis, surfaceDomain, surfaceEvaluator, makeCurve, makeSurface } from '../core/math.js';
@@ -233,15 +233,6 @@ function solveMidCorner(
   const a = peLoL.evalOffset(uLoL, vLoL, t), b = peLoR.evalOffset(uLoR, vLoR, t), c = peHiR.evalOffset(uHiR, vHiR, t);
   const q = solve3x3(a.N, dot(a.Q, a.N), b.N, dot(b.Q, b.N), c.N, dot(c.Q, c.N));
   return q ? { q, uLoL, vLoL, uLoR, vLoR, uHiL, vHiL, uHiR, vHiR } : null;
-}
-
-function planeInfo(f: BrepFace): { n: Point; o: Point } | null {
-  try {
-    const g = faceGeometry(f);
-    return g.kind === 'plane' ? { n: unit(g.n), o: g.o } : null;
-  } catch {
-    return null;
-  }
 }
 
 /**

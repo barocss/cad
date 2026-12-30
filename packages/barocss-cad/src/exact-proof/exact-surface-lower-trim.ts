@@ -1,3 +1,5 @@
+import type { SignedEdgeUse as Use, QuadUseLoop } from '../core/internal-hygiene.js';
+import { makeCodedFiniteGuard, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { collectIdentityContexts as contexts, curveKnotDomain as domain, type EvaluatedD1State as D1 } from '../core/internal-hygiene.js';
 import { validateSectionExactSurfaceBinding } from '../features/section-exact-surface-binding.js';
 import type { SectionExactSurfaceBindingResult } from '../features/section-exact-surface-binding.js';
@@ -8,7 +10,7 @@ import { evaluateCurve, evaluateSurface, validateCurve } from '../core/math.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import type { CurveD1Result, SurfaceD1Result } from '../core/derivatives.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
-import type { SectionFraction, SectionRational } from '../section-rational-internal.js';
+import type { SectionFraction, SectionRational, ExactSectionBound as Bound } from '../section-rational-internal.js';
 import type { Curve, Model, Point } from '../types.js';
 import { same } from '../core/structural-equality.js';
 import { KernelError } from '../core/barocss-error.js';
@@ -18,11 +20,9 @@ export const ExactSurfaceLowerTrimDiagnosticCode=Object.freeze({INPUT:'INPUT',ID
 export type ExactSurfaceLowerTrimDiagnosticCode=typeof ExactSurfaceLowerTrimDiagnosticCode[keyof typeof ExactSurfaceLowerTrimDiagnosticCode];
 export class ExactSurfaceLowerTrimError extends KernelError {readonly code:ExactSurfaceLowerTrimDiagnosticCode;constructor(code:ExactSurfaceLowerTrimDiagnosticCode,detail:string,cause?:unknown){super(('Exact original Surface lower trim: '+detail).slice(0,1024),cause===undefined?undefined:{cause});this.name='ExactSurfaceLowerTrimError';this.code=code}}
 export interface ExactSurfaceLowerTrimOptions {evaluationId:string;resultIdPrefix:string;orientation:'forward'|'reverse';maximumObservations:40}
-type Bound={exact:SectionFraction;upper:number};
 type Vertex={id:string;sourceId:string;surfaceId:string;world:Point;uv:Point};
 export interface ExactSurfaceLowerTrimEdge {id:string;role:'bottom'|'right'|'cut'|'left';curve:Curve;vertexIds:[string,string];pcurve:{coordinateSystem:'native-surface-uv';lengthUnit:'dimensionless';curve:Curve};origin:{kind:'natural-boundary'|'bound-section'|'connector';sourceId:string;surfaceId:string}}
-type Use={id:string;edgeId:string;vertexIds:[string,string];sense:'forward'|'reverse';interval:[number,number];pcurveId:string};
-type Loop={id:string;uses:[Use,Use,Use,Use]};
+type Loop = QuadUseLoop<Use>;
 type Face={id:string;sourceId:string;surfaceId:string;outerLoopId:string;orientation:'forward'|'reverse'};
 type Projection={spans:{index:number;domain:[number,number];originalPoleIndices:number[];xCoefficients:SectionFraction[];xDerivativeDegree:number;xDerivativeCoefficients:SectionFraction[];minimumXDerivative:SectionFraction}[];z0:SectionFraction;z1:SectionFraction;zDerivative:SectionFraction;minimumXDerivative:SectionFraction;normalYAbsoluteLowerBound:SectionFraction;gramDeterminantLowerBound:SectionFraction};
 type Natural={curveId:string;spans:{index:number;domain:[number,number];originalPoleIndices:number[];bottomPoleIndices:number[];originalCartesian:SectionFraction[][];storedCartesian:SectionFraction[][];residuals:SectionFraction[][]}[];wholeGap:Bound};
@@ -51,8 +51,8 @@ const OWN: OwnSnapshotSpec<ExactSurfaceLowerTrimDiagnosticCode> = { input: CODE.
 function snapshot(input: unknown, owned = false): unknown { return ownSnapshot(input, owned, OWN); }
 /** Collect complete copied source/model/topology/child identity contexts, including split helper receipts. */
 
-function finite(value:number):number{check(Number.isFinite(value),CODE.BINDING,'Native comparison arithmetic must be finite');return value}
-function gap(a:Point,b:Point):number{return finite(Math.hypot(...a.map((v,i)=>finite(v-b[i]))))}
+const finite = makeCodedFiniteGuard(check, CODE.BINDING, 'Native comparison arithmetic must be finite');
+const gap = makeFiniteDistance(finite);
 /** Construct a real lower-strip Face with exact binding and a scoped original Surface embedding proof. */
 export function buildExactSurfaceLowerTrim(bindingInput:SectionExactSurfaceBindingResult,optionsInput:ExactSurfaceLowerTrimOptions):ExactSurfaceLowerTrimResult {
  const data=record(snapshot({binding:bindingInput,options:optionsInput}),['binding','options']),settings=record(data.options,['evaluationId','resultIdPrefix','orientation','maximumObservations']);

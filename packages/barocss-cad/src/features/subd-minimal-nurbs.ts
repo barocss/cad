@@ -1,3 +1,4 @@
+import { unitSafe3 as subdUnitSafe } from '../core/internal-hygiene.js';
 // SubD -> Exact Minimal-Patch NURBS B-Rep (#3497):
 // - Exact Catmull-Clark Limit-Surface Patching: regular quad regions convert to exact bicubic
 //   B-Spline / NURBS patches and co-parameterized C1/C2 strips merge into minimal-face B-Rep shells.
@@ -7,19 +8,10 @@
 //   eigen-stencil limit positions, shared canonical boundary curves, and G1/G2 cross-boundary ribbons
 //   that sew into watertight B-Rep solids verified by checkBrep({ strict: true }) & checkEdgeContinuity().
 
-import {
-  checkBrepEdgesContinuityBatch,
-  type EdgeContinuityCheckResult,
-} from '../analysis/surface-diagnostics.js';
-import {
-  BrepError,
-  buildBrep,
-  checkBrep,
-  type Brep,
-  type BrepCheckReport,
-} from '../brep/brep-core.js';
+import { checkBrepEdgesContinuityBatch, type EdgeContinuityCheckResult } from '../analysis/surface-diagnostics.js';
+import { BrepError, buildBrep, checkBrep, type Brep, type BrepCheckReport } from '../brep/brep-core.js';
 import { sewSolid } from '../brep/sew-solid.js';
-import { add, cross, dist, dot, len, sub, addScaled, subScaled, clamp, neg, lerp, div3 } from '../core/vec3.js';
+import { add, cross, dist, dot, len, sub, addScaled, subScaled, clamp, neg, lerp } from '../core/vec3.js';
 import type { Curve, Point, Surface } from '../types.js';
 
 export interface SubdEdgeCrease {
@@ -129,11 +121,7 @@ function subdLerp3(a: Point, b: Point, t: number): Point {
   return lerp(a, b, t);
 }
 
-function subdUnitSafe(v: Point, fallback: Point = [0, 0, 1]): Point {
-  const m = len(v);
-  if (!Number.isFinite(m) || m <= 1e-12) return fallback;
-  return div3(v, m);
-}
+
 
 function subdClampSharpness(s: number): number {
   if (!Number.isFinite(s)) return 0;

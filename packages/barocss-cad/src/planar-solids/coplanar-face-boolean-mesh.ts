@@ -1,3 +1,4 @@
+import { makeBoundedCodedId, makeFiniteDelta, makeFiniteDot } from '../core/proof-own-helpers.js';
 import { makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateCoplanarFaceBoolean } from './coplanar-face-boolean.js';
@@ -135,9 +136,7 @@ function record(input: unknown, fields: string[], code: CoplanarFaceBooleanMeshD
   const data = input as Record<string, unknown>;
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
 }
-function id(value: unknown, maximum = 48): string {
-  check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..' + maximum + ' required'); return value;
-}
+const id = makeBoundedCodedId(check, CODE.IDENTITY, m => 'ASCII ID1..' + m + ' required');
 function admitOptions(input: unknown): CoplanarFaceBooleanMeshOptions {
   const data = record(input, ['meshId', 'maximumVertices', 'maximumTriangles', 'maximumCandidatePairs', 'maximumPredicateTests', 'maximumTriangleTests']);
   for (const [field, minimum, maximum] of [['maximumVertices', 0, 64], ['maximumTriangles', 0, 80], ['maximumCandidatePairs', 0, 2016],
@@ -173,9 +172,9 @@ function finite(value: number): number { check(Number.isFinite(value), CODE.REPR
 function product(a: number, b: number): number {
   const value = finite(a * b); check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero native display product underflow'); return value;
 }
-function delta(a: Point, b: Point): Point { return a.map((value, i) => finite(value - b[i])) as Point; }
+const delta = makeFiniteDelta(finite);
 const cross = makeCheckedCross(finite, product);
-function dot(a: Point, b: Point): number { return a.reduce((sum, value, i) => finite(sum + product(value, b[i])), 0); }
+const dot = makeFiniteDot(finite, product);
 function distance(a: Point, b: Point): number { return finite(Math.hypot(...delta(a, b))); }
 function relative(a: Point, b: Point): number {
   const difference = distance(a, b), value = finite(difference / Math.max(1, finite(Math.hypot(...a))));

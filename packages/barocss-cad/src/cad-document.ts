@@ -1,3 +1,4 @@
+import { makeBoundedCodedId, makeCodedOwnRecord } from './core/proof-own-helpers.js';
 import { compileCadModel } from './model-compiler.js';
 import { copyCadData } from './data-copy.js';
 import type { Model } from './types.js';
@@ -118,18 +119,8 @@ function snapshot(input: unknown, owned = false): unknown {
   };
   return operation(() => copy(input, 0), code, 'own data snapshot');
 }
-function record(value: unknown, fields: string[]): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'own record required');
-  const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    CODE.INPUT, 'exact fields required: ' + fields.join(','));
-  return data;
-}
-function id(value: unknown, maximum = 48): string {
-  check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'ASCII ID1..' + maximum + ' required');
-  return value;
-}
+const record = makeCodedOwnRecord(check, CODE.INPUT);
+const id = makeBoundedCodedId(check, CODE.IDENTITY, m => 'ASCII ID1..' + m + ' required');
 function revision(value: unknown): number {
   check(typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2147483647 && !Object.is(value, -0),
     CODE.IDENTITY, 'unsigned revision0..2147483647 required; signed zero refused');

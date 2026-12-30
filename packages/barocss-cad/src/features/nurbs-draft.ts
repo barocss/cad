@@ -1,3 +1,4 @@
+import { safeBrepIdentifier as safeBrepId, unit2Safe as unit2 } from '../core/internal-hygiene.js';
 /**
  * NURBS and smooth tangent-chain curve drafting engine (#803).
  *
@@ -84,10 +85,7 @@ function failDraft(
   );
 }
 
-function unit2(x: number, y: number): XY {
-  const l = Math.hypot(x, y);
-  return l > 0 ? [x / l, y / l] : [0, 0];
-}
+
 
 function segToNurbs2(s: Extract<ProfileSegment, { kind: 'nurbs' }>): NurbsCurve2 {
   return {
@@ -380,10 +378,7 @@ export function fitCompanionOffsetOnSameBasis(
   return { degree: p, knots: [...U], controlPoints: cps, weights: [...w] };
 }
 
-function safeBrepId(raw: string): string {
-  const s = raw.replace(/[^A-Za-z0-9_-]/g, '_');
-  return /^[A-Za-z_]/.test(s) ? s : `_${s}`;
-}
+
 
 function buildRuledNurbsSurface3D(
   id: string,

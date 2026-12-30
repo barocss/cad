@@ -1,3 +1,4 @@
+import { makeLabelCheck, type LabelAssert } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateOwnPlateCircularHoleBundle } from '../own-plate-circular-hole.js';
 import type { OwnPlateCircularHoleBundle } from '../own-plate-circular-hole.js';
@@ -38,7 +39,7 @@ export interface OwnPlateHolePreviewReport {
 }
 export interface OwnPlateHolePreviewResult { mesh: OwnNativeFaceMesh; provenance: OwnPlateHolePreviewFaceProvenance[]; report: OwnPlateHolePreviewReport }
 const LABEL = 'Own plate hole preview', TOL = CadNumericPolicy.linearTolerance;
-function check(condition: boolean, detail: string): asserts condition { if (!condition) throw new Error((LABEL + ': ' + detail).slice(0, 1024)); }
+const check: LabelAssert = makeLabelCheck(LABEL);
 function snapshot(input: unknown, sourceStrings = false): unknown {
   let remaining = 131072;
   const copy = (v: unknown, depth: number): unknown => {

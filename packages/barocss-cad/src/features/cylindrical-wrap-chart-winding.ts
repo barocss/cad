@@ -1,3 +1,4 @@
+import { dyadicChartInterval as interval } from '../core/internal-hygiene.js';
 import { ownSnapshot, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import {
@@ -60,7 +61,6 @@ interface State {
 }
 interface RootRelation { above: boolean; method: ChartWindingEdgeReceipt['method']; interval: ChartWindingInterval; root?: ChartWindingEdgeReceipt['root']; height: NonNullable<ChartWindingEdgeReceipt['height']> }
 const STATES = new WeakMap<ChartContext, State>(), MAX_USES = 32;
-function wrap(code: ChartCode, detail: string): never { return chartFailure(code, detail); }
 const OWN: OwnSnapshotSpec<ChartCode> = standardOwnSpec(chartFailure, isCylindricalWrapChartError);
 function stateFor(ctx: ChartContext): State {
   let state = STATES.get(ctx);
@@ -150,10 +150,7 @@ function boundaries(uses: readonly UseData[], point: ChartWindingPoint, ctx: Cha
     }
   }
 }
-function interval(node: ChartNode): ChartWindingInterval {
-  const denominator = 2 ** node.depth;
-  return Object.freeze({ depth: node.depth, index: node.index, range: Object.freeze([node.index / denominator, (node.index + 1) / denominator] as const) });
-}
+
 function text(value: ChartRatio, ctx: ChartContext): TextRatio { ctx.charge(2); return Object.freeze({ numerator: value.n.toString(), denominator: value.d.toString() }); }
 function pointRelation(height: ChartRatio, point: ChartWindingPoint, node: ChartNode, at: Endpoint | null, ctx: ChartContext): RootRelation {
   const relation = chartCompareRatios(height, point.height, ctx);

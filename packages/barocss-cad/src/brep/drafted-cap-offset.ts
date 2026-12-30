@@ -1,3 +1,4 @@
+import { isFinitePoint3 as finitePoint } from '../core/internal-hygiene.js';
 import { faceGeometry } from './analytic-boolean.js';
 import { BrepError, type Brep, type BrepFace, type BrepVertex, isNurbsFace, isForward, checkBrepStrict } from './brep-core.js';
 import { dot, len, sub, dist, dotSub, neg } from '../core/vec3.js';
@@ -5,7 +6,7 @@ import { CadNumericPolicy, geometryScaleMM, linearToleranceMM } from '../numeric
 import type { Point, Surface, PlaneOriginNormal } from '../types.js';
 import { capSurface } from './profile-loop-core.js';
 import { affineChart, coverAffineTrim, uvPoint } from './prism-wall-offset.js';
-import { indexById, indexFieldById, isFiniteNum, isPlainRecord } from '../core/kernel-ssot-utils.js';
+import { indexById, indexFieldById, isPlainRecord } from '../core/kernel-ssot-utils.js';
 
 import { makeSurface } from '../core/math.js';
 
@@ -605,7 +606,7 @@ function replacementFailure(code: BrepError['code'], detail: string): never {
   throw new BrepError(code, `Replace face: ${detail}`);
 }
 
-const finitePoint = (value: unknown): value is Point => Array.isArray(value) && value.length === 3 && value.every(component => isFiniteNum(component));
+
 
 function replacementPlane({ axis, end }: FaceRole, plane: ReplacementPlane): Plane {
   if (!isPlainRecord(plane) || Object.keys(plane).sort().join(',') !== 'normal,origin'

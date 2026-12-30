@@ -1,3 +1,4 @@
+import type { SimpleD1State } from '../../core/internal-hygiene.js';
 import { isDeepSame as same } from '../../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
@@ -12,7 +13,7 @@ import { EXACT_FIELDS_REQUIRED, OWN_RECORD, makeLabelAsciiIdValidator, makeLabel
 import { isFiniteNum } from '../../core/kernel-ssot-utils.js';
 
 export interface CurveJoinOptions {curveId:string;rightParameterEnd?:number}
-export type CurveJoinD1State={status:'evaluated';value:CurveD1Result}|{status:'native-refused';reason:string};
+export type CurveJoinD1State = SimpleD1State<CurveD1Result>;
 export interface CurveJoinKnotMapping {index:number;original:number;mapped:number;origin:'original-copy'|'generated-affine'|'left-join-clamp'|'requested-end-clamp'}
 export interface CurveJoinProvenance {
   parents:{slot:'left'|'right';curveId:string;domain:[number,number];poleCount:number}[];

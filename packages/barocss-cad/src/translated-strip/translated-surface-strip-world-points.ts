@@ -1,5 +1,5 @@
 import { makeCodedAsciiIdValidator } from '../core/own-data.js';
-import { isDeepSame as same } from '../core/internal-hygiene.js';
+import { isDeepSame as same, collectIdentityContexts as contexts } from '../core/internal-hygiene.js';
 import { validateTranslatedSurfaceStripVolume } from './translated-surface-strip-volume.js';
 import type { TranslatedSurfaceStripVolumeResult } from './translated-surface-strip-volume.js';
 import { SectionRationalContext } from '../section-rational-internal.js';
@@ -47,7 +47,7 @@ function snapshot(input:unknown,owned=false):unknown {
   try{return copy(input,0)}catch(cause){if(cause instanceof TranslatedSurfaceStripWorldPointError)throw cause;throw new TranslatedSurfaceStripWorldPointError(code,'Own snapshot failed',cause)}
 }
 
-function contexts(input:unknown):Set<string> {const result=new Set<string>();const visit=(value:unknown,key=''):void=>{if(typeof value==='string'){if(key==='id'||key==='name'||/Ids?$/.test(key)||key==='resultIdPrefix')result.add(value);return}if(Array.isArray(value)){value.forEach(item=>visit(item,key));return}if(value&&typeof value==='object')for(const[field,item]of Object.entries(value))visit(item,field)};visit(input);return result}
+
 /** Count complete native JSON with the final newline and original negative-zero spelling. */
 function fileSize(input:unknown):{utf16:number;utf8:number} {
   let utf16=0,utf8=0;const encoder=new TextEncoder(),append=(text:string):void=>{utf16+=text.length;utf8+=encoder.encode(text).length;check(utf16<=1048576&&utf8<=1048576,CODE.BUDGET,'Complete point-query JSON exceeds1048576UTF16/UTF8 units')};

@@ -1,5 +1,7 @@
+import { sampleCurveBreaksAndMidpoints as samples, makeSectionCurveAdmitter } from '../nurbs-proof-shared.js';
+import { makeSmallLabelSnapshot } from '../../core/proof-own-helpers.js';
 import { makeLabelAsciiIdValidator, makeLabelOwnRecordValidator } from '../../core/own-data.js';
-import { validateCurve, validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../../core/math.js';
+import { validateSurface, curveDomain, surfaceDomain, evaluateCurve, evaluateSurface } from '../../core/math.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { curveDecimal, requireCurveValue } from '../curves/curve-source.js';
 import { copyCadData } from '../../data-copy.js';
@@ -30,53 +32,11 @@ export interface CompatibleRuledSurfaceResult {
 }
 const LABEL = 'Compatible ruled surface';
 function check(condition: boolean, detail: string): asserts condition { requireCurveValue(condition, detail, LABEL); }
-function snapshot(input: unknown): unknown {
-  let remaining = 1024;
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= 6, 'input exceeds1024 own values/depth6');
-    if (typeof value === 'number') { check(Number.isFinite(value), 'finite numeric data required'); return value; }
-    if (typeof value === 'string') { check(value.length <= 128, 'string exceeds128'); return value; }
-    check(value !== null && typeof value === 'object', 'plain numeric/string/record data required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, 'foreign prototype unsupported');
-    check(keys.length <= (array ? 65 : 8), 'own field bound exceeded');
-    const descriptors = Object.getOwnPropertyDescriptors(value);
-    check(keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable)), 'getters, symbols or hidden fields unsupported');
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(Number.isInteger(length) && length >= 0 && length <= 64 && keys.length === length + 1, 'bounded dense arrays required');
-      const result: unknown[] = [];
-      for (let i = 0; i < length; i++) { check(Object.hasOwn(descriptors, String(i)), 'sparse/extra array field'); result.push(copy(descriptors[String(i)].value, depth + 1)); }
-      return result;
-    }
-    return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-  };
-  return copy(input, 0);
-}
+const snapshot = makeSmallLabelSnapshot(check, 1024, 6, 'input exceeds1024 own values/depth6');
 const record = makeLabelOwnRecordValidator(check, 'record required', 'exact fields required: ');
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
-function samples(curve: Curve): number[] {
-  const [min, max] = curveDomain(curve), values = new Set<number>([min, max]);
-  const breaks = [...new Set(curve.knots)].filter(k => k >= min && k <= max);
-  for (let i = 0; i < breaks.length; i++) {
-    values.add(breaks[i]);
-    if (i + 1 < breaks.length) {
-      const a = breaks[i], b = breaks[i + 1], delta = b - a, mid = Number.isFinite(delta) ? a + delta / 2 : a / 2 + b / 2;
-      // Adjacent binary64 knots may have no representable interior sample.
-      if (mid > a && mid < b) values.add(mid);
-    }
-  }
-  return [...values].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
-}
-function admitCurve(input: unknown): Curve {
-  const data = record(input, ['kind', 'id', 'degree', 'knots', 'controlPoints', 'weights']);
-  check(data.kind === 'curve', 'original Curve required'); id(data.id);
-  check(typeof data.degree === 'number' && Number.isInteger(data.degree) && data.degree >= 1 && data.degree <= 3, 'section degree1..3 required');
-  check(Array.isArray(data.controlPoints) && data.controlPoints.length >= 2 && data.controlPoints.length <= 16, 'section poles2..16 required');
-  const curve = data as unknown as Curve; validateCurve(curve);
-  check(curve.controlPoints.every(p => p.every(n => Math.abs(n) <= 10000)), 'section XYZ coordinates must stay within±10000mm');
-  return curve;
-}
+
+const admitCurve = makeSectionCurveAdmitter(record, id, check);
 /** Two original compatible section bases, no resampling or compatibility repair. */
 export function buildCompatibleRuledSurface(firstInput: Curve, secondInput: Curve, options: CompatibleRuledSurfaceOptions): CompatibleRuledSurfaceResult {
   try {

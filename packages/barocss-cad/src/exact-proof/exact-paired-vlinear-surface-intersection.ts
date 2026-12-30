@@ -1,3 +1,4 @@
+import { makeStatefulFiniteGuard, makeStatefulIdAssert, makeStatefulOwnRecord, makeStatefulSourceSize } from '../core/proof-own-helpers.js';
 import { compileCadModel } from '../model-compiler.js';
 import { compileCurveSource } from '../nurbs/curves/curve-source.js';
 import { validateSurface, surfaceDomain, validateCurve, evaluateCurve, evaluateSurface } from '../core/math.js';
@@ -133,13 +134,7 @@ function fail(state: ErrorContext, code: DiagnosticCode, detail: string, cause?:
 function check(state: ErrorContext, value: boolean, code: DiagnosticCode, detail: string): asserts value {
   if (!value) fail(state, code, detail);
 }
-function record(state: ErrorContext, value: unknown, fields: string[], code: DiagnosticCode = CODE.INPUT): Record<string, unknown> {
-  check(state, value !== null && typeof value === 'object' && !Array.isArray(value), code, 'An own record is required');
-  const data = value as Record<string, unknown>;
-  check(state, Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    code, 'Exact own fields are required');
-  return data;
-}
+const record = makeStatefulOwnRecord(check, CODE.INPUT);
 function snapshot(state: ErrorContext, input: unknown, owned = false): unknown {
   const code = owned ? CODE.OWNED : CODE.INPUT, budget = owned ? CODE.OWNED : CODE.BUDGET;
   let remaining = 1048576;
@@ -173,15 +168,8 @@ function snapshot(state: ErrorContext, input: unknown, owned = false): unknown {
   };
   return copy(input, 0);
 }
-function id(state: ErrorContext, value: unknown, maximum = 48): asserts value is string {
-  check(state, typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'A bounded supported ASCII identity is required');
-}
-function size(state: ErrorContext, value: string, limit = 262144): Size {
-  const measured = { utf16: value.length, utf8: new TextEncoder().encode(value).length };
-  check(state, measured.utf16 <= limit && measured.utf8 <= limit, CODE.BUDGET, 'Complete source exceeds its UTF16 or UTF8 cap');
-  return measured;
-}
+const id: (state: ErrorContext, value: unknown, maximum?: number) => asserts value is string = makeStatefulIdAssert(check, CODE.IDENTITY);
+const size = makeStatefulSourceSize(check, CODE.BUDGET);
 function json(state: ErrorContext, input: unknown, limit: number, retain = false): { text: string; size: Size } {
   const previousPhase = state.phase;
   const previousAsset = state.assetIndex;
@@ -212,10 +200,7 @@ function delegated<T>(state: ErrorContext, code: DiagnosticCode, detail: string,
     fail(state, code, detail, cause);
   }
 }
-function finite(state: ErrorContext, value: number, detail: string,
-  code: DiagnosticCode = CODE.REPRESENTABILITY): number {
-  check(state, Number.isFinite(value), code, detail); return value;
-}
+const finite = makeStatefulFiniteGuard(check, CODE.REPRESENTABILITY);
 function ownValues(state: ErrorContext, input: unknown): number {
   let count = 0;
   const visit = (value: unknown, depth: number): void => {

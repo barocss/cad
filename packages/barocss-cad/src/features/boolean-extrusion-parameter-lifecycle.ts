@@ -1,5 +1,4 @@
-import { evaluateBooleanExtrusionFeatureGraph, validateBooleanExtrusionFeatureGraph,
-  BooleanExtrusionFeatureGraphError, BooleanExtrusionFeatureGraphDiagnosticCode } from './boolean-extrusion-feature-graph.js';
+import { evaluateBooleanExtrusionFeatureGraph, validateBooleanExtrusionFeatureGraph, BooleanExtrusionFeatureGraphError, BooleanExtrusionFeatureGraphDiagnosticCode, check, revision } from './boolean-extrusion-feature-graph.js';
 import type { BooleanExtrusionFeatureGraphResult, BooleanExtrusionLengthParameter, BooleanExtrusionLengthDefinition } from './boolean-extrusion-feature-graph.js';
 import { admitParameter, definition } from '../sketch/circle-graph-internal.js';
 import { copyCadData } from '../data-copy.js';
@@ -13,9 +12,6 @@ export interface BooleanExtrusionParameterTransaction {
 
 const CODE = BooleanExtrusionFeatureGraphDiagnosticCode, LABEL = 'Boolean extrusion parameter lifecycle native length';
 type Context = { path?: string; featureId?: string | null; parameterId?: string | null; cause?: unknown };
-function check(condition: boolean, code: BooleanExtrusionFeatureGraphDiagnosticCode, detail: string, context: Context = {}): asserts condition {
-  if (!condition) throw new BooleanExtrusionFeatureGraphError(code, detail, context);
-}
 /** Independent authored/owned budgets; copy every occurrence and refuse ancestor cycles. */
 function snapshot(input: unknown, owned: boolean, root: string): unknown {
   const code = owned ? CODE.OWNED : CODE.INPUT;
@@ -52,10 +48,7 @@ function record(input: unknown, fields: string[], context: Context): Record<stri
 function id(value: unknown, context: Context): string {
   check(typeof value === 'string' && value.length <= 48 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..48 required', context); return value;
 }
-function revision(value: unknown, path: string): number {
-  check(typeof value === 'number' && Number.isInteger(value) && !Object.is(value, -0) && value >= 0 && value <= 1000000000,
-    CODE.REVISION, 'unsigned stable revision0..1000000000 required', { path }); return value;
-}
+
 function helper<T>(action: () => T, detail: string, context: Context): T {
   try { return action(); } catch (cause) {
     if (cause instanceof BooleanExtrusionFeatureGraphError) throw cause;

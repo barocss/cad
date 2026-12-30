@@ -1,3 +1,4 @@
+import { isPlanarPolyhedralBrep as isPlanarShellBrep } from '../brep/brep-hygiene-internal.js';
 // Shell of a general B-rep of planes and cylinders: the body's wall is the union of a slab per face —
 // the face's region, from the wall's depth inside to a little outside, grown across its sharp edges by
 // the wall within its own surface — and the shell is the body within that union. Every point inside the
@@ -16,7 +17,8 @@
 //
 // Faces: planes bounded by lines and arcs (any region, holes included) and cylinders whose domain is a
 // rectangle (bounded by lines along the axis and circles across it). Others are refused by name.
-import { BrepError, checkBrep, isFacetFace, mergeBreps, nurbsOf, type Brep, type BrepFace, isLineCurve, brepEdgeMaps, brepGeometry, senseSign, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, isFacetFace, mergeBreps, nurbsOf, type Brep, type BrepFace, isLineCurve, brepEdgeMaps, brepGeometry, senseSign, isForward, checkBrepStrict } from '../brep/brep-core.js';
+
 import { withCavities } from '../brep/brep-glue.js';
 import { MESH_FACE_CONVERT_DIAGNOSTIC, makeDiagnostic } from '../core/barocss-error.js';
 import { attachOperationLineage } from '../brep/brep-lineage.js';
@@ -30,7 +32,8 @@ import { growSection } from '../brep/section-offset.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { revolveProfile } from '../brep/revolve.js';
 import { revolutionOf, type Revolution } from '../nurbs/surfaces/surface-revolution.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, dir3, neg, len2, triCross, unitCross, midpoint3, sub2, add2, dot2, cross2, reject3, clone3, addScaled2, lineSeg2 } from '../core/vec3.js';
+import { cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, dotSub, dist2, dir3, neg, len2, triCross, unitCross, midpoint3, sub2, add2, dot2, cross2, reject3, clone3, addScaled2, lineSeg2 } from '../core/vec3.js';
+
 import { booleanCurveRegions, segReverse, type CurveRegion2, type CurveSegment2, type XY } from '../brep/curved-arrangement.js';
 import type { Curve, Point } from '../types.js';
 import { indexById, indexFieldById, appendToMapArray, incMapCount } from '../core/kernel-ssot-utils.js';
@@ -943,9 +946,7 @@ function shellBody(body: Brep, t: number, open: ReadonlySet<string>, id: string,
  * The slabs' union: balanced divide-and-conquer for larger slab sets (or in-order for small sets), with fallback
  * orders and a wall-clock guard so pathological curved solids fail closed instead of hanging.
  */
-const isPlanarShellBrep = (b: Brep): boolean =>
-  b.faces.every(f => isNurbsFace(f) && f.surface.degreeU === 1 && f.surface.degreeV === 1 && f.surface.controlPoints.length === 2 && f.surface.controlPoints[0].length === 2)
-  && b.edges.every(e => isLineCurve(e.curve));
+
 
 /** Use exact polyhedral Boolean when both operands are pure planar polyhedra, falling back to analytic Boolean (#4288). */
 function booleanShellFast(a: Brep, b: Brep, op: 'union' | 'intersection', id: string): Brep {

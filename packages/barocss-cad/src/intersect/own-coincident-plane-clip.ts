@@ -1,18 +1,18 @@
+import { evaluateOriginalCurveD1State as d1, isUVInAffineRectangle as inRectangle, makeAffinePlaneUVMapper, makeMapAffineParameter, makeCurvePlaneModelAdopter, makeCurveDomainRestrictor, toUVSplitProvenance as uvProvenance } from './own-plane-clip-shared.js';
+import { makeDualLabelSnapshot } from '../core/proof-own-helpers.js';
 import { isDeepSame as same, makeCheckedDot } from '../core/internal-hygiene.js';
 import { CadNumericPolicy, linearToleranceMM, geometryScaleMM } from '../numeric-policy.js';
-import { validateCurve, curveDomain, evaluateCurve, evaluateSurface } from '../core/math.js';
-import { evaluateCurveD1 } from '../core/derivatives.js';
-import { splitCurveAtParameter } from '../nurbs/curves/curve-parameter-split.js';
+import { validateCurve, evaluateCurve, evaluateSurface } from '../core/math.js';
+
 import type { CurveParameterSplitProvenance } from '../nurbs/curves/curve-parameter-split.js';
 import { validateCurveAffinePlaneIntersection } from './own-multispan-curve-plane.js';
 import type { CurveAffinePlaneIntersectionResult, CurvePlanePointEvent } from './own-multispan-curve-plane.js';
 import type { CurveAffinePlaneAxes, CurvePlaneD1State } from './own-curve-plane-intersection.js';
 import { createHomogeneousBernsteinEquation, solveHomogeneousBernsteinEquation } from './own-homogeneous-bernstein-roots.js';
 import type { HomogeneousBernsteinEquation } from './own-homogeneous-bernstein-roots.js';
-import { compileCadModel } from '../model-compiler.js';
-import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { copyCadData } from '../data-copy.js';
-import type { Curve, Surface, Model, Point } from '../types.js';
+import type { Curve, Model, Point } from '../types.js';
+
 import { EXACT_FIELDS_REQUIRED, OWN_RECORD, makeLabelAsciiIdValidator, makeLabelOwnRecordValidator, makeLabelFiniteGuard, makeLabelCheck, type LabelAssert } from '../core/own-data.js';
 
 export type PlaneClipBoundary='u-min'|'u-max'|'v-min'|'v-max';
@@ -67,44 +67,24 @@ export interface CurvePlaneCoincidentClipResult {
 const LABEL='Own coincident Curve-plane interval clip',UV_TOL=CadNumericPolicy.uvBindingTolerance,WIDTH=1e-12;
 const check: LabelAssert = makeLabelCheck(LABEL);
 const finite = makeLabelFiniteGuard(check, 'finite native homogeneous/Gram arithmetic required');
-function snapshot(input:unknown,results=false):unknown {
-  let budget=results?131072:4096;const copy=(v:unknown,depth:number):unknown=>{check(--budget>=0&&depth<=(results?24:8),'own-data values/depth bound');if(v===null&&results)return null;if(typeof v==='number'){check(Number.isFinite(v),'finite own numbers');return v;}if(typeof v==='string'){check(v.length<=(results?262144:128),'bounded own string');return v;}if(typeof v==='boolean'&&results)return v;check(v!==null&&typeof v==='object','plain own data');const array=Array.isArray(v),proto=Object.getPrototypeOf(v),keys=Reflect.ownKeys(v),descriptors=Object.getOwnPropertyDescriptors(v);check(array?proto===Array.prototype:proto===Object.prototype||proto===null,'foreign own-data prototype');check(keys.length<=(array?(results?1025:65):(results?32:16))&&keys.every(k=>typeof k==='string'&&k.length<=128&&'value'in descriptors[k]&&(array&&k==='length'||descriptors[k].enumerable===true)),'getter/symbol/hidden/excess own data');if(array){const n=descriptors.length.value as number;check(Number.isInteger(n)&&n>=0&&n<=(results?1024:64)&&keys.length===n+1,'dense bounded own array');return Array.from({length:n},(_,i)=>{check(Object.hasOwn(descriptors,String(i)),'sparse own array');return copy(descriptors[String(i)].value,depth+1);});}return Object.fromEntries((keys as string[]).map(k=>[k,copy(descriptors[k].value,depth+1)]));};return copy(input,0);
-}
+const snapshot = makeDualLabelSnapshot(check);
 const record = makeLabelOwnRecordValidator(check, OWN_RECORD, EXACT_FIELDS_REQUIRED);
 const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
 const dot = makeCheckedDot(finite, check);
-function mapParameter(d:[number,number],t:number):number {if(t===0)return d[0];if(t===1)return d[1];return finite(d[0]+(d[1]-d[0])*t);}
-function inRectangle(uv:Point,axes:CurveAffinePlaneAxes):boolean{return uv[2]===0&&uv[0]>=axes.domains.u[0]&&uv[0]<=axes.domains.u[1]&&uv[1]>=axes.domains.v[0]&&uv[1]<=axes.domains.v[1];}
-function uvOf(point:Point,axes:CurveAffinePlaneAxes):Point {
-  const d=delta(point,axes.originMM),du=dot(d,axes.uDirectionMM),dv=dot(d,axes.vDirectionMM),g=axes.gram;
-  const u=finite(finite(du*g.vv-dv*g.uv)/g.determinant),v=finite(finite(dv*g.uu-du*g.uv)/g.determinant);
-  return[mapParameter(axes.domains.u,u),mapParameter(axes.domains.v,v),0];
-}
-function d1(curve:Curve,t:number):CurvePlaneD1State {try{return{status:'evaluated',value:evaluateCurveD1(curve,t)};}catch(e){return{status:'native-refused',reason:(e instanceof Error?e.message:'original native D1 refused').slice(0,1024)};}}
-function adopt(curve:Curve,plane:Surface,evaluationId:string):{source:string;model:Model} {
-  const dec=(n:number)=>curveDecimal(n,LABEL),list=(a:number[])=>'['+a.map(dec).join(',')+']',poles=(a:Point[])=>'['+a.map(list).join(',')+']';
-  const source='@model '+evaluationId+' { version:0; length-unit:mm; @curve #'+curve.id+' { type:nurbs; degree:'+dec(curve.degree)+'; knots:'+list(curve.knots)+'; control-points:'+poles(curve.controlPoints)+'; weights:'+list(curve.weights)+'; } @surface #'+plane.id+' { type:nurbs; degree-u:1; degree-v:1; knots-u:'+list(plane.knotsU)+'; knots-v:'+list(plane.knotsV)+'; control-points:['+plane.controlPoints.map(poles).join(',')+']; weights:['+plane.weights.map(list).join(',')+']; } }\n';
-  check(source.length<=262144,'actual geometry source bound');const compiled=compileCadModel(source,{sourceVersion:0});check(compiled.ok,'actual original Curve/Plane source0 compilation required');const expected:Model={name:evaluationId,version:0,lengthUnit:'mm',objects:[curve,plane]};check(same(compiled.model,expected),'actual full source0 Model original geometry/order/ID/domain/coefficient/sign adoption');return{source,model:compiled.model};
-}
+const mapParameter = makeMapAffineParameter(finite);
+
+const uvOf = makeAffinePlaneUVMapper(delta, dot, finite);
+
+const adopt = makeCurvePlaneModelAdopter(LABEL, check);
 
 const BOUNDARIES:PlaneClipBoundary[]=['u-min','u-max','v-min','v-max'];
 function coordinate(boundary:PlaneClipBoundary):0|1{return boundary.startsWith('u')?0:1;}
 function limit(boundary:PlaneClipBoundary,axes:CurveAffinePlaneAxes):number {return axes.domains[boundary.startsWith('u')?'u':'v'][boundary.endsWith('min')?0:1];}
 function boundaryResidual(uv:Point,boundary:PlaneClipBoundary,axes:CurveAffinePlaneAxes):number{return Math.abs(finite(uv[coordinate(boundary)]-limit(boundary,axes)));}
-function restrict(curve:Curve,domain:[number,number],outputId:string,temporary:()=>string):{curve:Curve;provenance:CurveParameterSplitProvenance[]} {
-  let current=copyCadData(curve);const provenance:CurveParameterSplitProvenance[]=[];
-  if(domain[0]>curveDomain(current)[0]){const split=splitCurveAtParameter(current,{parameter:domain[0],lowerCurveId:temporary(),upperCurveId:temporary()});check(split.refined.controlPoints.length<=16,'inherited temporary pole bound');provenance.push(split.provenance);current=split.upper;}
-  if(domain[1]<curveDomain(current)[1]){const split=splitCurveAtParameter(current,{parameter:domain[1],lowerCurveId:temporary(),upperCurveId:temporary()});check(split.refined.controlPoints.length<=16,'inherited temporary pole bound');provenance.push(split.provenance);current=split.lower;}
-  current.id=outputId;check(same(curveDomain(current),domain),'actual restriction must retain the represented interval bits');validateCurve(current);return{curve:current,provenance};
-}
-function uvProvenance(provenance:CurveParameterSplitProvenance[]):PlaneClipUVSplitProvenance[] {
-  // Retain coefficient maps only. The inherited splitter's temporary mm source/report is not UV authority.
-  return provenance.map(p=>({sourceCurveId:p.sourceCurveId,parameter:p.parameter,firstRefinedKnotIndex:p.firstRefinedKnotIndex,
-    refinement:{kind:p.refinement.kind,insertions:p.refinement.insertions},lower:p.lower,upper:p.upper,
-    shared:{refinedPoleIndex:p.shared.refinedPoleIndex,lowerPoleIndex:p.shared.lowerPoleIndex,upperPoleIndex:p.shared.upperPoleIndex,pointUV:p.shared.point,weight:p.shared.weight}}));
-}
+const restrict = makeCurveDomainRestrictor(check);
+
 /** Clip actual coincident spans; UV coefficients remain dimensionless binding artifacts. */
 export function clipCurvePlaneCoincidentIntervals(parentInput:CurveAffinePlaneIntersectionResult,inputOptions:CurvePlaneCoincidentClipOptions):CurvePlaneCoincidentClipResult {
   const parentData=snapshot(parentInput,true),optionData=snapshot(inputOptions),parent=parentData as CurveAffinePlaneIntersectionResult;

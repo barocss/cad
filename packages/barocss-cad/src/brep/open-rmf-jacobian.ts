@@ -1,3 +1,4 @@
+import { binomialBigInt as choose } from '../core/internal-hygiene.js';
 import { binary64Dyadic } from '../core/dyadic.js';
 import type { Curve } from '../types.js';
 import { insertExactSweepKnot, sweepGcd } from './open-rmf-exact-knot.js';
@@ -38,11 +39,7 @@ function dot(a: Vector, b: Vector, budget: ProofBudget): bigint {
   return a.reduce((sum, value, i) => budget.add(sum, budget.multiply(value, b[i])), 0n);
 }
 
-function choose(n: number, k: number): bigint {
-  let value = 1n;
-  for (let i = 1; i <= k; i++) value = value * BigInt(n + 1 - i) / BigInt(i);
-  return value;
-}
+
 
 function index(degree: number[], u: number, v: number, t: number): number {
   return (u * (degree[1] + 1) + v) * (degree[2] + 1) + t;

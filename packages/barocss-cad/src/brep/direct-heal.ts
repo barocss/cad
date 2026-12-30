@@ -1,3 +1,4 @@
+import { brepCoordinateScaleMM as bodyScaleMM } from './brep-hygiene-internal.js';
 import { safeBrepVolume } from './safe-volume-internal.js';
 // Layer 0 B-Rep Feature Recognition & Face Deletion / Unblend Healing (#1558, #3599).
 import { faceGeometry, type FaceGeometry } from './analytic-boolean.js';
@@ -69,13 +70,7 @@ export interface DirectModelingResult {
 
 // ---- Geometry & Topology Helpers ----
 
-function bodyScaleMM(brep: Brep): number {
-  let maxC = 1;
-  for (const v of brep.vertices) {
-    for (let k = 0; k < 3; k++) maxC = Math.max(maxC, Math.abs(v.point[k]));
-  }
-  return maxC;
-}
+
 
 export const safeVolume = safeBrepVolume;
 

@@ -1,3 +1,5 @@
+import { collectIdentityContexts as qualifiedContexts } from './core/internal-hygiene.js';
+import { makeBoundedCodedId } from './core/proof-own-helpers.js';
 import { compileCadModel } from './model-compiler.js';
 import { validateAxisBoxSolid } from './core/box-solid.js';
 import type { AxisBoxSolidValidationReport } from './core/box-solid.js';
@@ -60,7 +62,7 @@ const CODE = AxisBoxSolidBooleanDiagnosticCode, CORNERS = [[0, 4, 6, 2], [1, 3, 
 function check(condition: boolean, code: AxisBoxSolidBooleanDiagnosticCode, detail: string): asserts condition { if (!condition) throw new AxisBoxSolidBooleanError(code, detail); }
 function child<T>(action: () => T, code: AxisBoxSolidBooleanDiagnosticCode, detail: string): T { try { return action(); } catch (cause) { throw new AxisBoxSolidBooleanError(code, detail, cause); } }
 function record(input: unknown, fields: string[], code: AxisBoxSolidBooleanDiagnosticCode = CODE.INPUT): Record<string, unknown> { check(isOwnRecord(input), code, OWN_RECORD_REQUIRED); check(hasExactOwnFields(input, fields), code, EXACT_OWN_FIELDS_REQUIRED); return input; }
-function id(input: unknown, maximum = 48): string { check(typeof input === 'string' && input.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(input), CODE.IDENTITY, 'A bounded ASCII ID is required'); return input; }
+const id = makeBoundedCodedId(check, CODE.IDENTITY, 'A bounded ASCII ID is required');
 function snapshot(input: unknown, owned = false): unknown {
   const code = owned ? CODE.OWNED : CODE.INPUT; let remaining = 1048576; const ancestors = new Set<object>();
   const copy = (value: unknown, depth: number): unknown => {
@@ -80,7 +82,7 @@ function snapshot(input: unknown, owned = false): unknown {
 }
 function integer(value: number): number { check(Number.isSafeInteger(value), CODE.BINDING, 'Exact safe integer arithmetic is required'); return value === 0 ? 0 : value; }
 function pointDifference(a: Point, b: Point): number { const value = Math.hypot(...a.map((x, index) => x - b[index])); check(Number.isFinite(value), CODE.BINDING, 'Finite native point/derivative residual is required'); return value; }
-function qualifiedContexts(input: unknown): Set<string> { const values = new Set<string>(); const visit = (value: unknown, key = '') => { if (typeof value === 'string') { if (key === 'id' || key === 'name' || /Ids?$/.test(key) || key === 'resultIdPrefix') values.add(value); } else if (Array.isArray(value)) value.forEach(item => visit(item, key)); else if (value && typeof value === 'object') for (const [field, item] of Object.entries(value)) visit(item, field); }; visit(input); return values; }
+
 
 function operand(input: unknown): { asset: AxisBoxSolidBooleanAsset; model: Model; report: AxisBoxSolidValidationReport; binding: OperandBinding } {
   const data = record(input, ['sourceId', 'sourceVersion', 'source', 'shell']); id(data.sourceId); check(data.sourceVersion === 0 && typeof data.source === 'string', CODE.INPUT, 'An original whole Source0 asset is required');

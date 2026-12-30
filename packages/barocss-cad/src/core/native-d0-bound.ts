@@ -1,3 +1,4 @@
+import { deepFreezeObject as freeze } from './internal-hygiene.js';
 import { validateCurve, validateSurface } from './math.js';
 import { ownSnapshot, hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, NURBS_SURFACE_FIELDS as SURFACE_FIELDS, type OwnSnapshotSpec, standardOwnSpec } from './own-data.js';
 import { isFrom, kernelRefusal, type KernelError } from './barocss-error.js';
@@ -145,10 +146,7 @@ class Context {
       work: value.operations + value.gcdSteps + value.floatSearchSteps + this.directOperations + this.structuralWork, maximumDirectBits: this.maximumDirectBits };
   }
 }
-function freeze<T>(value: T): T {
-  if (value !== null && typeof value === 'object') { for (const part of Object.values(value)) freeze(part); Object.freeze(value); }
-  return value;
-}
+
 function domain(knots: number[], degree: number, ctx: Context): [number, number] {
   const left = knots[degree], right = knots[degree + 1];
   if (Math.abs(left) > 1 || Math.abs(right) > 1) fail('SUPPORT', 'the admitted basis scale must be exactly one');

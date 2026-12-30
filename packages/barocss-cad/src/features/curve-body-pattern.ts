@@ -1,3 +1,4 @@
+import { brepCoordinateScaleMM as brepScaleMM } from '../brep/brep-hygiene-internal.js';
 // Curve-driven body pattern: exact arc-length parameterization, Wang et al. double-reflection RMF,
 // B-rep edge chain resolution, host face-normal alignment, and rigid placement planning.
 import { validateCurve, makeCurve } from '../core/math.js';
@@ -305,13 +306,7 @@ function brepFaceOutwardNormal(face: BrepFace, point: Point, scaleMM: number): P
   }
 }
 
-function brepScaleMM(brep: Brep): number {
-  let m = 1;
-  for (const v of brep.vertices) {
-    for (let k = 0; k < 3; k++) m = Math.max(m, Math.abs(v.point[k]));
-  }
-  return m;
-}
+
 
 function edgeMatchesName(edge: BrepEdge, targetName: string): boolean {
   if (edge.id === targetName || edge.name === targetName) return true;

@@ -1,8 +1,10 @@
+import { surfaceKnotDomain as surfaceDomain } from '../core/internal-hygiene.js';
 import type { Brep } from '../brep/brep-core.js';
 import { nurbsOf } from '../brep/brep-core.js';
 import { evaluateSurface } from '../core/math.js';
 import { SpatialVertexIndex27 } from '../core/spatial-vertex-welder.js';
-import type { Point, Surface } from '../types.js';
+import type { Point } from '../types.js';
+
 import type { SubdControlCage, SubdControlCageInput, SubdEdgeCrease } from './subd-minimal-nurbs.js';
 import { dist, len, add, sub, scale, dot, div3 } from '../core/vec3.js';
 
@@ -786,13 +788,7 @@ export function paintSubdCreaseWeights(
   };
 }
 
-function surfaceDomain(surface: Surface): { u0: number; u1: number; v0: number; v1: number } {
-  const u0 = surface.knotsU[surface.degreeU];
-  const u1 = surface.knotsU[surface.controlPoints.length];
-  const v0 = surface.knotsV[surface.degreeV];
-  const v1 = surface.knotsV[surface.controlPoints[0].length];
-  return { u0, u1, v0, v1 };
-}
+
 
 /**
  * Converts selected B-Rep faces into an editable quad-dominant SubD cage while locking

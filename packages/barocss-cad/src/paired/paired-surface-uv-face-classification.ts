@@ -1,3 +1,4 @@
+import { makeStatefulIdAssert, makeStatefulOwnSnapshot, makeStatefulOwnValuesCounter } from '../core/proof-own-helpers.js';
 import {validatePairedSurfaceUVSplitFaces} from './paired-surface-uv-split-faces.js';
 import {validatePairedSurfaceBUVSplitFaces} from './paired-surface-b-uv-split-faces.js';
 import {SectionRationalContext} from '../section-rational-internal.js';
@@ -127,43 +128,8 @@ function record(state: ErrorContext, value: unknown, fields: string[], code: Cod
     code, 'Exact own fields are required');
   return data;
 }
-function snapshot(state: ErrorContext, input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT, budget = owned ? CODE.OWNED : CODE.BUDGET;
-  let remaining = 4194304;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(state, --remaining >= 0 && depth <= 64, budget, 'Own value or depth cap exceeded');
-    if (value === null || typeof value === 'boolean') return value;
-    if (typeof value === 'number') { check(state, Number.isFinite(value), code, 'Finite own numbers are required'); return value; }
-    if (typeof value === 'string') { check(state, value.length <= 262144, budget, 'Own source string cap exceeded'); return value; }
-    check(state, typeof value === 'object' && !ancestors.has(value), code, 'Acyclic own data is required');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value);
-    check(state, array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null,
-      code, 'Plain own-data prototypes are required');
-    const keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(state, keys.length <= (array ? 8193 : 64), budget, 'Own field cap exceeded');
-    check(state, keys.every(key => typeof key === 'string' && key.length <= 128 && 'value' in descriptors[key] &&
-      (array && key === 'length' || descriptors[key].enumerable)), code, 'Getters, symbols and hidden fields are refused');
-    ancestors.add(value);
-    let result: unknown;
-    if (array) {
-      const length = descriptors.length.value as number;
-      check(state, Number.isInteger(length) && length >= 0 && length <= 8192, budget, 'Own array element cap exceeded');
-      check(state, keys.length === length + 1, code, 'Dense arrays without extra fields are required');
-      result = Array.from({ length }, (_, index) => {
-        check(state, Object.hasOwn(descriptors, String(index)), code, 'Sparse arrays are refused');
-        return copy(descriptors[String(index)].value, depth + 1);
-      });
-    } else result = Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    ancestors.delete(value);
-    return result;
-  };
-  return copy(input, 0);
-}
-function id(state: ErrorContext, value: unknown, maximum = 48): asserts value is string {
-  check(state, typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value),
-    CODE.IDENTITY, 'A bounded supported ASCII identity is required');
-}
+const snapshot = makeStatefulOwnSnapshot(check, CODE);
+const id: (state: ErrorContext, value: unknown, maximum?: number) => asserts value is string = makeStatefulIdAssert(check, CODE.IDENTITY);
 function json(state: ErrorContext, input: unknown, limit: number, retain = false): { text: string; size: Size } {
   const previousPhase = state.phase;
   const previousAsset = state.assetIndex, previousQuery = state.queryIndex;
@@ -194,14 +160,7 @@ function delegated<T>(state: ErrorContext, code: Code, detail: string, action: (
     fail(state, code, detail, cause);
   }
 }
-function ownValues(state: ErrorContext, input: unknown): number {
-  let count = 0;
-  const visit = (value: unknown, depth: number): void => {
-    check(state, ++count <= 4194304 && depth <= 64, CODE.BUDGET, 'Complete retained own-value/depth budget exceeded');
-    if (value !== null && typeof value === 'object') Object.values(value).forEach(item => visit(item, depth + 1));
-  };
-  visit(input, 0); return count;
-}
+const ownValues = makeStatefulOwnValuesCounter(check, CODE.BUDGET);
 function limits(): PairedSurfaceUVFaceReport['limits'] {
   return { maximumParents: 2, maximumQueries: 16, queryCoordinateAbs: 10000,
     maximumCutDegree: 4, maximumFaces: 4, requestBytes: REQUEST_LIMIT,

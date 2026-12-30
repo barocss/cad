@@ -1,14 +1,12 @@
-import { isDeepSame as same } from '../core/internal-hygiene.js';
+import { makeOrientedSurfaceNormal, makeTangentProductGuard, makePlaneLinesModelAdopter } from './own-plane-clip-shared.js';
+import { isDeepSame as same, makeCheckedCross } from '../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { evaluateCurveD1, evaluateSurfaceD1 } from '../core/derivatives.js';
 import { curveDomain, validateCurve } from '../core/math.js';
 import { buildAffinePlaneAxes, mapAffinePlanePointToUV, admitConvexNativeLineLoop, directedUVDeterminant } from './own-affine-plane-loop-internal.js';
 import type { ConvexPlanarFaceLoop, ConvexPlanarFaceOptions, ConvexPlanarFaceVertex, ConvexPlanarFaceEdge, ConvexPlanarFaceUse, ConvexPlanarFacePcurve, ConvexPlanarFaceBinding, ConvexPlanarFaceBoundaryClassification } from '../own-convex-planar-face.js';
-import { compileCadModel } from '../model-compiler.js';
-import { curveDecimal } from '../nurbs/curves/curve-source.js';
 import { copyCadData } from '../data-copy.js';
 import type { Curve, Surface, Model, Point } from '../types.js';
-import type { SurfaceD1Result } from '../core/derivatives.js';
 import { EXACT_FIELDS_REQUIRED, OWN_RECORD, makeLabelAsciiIdValidator, makeLabelOwnRecordValidator, makeLabelFiniteGuard, makeLabelCheck, type LabelAssert } from '../core/own-data.js';
 
 import { isFiniteNum } from '../core/kernel-ssot-utils.js';
@@ -62,14 +60,10 @@ const id = makeLabelAsciiIdValidator(check, 'ASCII ID1..48 required');
 
 function delta(a:Point,b:Point):Point{return a.map((x,i)=>finite(x-b[i])) as Point;}
 
-function multiply(a:number,b:number):number {const value=finite(a*b);check(a===0||b===0||value!==0,'nonzero native tangent product underflowed to zero');return value;}
-function cross(a:Point,b:Point):Point{return[finite(multiply(a[1],b[2])-multiply(a[2],b[1])),finite(multiply(a[2],b[0])-multiply(a[0],b[2])),finite(multiply(a[0],b[1])-multiply(a[1],b[0]))];}
-function normal(surface:SurfaceD1Result,sense:'forward'|'reverse'):Point {const value=cross(surface.du,surface.dv),length=finite(Math.hypot(...value));check(length>0,'actual native Surface D1 normal not represented');return value.map(v=>finite(v/length)*(sense==='forward'?1:-1)) as Point;}
-function adopt(plane:Surface,edges:Curve[],name:string):{source:string;model:Model} {
-  const dec=(n:number)=>curveDecimal(n,LABEL),list=(a:number[])=>'['+a.map(dec).join(',')+']',poles=(a:Point[])=>'['+a.map(list).join(',')+']';
-  const source='@model '+name+' { version:0; length-unit:mm; @surface #'+plane.id+' { type:nurbs; degree-u:1; degree-v:1; knots-u:'+list(plane.knotsU)+'; knots-v:'+list(plane.knotsV)+'; control-points:['+plane.controlPoints.map(poles).join(',')+']; weights:['+plane.weights.map(list).join(',')+']; } '+edges.map(c=>'@curve #'+c.id+' { type:nurbs; degree:1; knots:'+list(c.knots)+'; control-points:'+poles(c.controlPoints)+'; weights:'+list(c.weights)+'; } ').join('')+'}\n';
-  check(source.length<=262144,'native source bound');const compiled=compileCadModel(source,{sourceVersion:0});check(compiled.ok,'actual original Plane/Line source0 compilation required');check(same(compiled.model,{name,version:0,lengthUnit:'mm',objects:[plane,...edges]}),'full original Plane/Line source geometry/order/ID/domain/sign adoption');return{source,model:compiled.model};
-}
+const multiply = makeTangentProductGuard(finite, check);
+const cross = makeCheckedCross(finite, multiply);
+const normal = makeOrientedSurfaceNormal(cross, finite, check);
+const adopt = makePlaneLinesModelAdopter(LABEL, check);
 
 /** One actual native affine face with owned outer and opposite inner loop incidence. */
 export function buildConvexPlanarFaceWithHoles(planeInput:Surface,outerInput:ConvexPlanarFaceWithHolesLoop,holesInput:ConvexPlanarFaceWithHolesLoop[],inputOptions:ConvexPlanarFaceWithHolesOptions):ConvexPlanarFaceWithHolesResult {

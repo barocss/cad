@@ -1,3 +1,4 @@
+import { makeDualCodedSnapshot, makeFiniteDistance } from '../../core/proof-own-helpers.js';
 import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { type EvaluatedD1State as D1State } from '../../core/internal-hygiene.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
@@ -77,32 +78,7 @@ function native<T>(action: () => T, detail: string, code: TranslationalSweepDiag
     throw new TranslationalSweepError(code, detail + ': ' + (cause instanceof Error ? cause.message : 'native operation refused'), cause);
   }
 }
-function snapshot(input: unknown, owned = false): unknown {
-  const code = owned ? CODE.OWNED : CODE.INPUT;
-  let remaining = owned ? 524288 : 32768;
-  const ancestors = new Set<object>();
-  const copy = (value: unknown, depth: number): unknown => {
-    check(--remaining >= 0 && depth <= (owned ? 32 : 8), code, 'own-value/depth budget exceeded');
-    if (value === null && owned || typeof value === 'boolean' && owned) return value;
-    if (typeof value === 'number') { check(Number.isFinite(value), code, 'finite own numbers required'); return value; }
-    if (typeof value === 'string') { check(value.length <= (owned ? 262144 : 128), code, 'own/source string budget exceeded'); return value; }
-    check(value !== null && typeof value === 'object', code, 'plain own data required');
-    check(!ancestors.has(value), code, 'ancestor cycles refused');
-    const array = Array.isArray(value), prototype = Object.getPrototypeOf(value), keys = Reflect.ownKeys(value), descriptors = Object.getOwnPropertyDescriptors(value);
-    check(array ? prototype === Array.prototype : prototype === Object.prototype || prototype === null, code, 'foreign own-data prototype refused');
-    check(keys.length <= (array ? (owned ? 4097 : 129) : (owned ? 64 : 16)) && keys.every(key => typeof key === 'string' && key.length <= 128
-      && 'value' in descriptors[key] && (array && key === 'length' || descriptors[key].enumerable === true)), code, 'getter/symbol/hidden/excess own fields refused');
-    ancestors.add(value);
-    try {
-      if (array) {
-        const n = descriptors.length.value as number;
-        check(Number.isInteger(n) && n >= 0 && n <= (owned ? 4096 : 128) && keys.length === n + 1, code, 'dense bounded own array required');
-        return Array.from({ length: n }, (_, i) => { check(Object.hasOwn(descriptors, String(i)), code, 'sparse/foreign own array field refused'); return copy(descriptors[String(i)].value, depth + 1); });
-      }
-      return Object.fromEntries((keys as string[]).map(key => [key, copy(descriptors[key].value, depth + 1)]));
-    } finally { ancestors.delete(value); }
-  }; return copy(input, 0);
-}
+const snapshot = makeDualCodedSnapshot(check, { inputCode: CODE.INPUT, ownedCode: CODE.OWNED, ownedValues: 524288, ownedDepth: 32, ownedArray: 4096, stringDetail: 'own/source string budget exceeded', cycleDetail: 'ancestor cycles refused', fieldDetail: 'getter/symbol/hidden/excess own fields refused', arrayDetail: 'dense bounded own array required', sparseDetail: 'sparse/foreign own array field refused' });
 function record(input: unknown, fields: string[], code: TranslationalSweepDiagnosticCode = CODE.INPUT): Record<string, unknown> {
   check(input !== null && typeof input === 'object' && !Array.isArray(input), code, 'own record required');
   const data = input as Record<string, unknown>; check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(',')); return data;
@@ -123,7 +99,7 @@ function translated(origin: Point, delta: Point): Point {
     const result = finite(value + delta[axis]); check(result !== value, CODE.REPRESENTABILITY, 'nonzero rail translation disappeared into unchanged profile coordinate'); return result;
   }) as Point;
 }
-function distance(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, i) => finite(value - b[i])))); }
+const distance = makeFiniteDistance(finite);
 function relative(a: Point, b: Point): number { const difference = distance(a, b), result = finite(difference / Math.max(1, finite(Math.hypot(...a)), finite(Math.hypot(...b))));
   check(difference === 0 || result !== 0, CODE.REPRESENTABILITY, 'nonzero local relative derivative residual underflow'); return result; }
 function axisSamples(curve: Curve): { domain: [number, number]; samples: number[]; gaps: { domain: [number, number]; attemptedParameter: number }[]; guards: number[] } {

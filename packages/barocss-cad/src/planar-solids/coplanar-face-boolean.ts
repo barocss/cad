@@ -1,3 +1,4 @@
+import { makeBoundedCodedId, makeFiniteDistance } from '../core/proof-own-helpers.js';
 import { CadNumericPolicy } from '../numeric-policy.js';
 import { validateConvexPlanarFace } from '../own-convex-planar-face.js';
 import type { ConvexPlanarFaceResult } from '../own-convex-planar-face.js';
@@ -150,10 +151,7 @@ function record(input: unknown, fields: string[], code: CoplanarFaceBooleanDiagn
   check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)), code, 'exact fields required: ' + fields.join(','));
   return data;
 }
-function id(value: unknown, maximum = 48): string {
-  check(typeof value === 'string' && value.length <= maximum && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), CODE.IDENTITY, 'ASCII ID1..' + maximum + ' required');
-  return value;
-}
+const id = makeBoundedCodedId(check, CODE.IDENTITY, m => 'ASCII ID1..' + m + ' required');
 function options(input: unknown): CoplanarFaceBooleanOptions {
   const data = record(input, ['operation', 'evaluationId', 'resultIdPrefix', 'maximumPairTests', 'maximumFragments']);
   check(data.operation === 'union' || data.operation === 'intersection' || data.operation === 'difference', CODE.INPUT, 'explicit native region operation required');
@@ -166,7 +164,7 @@ function finite(value: number): number { check(Number.isFinite(value), CODE.REPR
 function product(a: number, b: number): number {
   const value = finite(a * b); check(a === 0 || b === 0 || value !== 0, CODE.REPRESENTABILITY, 'nonzero native binding product underflow'); return value;
 }
-function distance(a: Point, b: Point): number { return finite(Math.hypot(...a.map((value, i) => finite(value - b[i])))); }
+const distance = makeFiniteDistance(finite);
 function relative(a: Point, b: Point): number { return finite(distance(a, b) / Math.max(1, finite(Math.hypot(...a)))); }
 function boundedPoints(points: Point[], dimensionless: boolean): void {
   check(points.every(point => point.length === 3 && point.every(value => Number.isFinite(value) && Math.abs(value) <= 10000)

@@ -1,3 +1,4 @@
+import { safeBrepIdentifier } from '../../core/internal-hygiene.js';
 /**
  * Production Loft & Sweep Controls (#3492) — Profile resolution, arc-length sampling, and phase optimization.
  */
@@ -8,10 +9,7 @@ import type { Curve, Point, XY } from '../../types.js';
 import { buildProfileLoop, type ProfileSegmentInput } from '../extruded-profile-solid.js';
 import type { ProductionLoftSectionInput, ResolvedProfileSection } from './types.js';
 
-export function prodLoftSafeId(raw: string): string {
-  const s = raw.replace(/[^A-Za-z0-9_-]/g, '_');
-  return /^[A-Za-z_]/.test(s) ? s : `_${s}`;
-}
+export const prodLoftSafeId = safeBrepIdentifier;
 
 export function prodLoftSafeUnit(v: Point, label: string): Point {
   const l = len(v);

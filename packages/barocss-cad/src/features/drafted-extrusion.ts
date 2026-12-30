@@ -10,11 +10,13 @@
 // sectors have exact joins at their two radial walls. Self-intersections, hole collisions and drafts
 // steep enough to collapse a wall are refused.
 import { assignBrepEdgeNamesInOrder } from '../brep/edge-names.js';
-import { BrepError, buildBrep, checkBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, lineCurve, flipSense, bilinearSurface, brepGeometry, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+import { buildBrep, loopVectorArea, surfaceNormalAtCentre, type AnalyticSurfaceDescriptor, type Brep, lineCurve, flipSense, bilinearSurface, brepGeometry, checkBrepStrict, brepOuterLoop, brepUse, brepSolidBody } from '../brep/brep-core.js';
+
+
 import { analyticCone, analyticCylinder, analyticPlane, planeDescriptorFromBilinear } from '../brep/analytic-descriptor.js';
 import { sideName } from '../document/side-names.js';
 import { buildProfileLoop, segmentCurve, type ProfileSegment, type ProfileSegmentInput, type XY } from './extruded-profile-solid.js';
-import { add, cross, dot, pointInPolygon2D, scale, sub, unit, addScaled, dist2, clamp, neg, triCross, dot2, cross2, addScaled2 } from '../core/vec3.js';
+import { add, cross, dot, pointInPolygon2D, scale, sub, unit, addScaled, dist2, clamp, neg, triCross, dot2, cross2, addScaled2, wrapPi } from '../core/vec3.js';
 import { CadNumericPolicy, linearToleranceMM } from '../numeric-policy.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { draftHalfDisk, draftCardinalCircularSegment, draftObliqueCircularSegment } from './drafted-half-disk.js';
@@ -154,12 +156,7 @@ interface OffsetLoopResult {
   readonly hasNonTangent: boolean;
 }
 
-function wrapPi(angle: number): number {
-  let a = angle;
-  while (a <= -Math.PI) a += 2 * Math.PI;
-  while (a > Math.PI) a -= 2 * Math.PI;
-  return a;
-}
+
 
 function withinModelingRange(point: Point): boolean {
   return point.every(v => Number.isFinite(v) && Math.abs(v) <= CadNumericPolicy.coordinateAbs);

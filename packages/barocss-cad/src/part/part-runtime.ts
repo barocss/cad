@@ -1,9 +1,10 @@
+import { isPlanarPolyhedralBrep } from '../brep/brep-hygiene-internal.js';
 // Shared part-model runtime primitives, errors, geometry transforms, and Boolean helpers.
 // Extracted from part-model.ts so feature-family modules (part-band, part-finish, part-shell, part-sheet,
 // part-face-fillet, part-frame, part-cylinder-shell-caps) never import part-model.ts at runtime.
 import { cadPartDimParameters, isCadPartDimObject, resolveCadPartDim } from './part-dim.js';
 import { equationCurveParameters } from '../sketch/equation-curve.js';
-import { BrepError, isFacetFace, mergeBreps, nurbsOf, type Brep, isLineCurve, isNurbsFace, isForward, checkBrepStrict } from '../brep/brep-core.js';
+import { BrepError, isFacetFace, mergeBreps, nurbsOf, type Brep, isForward, checkBrepStrict } from '../brep/brep-core.js';
 import { resolvePartBrepLineage } from '../brep/brep-lineage.js';
 import { brepFromPrismatic, booleanPrismatic, hasNonCrescentPinchRegion, isFastDisjointDifferenceSolid, prismaticFromProfile, prismaticVolume, transformPrismatic, type PrismaticSolid } from '../features/prismatic-solid.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -175,7 +176,7 @@ export function splitBodies(b: Brep): Brep[] {
 }
 export const empty = (s: Solid) => s.kind === 'upright' ? !s.solid.slabs.length : !s.brep.bodies.length;
 export const lineOnly = (s: PrismaticSolid) => s.slabs.every(x => x.regions.every(r => [r.outer, ...r.holes].every(ring => ring.every(g => g.kind === 'line'))));
-export const planarBrep = (b: Brep) => b.faces.every(f => isNurbsFace(f) && f.surface.degreeU === 1 && f.surface.degreeV === 1 && f.surface.controlPoints.length === 2 && f.surface.controlPoints[0].length === 2) && b.edges.every(e => isLineCurve(e.curve));
+export const planarBrep = isPlanarPolyhedralBrep;
 
 /**
  * F0 fallback (owner, 2026-10-18; D3, D42): a facet body (a mesh imported as facet faces) meets a Boolean,

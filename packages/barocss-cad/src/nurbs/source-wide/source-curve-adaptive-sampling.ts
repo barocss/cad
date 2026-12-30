@@ -1,3 +1,4 @@
+import type { SimpleD1State } from '../../core/internal-hygiene.js';
 import { compileCadModel } from '../../model-compiler.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
 import { evaluateCurveD1 } from '../../core/derivatives.js';
@@ -52,8 +53,7 @@ export interface SourceCurveAdaptiveSamplingResult {
   operations: Operation[];
   report: SourceCurveAdaptiveSamplingReport;
 }
-type D1State = {status:'evaluated';value:CurveD1Result}
-  | {status:'native-refused';reason:string};
+type D1State = SimpleD1State<CurveD1Result>;
 type Observation = {
   parameter:number; originalPointMM:Point; localPointMM:Point;
   extractionDifferenceMM:number; outputChordDistanceMM:number;

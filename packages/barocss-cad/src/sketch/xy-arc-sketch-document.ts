@@ -1,3 +1,4 @@
+import { checkLabelPath as check, guardLabelWork as guard, identifierLabelPath as identifier, recordLabelPath as record, xyLabelPath as xy } from '../core/proof-own-helpers.js';
 import { buildXYArc } from '../xy-arc.js';
 import type { XYArcRequest, XYArcResult } from '../xy-arc.js';
 import { curveDomain } from '../core/math.js';
@@ -6,7 +7,6 @@ import { copyCadData } from '../data-copy.js';
 import type { XYPoint } from './xy-profile.js';
 import type { Point } from '../types.js';
 
-import { isFiniteNum } from '../core/kernel-ssot-utils.js';
 
 export interface XYArcSketchRadius { id: string; valueMM: number }
 export type XYArcSketchProfileIntent = { id: string; kind: 'circle'; centerId: string; centerMM: XYPoint; radius: XYArcSketchRadius; seamId: string }
@@ -34,10 +34,8 @@ function context(input: unknown): string {
   const ownId = (value: unknown): string => { if (value === null || typeof value !== 'object') return '?'; const d = Object.getOwnPropertyDescriptor(value, 'id'); return d && 'value' in d && typeof d.value === 'string' && d.value.length <= 64 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(d.value) ? d.value : '?'; };
   return 'XY arc sketch document #' + ownId(input);
 }
-function check(condition: boolean, label: string, path: string, detail: string): asserts condition { if (!condition) throw new Error((label + ': ' + path.slice(0, 256) + ': ' + detail).slice(0, 512)); }
-function guard<T>(label: string, work: () => T): T {
-  try { return work(); } catch (error) { const message = error instanceof Error ? error.message : 'invalid document/geometry'; throw new Error((message.startsWith(label) ? message : label + ': ' + message).slice(0, 512), { cause: error }); }
-}
+
+
 function snapshot(input: unknown, label: string, rootPath: string): unknown {
   let remaining = 4096;
   const copy = (value: unknown, depth: number, path: string): unknown => {
@@ -61,15 +59,9 @@ function snapshot(input: unknown, label: string, rootPath: string): unknown {
   };
   return copy(input, 0, rootPath);
 }
-function record(value: unknown, fields: string[], label: string, path: string): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), label, path, 'own-data record required'); const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(key => Object.hasOwn(data, key)), label, path, 'exact fields required: ' + fields.join(',')); return data;
-}
-function identifier(value: unknown, label: string, path: string): string { check(typeof value === 'string' && value.length <= 64 && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(value), label, path, 'ASCII ID1..64 required'); return value; }
-function xy(value: unknown, label: string, path: string): XYPoint {
-  check(Array.isArray(value) && value.length === 2 && value.every(n => isFiniteNum(n) && Math.abs(n) <= 10000), label, path, 'finite XY tuple within±10000mm required');
-  return [value[0], value[1]];
-}
+
+
+
 function profile(input: unknown, label: string, path: string): XYArcSketchProfileIntent {
   check(input !== null && typeof input === 'object' && !Array.isArray(input), label, path, 'arc profile record required');
   const kind = (input as Record<string, unknown>).kind;

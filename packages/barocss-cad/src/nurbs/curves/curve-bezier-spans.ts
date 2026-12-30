@@ -1,3 +1,4 @@
+import { makeCodedOwnRecord } from '../../core/proof-own-helpers.js';
 import { makeCodedAsciiIdValidator } from '../../core/own-data.js';
 import { CadNumericPolicy } from '../../numeric-policy.js';
 import { validateCurve, curveDomain, evaluateCurve } from '../../core/math.js';
@@ -126,13 +127,7 @@ function snapshot(input: unknown, owned = false): unknown {
   };
   return native(() => copy(input, 0), 'own data snapshot', code);
 }
-function record(value: unknown, fields: string[]): Record<string, unknown> {
-  check(value !== null && typeof value === 'object' && !Array.isArray(value), CODE.INPUT, 'own record required');
-  const data = value as Record<string, unknown>;
-  check(Object.keys(data).length === fields.length && fields.every(field => Object.hasOwn(data, field)),
-    CODE.INPUT, 'exact fields required: ' + fields.join(','));
-  return data;
-}
+const record = makeCodedOwnRecord(check, CODE.INPUT);
 const id = makeCodedAsciiIdValidator(check, CODE.IDENTITY, 'ASCII ID1..48 required');
 function sourceCurve(curve: Curve, name: string): { curve: Curve; source: string; model: Model } {
   const decimal = (value: number) => native(() => curveDecimal(value, 'Curve Bezier span extraction'), 'source decimal');

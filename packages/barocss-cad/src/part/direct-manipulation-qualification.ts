@@ -1,3 +1,4 @@
+import { makePartDocWithFeatures as partDoc } from './part-model-geometry-utils.js';
 /**
  * B-Rep direct-manipulation target admission, hold classification & qualification suite (#797).
  *
@@ -10,7 +11,8 @@
  */
 import { checkBrep } from '../brep/brep-core.js';
 import { evaluateCadPart, massPropertiesOf } from './part-model.js';
-import type { CadPartDocument, CadPartFeature, CadPartOutput } from './part-types.js';
+import type { CadPartFeature, CadPartOutput } from './part-types.js';
+
 import { dot, div3 } from '../core/vec3.js';
 
 export type DirectManipulationOperationKind =
@@ -231,9 +233,7 @@ export function admitDirectManipulationTarget(
   };
 }
 
-function partDoc(features: CadPartFeature[]): CadPartDocument {
-  return { format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {}, features } as unknown as CadPartDocument;
-}
+
 
 function evalPartOut(features: CadPartFeature[], id: string): CadPartOutput {
   const out = evaluateCadPart(partDoc(features)).outputs.find(o => o.id === id);

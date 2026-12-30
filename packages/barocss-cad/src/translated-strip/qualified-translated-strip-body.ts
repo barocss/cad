@@ -1,5 +1,6 @@
+import type { SignedEdgeUse as LocalUse } from '../core/internal-hygiene.js';
 import { makeCodedAsciiIdValidator } from '../core/own-data.js';
-import { curveKnotDomain as curveDomain, isDeepSame as same } from '../core/internal-hygiene.js';
+import { curveKnotDomain as curveDomain, isDeepSame as same, collectIdentityContexts as contexts } from '../core/internal-hygiene.js';
 import { validateTranslatedSurfaceBaseFace } from './translated-surface-base-face.js';
 import type { TranslatedSurfaceBaseFaceResult } from './translated-surface-base-face.js';
 import { validateTranslatedSurfaceEndFaces } from './translated-surface-end-faces.js';
@@ -66,7 +67,7 @@ function snapshot(input:unknown,owned=false):unknown {
   try{return copy(input,0)}catch(cause){if(cause instanceof QualifiedTranslatedStripBodyError)throw cause;throw new QualifiedTranslatedStripBodyError(code,'Own snapshot failed',cause)}
 }
 
-function contexts(input:unknown):Set<string> {const result=new Set<string>();const visit=(value:unknown,key=''):void=>{if(typeof value==='string'){if(key==='id'||key==='name'||/Ids?$/.test(key)||key==='resultIdPrefix')result.add(value);return}if(Array.isArray(value)){value.forEach(item=>visit(item,key));return}if(value&&typeof value==='object')for(const[field,item]of Object.entries(value))visit(item,field)};visit(input);return result}
+
 /** Measure exact native JSON size, including its final newline and original negative zero. */
 function fileSize(input:unknown):{utf16:number;utf8:number} {
   let utf16=0,utf8=0;const encoder=new TextEncoder();
@@ -76,7 +77,6 @@ function fileSize(input:unknown):{utf16:number;utf8:number} {
 
 function finite(value:number):number {check(Number.isFinite(value),CODE.BINDING,'Native endpoint comparison arithmetic must be finite');return value}
 type LocalEdge={id:string;curve:Curve;vertexIds:[string,string];pcurve:PCurve};
-type LocalUse={id:string;edgeId:string;vertexIds:[string,string];sense:Sense;interval:[number,number];pcurveId:string};
 type LocalFace={role:FaceRole;origin:LocalFaceReference;surface:Surface;orientation:Sense;vertices:{id:string;world:Point}[];edges:LocalEdge[];uses:LocalUse[]};
 
 /** Build a real shared Body graph and qualify its complete stored material boundary. */

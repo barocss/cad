@@ -1,3 +1,4 @@
+import { stripFaceSplitSuffix as baseName } from '../core/internal-hygiene.js';
 // Siemens NX Synchronous Technology-style Live Rules (#2192).
 // Scans a B-rep in real time relative to selected seed face(s) to discover implicit geometric design intent:
 // coplanar, parallel-offset (wall thickness), coaxial, equal-radius, symmetry-plane pairs, and G1 tangent chains.
@@ -54,10 +55,7 @@ export interface LiveRuleFilter {
   readonly toleranceMM?: number;
 }
 
-function baseName(name: string): string {
-  const h = name.lastIndexOf('#');
-  return h >= 0 && /^\d+$/.test(name.slice(h + 1)) ? name.slice(0, h) : name;
-}
+
 
 function faceName(f: BrepFace): string {
   return f.name ?? f.id;

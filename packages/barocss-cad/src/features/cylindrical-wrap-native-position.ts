@@ -1,3 +1,4 @@
+import { deepFreezeObject as freeze } from '../core/internal-hygiene.js';
 import { validateCurve, validateSurface } from '../core/math.js';
 import { ownSnapshot, hasExactOwnFields, NURBS_CURVE_FIELDS as CURVE_FIELDS, NURBS_SURFACE_FIELDS as SURFACE_FIELDS, type OwnSnapshotSpec, standardOwnSpec } from '../core/own-data.js';
 import { isFrom, kernelRefusal, KernelError } from '../core/barocss-error.js';
@@ -41,10 +42,7 @@ function record(input: unknown, fields: readonly string[], ctx: NativePositionCo
   if (!isPlainRecord(value) || !hasExactOwnFields(value as Record<string, unknown>, fields)) fail('INPUT', 'the complete current source fields are required');
   structure(value, ctx); ctx.check(); return value as Record<string, unknown>;
 }
-function freeze<T>(value: T): T {
-  if (value !== null && typeof value === 'object') { for (const part of Object.values(value)) freeze(part); Object.freeze(value); }
-  return value;
-}
+
 function spans(knots: number[], degree: number, count: number, ctx: NativePositionContext): [number, number][] {
   const q = ctx.q, half = q.rat(1n, 2n), one = q.integer(1), out: [number, number][] = [];
   if (degree <= 3 && count === degree + 1) out.push([knots[degree], knots[count]]);
