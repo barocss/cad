@@ -7,10 +7,13 @@ import { emptyDoc, type PartInstance, type StudioDoc } from '@barocss/cad-model/
 import {
   CORE_MCP_TOOL_NAMES,
   CliRefusalError,
+  KNOLLING_CATALOG_SCHEMA,
   MEASURE_JOINTS_SCHEMA,
   STRUCTURED_MCP_TOOLS,
   buildCommandsSchemas,
   createMcpDispatcher,
+  detectImageFormat,
+  generateKnollingCatalog,
   measureJoints,
   measureToolExposureSavings,
   runCli,
@@ -544,4 +547,147 @@ test('#6233: measureJoints reports exact analytical coaxial/parallel cylindrical
     Math.abs(axialRep.joints[0].airGapMm - expected3d) < 0.05,
     `expected true 3D axial distance ~${expected3d.toFixed(4)} mm (NOT radial 0.1500 mm), got ${axialRep.joints[0].airGapMm}`,
   );
+});
+
+test('Handbook Tier 2 Item 4: measureJoints floating-part air_gap > 0.25 mm FAIL gate (airGapFailures) + Knolling single-part exploded catalog (PNG sheet + .bcad + MCP sandbox)', async () => {
+  // 1. Tight clearance 0.15 mm <= 0.25 mm -> PASS with 0 airGapFailures
+  const tightDoc = makeTwoPartAssembly([0, 0, 10.15]);
+  const tightRep = measureJoints({ doc: tightDoc, maxAirGapMm: 0.25 });
+  assert.equal(tightRep.passed, true);
+  assert.equal(tightRep.airGapFailures.length, 0);
+  assert.equal(tightRep.gateG1.floatingPartCount, 0);
+
+  // 2. Floating part at 0.8 mm gap (> 0.25 mm) -> FAIL with airGapFailures populated
+  const float08Doc = makeTwoPartAssembly([0, 0, 10.8]);
+  const float08Rep = measureJoints({ doc: float08Doc, maxAirGapMm: 0.25 });
+  assert.equal(float08Rep.passed, false);
+  assert.equal(float08Rep.gateG1.passed, false);
+  assert.equal(float08Rep.airGapFailures.length, 1);
+  assert.equal(float08Rep.airGapFailures[0].partId, 'part_b');
+  assert.equal(float08Rep.airGapFailures[0].nearestPartId, 'part_a');
+  assert.equal(float08Rep.airGapFailures[0].kind, 'floating_part');
+  assert.ok(
+    Math.abs(float08Rep.airGapFailures[0].minClearanceMm - 0.8) < 1e-3,
+    `expected ~0.8 mm floating gap, got ${float08Rep.airGapFailures[0].minClearanceMm}`,
+  );
+  assert.ok(Math.abs(float08Rep.airGapFailures[0].correctionDeltaMm[2] + 0.8) < 1e-3);
+
+  // 3. Anti-loophole: 3-part doc where part_a & part_b touch, while part_c floats 120 mm away (beyond default autoAdjacencyMm=50)
+  // AND even if caller explicitly specifies only pairs: [{ a: 'part_a', b: 'part_b' }]!
+  const distantFloatDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'part_a', name: 'base', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'part_b', name: 'lid', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 10], rotation: [0, 0, 0], grounded: false },
+      { id: 'part_c', name: 'floater', doc: makeBoxPartDoc(10, 10, 10), position: [140, 0, 0], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+  const distantRep = measureJoints({
+    doc: distantFloatDoc,
+    pairs: [{ a: 'part_a', b: 'part_b' }],
+  });
+  assert.equal(distantRep.joints[0].status, 'PASS');
+  assert.equal(distantRep.passed, false, 'floating part_c must fail assembly Gate G1 even when omitted from explicit pairs');
+  assert.equal(distantRep.airGapFailures.length, 1);
+  assert.equal(distantRep.airGapFailures[0].partId, 'part_c');
+  assert.ok(Math.abs(distantRep.airGapFailures[0].minClearanceMm - 120) < 1e-2);
+
+  // 4. Disconnected 2-part floating sub-assembly ({pA, pB} touching, {pC, pD} touching, 1.5 mm gap between pairs)
+  const splitSubDoc: StudioDoc = {
+    ...emptyDoc(),
+    instances: [
+      { id: 'pA', name: 'pA', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 0], rotation: [0, 0, 0], grounded: true },
+      { id: 'pB', name: 'pB', doc: makeBoxPartDoc(20, 20, 10), position: [0, 0, 10], rotation: [0, 0, 0], grounded: false },
+      { id: 'pC', name: 'pC', doc: makeBoxPartDoc(20, 20, 10), position: [21.5, 0, 0], rotation: [0, 0, 0], grounded: false },
+      { id: 'pD', name: 'pD', doc: makeBoxPartDoc(20, 20, 10), position: [21.5, 0, 10], rotation: [0, 0, 0], grounded: false },
+    ],
+  };
+  const splitRep = measureJoints({ doc: splitSubDoc, maxAirGapMm: 0.25 });
+  assert.equal(splitRep.passed, false);
+  assert.equal(splitRep.airGapFailures.length, 1);
+  assert.equal(splitRep.airGapFailures[0].kind, 'disconnected_component');
+  assert.ok(Math.abs(splitRep.airGapFailures[0].minClearanceMm - 1.5) < 1e-2);
+
+  // 5. Knolling single-part exploded catalog on multi-part .barocad + PNG sheet + .bcad + MCP sandbox
+  const barocadSource = [
+    'part base_plate at=[0, 0, 0]:',
+    '  box b size=[40, 30, 8]',
+    'part pillar at=[0, 0, 8]:',
+    '  cylinder c r=6 h=35 axis=z at=[0, 0, 17.5]',
+    'part cap at=[0, 0, 43]:',
+    '  box k size=[22, 22, 6]',
+  ].join('\n');
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'barocss-knolling-t2-')));
+  try {
+    const sheetOut = join(root, 'knolling_sheet.png');
+    const docOut = join(root, 'knolling_grid.bcad');
+    const knollRep = await generateKnollingCatalog({
+      source: barocadSource,
+      columns: 3,
+      paddingMm: 20,
+      tilePx: 96,
+      sheetOut,
+      docOut,
+    });
+    assert.equal(knollRep.schema, KNOLLING_CATALOG_SCHEMA);
+    assert.equal(knollRep.passed, true);
+    assert.equal(knollRep.sourceKind, 'barocad');
+    assert.equal(knollRep.partCount, 3);
+    assert.equal(knollRep.monolithicPartCount, 3);
+    assert.equal(knollRep.grid.columns, 3);
+    assert.equal(knollRep.grid.rows, 1);
+    assert.equal(knollRep.sheetOut, sheetOut);
+    assert.match(knollRep.sheetSha256 ?? '', /^[a-f0-9]{64}$/);
+    assert.equal(detectImageFormat(readFileSync(sheetOut)), 'png');
+    assert.equal(existsSync(docOut), true);
+
+    // Verify zero XY overlap between all placed Knolling parts (guaranteed >= paddingMm gap)
+    for (let i = 0; i < knollRep.parts.length; i++) {
+      const a = knollRep.parts[i];
+      assert.equal(a.singleConnectedSolid, true);
+      assert.equal(a.manifold, true);
+      assert.ok(a.volumeMm3 !== null && a.volumeMm3 > 0);
+      assert.ok(Math.abs(a.knollingPlacement.placedMinMm[2]) < 1e-3, 'each part should rest on z=0');
+      for (let j = i + 1; j < knollRep.parts.length; j++) {
+        const b = knollRep.parts[j];
+        const dx = Math.max(0, Math.max(a.knollingPlacement.placedMinMm[0] - b.knollingPlacement.placedMaxMm[0], b.knollingPlacement.placedMinMm[0] - a.knollingPlacement.placedMaxMm[0]));
+        const dy = Math.max(0, Math.max(a.knollingPlacement.placedMinMm[1] - b.knollingPlacement.placedMaxMm[1], b.knollingPlacement.placedMinMm[1] - a.knollingPlacement.placedMaxMm[1]));
+        assert.ok(Math.hypot(dx, dy) >= 20 - 1e-2, `expected >= 20 mm Knolling gap between ${a.partName} and ${b.partName}`);
+      }
+    }
+
+    // MCP assembly.knolling_catalog + workspace sandbox refusal on path traversal
+    const mcp = await createMcpDispatcher({
+      workspaceDir: root,
+      allowedDirs: [root],
+      toolExposure: 'full',
+      loadEnvPlugins: false,
+      paramCheck: 'off',
+    });
+    try {
+      const mcpSheet = join(root, 'mcp_knolling.png');
+      const okRes = await callTool(mcp, 1, 'assembly', {
+        action: 'knolling_catalog',
+        source: barocadSource,
+        paddingMm: 15,
+        tilePx: 96,
+        sheetOut: 'mcp_knolling.png',
+      });
+      assert.equal(okRes.isError, false, JSON.stringify(okRes.structuredContent));
+      assert.equal(okRes.structuredContent.partCount, 3);
+      assert.equal(existsSync(mcpSheet), true);
+
+      const escapeRes = await callTool(mcp, 2, 'assembly', {
+        action: 'knolling_catalog',
+        source: barocadSource,
+        sheetOut: '../escape_knolling.png',
+      });
+      assert.equal(escapeRes.isError, true);
+    } finally {
+      mcp.dispose();
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
