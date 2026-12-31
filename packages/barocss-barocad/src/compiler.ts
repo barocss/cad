@@ -66,7 +66,7 @@ import {
   type CachedSubpartBuild,
   type SubpartImportSession,
 } from './compiler/subpartImport.js';
-import type { BodyRecord, PendingGearPrim, PendingRackPrim } from './compiler/types.js';
+import type { BodyRecord, PendingGearPrim, PendingRackPrim, SketchRecord } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
   BarocadCalloutSpec,
@@ -183,6 +183,8 @@ function compileBarocadInternal(
   const paramEnv: Record<string, number> = {};
   const declaredTopVars = new Set<string>();
   const topEdgeSets = new Map<string, EdgeSetBinding>();
+  const topSketches = new Map<string, SketchRecord>();
+  const topFailedSketches = new Set<string>();
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
@@ -208,6 +210,8 @@ function compileBarocadInternal(
     paramEnv,
     declaredTopVars,
     topEdgeSets,
+    topSketches,
+    topFailedSketches,
     params,
     checks,
     deferredAssemblyChecks,
@@ -298,6 +302,8 @@ function compileBarocadInternal(
       paramEnv,
       declaredTopVars: new Set(declaredTopVars),
       topEdgeSets: new Map(topEdgeSets),
+      topSketches: new Map(topSketches),
+      topFailedSketches: new Set(topFailedSketches),
       params: [],
       checks: [],
       deferredAssemblyChecks: [],

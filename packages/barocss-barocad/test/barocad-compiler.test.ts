@@ -3917,3 +3917,90 @@ test('hole at=[[x1,y1,z1],[x2,y2,z2],...] cuts all holes, rejects empty/malforme
     assert.equal(res.ok, false, `expected failure for ${badAt}`);
   }
 });
+
+test('part blocks inherit top-level sketch declarations read-only with local shadowing isolation (#6374)', () => {
+  // 1. Exact #6374 repro
+  const repro = compileBarocad([
+    'datum half plane=yz x=0',
+    'sketch s_bot on xy at=[0,0,0]:',
+    '  circle r=15',
+    'sketch s_top on xy at=[0,0,30]:',
+    '  rect w=18 h=18',
+    'part duct:',
+    '  loft d from [s_bot,s_top] smooth=true',
+    '  shell d t=2 open=none',
+    'place duct as d1',
+    'cutaway plane=half keep=positive',
+  ].join('\n'));
+  assert.equal(repro.ok, true, repro.ok ? '' : [...repro.errors, ...repro.kernelErrors].join('; '));
+  if (repro.ok) {
+    assert.ok(repro.evalResult.bodies.length >= 1, 'expected cutaway body from lofted & shelled duct');
+    const vol = repro.evalResult.bodies[0].volume ?? 0;
+    assert.ok(vol > 0, `expected positive duct volume, got ${vol}`);
+  }
+
+  // 2. Two part blocks reusing the same top-level sketch without cross-mutation
+  const shared = compileBarocad([
+    'sketch base_c on xy at=[0,0,0]:',
+    '  circle r=10',
+    'part tall:',
+    '  extrude p from base_c depth=20',
+    'part short:',
+    '  extrude p from base_c depth=10',
+    'place tall as t1 at=[0,0,0]',
+    'place short as s1 at=[40,0,0]',
+  ].join('\n'));
+  assert.equal(shared.ok, true, shared.ok ? '' : [...shared.errors, ...shared.kernelErrors].join('; '));
+  if (shared.ok) {
+    const vols = shared.evalResult.bodies.map((b) => b.volume ?? 0).sort((a, b) => a - b);
+    assert.equal(vols.length, 2);
+    const expectedShort = Math.PI * 10 * 10 * 10;
+    const expectedTall = Math.PI * 10 * 10 * 20;
+    assert.ok(Math.abs(vols[0] - expectedShort) < 1.0, `expected short vol ${expectedShort.toFixed(2)}, got ${vols[0].toFixed(2)}`);
+    assert.ok(Math.abs(vols[1] - expectedTall) < 1.0, `expected tall vol ${expectedTall.toFixed(2)}, got ${vols[1].toFixed(2)}`);
+  }
+
+  // 3. Local sketch shadowing inside a part does not leak out to top-level or subsequent parts
+  const shadowed = compileBarocad([
+    'sketch s on xy at=[0,0,0]:',
+    '  circle r=10',
+    'part inner_override:',
+    '  sketch s on xy at=[0,0,0]:',
+    '    circle r=5',
+    '  extrude body from s depth=10',
+    'part uses_top:',
+    '  extrude body from s depth=10',
+    'place inner_override as a at=[0,0,0]',
+    'place uses_top as b at=[40,0,0]',
+  ].join('\n'));
+  assert.equal(shadowed.ok, true, shadowed.ok ? '' : [...shadowed.errors, ...shadowed.kernelErrors].join('; '));
+  if (shadowed.ok) {
+    const vols = shadowed.evalResult.bodies.map((b) => b.volume ?? 0).sort((a, b) => a - b);
+    assert.equal(vols.length, 2);
+    const expectedSmall = Math.PI * 5 * 5 * 10;
+    const expectedOrig = Math.PI * 10 * 10 * 10;
+    assert.ok(Math.abs(vols[0] - expectedSmall) < 1.0, `expected shadowed vol ${expectedSmall.toFixed(2)}, got ${vols[0].toFixed(2)}`);
+    assert.ok(Math.abs(vols[1] - expectedOrig) < 1.0, `expected top-level vol ${expectedOrig.toFixed(2)}, got ${vols[1].toFixed(2)}`);
+  }
+
+  // 4. Failed local sketch shadowing does not fall back to top-level sketch or poison later parts
+  const badShadow = compileBarocad([
+    'sketch s on xy at=[0,0,0]:',
+    '  circle r=10',
+    'part broken:',
+    '  sketch s on nonexistent_plane:',
+    '    circle r=5',
+    '  extrude body from s depth=10',
+    'part healthy:',
+    '  extrude body from s depth=10',
+  ].join('\n'));
+  assert.equal(badShadow.ok, false, 'expected failure from invalid shadowing sketch plane');
+  assert.ok(
+    badShadow.errors.some((e) => e.includes('nonexistent_plane')),
+    `expected nonexistent_plane error, got: ${badShadow.errors.join('; ')}`,
+  );
+  assert.ok(
+    !badShadow.errors.some((e) => e.includes('Unknown sketch "s"')),
+    `expected failed shadow to stay suppressed rather than unknown, got: ${badShadow.errors.join('; ')}`,
+  );
+});
