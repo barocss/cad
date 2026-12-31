@@ -5,6 +5,11 @@ import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/ca
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { filterTargetEdges } from '../src/compiler/edgeFilterClassification.ts';
 import {
+  isFaceSelectorDsl,
+  parseEdgeWhereSelector,
+  parseFaceSelectorDsl,
+} from '../src/compiler/selectorDsl.ts';
+import {
   evaluateDeferredAssemblyChecksImpl,
   MIN_Z_COMPARE_EPS_MM,
 } from '../src/assemblyClearanceQueries.ts';
@@ -4535,4 +4540,153 @@ thicken se t=3 dir=${side} as solid_wall
   );
   const filletBrep = partBreps(filletRes.doc)[0].brep;
   assert.equal(checkBrep(filletBrep, { strict: true }).valid, true);
+});
+
+test('selector DSL parses edge/face where(...) and min/max predicates and rejects malformed inputs (#6380)', () => {
+  assert.deepEqual(parseEdgeWhereSelector('axis=z, x>0', 'where(axis=z, x>0)'), [
+    { kind: 'axis', axis: 'z' },
+    { kind: 'coord', axis: 'x', op: '>', value: 0 },
+  ]);
+  assert.deepEqual(parseEdgeWhereSelector('concave, z>=10, y=max', 'where(concave, z>=10, y=max)'), [
+    { kind: 'dihedral', sign: 'concave' },
+    { kind: 'coord', axis: 'z', op: '>=', value: 10 },
+    { kind: 'extremum', axis: 'y', extremum: 'max' },
+  ]);
+  assert.deepEqual(parseEdgeWhereSelector('convex, x!=0, z<=20', 'where(convex, x!=0, z<=20)'), [
+    { kind: 'dihedral', sign: 'convex' },
+    { kind: 'coord', axis: 'x', op: '!=', value: 0 },
+    { kind: 'coord', axis: 'z', op: '<=', value: 20 },
+  ]);
+
+  assert.equal(isFaceSelectorDsl('max(z)'), true);
+  assert.equal(isFaceSelectorDsl('min(x)'), true);
+  assert.equal(isFaceSelectorDsl('where(planar, normal=+z, z=max)'), true);
+  assert.equal(isFaceSelectorDsl('top'), false);
+  assert.equal(isFaceSelectorDsl('all'), false);
+
+  assert.deepEqual(parseFaceSelectorDsl('max(z)'), { kind: 'extremum', axis: 'z', extremum: 'max', raw: 'max(z)' });
+  assert.deepEqual(parseFaceSelectorDsl('min(y)'), { kind: 'extremum', axis: 'y', extremum: 'min', raw: 'min(y)' });
+  assert.deepEqual(parseFaceSelectorDsl('where(planar, normal=+z, z=max)'), {
+    kind: 'where',
+    predicates: [
+      { kind: 'surface', surface: 'planar' },
+      { kind: 'normal', axis: 'z', sign: 1 },
+      { kind: 'extremum', axis: 'z', extremum: 'max' },
+    ],
+    raw: 'where(planar, normal=+z, z=max)',
+  });
+  assert.deepEqual(parseFaceSelectorDsl('where(cylindrical, x<5)'), {
+    kind: 'where',
+    predicates: [
+      { kind: 'surface', surface: 'cylindrical' },
+      { kind: 'coord', axis: 'x', op: '<', value: 5 },
+    ],
+    raw: 'where(cylindrical, x<5)',
+  });
+
+  // Malformed / empty / unknown / non-finite / min-max with non-"=" operators.
+  assert.throws(() => parseEdgeWhereSelector('', 'where()'), /empty/i);
+  assert.throws(() => parseEdgeWhereSelector('   ', 'where(   )'), /empty/i);
+  assert.throws(() => parseEdgeWhereSelector('axis=z, ', 'where(axis=z, )'), /empty|trailing/i);
+  assert.throws(() => parseEdgeWhereSelector('axis=w', 'where(axis=w)'), /unknown edge predicate/i);
+  assert.throws(() => parseEdgeWhereSelector('bogus', 'where(bogus)'), /unknown edge predicate/i);
+  assert.throws(() => parseEdgeWhereSelector('x>NaN', 'where(x>NaN)'), /finite/i);
+  assert.throws(() => parseEdgeWhereSelector('y<Infinity', 'where(y<Infinity)'), /finite/i);
+  assert.throws(() => parseEdgeWhereSelector('z=-Infinity', 'where(z=-Infinity)'), /finite/i);
+  assert.throws(() => parseEdgeWhereSelector('z=1e999', 'where(z=1e999)'), /non-finite/i);
+  assert.throws(() => parseEdgeWhereSelector('z>max', 'where(z>max)'), /only supports "="/i);
+
+  assert.throws(() => parseFaceSelectorDsl('max(w)'), /expected axis/i);
+  assert.throws(() => parseFaceSelectorDsl('min()'), /expected axis/i);
+  assert.throws(() => parseFaceSelectorDsl('where()'), /empty/i);
+  assert.throws(() => parseFaceSelectorDsl('where(unclosed'), /Invalid face selector/i);
+  assert.throws(() => parseFaceSelectorDsl('where(unknown_pred)'), /unknown face predicate/i);
+  assert.throws(() => parseFaceSelectorDsl('where(normal=+w)'), /unknown face predicate/i);
+  assert.throws(() => parseFaceSelectorDsl('where(z>=NaN)'), /finite/i);
+  assert.throws(() => parseFaceSelectorDsl('where(z!=min)'), /only supports "="/i);
+});
+
+test('selector DSL end-to-end fillet/chamfer edges=where(...) and paint_face face=max/min/where (#6380)', () => {
+  // 1. fillet edges=where(axis=z, x>0) fillets only the 2 +X vertical edges of a centered box.
+  const filletSrc = `
+box b size=[40, 30, 20]
+fillet b r=2 edges=where(axis=z, x>0)
+`;
+  const filletRes = compileBarocad(filletSrc);
+  assert.equal(filletRes.ok, true, filletRes.ok ? '' : filletRes.errors.join('; '));
+  if (!filletRes.ok) return;
+  assert.equal(filletRes.kernelErrors.length, 0);
+  const filletEv = evaluateDoc(filletRes.doc, 1);
+  assert.equal(filletEv.ok, true);
+  if (!filletEv.ok) return;
+  const expectedFilletVol = 40 * 30 * 20 - 2 * 20 * (4 - Math.PI);
+  assert.ok(
+    Math.abs(filletEv.bodies[0].volume - expectedFilletVol) < 0.5,
+    `expected volume ~${expectedFilletVol.toFixed(2)}, got ${filletEv.bodies[0].volume.toFixed(2)}`,
+  );
+
+  // 2. chamfer edges=where(concave, z>4) on an L-shaped unioned solid selects the interior concave edge at z=5.
+  const chamferSrc = `
+box base size=[40, 30, 10]
+box riser size=[15, 30, 12] at=[12.5, 0, 11]
+union base riser as l_part
+chamfer l_part d=1.5 edges=where(concave, z>4)
+`;
+  const chamferRes = compileBarocad(chamferSrc);
+  assert.equal(chamferRes.ok, true, chamferRes.ok ? '' : chamferRes.errors.join('; '));
+  if (!chamferRes.ok) return;
+  assert.equal(chamferRes.kernelErrors.length, 0);
+  assert.equal(chamferRes.warnings.length, 0, `unexpected warnings: ${chamferRes.warnings.join('; ')}`);
+  const chamferEv = evaluateDoc(chamferRes.doc, 1);
+  assert.equal(chamferEv.ok, true);
+  if (!chamferEv.ok) return;
+  // Adding a concave chamfer fills the valley, strictly increasing volume over base+riser.
+  const baseVol = 40 * 30 * 10 + 15 * 30 * 12;
+  assert.ok(chamferEv.bodies[0].volume > baseVol, `expected volume > ${baseVol}, got ${chamferEv.bodies[0].volume}`);
+
+  // 3. paint_face with face=where(planar, normal=+z, z=max), face=min(z), and face=where(cylindrical).
+  const paintSrc = `
+material alu base="#c0c8d0" metalness=0.9 roughness=0.2
+box b size=[40, 30, 20]
+paint_face b face=where(planar, normal=+z, z=max) material=alu
+paint_face b face=min(z) color="#224466"
+cylinder c d=16 h=25
+paint_face c face=where(cylindrical) color="#ff5500"
+`;
+  const paintRes = compileBarocad(paintSrc);
+  assert.equal(paintRes.ok, true, paintRes.ok ? '' : paintRes.errors.join('; '));
+  if (!paintRes.ok) return;
+  assert.equal(paintRes.kernelErrors.length, 0);
+  const paintBodies = Object.values(paintRes.doc.bodies ?? {});
+  const boxBody = paintBodies.find((p) => p.name === 'b');
+  const cylBody = paintBodies.find((p) => p.name === 'c');
+  assert.ok(boxBody?.faces, 'expected painted faces on box "b"');
+  const boxColors = Object.values(boxBody.faces);
+  assert.equal(boxColors.length, 2, 'expected exactly top (+Z) and bottom (-Z) faces painted on box');
+  assert.ok(boxColors.includes('#c0c8d0'));
+  assert.ok(boxColors.includes('#224466'));
+  assert.ok(cylBody?.faces, 'expected painted faces on cylinder "c"');
+  const cylColors = Object.values(cylBody.faces);
+  assert.ok(cylColors.length >= 1 && cylColors.every((c) => c === '#ff5500'));
+
+  // 4. Zero-match, unknown predicate, malformed, and non-finite cases MUST fail loudly.
+  const badCases: readonly { readonly src: string; readonly re: RegExp }[] = [
+    { src: 'box b size=[20,20,20]\nfillet b r=1 edges=where(axis=z, x>999)', re: /matched 0 edges/i },
+    { src: 'box b size=[20,20,20]\nchamfer b d=1 edges=where(concave)', re: /matched 0 edges/i },
+    { src: 'box b size=[20,20,20]\nfillet b r=1 edges=where()', re: /empty/i },
+    { src: 'box b size=[20,20,20]\nfillet b r=1 edges=where(nope=1)', re: /unknown edge predicate/i },
+    { src: 'box b size=[20,20,20]\nfillet b r=1 edges=where(x>NaN)', re: /finite/i },
+    { src: 'box b size=[20,20,20]\nfillet b r=1 edges=where(axis=z, x>0', re: /Unterminated/i },
+    { src: 'box b size=[20,20,20]\npaint_face b face=where(cylindrical) color="#ff0000"', re: /matched 0 faces/i },
+    { src: 'box b size=[20,20,20]\npaint_face b face=where(normal=+z, z>999) color="#ff0000"', re: /matched 0 faces/i },
+    { src: 'box b size=[20,20,20]\npaint_face b face=max(q) color="#ff0000"', re: /expected axis/i },
+    { src: 'box b size=[20,20,20]\npaint_face b face=where(bogus) color="#ff0000"', re: /unknown face predicate/i },
+  ];
+  for (const tc of badCases) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for:\n${tc.src}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('\n'), tc.re, `unexpected error for:\n${tc.src}`);
+    }
+  }
 });

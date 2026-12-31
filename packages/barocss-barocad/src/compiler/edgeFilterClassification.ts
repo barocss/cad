@@ -94,7 +94,7 @@ function distPointSegSq(
   return dx * dx + dy * dy + dz * dz;
 }
 
-function buildFaceTriangles(mesh: DisplayMesh): Map<number, TriData[]> {
+export function buildFaceTriangles(mesh: DisplayMesh): Map<number, TriData[]> {
   const map = new Map<number, TriData[]>();
   const pos = mesh.positions;
   const idx = mesh.indices;
@@ -296,7 +296,7 @@ export function classifyEdgeDihedral(
   return 'smooth';
 }
 
-function collectEdgeSegments(mesh: DisplayMesh): Map<number, [Vec3, Vec3][]> {
+export function collectEdgeSegments(mesh: DisplayMesh): Map<number, [Vec3, Vec3][]> {
   const segsByEdge = new Map<number, [Vec3, Vec3][]>();
   const lines = mesh.edgeLines;
   const segOf = mesh.edgeOfSegment;

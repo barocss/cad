@@ -7,6 +7,7 @@ import {
 } from './parseHelpers.js';
 import { resolvePersistentFaceToken } from './edgeKeyMatching.js';
 import { formatFaceNotFoundHint, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
+import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type PlaneRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
@@ -444,6 +445,9 @@ function emitPaintFace(
             }
           }
         }
+      } else if (isFaceSelectorDsl(faceTok)) {
+        const resolved = evaluateFaceSelectorDsl(slice.body.mesh, faceTok, pt.id, 'paint_face');
+        for (const name of resolved) pushUnique(name);
       } else {
         const resolved = expandNativeFaceTargets(slice.body, faceTok, pt.id, 'paint_face');
         for (const name of resolved) pushUnique(name);
