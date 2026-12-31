@@ -14,9 +14,16 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import type { BodyRecord, GeometryScopeSpec, Mat3, PlacePatternSpec, PlaceStatement, ScopeTransformFrame, SliceEvaluatorContext } from './types.js';
+import type { BarocadFaceDirection } from '../types.js';
+import type { BodyRecord, GeometryScopeSpec, Mat3, PlaceOnSpec, PlacePatternSpec, PlaceStatement, ScopeTransformFrame, SliceBody, SliceEvaluatorContext } from './types.js';
+import { VALID_FACE_DIRECTIONS } from './types.js';
 
 export type MirrorPlane = 'xy' | 'xz' | 'yz';
+
+export interface Aabb3Tuple {
+  readonly min: [number, number, number];
+  readonly max: [number, number, number];
+}
 
 const PLACE_STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const VALID_PLACE_KEYS: ReadonlySet<string> = new Set([
@@ -27,6 +34,8 @@ const VALID_PLACE_KEYS: ReadonlySet<string> = new Set([
   'mirror',
   'mirror_keep',
   'pattern',
+  'gap',
+  'flush',
 ]);
 
 /**
@@ -89,10 +98,92 @@ function findTopLevelAsClauses(raw: string): { start: number; end: number }[] {
   return hits;
 }
 
+function findTopLevelOnClauses(raw: string): { start: number; end: number; targetToken: string }[] {
+  const hits: { start: number; end: number; targetToken: string }[] = [];
+  let quote: '"' | "'" | null = null;
+  let paren = 0;
+  let bracket = 0;
+  let brace = 0;
+  let lastNonWs = '';
+  const len = raw.length;
+
+  for (let i = 0; i < len; i++) {
+    const ch = raw[i];
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < len) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; lastNonWs = ch; continue; }
+    if (ch === '(') { paren++; lastNonWs = ch; continue; }
+    if (ch === ')') { if (paren > 0) paren--; lastNonWs = ch; continue; }
+    if (ch === '[') { bracket++; lastNonWs = ch; continue; }
+    if (ch === ']') { if (bracket > 0) bracket--; lastNonWs = ch; continue; }
+    if (ch === '{') { brace++; lastNonWs = ch; continue; }
+    if (ch === '}') { if (brace > 0) brace--; lastNonWs = ch; continue; }
+    if (/\s/.test(ch)) continue;
+
+    if (paren === 0 && bracket === 0 && brace === 0) {
+      const prevBoundary = i === 0 || /\s/.test(raw[i - 1]);
+      if (
+        prevBoundary
+        && lastNonWs !== '='
+        && (ch === 'o' || ch === 'O')
+        && (raw[i + 1] === 'n' || raw[i + 1] === 'N')
+        && (i + 2 === len || /\s/.test(raw[i + 2]))
+      ) {
+        let j = i + 2;
+        while (j < len && /\s/.test(raw[j])) j++;
+        if (raw[j] === '=') {
+          lastNonWs = raw[i + 1];
+          i += 1;
+          continue;
+        }
+        let k = j;
+        while (k < len && !/\s/.test(raw[k])) k++;
+        const targetToken = raw.slice(j, k);
+        hits.push({ start: i, end: k, targetToken });
+        lastNonWs = targetToken.length > 0 ? targetToken[targetToken.length - 1] : raw[i + 1];
+        i = k - 1;
+        continue;
+      }
+    }
+    lastNonWs = ch;
+  }
+  return hits;
+}
+
+function parsePlaceOnTarget(targetToken: string): PlaceOnSpec {
+  if (!targetToken) {
+    throw new Error('Missing target after "on" in place (expected on <target>.<face>)');
+  }
+  const dotIdx = targetToken.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === targetToken.length - 1 || targetToken.indexOf('.', dotIdx + 1) >= 0) {
+    throw new Error(
+      `Invalid place on target "${targetToken}" (expected <target>.<face> where face is top | bottom | left | right | front | back)`,
+    );
+  }
+  const targetRef = targetToken.slice(0, dotIdx);
+  const rawFace = targetToken.slice(dotIdx + 1);
+  if (!PLACE_STRICT_IDENT_RE.test(targetRef)) {
+    throw new Error(`Invalid place on target identifier "${targetRef}" (expected [A-Za-z_][A-Za-z0-9_]*)`);
+  }
+  const face = rawFace.toLowerCase();
+  if (!VALID_FACE_DIRECTIONS.has(face as BarocadFaceDirection)) {
+    throw new Error(
+      `Invalid place on face "${rawFace}" (expected top | bottom | left | right | front | back)`,
+    );
+  }
+  return { targetRef, face: face as BarocadFaceDirection };
+}
+
 /**
  * Parses a `place` statement supporting both leading and trailing `as <alias>`:
- * - `place <partOrSubasm> [as <alias>] [key=value ...]`
- * - `place <partOrSubasm> [key=value ...] [as <alias>]`
+ * - `place <partOrSubasm> [as <alias>] [on <target>.<face>] [key=value ...]`
+ * - `place <partOrSubasm> [on <target>.<face>] [key=value ...] [as <alias>]`
  */
 export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | null {
   if (!/^place\b/i.test(text)) return null;
@@ -134,8 +225,41 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
     }
   }
 
+  let onSpec: PlaceOnSpec | undefined;
+  if (kvSource) {
+    const onHits = findTopLevelOnClauses(kvSource);
+    if (onHits.length > 1) {
+      throw new Error('Duplicate "on" clause in place (specify "on <target>.<face>" at most once)');
+    }
+    if (onHits.length === 1) {
+      const hit = onHits[0];
+      onSpec = parsePlaceOnTarget(hit.targetToken);
+      kvSource = `${kvSource.slice(0, hit.start).trim()} ${kvSource.slice(hit.end).trim()}`.trim();
+    }
+  }
+
   const kv = kvSource ? parseKvArgs(kvSource) : {};
   assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
+
+  let flush: boolean | undefined;
+  if (kv.flush !== undefined) {
+    if (!onSpec) {
+      throw new Error('place flush= requires on <target>.<face>');
+    }
+    flush = parseStrictBool(kv.flush, 'flush', true);
+    if (!flush) {
+      throw new Error('place flush=false is not supported with on <target>.<face> (use gap=<mm> or omit flush)');
+    }
+  }
+  if (kv.gap !== undefined) {
+    if (!onSpec) {
+      throw new Error('place gap= requires on <target>.<face>');
+    }
+    if (flush === true) {
+      throw new Error('place cannot combine flush=true with gap= (use flush=true for gap=0, or gap=<mm> alone)');
+    }
+  }
+
   const { mirror, mirrorKeep } = parsePlaceMirrorOptions(kv);
   const pattern = parsePlacePatternOpt(kv.pattern);
   return {
@@ -144,6 +268,9 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
     alias,
     atRaw: kv.at,
     rotRaw: kv.rot,
+    ...(onSpec ? { on: onSpec } : {}),
+    ...(kv.gap !== undefined ? { gapRaw: kv.gap } : {}),
+    ...(flush !== undefined ? { flush } : {}),
     color: parseColor(kv.color),
     materialName: parseIdent(kv.material),
     ...(mirror ? { mirror, mirrorKeep } : {}),
@@ -594,4 +721,162 @@ export function emitScopedBodyWithMirror(
     ...(hasInstRot && scope.instanceRot ? { emittedRot: scope.instanceRot } : {}),
     ...(scope.instanceMirror ? { emittedMirror: scope.instanceMirror } : {}),
   });
+}
+
+/**
+ * Extracts exact world-space AABB from an evaluated `SliceBody`'s mesh positions (falling back to
+ * `mesh.bounds` when present).
+ */
+export function computeAabbFromSliceBody(body: SliceBody): Aabb3Tuple | null {
+  const pos = body.mesh?.positions;
+  if (pos && pos.length >= 3) {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (z < minZ) minZ = z;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      if (z > maxZ) maxZ = z;
+    }
+    if (Number.isFinite(minX)) {
+      return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+    }
+  }
+  const b = body.mesh?.bounds;
+  if (b && b.min.length >= 3 && b.max.length >= 3) {
+    return {
+      min: [b.min[0], b.min[1], b.min[2]],
+      max: [b.max[0], b.max[1], b.max[2]],
+    };
+  }
+  return null;
+}
+
+/**
+ * Computes the union world-space AABB of all emitted bodies matching `prefix`
+ * (either exact key `prefix` or child key `${prefix}.*`).
+ */
+export function measureEmittedTargetAabb(
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+  sliceCtx: SliceEvaluatorContext,
+  prefix: string,
+): Aabb3Tuple | null {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const childPrefix = `${prefix}.`;
+  for (const [key, rec] of emittedBodies) {
+    if (key !== prefix && !key.startsWith(childPrefix)) continue;
+    const sliced = sliceCtx.evaluateTargetSlice(rec.nodeIdx, rec.side ?? 'solid');
+    if (!sliced.ok) continue;
+    const box = computeAabbFromSliceBody(sliced.body);
+    if (!box) continue;
+    if (box.min[0] < minX) minX = box.min[0];
+    if (box.min[1] < minY) minY = box.min[1];
+    if (box.min[2] < minZ) minZ = box.min[2];
+    if (box.max[0] > maxX) maxX = box.max[0];
+    if (box.max[1] > maxY) maxY = box.max[1];
+    if (box.max[2] > maxZ) maxZ = box.max[2];
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+}
+
+/**
+ * Computes the exact `[tx, ty, tz]` translation that seats a template with rotated local AABB
+ * `(tplMin, tplMax)` on `face` of `(targetMin, targetMax)` with signed normal offset `gap` mm.
+ * Tangential axes auto-center on the target bbox center when `explicitAt` is omitted, or use
+ * `explicitAt` world coordinates directly when provided (normal axis is always owned by `on`).
+ */
+export function computePlaceOnPosition(
+  target: Aabb3Tuple,
+  tpl: Aabb3Tuple,
+  face: BarocadFaceDirection,
+  gap: number,
+  explicitAt?: readonly [number, number, number],
+): [number, number, number] {
+  const cx = 0.5 * (target.min[0] + target.max[0]) - 0.5 * (tpl.min[0] + tpl.max[0]);
+  const cy = 0.5 * (target.min[1] + target.max[1]) - 0.5 * (tpl.min[1] + tpl.max[1]);
+  const cz = 0.5 * (target.min[2] + target.max[2]) - 0.5 * (tpl.min[2] + tpl.max[2]);
+  const tx = explicitAt ? explicitAt[0] : cx;
+  const ty = explicitAt ? explicitAt[1] : cy;
+  const tz = explicitAt ? explicitAt[2] : cz;
+  switch (face) {
+    case 'top':
+      return [tx, ty, target.max[2] + gap - tpl.min[2]];
+    case 'bottom':
+      return [tx, ty, target.min[2] - gap - tpl.max[2]];
+    case 'front':
+      return [target.max[0] + gap - tpl.min[0], ty, tz];
+    case 'back':
+      return [target.min[0] - gap - tpl.max[0], ty, tz];
+    case 'left':
+      return [tx, target.max[1] + gap - tpl.min[1], tz];
+    case 'right':
+      return [tx, target.min[1] - gap - tpl.max[1], tz];
+  }
+}
+
+export interface PlaceOnResolutionHooks {
+  readonly measureTargetWorldAabb?: (prefix: string) => Aabb3Tuple | null;
+  readonly measureTemplateRotatedAabb?: (
+    partName: string,
+    rot: readonly [number, number, number],
+    mirror?: MirrorPlane,
+  ) => Aabb3Tuple | null;
+}
+
+/**
+ * Resolves `place ... on <target>.<face> [gap=<mm>] [flush=true]` to an exact `[tx, ty, tz]` pose.
+ * Returns `baseAt` unchanged when `pl.on` is absent or when measurement hooks are unavailable
+ * (e.g. during anchor precomputation).
+ */
+export function resolvePlaceOnAt(
+  pl: PlaceStatement,
+  baseAt: [number, number, number],
+  plRot: readonly [number, number, number],
+  env: Readonly<Record<string, number>>,
+  placedTargets: ReadonlyMap<string, string>,
+  hooks?: PlaceOnResolutionHooks,
+  scopePrefix?: string,
+  scopeOffset?: readonly [number, number, number],
+): [number, number, number] {
+  if (!pl.on) return baseAt;
+  if (!hooks?.measureTargetWorldAabb || !hooks?.measureTemplateRotatedAabb) return baseAt;
+  const gap = pl.gapRaw !== undefined ? evalScalarExpr(pl.gapRaw, env, 'place gap') : 0;
+  if (!Number.isFinite(gap)) {
+    throw new Error(`place gap must be a finite number (mm), got "${pl.gapRaw}" (${gap})`);
+  }
+  const scopedKey = scopePrefix ? `${scopePrefix}.${pl.on.targetRef}` : pl.on.targetRef;
+  const resolvedPrefix = placedTargets.get(pl.on.targetRef) ?? scopedKey;
+  let targetAabb = hooks.measureTargetWorldAabb(resolvedPrefix);
+  if (!targetAabb && !placedTargets.has(pl.on.targetRef)) {
+    // Allow seating on a top-level flat body (e.g. `box housing ...`) even without `place housing`
+    targetAabb = scopePrefix ? hooks.measureTargetWorldAabb(pl.on.targetRef) : null;
+  }
+  if (!targetAabb) {
+    throw new Error(
+      `place ${pl.partName} on "${pl.on.targetRef}.${pl.on.face}": target part/instance "${pl.on.targetRef}" has not been placed yet`,
+    );
+  }
+  const tplAabb = hooks.measureTemplateRotatedAabb(pl.partName, plRot, pl.mirror);
+  if (!tplAabb) {
+    throw new Error(
+      `place ${pl.partName} on "${pl.on.targetRef}.${pl.on.face}": could not evaluate bounding box for "${pl.partName}"`,
+    );
+  }
+  const ox = scopeOffset?.[0] ?? 0;
+  const oy = scopeOffset?.[1] ?? 0;
+  const oz = scopeOffset?.[2] ?? 0;
+  const localTarget: Aabb3Tuple = ox !== 0 || oy !== 0 || oz !== 0
+    ? {
+        min: [targetAabb.min[0] - ox, targetAabb.min[1] - oy, targetAabb.min[2] - oz],
+        max: [targetAabb.max[0] - ox, targetAabb.max[1] - oy, targetAabb.max[2] - oz],
+      }
+    : targetAabb;
+  const explicitAt = pl.atRaw !== undefined ? baseAt : undefined;
+  return computePlaceOnPosition(localTarget, tplAabb, pl.on.face, gap, explicitAt);
 }

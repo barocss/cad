@@ -3166,3 +3166,200 @@ mate gm gear g1 g2 ratio=-1
   assert.ok(Math.abs(yaw1 - (-0.5)) < 1e-12, `expected g1 world yaw -0.5 rad, got ${yaw1}`);
   assert.ok(Math.abs(yaw2 - 0.5) < 1e-12, `expected g2 world yaw +0.5 rad (counter-rotating), got ${yaw2}`);
 });
+
+test('place ... on <target>.<face> seats all 6 canonical world faces with exact AABB contact and zero interference', () => {
+  const src = `
+part housing:
+  box body size=[80, 50, 30]
+part cap_z:
+  box plate size=[40, 20, 6]
+part cap_x:
+  box plate size=[8, 24, 16]
+part cap_y:
+  box plate size=[22, 10, 14]
+
+place housing as housing at=[10, -5, 15]
+place cap_z as on_top on housing.top
+place cap_z as on_bottom on housing.bottom
+place cap_x as on_front on housing.front
+place cap_x as on_back on housing.back
+place cap_y as on_left on housing.left
+place cap_y as on_right on housing.right
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  const boundsOf = (prefix: string) => {
+    const matches = ev.bodies.filter((b) => res.doc.bodies?.[b.key]?.name?.startsWith(`${prefix}.`) || res.doc.bodies?.[b.key]?.name === prefix);
+    assert.ok(matches.length >= 1, `expected body for ${prefix}`);
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (const b of matches) {
+      for (let a = 0; a < 3; a++) {
+        min[a] = Math.min(min[a], b.mesh.bounds.min[a]);
+        max[a] = Math.max(max[a], b.mesh.bounds.max[a]);
+      }
+    }
+    return { min, max };
+  };
+  const h = boundsOf('housing');
+  const cx = 0.5 * (h.min[0] + h.max[0]);
+  const cy = 0.5 * (h.min[1] + h.max[1]);
+  const cz = 0.5 * (h.min[2] + h.max[2]);
+  const eps = 1e-4;
+
+  const top = boundsOf('on_top');
+  assert.ok(Math.abs(top.min[2] - h.max[2]) < eps, `top contact: ${top.min[2]} vs ${h.max[2]}`);
+  assert.ok(Math.abs(0.5 * (top.min[0] + top.max[0]) - cx) < eps);
+  assert.ok(Math.abs(0.5 * (top.min[1] + top.max[1]) - cy) < eps);
+
+  const bot = boundsOf('on_bottom');
+  assert.ok(Math.abs(bot.max[2] - h.min[2]) < eps, `bottom contact: ${bot.max[2]} vs ${h.min[2]}`);
+  assert.ok(Math.abs(0.5 * (bot.min[0] + bot.max[0]) - cx) < eps);
+  assert.ok(Math.abs(0.5 * (bot.min[1] + bot.max[1]) - cy) < eps);
+
+  const front = boundsOf('on_front');
+  assert.ok(Math.abs(front.min[0] - h.max[0]) < eps, `front contact: ${front.min[0]} vs ${h.max[0]}`);
+  assert.ok(Math.abs(0.5 * (front.min[1] + front.max[1]) - cy) < eps);
+  assert.ok(Math.abs(0.5 * (front.min[2] + front.max[2]) - cz) < eps);
+
+  const back = boundsOf('on_back');
+  assert.ok(Math.abs(back.max[0] - h.min[0]) < eps, `back contact: ${back.max[0]} vs ${h.min[0]}`);
+  assert.ok(Math.abs(0.5 * (back.min[1] + back.max[1]) - cy) < eps);
+  assert.ok(Math.abs(0.5 * (back.min[2] + back.max[2]) - cz) < eps);
+
+  const left = boundsOf('on_left');
+  assert.ok(Math.abs(left.min[1] - h.max[1]) < eps, `left contact: ${left.min[1]} vs ${h.max[1]}`);
+  assert.ok(Math.abs(0.5 * (left.min[0] + left.max[0]) - cx) < eps);
+  assert.ok(Math.abs(0.5 * (left.min[2] + left.max[2]) - cz) < eps);
+
+  const right = boundsOf('on_right');
+  assert.ok(Math.abs(right.max[1] - h.min[1]) < eps, `right contact: ${right.max[1]} vs ${h.min[1]}`);
+  assert.ok(Math.abs(0.5 * (right.min[0] + right.max[0]) - cx) < eps);
+  assert.ok(Math.abs(0.5 * (right.min[2] + right.max[2]) - cz) < eps);
+
+  const clr = analyzeBarocadAssemblyClearance(res);
+  assert.equal(clr.hasInterference, false, 'expected zero interference across all 6 seated faces');
+  assert.equal(clr.volumetricInterferenceCount, 0);
+  assert.equal(clr.touchingCount, 6);
+
+  const rt = verifyBarocadRoundTripFixedPoint(src);
+  assert.equal(rt.ok, true, rt.ok ? '' : JSON.stringify(rt));
+});
+
+test('place ... on supports gap, flush, negative press-fit, chained stacking, rot, explicit at=, and trailing as', () => {
+  const stackSrc = `
+part base:
+  box b size=[60, 40, 20]
+part mid:
+  box b size=[40, 30, 12]
+part cap:
+  box b size=[20, 10, 6]
+part foot:
+  box b size=[8, 8, 5]
+part tab:
+  box b size=[30, 10, 6]
+
+place base at=[0, 0, 10]
+place mid on base.top flush=true as mid_part
+place cap on mid_part.top gap=0.5 as cap_part
+place foot on base.bottom at=[20, -12, 999]
+place tab as press_tab on base.front gap=-0.2 rot=[0, 90, 0]
+place tab on base.left rot=[0, 0, 90] gap=1.0 as side_tab
+`;
+  const res = compileBarocad(stackSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  const boundsOf = (prefix: string) => {
+    const b = ev.bodies.find((x) => res.doc.bodies?.[x.key]?.name?.startsWith(`${prefix}.`));
+    assert.ok(b, `missing body for ${prefix}`);
+    return b.mesh.bounds;
+  };
+  const eps = 1e-4;
+  const baseB = boundsOf('base_1');
+  const midB = boundsOf('mid_part');
+  const capB = boundsOf('cap_part');
+  const footB = boundsOf('foot_1');
+  const pressB = boundsOf('press_tab');
+  const sideB = boundsOf('side_tab');
+
+  // Chained stacking: base [0..20], mid [20..32] flush, cap [32.5..38.5] gap=0.5
+  assert.ok(Math.abs(midB.min[2] - baseB.max[2]) < eps, `mid flush: ${midB.min[2]} vs ${baseB.max[2]}`);
+  assert.ok(Math.abs(capB.min[2] - (midB.max[2] + 0.5)) < eps, `cap gap=0.5: ${capB.min[2]} vs ${midB.max[2] + 0.5}`);
+
+  // Explicit tangential at=[20, -12, 999] ignores Z and seats flush on bottom
+  assert.ok(Math.abs(0.5 * (footB.min[0] + footB.max[0]) - 20) < eps);
+  assert.ok(Math.abs(0.5 * (footB.min[1] + footB.max[1]) - (-12)) < eps);
+  assert.ok(Math.abs(footB.max[2] - baseB.min[2]) < eps);
+
+  // Rotated [0, 90, 0] tab has X-thickness 6 (was Z=6) and presses -0.2 into front (+X)
+  assert.ok(Math.abs((pressB.max[0] - pressB.min[0]) - 6) < eps);
+  assert.ok(Math.abs(pressB.min[0] - (baseB.max[0] - 0.2)) < eps);
+
+  // Trailing `as side_tab` with rot=[0, 0, 90] has Y-width 30 (was X=30) and gap=1.0 on left (+Y)
+  assert.ok(Math.abs((sideB.max[1] - sideB.min[1]) - 30) < eps);
+  assert.ok(Math.abs(sideB.min[1] - (baseB.max[1] + 1.0)) < eps);
+});
+
+test('place ... on rejects invalid face, missing target, dangling gap/flush, conflicting flush+gap, and non-finite gap', () => {
+  const cases: { name: string; src: string; expectRe: RegExp }[] = [
+    {
+      name: 'invalid face',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a.up',
+      expectRe: /Invalid place on face "up"/,
+    },
+    {
+      name: 'missing face dot',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a',
+      expectRe: /Invalid place on target "a"/,
+    },
+    {
+      name: 'unknown target',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a on missing.top',
+      expectRe: /target part\/instance "missing" has not been placed yet/,
+    },
+    {
+      name: 'gap without on',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a gap=0.5',
+      expectRe: /place gap= requires on/,
+    },
+    {
+      name: 'flush without on',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a flush=true',
+      expectRe: /place flush= requires on/,
+    },
+    {
+      name: 'flush=true with gap=',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a.top flush=true gap=1',
+      expectRe: /cannot combine flush=true with gap=/,
+    },
+    {
+      name: 'flush=false with on',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a.top flush=false',
+      expectRe: /flush=false is not supported/,
+    },
+    {
+      name: 'non-finite gap',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a.top gap=1/0',
+      expectRe: /Division by zero|finite/,
+    },
+    {
+      name: 'duplicate on',
+      src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a.top on a.bottom',
+      expectRe: /Duplicate "on" clause/,
+    },
+  ];
+  for (const tc of cases) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for ${tc.name}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('; '), tc.expectRe, `unexpected error for ${tc.name}: ${r.errors.join('; ')}`);
+    }
+  }
+});
