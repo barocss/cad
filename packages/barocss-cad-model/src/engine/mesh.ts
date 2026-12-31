@@ -639,7 +639,25 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     const matches: DisplayEdge[] = [];
     if (same) for (const d of same) {
       if (Boolean(d.boundary) !== openBoundary) continue;
-      if (straight ? d.straight && len(cross(norm(sub(d.b, d.a)), dir)) < 1e-9 && len(cross(sub(a, d.a), dir)) < 1e-6 : !d.straight && (near(d.a, a) || near(d.a, z) || near(d.b, a) || near(d.b, z))) {
+      if (straight) {
+        if (!d.straight) continue;
+        const d0 = norm(sub(d.b, d.a));
+        if (len(cross(d0, dir)) >= 1e-9 || len(cross(sub(a, d.a), dir)) >= 1e-6) continue;
+        // Require touching or overlapping 1D intervals so disjoint collinear edges split by a hole/cut
+        // never fuse into a single phantom edge spanning the gap (#6297). Out-of-order bridging pieces
+        // still fuse both existing chains via the multi-match loop below.
+        const joinTol = 1e-6 * Math.max(1, len(d.a), len(d.b), len(a), len(z));
+        const dLen = len(d0);
+        if (dLen < 0.5) {
+          if (!(near(d.a, a) || near(d.a, z))) continue;
+        } else {
+          const td0 = dot(sub(d.b, d.a), d0);
+          const tA = dot(sub(a, d.a), d0);
+          const tZ = dot(sub(z, d.a), d0);
+          if (Math.max(tA, tZ) < -joinTol || Math.min(tA, tZ) > td0 + joinTol) continue;
+        }
+        matches.push(d);
+      } else if (!d.straight && (near(d.a, a) || near(d.a, z) || near(d.b, a) || near(d.b, z))) {
         matches.push(d);
       }
     }
