@@ -4003,3 +4003,87 @@ explode axis=z factor=1.6 from=s1 z_ground=false
   assert.ok(Math.abs(hFromTopRaw.minZ - -3) < 1e-4, `expected raw h1 minZ=-3, got ${hFromTopRaw.minZ}`);
   assert.ok(Math.abs(sFromTopRaw.minZ - 0) < 1e-4, `expected raw s1 minZ=0, got ${sFromTopRaw.minZ}`);
 });
+
+test('#6364: asymmetric chamfer accepts d= d2= alias alongside d1= d2= and d= angle=, validates bounds, round-trips, and updates prompt', () => {
+  // 1. Symmetric d= remains unchanged
+  const symRes = verifyBarocadScript(
+    'box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d=2 edges=top',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(symRes.ok, true, symRes.errors.join('; '));
+  // Closed-form: V = 12000 - 0.5*2*2*140 + 4*(8/3)
+  const expectedSymVol = 12000 - 2 * 140 + (32 / 3);
+  assert.ok(Math.abs((symRes.totalVolumeMm3 ?? 0) - expectedSymVol) < 1e-3, `sym vol=${symRes.totalVolumeMm3}`);
+  assert.equal(symRes.roundTripVolRelErr, 0);
+
+  // 2. Two-distance d= d2= matches d1= d2= exactly (both closed-form volume and node fields)
+  const dD2Src = 'box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d=1.0 d2=3.0 along=top edges=top';
+  const d1D2Src = 'box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d1=1.0 d2=3.0 along=top edges=top';
+  const dD2C = compileBarocad(dD2Src);
+  const d1D2C = compileBarocad(d1D2Src);
+  assert.equal(dD2C.ok, true, dD2C.ok ? '' : dD2C.errors.join('; '));
+  assert.equal(d1D2C.ok, true, d1D2C.ok ? '' : d1D2C.errors.join('; '));
+  if (dD2C.ok && d1D2C.ok) {
+    const nA = dD2C.doc.nodes.find((n) => n.kind === 'chamfer');
+    const nB = d1D2C.doc.nodes.find((n) => n.kind === 'chamfer');
+    assert.deepEqual(nA, nB, 'd= d2= must compile to the exact same chamfer node as d1= d2=');
+    const dD2V = verifyBarocadScript(dD2Src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(dD2V.ok, true, dD2V.errors.join('; '));
+    // Closed-form: V = 12000 - 0.5*1*3*140 + 4*(1^2*3/3) = 11794.0
+    assert.ok(Math.abs((dD2V.totalVolumeMm3 ?? 0) - 11794.0) < 1e-3, `d= d2= vol=${dD2V.totalVolumeMm3}`);
+    assert.equal(dD2V.roundTripVolRelErr, 0);
+  }
+
+  // 3. Two-distance d= d2= with flip=true/false swaps legs
+  const flipFalseV = verifyBarocadScript(
+    'box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d=1.0 d2=3.0 flip=false edges=top',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  const flipTrueV = verifyBarocadScript(
+    'box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d=1.0 d2=3.0 flip=true edges=top',
+    { strictBrep: true, checkRoundTrip: true },
+  );
+  assert.equal(flipFalseV.ok, true, flipFalseV.errors.join('; '));
+  assert.equal(flipTrueV.ok, true, flipTrueV.errors.join('; '));
+  assert.ok(Math.abs((flipFalseV.totalVolumeMm3 ?? 0) - (flipTrueV.totalVolumeMm3 ?? 0)) > 1.0, 'flip=true must swap asymmetric legs');
+  assert.equal(flipFalseV.roundTripVolRelErr, 0);
+  assert.equal(flipTrueV.roundTripVolRelErr, 0);
+
+  // 4. Distance + angle without along= (flip=true round-trip)
+  const angleFlipC = compileBarocad('box plate size=[40, 30, 10] at=[0, 0, 5]\nchamfer plate d=2.0 angle=30 flip=true edges=top');
+  assert.equal(angleFlipC.ok, true, angleFlipC.ok ? '' : angleFlipC.errors.join('; '));
+  if (angleFlipC.ok) {
+    const dec = decompileStudioDocToBarocad(angleFlipC.doc);
+    assert.match(dec, /\bchamfer plate d=2 angle=30 flip=true edges=top\b/);
+    const rt = compileBarocad(dec);
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  }
+
+  // 5. Strict validation refusals
+  for (const [badSrc, pattern] of [
+    ['box p size=[40,30,10]\nchamfer p d=1 d2=2 angle=30 edges=top', /cannot combine angle= with d1\/d2|cannot combine angle= with d1=\/d2=/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 d1=1 d2=2 edges=top', /cannot combine d= with d1=/i],
+    ['box p size=[40,30,10]\nchamfer p d2=2 edges=top', /requires d=<mm> and d2=<mm>/i],
+    ['box p size=[40,30,10]\nchamfer p d1=1 edges=top', /requires both d1=<mm> and d2=<mm>/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 angle=0 edges=top', /strictly between 0 and 90/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 angle=-15 edges=top', /strictly between 0 and 90/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 angle=90 edges=top', /strictly between 0 and 90/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 angle=120 edges=top', /strictly between 0 and 90/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 angle=1/0 edges=top', /division by zero|finite|strictly between 0 and 90/i],
+    ['box p size=[40,30,10]\nchamfer p d=0 d2=2 edges=top', /positive d/i],
+    ['box p size=[40,30,10]\nchamfer p d=-1 d2=2 edges=top', /positive d/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 d2=0 edges=top', /positive d2/i],
+    ['box p size=[40,30,10]\nchamfer p d=1 d2=-2 edges=top', /positive d2/i],
+  ] as const) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0]!, pattern, `unexpected error for "${badSrc}": ${res.errors[0]}`);
+      assert.equal(res.diagnostic?.kind, 'invalid_params', `got ${res.diagnostic?.kind} for: ${badSrc}`);
+    }
+  }
+
+  // 6. Prompt documents asymmetric chamfer within budget
+  assert.match(BAROCAD_SYSTEM_PROMPT, /chamfer <targetId> d=<e> \[d2=<e>\|angle=<deg>\] \[flip=true\|false\|along=<face>\]/);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+});

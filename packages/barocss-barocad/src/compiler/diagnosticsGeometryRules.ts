@@ -532,7 +532,7 @@ export function matchSpecificGeometryRefusal(
   if (/\bchamfer\s+(?:cannot combine|asymmetric 2-distance requires|angle must be|along="[^"]*"\s+is not adjacent|along=\s+requires)\b/i.test(msg)) {
     const param = /\balong\b/i.test(msg) ? 'along' : /\bangle\b/i.test(msg) ? 'angle' : /\bd[12]\b/i.test(msg) ? 'd1' : 'd';
     return invalidParam(
-      'Use d=<mm>, d=<mm> angle=<deg> (0 < angle < 90), or d1=<mm> d2=<mm>, and ensure along=<face> touches the selected edges.',
+      'Use d=<mm>, d=<mm> angle=<deg> (0 < angle < 90), d=<mm> d2=<mm>, or d1=<mm> d2=<mm>, and ensure along=<face> touches the selected edges.',
       param,
     );
   }
