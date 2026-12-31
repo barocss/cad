@@ -72,7 +72,7 @@ ${BAROCAD_DOMAIN_PACKS.enclosure}
 [Modifiers, Face Editing, Booleans & Text]
 transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]]
 clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]]
-fillet <targetId> r=<e> [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex] [continuity=g1|g2]
+fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex] [continuity=g1|g2]
   [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
 chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex]
 split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]|tool=<cutterId>} [at=<e>] [gap=<e>]

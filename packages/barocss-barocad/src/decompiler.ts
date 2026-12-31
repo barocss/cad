@@ -1,4 +1,5 @@
 import { type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { formatDecompiledFilletRadius } from './compiler/variableFilletHelper.js';
 import { emitDecompiledDatums } from './compiler/datumBuilder.js';
 import { tryDecompileMixedCurveSweepPath } from './decompiler/sketchChainEmitter.js';
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
@@ -791,15 +792,10 @@ export function decompileStudioDocToBarocad(
     if (node.kind === 'fillet') {
       const parentId = refId(node.parent);
       if (!parentId) continue;
-      const r = numDim(node.radius, params, 1);
+      const radArg = formatDecompiledFilletRadius(node.radii, node.radius, numDim as (dim: never, params: Record<string, number>, fallback?: number) => number, params, fmtNum);
       const edgesArg = inferDecompiledEdgeFilterArg(doc, node);
-      const extras = [
-        node.continuity ? `continuity=${node.continuity}` : '',
-        node.corner ? `corner=${node.corner}` : '',
-        node.cornerSolution ? `corner_solution=${node.cornerSolution}` : '',
-        node.setback !== undefined ? `setback=${fmtNum(numDim(node.setback, params, 1))}` : '',
-      ].filter(Boolean).join(' ');
-      lines.push(`fillet ${parentId} r=${fmtNum(r)}${edgesArg}${extras ? ` ${extras}` : ''}`);
+      const extras = [node.continuity ? `continuity=${node.continuity}` : '', node.corner ? `corner=${node.corner}` : '', node.cornerSolution ? `corner_solution=${node.cornerSolution}` : '', node.setback !== undefined ? `setback=${fmtNum(numDim(node.setback, params, 1))}` : ''].filter(Boolean).join(' ');
+      lines.push(`fillet ${parentId} ${radArg}${edgesArg}${extras ? ` ${extras}` : ''}`);
       bodyIdOfNode.set(i, parentId);
       tf.emitTrailingTransformIfNeeded(parentId, i, lines);
       continue;

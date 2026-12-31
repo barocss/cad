@@ -219,6 +219,8 @@ export const VALID_TRANSFORM_KEYS: ReadonlySet<string> = new Set([
 export const VALID_FILLET_KEYS: ReadonlySet<string> = new Set([
   'r',
   'radius',
+  'r1',
+  'r2',
   'edges',
   'continuity',
   'corner',

@@ -25,6 +25,7 @@ import {
   type EdgeSetBinding,
 } from './precisionEdgeSelectors.js';
 import { applySelectiveEdgeFinishFallback } from './selectiveEdgeFinish.js';
+import { buildVariableFilletBatches, parseFilletRadiusSpec, type FilletRadiusSpec, type FilletRadiusStation } from './variableFilletHelper.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
   isGuaranteedSafeInteriorBoxHole,
@@ -789,10 +790,11 @@ export function tryEmitBodyModifierStatement(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, op === 'fillet' ? VALID_FILLET_KEYS : VALID_CHAMFER_KEYS, op);
     let val = 0;
+    let filletSpec: FilletRadiusSpec | undefined;
     let chamferProfile: ChamferProfileSpec | undefined;
     if (op === 'fillet') {
-      val = evalLengthExpr(kv.r ?? kv.radius ?? '', env, 'fillet r');
-      if (!Number.isFinite(val) || val <= 0) throw new Error('fillet requires positive r');
+      filletSpec = parseFilletRadiusSpec(kv, env);
+      val = filletSpec.radius;
     } else {
       chamferProfile = parseChamferProfileOptions(kv, env);
       val = chamferProfile.distance;
@@ -853,22 +855,16 @@ export function tryEmitBodyModifierStatement(
     if (!isStrictG2 && unresolvedEdges.length > 0) {
       for (const u of unresolvedEdges) {
         const kindTag = u.res.reason === 'ambiguous' ? 'ambiguous' : 'missing';
-        ctx.warnings.push(
-          `Line ${lineNo}: skipped ${op} edge "${u.req}" on "${targetId}" (${kindTag} edge "${u.req}"${formatRefCandidatesSuffix(u.res)})`,
-        );
+        ctx.warnings.push(`Line ${lineNo}: skipped ${op} edge "${u.req}" on "${targetId}" (${kindTag} edge "${u.req}"${formatRefCandidatesSuffix(u.res)})`);
       }
     }
     if (edgeNames.length === 0) {
-      if (isStrictG2) {
-        throw new Error(`fillet continuity/corner G2 on "${targetId}" matched 0 edges`);
-      }
+      if (isStrictG2) throw new Error(`fillet continuity/corner G2 on "${targetId}" matched 0 edges`);
       if (!explicitEdgeKeys || unresolvedEdges.length === 0) {
         let zeroMsg: string;
-        if (explicitEdgeKeys) {
-          zeroMsg = 'explicit edges list matched 0 edges';
-        } else if (edgeFilter === 'all') {
-          zeroMsg = 'no edges found';
-        } else {
+        if (explicitEdgeKeys) zeroMsg = 'explicit edges list matched 0 edges';
+        else if (edgeFilter === 'all') zeroMsg = 'no edges found';
+        else {
           const suggestions: string[] = [];
           for (const cand of EDGE_FILTER_CANDIDATES) {
             if (cand === edgeFilter) continue;
@@ -881,9 +877,13 @@ export function tryEmitBodyModifierStatement(
         ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${zeroMsg})`);
       }
     } else {
-      const batches = op === 'chamfer' && chamferProfile?.along
-        ? resolveChamferAlongBatches(chamferProfile, edgeNames, targetId, slice.body, localBodies, ctx, scope)
-        : [{ edges: edgeNames, flip: chamferProfile?.flip }];
+      const varRes = op === 'fillet' && filletSpec?.mode === 'variable'
+        ? buildVariableFilletBatches(slice.body.mesh, edgeNames, filletSpec.r1, filletSpec.r2) : undefined;
+      if (varRes && !varRes.ok) throw new Error(varRes.reason);
+      const batches: readonly { readonly edges: string[]; readonly flip?: boolean; readonly radii?: FilletRadiusStation[] }[] = varRes?.ok
+        ? varRes.batches : op === 'chamfer' && chamferProfile?.along
+          ? resolveChamferAlongBatches(chamferProfile, edgeNames, targetId, slice.body, localBodies, ctx, scope)
+          : [{ edges: edgeNames, flip: chamferProfile?.flip }];
       let curNodeIdx = target.nodeIdx;
       let curSide: Side = target.side ?? 'solid';
       let anyCommitted = false;
@@ -895,6 +895,7 @@ export function tryEmitBodyModifierStatement(
                 parent: { node: parentNodeIdx, side: parentSide },
                 edges,
                 radius: val,
+                ...(batch.radii ? { radii: batch.radii } : {}),
                 ...(continuity ? { continuity } : {}),
                 ...(corner ? { corner } : {}),
                 ...(cornerSolution ? { cornerSolution } : {}),

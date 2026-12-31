@@ -4793,3 +4793,95 @@ test('#6387: shell multi-thickness (floor_t, ceiling_t, face_thickness) matches 
     }
   }
 });
+
+test('variable-radius fillet r1=/r2= compiles genuine radii stations, passes strict B-Rep, decompiles, and refuses invalid inputs (#6388)', () => {
+  const evalSingleVol = (src: string): { vol: number; res: Extract<ReturnType<typeof compileBarocad>, { ok: true }> } => {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, res.ok ? '' : `compile failed for:\n${src}\n${res.errors.join('; ')}`);
+    assert.equal(res.kernelErrors.length, 0, `kernel errors for:\n${src}\n${res.kernelErrors.join('; ')}`);
+    assert.equal(res.warnings.length, 0, `unexpected warnings for:\n${src}\n${res.warnings.join('; ')}`);
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) throw new Error('eval failed');
+    assert.equal(ev.bodies.length, 1);
+    const breps = partBreps(res.doc);
+    assert.ok(breps.length >= 1);
+    for (const { brep } of breps) {
+      assert.equal(checkBrep(brep, { strict: true }).valid, true, `strict B-Rep failed for:\n${src}`);
+    }
+    return { vol: ev.bodies[0].volume, res };
+  };
+
+  // 1. Single vertical edge: r1=1 -> r2=4 vs uniform r=1, r=2.5 (average), r=4.
+  const boxVol = 40 * 40 * 30;
+  const rSmall = evalSingleVol('box b size=[40,40,30]\nfillet b r=1 edges=where(axis=z, x>0, y>0)');
+  const rAvg = evalSingleVol('box b size=[40,40,30]\nfillet b r=2.5 edges=where(axis=z, x>0, y>0)');
+  const rLarge = evalSingleVol('box b size=[40,40,30]\nfillet b r=4 edges=where(axis=z, x>0, y>0)');
+  const rVar = evalSingleVol('box b size=[40,40,30]\nfillet b r1=1 r2=4 edges=where(axis=z, x>0, y>0)');
+
+  assert.ok(rLarge.vol < rVar.vol, `expected vol(r=4)=${rLarge.vol} < vol(r1=1,r2=4)=${rVar.vol}`);
+  assert.ok(rVar.vol < rSmall.vol, `expected vol(r1=1,r2=4)=${rVar.vol} < vol(r=1)=${rSmall.vol}`);
+  assert.ok(rSmall.vol < boxVol, `expected vol(r=1)=${rSmall.vol} < boxVol=${boxVol}`);
+
+  // Verify the node stores true variable radii stations (not uniform average).
+  const filletNode = rVar.res.doc.nodes.find((n) => n.kind === 'fillet');
+  assert.ok(filletNode && filletNode.kind === 'fillet', 'expected fillet node');
+  assert.ok(Array.isArray(filletNode.radii) && filletNode.radii.length === 2, 'expected 2 radii stations');
+  assert.equal(filletNode.radii[0].radius, 1);
+  assert.equal(filletNode.radii[1].radius, 4);
+  assert.equal(filletNode.radii[0].atEnd, true);
+  assert.equal(filletNode.radii[1].atEnd, true);
+
+  // Analytic linear-taper volume check: integral of (1 - pi/4) * r(t)^2 dt over L=30,
+  // where r(t) = r1 + (r2 - r1) * t => mean(r^2) = (r1^2 + r1*r2 + r2^2) / 3 = 7,
+  // vs uniform average r_avg = 2.5 => r_avg^2 = 6.25 (strictly smaller cut than tapered!).
+  assert.ok(
+    rVar.vol < rAvg.vol - 1,
+    `expected tapered vol(${rVar.vol}) < uniform-average vol(${rAvg.vol}) since (r1^2+r1*r2+r2^2)/3=7 > 2.5^2=6.25`,
+  );
+  const expectedCut = (1 - Math.PI / 4) * 30 * (1 * 1 + 1 * 4 + 4 * 4) / 3;
+  const actualCut = boxVol - rVar.vol;
+  assert.ok(
+    Math.abs(actualCut - expectedCut) < expectedCut * 0.08,
+    `expected variable fillet cut ~${expectedCut.toFixed(2)} mm^3, got ${actualCut.toFixed(2)} mm^3`,
+  );
+
+  // Decompiler must preserve r1/r2 instead of collapsing to r=.
+  const decompiled = decompileStudioDocToBarocad(rVar.res.doc);
+  assert.match(decompiled, /\bfillet\s+b\s+r1=1\s+r2=4\b/, `decompiler dropped r1/r2:\n${decompiled}`);
+
+  // 2. Parametric expressions for r1/r2.
+  const rParam = evalSingleVol('param ra = 1mm\nparam rb = 4mm\nbox b size=[40,40,30]\nfillet b r1=ra r2=rb edges=where(axis=z, x>0, y>0)');
+  assert.ok(Math.abs(rParam.vol - rVar.vol) < 1e-4, 'parametric r1/r2 must match literal r1/r2 volume');
+
+  // 3. Disjoint multi-edge variable-radius fillet (4 vertical edges of box).
+  const multiSmall = evalSingleVol('box b size=[40,40,30]\nfillet b r=1 edges=vertical');
+  const multiLarge = evalSingleVol('box b size=[40,40,30]\nfillet b r=3 edges=vertical');
+  const multiVar = evalSingleVol('box b size=[40,40,30]\nfillet b r1=1 r2=3 edges=vertical');
+  assert.ok(
+    multiLarge.vol < multiVar.vol && multiVar.vol < multiSmall.vol,
+    `expected multi-edge monotonic volumes: ${multiLarge.vol} < ${multiVar.vol} < ${multiSmall.vol}`,
+  );
+
+  // 4. Strict validation refusals.
+  const badVarCases: readonly { readonly src: string; readonly re: RegExp }[] = [
+    { src: 'box b size=[20,20,20]\nfillet b r=2 r1=1 r2=3 edges=where(axis=z, x>0, y>0)', re: /cannot combine r=\/radius= with variable-radius r1=\/r2=/i },
+    { src: 'box b size=[20,20,20]\nfillet b radius=2 r1=1 r2=3 edges=where(axis=z, x>0, y>0)', re: /cannot combine r=\/radius= with variable-radius r1=\/r2=/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=2 edges=where(axis=z, x>0, y>0)', re: /requires both r1= and r2=/i },
+    { src: 'box b size=[20,20,20]\nfillet b r2=2 edges=where(axis=z, x>0, y>0)', re: /requires both r1= and r2=/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=0 r2=2 edges=where(axis=z, x>0, y>0)', re: /positive finite r1/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=-1 r2=2 edges=where(axis=z, x>0, y>0)', re: /positive finite r1/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=2 r2=0 edges=where(axis=z, x>0, y>0)', re: /positive finite r2/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=2 r2=-3 edges=where(axis=z, x>0, y>0)', re: /positive finite r2/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=1/0 r2=2 edges=where(axis=z, x>0, y>0)', re: /Division by zero|positive finite r1/i },
+    { src: 'box b size=[20,20,20]\nfillet b r1=2 r2=0/0 edges=where(axis=z, x>0, y>0)', re: /Division by zero|positive finite r2/i },
+    { src: 'cylinder c r=10 h=20\nfillet c r1=1 r2=3 edges=top', re: /closed loop|two distinct endpoints/i },
+  ];
+  for (const tc of badVarCases) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for:\n${tc.src}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('\n'), tc.re, `unexpected error for:\n${tc.src}`);
+    }
+  }
+});
