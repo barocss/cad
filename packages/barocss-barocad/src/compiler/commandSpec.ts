@@ -234,7 +234,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   place: {
     name: 'place',
     domain: 'render_mate',
-    keys: ['at', 'rot', 'color', 'material', 'mirror', 'mirror_keep', 'pattern', 'gap', 'flush', 'coaxial'],
+    keys: ['at', 'rot', 'color', 'material', 'mirror', 'mirror_keep', 'pattern', 'gap', 'flush', 'coaxial', 'align', 'align_offset', 'offset', 'tangent'],
     example: 'part a:\n  box b size=[10,10,10]\nplace a as a1 at=[20,0,0]',
   },
   sheet: {

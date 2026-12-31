@@ -263,7 +263,7 @@ part <name> [color=...] [material=<m>] [process="<str>"] [finish_spec="<str>"] [
   <geometry/let>
 subassembly <name> [color=...] [material=<m>] [at=...] [rot=...]:
   place <tpl> [as <id>] [at=...] [rot=...] [material=<m>] | repeat ... | mate ...
-place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush|flush=true]] [coaxial=<host>.<bore|bore_<n>|shaft|axis|<face>>]
+place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush|flush=true]] [coaxial=<host>.<bore|bore_<n>|shaft|axis|<face>>] [align=<target>.<face> [align_offset=<e>]] [tangent=<target>.<face|outer>]
   [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]  # mirror reflects seed at/rot even if mirror_keep=false (pass pre-mirror coords)
   [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])] [material=<m>]
 cutaway {plane=x|y|z [offset=<e>] [keep=positive|negative] | quadrant=[±a,±b] [offset=[o1,o2]]} [exclude=[id,...]]  # plane=x|y|z only (not xy|xz|yz); keep= invalid with quadrant
