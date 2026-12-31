@@ -6,6 +6,7 @@ import {
   partitionBarocadSourceLines,
 } from './compiler/assemblyAndRepeat.js';
 import { measureEmittedTargetAabb } from './compiler/placeTransforms.js';
+import { measureEmittedCoaxialAxis } from './compiler/placeCoaxialHelper.js';
 import { anchorsMapToRecord } from './compiler/anchorHelpers.js';
 import { precomputePlacedAnchors } from './compiler/anchorPrecompute.js';
 import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
@@ -321,6 +322,8 @@ function compileBarocadInternal(
       anchorsOut: anchorsMap,
       validateSubassemblyAnchors: true,
       measureTargetWorldAabb: (prefix) => measureEmittedTargetAabb(emittedBodies, sliceCtx, prefix),
+      measureTargetCoaxialAxis: (prefix, ref, preferredAxis) =>
+        measureEmittedCoaxialAxis(emittedBodies, sliceCtx, prefix, ref, preferredAxis),
       measureTemplateRotatedAabb,
     },
   );
