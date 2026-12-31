@@ -3751,3 +3751,154 @@ test('min_z comparison absorbs 1e-6 mm cutaway drift while rejecting genuine off
   assert.equal(realOffsetRes[1].passed, false);
   assert.equal(realOffsetRes[2].passed, true);
 });
+
+test('filleted box check min_z and grounded use exact mesh Z instead of NURBS control-point AABB (#6346)', () => {
+  const src = `
+part base_plate:
+  box base_body size=[160, 110, 10] at=[0, 0, 5]
+  fillet base_body r=2.0
+place base_plate as base
+check min_z == 0
+check grounded == true
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.checks.length, 2);
+  assert.equal(res.checks[0].passed, true, `min_z check failed: ${JSON.stringify(res.checks[0])}`);
+  assert.ok(Math.abs(res.checks[0].lhs) < 1e-6, `expected min_z ≈ 0, got ${res.checks[0].lhs}`);
+  assert.equal(res.checks[1].passed, true, `grounded check failed: ${JSON.stringify(res.checks[1])}`);
+  assert.equal(res.checks[1].lhs, 1);
+});
+
+test('explode grid=true z_ground=true keeps rotated filleted/revolved bodies grounded (#6348)', () => {
+  const src = `
+part walnut_housing:
+  sketch sk_outer on xy:
+    rect w=120 h=120 r=22
+  extrude housing from sk_outer depth=68
+  fillet housing r=2 edges=bottom
+  shell housing t=9 open=top
+
+part brass_insert:
+  sketch sk_ins on xz:
+    polygon [[2.6, 0], [4.45, 0], [4.45, 9.6], [4.05, 10.4], [2.6, 10.4]]
+  revolve ins_body from sk_ins axis=z angle=360
+
+explode grid=true z_ground=true gap=22
+
+place walnut_housing as housing at=[0, 34, 60] rot=[90, 0, 0]
+place brass_insert   as ins_tr  at=[40.5, -17.5, 100.5] rot=[90, 0, 0]
+
+check min_z >= 0
+check grounded == true
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  assert.equal(res.checks.length, 2);
+  assert.equal(res.checks[0].passed, true, `min_z check failed: ${JSON.stringify(res.checks[0])}`);
+  assert.ok(res.checks[0].lhs >= -1e-6, `expected min_z >= 0, got ${res.checks[0].lhs}`);
+  assert.equal(res.checks[1].passed, true, `grounded check failed: ${JSON.stringify(res.checks[1])}`);
+  assert.equal(res.checks[1].lhs, 1);
+});
+
+test('explode grid=true keeps engrave mode=decal text attached to its host part (#6347)', () => {
+  const src = `
+material ink_white base="#f0f2f5" metalness=0.0 roughness=0.45
+part base_plate:
+  box base_body size=[60, 50, 8] at=[0, 0, 4]
+part lid_plate:
+  box lid_body size=[48, 40, 4] at=[0, 0, 2]
+  engrave lid_body text="PMU-1" face=top size=9 depth=0.3 mode=decal material=ink_white at=[0, 0]
+place base_plate as base
+place lid_plate as lid on base.top flush
+explode grid=true z_ground=true gap=22
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+
+  const evalRes = evaluateDoc(res.doc, 1);
+  assert.equal(evalRes.ok, true);
+  if (!evalRes.ok) return;
+
+  const boxOf = (nameSubstr: string) => {
+    const b = evalRes.bodies.find((entry) => (res.doc.bodies?.[entry.key]?.name ?? '').includes(nameSubstr));
+    assert.ok(b, `missing body matching "${nameSubstr}"`);
+    const pos = b.mesh.positions;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      if (pos[i] < minX) minX = pos[i];
+      if (pos[i] > maxX) maxX = pos[i];
+      if (pos[i + 1] < minY) minY = pos[i + 1];
+      if (pos[i + 1] > maxY) maxY = pos[i + 1];
+      if (pos[i + 2] < minZ) minZ = pos[i + 2];
+      if (pos[i + 2] > maxZ) maxZ = pos[i + 2];
+    }
+    return { key: b.key, minX, minY, minZ, maxX, maxY, maxZ };
+  };
+
+  const base = boxOf('base.base_body');
+  const lid = boxOf('lid.lid_body');
+  const decal = boxOf('__text_decal_lid_body');
+
+  // With only 2 host parts in a grid (cols=2, rows=1), lid sits in cell (1,0) next to base
+  // with gap=22 mm, and both hosts are grounded at z = 0.
+  assert.ok(Math.abs(base.minZ) < 1e-5, `expected base minZ=0, got ${base.minZ}`);
+  assert.ok(Math.abs(lid.minZ) < 1e-5, `expected lid minZ=0, got ${lid.minZ}`);
+  assert.ok(Math.abs(lid.minX - (base.maxX + 22)) < 1e-3, `expected lid next to base at x=${base.maxX + 22}, got ${lid.minX}`);
+
+  // Decal must ride inside the lid XY footprint and sit on top of lid.maxZ, not on z=0 in its own cell.
+  assert.ok(decal.minX >= lid.minX - 1e-3 && decal.maxX <= lid.maxX + 1e-3, `decal X [${decal.minX}, ${decal.maxX}] outside lid X [${lid.minX}, ${lid.maxX}]`);
+  assert.ok(decal.minY >= lid.minY - 1e-3 && decal.maxY <= lid.maxY + 1e-3, `decal Y [${decal.minY}, ${decal.maxY}] outside lid Y [${lid.minY}, ${lid.maxY}]`);
+  assert.ok(decal.minZ >= lid.maxZ - 0.1 && decal.minZ <= lid.maxZ + 0.5, `decal Z ${decal.minZ} not seated on lid top ${lid.maxZ}`);
+
+  // barocad:decal metadata must stay linked to the exploded lid body key.
+  assert.equal(res.doc.render?.materials?.[`barocad:decal:${decal.key}`], lid.key);
+});
+
+test('computeAssemblyMinZ prefers exact mesh positions over conservative control-point AABB and falls back when mesh absent', () => {
+  const run = (body: Record<string, unknown>) => {
+    const checksOut: { expr: string; passed: boolean; lhs: number; rhs: number }[] = [];
+    const errorsOut: string[] = [];
+    evaluateDeferredAssemblyChecksImpl(
+      [{ lineNo: 1, expr: 'min_z == 0', lhsRaw: 'min_z', op: '==', rhsRaw: '0', env: {} }],
+      { nodes: [] } as never,
+      new Map(),
+      { ok: true, bodies: [] } as never,
+      checksOut,
+      errorsOut,
+      {
+        buildPreparedBodies: () => [body as never],
+        measurePair: () => null,
+        pairKey: (a, b) => `${a}|${b}`,
+        touchTolMm: 0.25,
+        interferenceVolTolMm3: 1e-3,
+      },
+    );
+    assert.equal(errorsOut.length, 0, errorsOut.join('; '));
+    return checksOut[0];
+  };
+
+  const withMeshAndOvershootAabb = run({
+    id: 'filleted',
+    key: 'n0:solid',
+    aabb: { minX: -10, minY: -10, minZ: -1.012, maxX: 10, maxY: 10, maxZ: 10 },
+    mesh: { positions: new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 10]), indices: new Uint32Array([0, 1, 2]) },
+  });
+  assert.equal(withMeshAndOvershootAabb.lhs, 0);
+  assert.equal(withMeshAndOvershootAabb.passed, true);
+
+  const withoutMeshFallsBackToAabb = run({
+    id: 'synthetic',
+    key: 'n1:solid',
+    aabb: { minX: -10, minY: -10, minZ: -0.5, maxX: 10, maxY: 10, maxZ: 10 },
+  });
+  assert.equal(withoutMeshFallsBackToAabb.lhs, -0.5);
+  assert.equal(withoutMeshFallsBackToAabb.passed, false);
+});

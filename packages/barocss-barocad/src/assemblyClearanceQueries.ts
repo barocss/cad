@@ -335,14 +335,20 @@ function computeAssemblyMinZ<TBody extends PreparedAssemblyBodyRef>(
   }
   let minZ = Infinity;
   for (const body of bodies) {
-    let bodyMinZ = body.aabb?.minZ;
-    if (bodyMinZ === undefined && body.mesh && body.mesh.positions.length >= 3) {
+    let bodyMinZ: number | undefined;
+    // Prefer exact tessellated world mesh vertex Z bounds over conservative B-Rep
+    // control-point AABBs (rational NURBS fillet corners & revolved cylinders overshoot
+    // the true surface by ~0.4–0.5 * r, causing false min_z / grounded failures).
+    if (body.mesh && body.mesh.positions.length >= 3) {
       let localMin = Infinity;
       for (let i = 2; i < body.mesh.positions.length; i += 3) {
         const z = body.mesh.positions[i];
         if (Number.isFinite(z) && z < localMin) localMin = z;
       }
       if (Number.isFinite(localMin)) bodyMinZ = localMin;
+    }
+    if (bodyMinZ === undefined) {
+      bodyMinZ = body.aabb?.minZ;
     }
     if (bodyMinZ === undefined || !Number.isFinite(bodyMinZ)) {
       throw new Error(`min_z/grounded: body "${body.id}" has no valid world Z bound`);

@@ -142,18 +142,73 @@ interface ExplodeTargetBody {
   readonly max: readonly [number, number, number];
 }
 
+function buildDecalHostKeyMap(
+  doc: StudioDoc,
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+  presentKeys: ReadonlySet<string>,
+): Map<string, string> {
+  const rawParent = new Map<string, string>();
+  for (const rec of emittedBodies.values()) {
+    if (!rec.decalOf && rec.decalTargetNodeIdx === undefined) continue;
+    const decalKey = bodyKey({ node: rec.nodeIdx, side: rec.side ?? 'solid' }, doc.nodes);
+    if (!presentKeys.has(decalKey)) continue;
+    const hostRec = rec.decalOf ? emittedBodies.get(rec.decalOf) : undefined;
+    const hostKey = hostRec
+      ? bodyKey({ node: hostRec.nodeIdx, side: hostRec.side ?? 'solid' }, doc.nodes)
+      : rec.decalTargetNodeIdx !== undefined
+        ? bodyKey({ node: rec.decalTargetNodeIdx, side: 'solid' }, doc.nodes)
+        : undefined;
+    if (hostKey && hostKey !== decalKey && presentKeys.has(hostKey)) {
+      rawParent.set(decalKey, hostKey);
+    }
+  }
+  const materials = doc.render?.materials;
+  if (materials) {
+    const prefix = 'barocad:decal:';
+    for (const [mk, mv] of Object.entries(materials)) {
+      if (!mk.startsWith(prefix)) continue;
+      const decalKey = mk.slice(prefix.length);
+      if (rawParent.has(decalKey)) continue;
+      if (mv && mv !== decalKey && presentKeys.has(decalKey) && presentKeys.has(mv)) {
+        rawParent.set(decalKey, mv);
+      }
+    }
+  }
+  // Resolve chains (e.g. nested decal attachments) with cycle protection.
+  const resolved = new Map<string, string>();
+  for (const decalKey of rawParent.keys()) {
+    const seen = new Set<string>([decalKey]);
+    let cur = rawParent.get(decalKey);
+    while (cur && rawParent.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = rawParent.get(cur);
+    }
+    if (cur && !seen.has(cur)) {
+      resolved.set(decalKey, cur);
+    }
+  }
+  return resolved;
+}
+
 function collectExplodeTargets(
   doc: StudioDoc,
   bodies: readonly SliceBody[],
-): ExplodeTargetBody[] {
-  const out: ExplodeTargetBody[] = [];
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+): {
+  targets: ExplodeTargetBody[];
+  hostTargets: ExplodeTargetBody[];
+  decalToHostKey: Map<string, string>;
+} {
+  const targets: ExplodeTargetBody[] = [];
+  const presentKeys = new Set<string>();
   for (const body of bodies) {
     const ref = bodyNodeOf(doc.nodes, body.key);
     if (!ref) continue;
     const aabb = computeAabbFromSliceBody(body);
     if (!aabb) continue;
     const metaName = doc.bodies?.[body.key]?.name;
-    out.push({
+    presentKeys.add(body.key);
+    targets.push({
       key: body.key,
       name: metaName && metaName.length > 0 ? metaName : body.key,
       nodeIdx: ref.node,
@@ -162,8 +217,10 @@ function collectExplodeTargets(
       max: aabb.max,
     });
   }
-  out.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
-  return out;
+  targets.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+  const decalToHostKey = buildDecalHostKeyMap(doc, emittedBodies, presentKeys);
+  const hostTargets = targets.filter((t) => !decalToHostKey.has(t.key));
+  return { targets, hostTargets, decalToHostKey };
 }
 
 function computeExplodeShifts(
@@ -319,9 +376,22 @@ export function applyExplodeDirective(
   renderSpec?: BarocadRenderSpec,
 ): { changed: boolean; doc: StudioDoc; renderSpec?: BarocadRenderSpec } {
   if (!evalRes.ok) return { changed: false, doc, renderSpec };
-  const targets = collectExplodeTargets(doc, evalRes.bodies);
-  const shifts = computeExplodeShifts(directive, targets, errors);
+  const { targets, hostTargets, decalToHostKey } = collectExplodeTargets(
+    doc,
+    evalRes.bodies,
+    emittedBodies,
+  );
+  const shifts = computeExplodeShifts(directive, hostTargets, errors);
   if (!shifts) return { changed: false, doc, renderSpec };
+
+  // Propagate each host body's exact shift to its attached decal helper bodies so
+  // decals stay glued to their host instead of occupying separate grid cells.
+  for (const [decalKey, hostKey] of decalToHostKey) {
+    const hostShift = shifts.get(hostKey);
+    if (hostShift) {
+      shifts.set(decalKey, hostShift);
+    }
+  }
 
   const keyMap = new Map<string, string>();
   const movedByNodeSide = new Map<string, { newIdx: number }>();
@@ -369,8 +439,17 @@ export function applyExplodeDirective(
   for (const [id, rec] of emittedBodies) {
     const recSide: Side = rec.side ?? 'solid';
     const moved = movedByNodeSide.get(`${rec.nodeIdx}:${recSide}`);
-    if (moved) {
-      emittedBodies.set(id, { ...rec, nodeIdx: moved.newIdx, side: 'solid' });
+    const nextDecalTargetNodeIdx =
+      rec.decalTargetNodeIdx !== undefined
+        ? (movedByNodeSide.get(`${rec.decalTargetNodeIdx}:solid`)?.newIdx ?? rec.decalTargetNodeIdx)
+        : undefined;
+    const decalTargetChanged = nextDecalTargetNodeIdx !== rec.decalTargetNodeIdx;
+    if (moved || decalTargetChanged) {
+      emittedBodies.set(id, {
+        ...rec,
+        ...(moved ? { nodeIdx: moved.newIdx, side: 'solid' as Side } : {}),
+        ...(nextDecalTargetNodeIdx !== undefined ? { decalTargetNodeIdx: nextDecalTargetNodeIdx } : {}),
+      });
     }
   }
 
