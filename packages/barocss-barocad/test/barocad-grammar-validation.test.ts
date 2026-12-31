@@ -50,7 +50,7 @@ import {
   revolvePlaneForAxis,
   stripComment,
 } from '../src/compiler/parseHelpers.js';
-import { VALID_HOLE_KEYS, VALID_SHELL_KEYS } from '../src/compiler/types.js';
+import { VALID_HOLE_KEYS, VALID_PIPE_KEYS, VALID_SHELL_KEYS } from '../src/compiler/types.js';
 
 test('lexer strictness: rejects null bytes, unclosed quotes with Line/Col, and extra/unbalanced brackets while preserving escaped quotes and Korean filenames', () => {
   // 1. Null-byte (\0) rejection with exact line and column
@@ -6541,7 +6541,7 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
     'render_mate',
   ]);
   const specs = Object.entries(BAROCAD_COMMAND_SPECS);
-  assert.ok(specs.length >= 26, `expected at least 26 registered CommandSpecs, got ${specs.length}`);
+  assert.ok(specs.length >= 38, `expected at least 38 registered CommandSpecs, got ${specs.length}`);
 
   const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const hasToken = (text: string, token: string): boolean =>
@@ -6629,6 +6629,10 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
     [...buildCommandKeySet(BAROCAD_COMMAND_SPECS.shell)].sort(),
     [...VALID_SHELL_KEYS].sort(),
   );
+  assert.deepEqual(
+    [...buildCommandKeySet(BAROCAD_COMMAND_SPECS.pipe)].sort(),
+    [...VALID_PIPE_KEYS].sort(),
+  );
 
   // Unknown CommandSpec name fails explicitly
   assert.throws(() => assertCommandSpecKeys({}, 'no_such_command'), /Unknown CommandSpec "no_such_command"/);
@@ -6681,4 +6685,34 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
       `#6309 datum token "${token}" missing from BAROCAD_SYSTEM_PROMPT`,
     );
   }
+
+  // #6334 part manufacturing & BOM metadata prompt parity check
+  for (const bomToken of ['[process="<str>"]', '[finish_spec="<str>"]', '[tol="<str>"]']) {
+    assert.ok(
+      BAROCAD_CORE_PROMPT.includes(bomToken),
+      `#6334 BOM token "${bomToken}" missing from BAROCAD_CORE_PROMPT`,
+    );
+    assert.ok(
+      BAROCAD_DOMAIN_PACKS.render_mate.includes(bomToken),
+      `#6334 BOM token "${bomToken}" missing from render_mate domain pack`,
+    );
+    assert.ok(
+      BAROCAD_SYSTEM_PROMPT.includes(bomToken),
+      `#6334 BOM token "${bomToken}" missing from BAROCAD_SYSTEM_PROMPT`,
+    );
+  }
+
+  // Exact required-key SSoT assertions for Batch 3 commands
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.pipe.required, ['path', 'r']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.helix.required, ['r', 'pitch', 'turns', 'wire']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.sheet.required, ['t']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.flange.required, ['edge', 'len']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.hem.required, ['edge']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.louver.required, ['w', 'h']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.thicken.required, ['t']);
+  assert.ok(compileBarocad('pipe p path=[[0,0,0],[20,0,0]]').ok === false);
+  assert.ok(compileBarocad('helix h r=10 pitch=4 turns=3').ok === false);
+  assert.ok(compileBarocad('sketch s on xy:\n  rect w=40 h=30\nsheet sh from s').ok === false);
+  assert.ok(compileBarocad('sketch s on xy:\n  rect w=40 h=30\nsheet sh from s t=2 r=2\nflange sh edge=front').ok === false);
+  assert.ok(compileBarocad('sketch s on xy:\n  rect w=40 h=30\nsurface_patch p from s\nthicken p').ok === false);
 });

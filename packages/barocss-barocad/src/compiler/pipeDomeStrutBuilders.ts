@@ -1,4 +1,5 @@
 import { assertUniqueBodyId, parseAxisOpt as parsePrincipalAxisOpt } from './builderSharedHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import type { DocPlane, LoopSegment, SweepCurvePath } from '@barocss/cad-model/doc';
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
@@ -29,7 +30,6 @@ import {
   VALID_ARC_COLLAR_KEYS,
   VALID_BELLOWS_KEYS,
   VALID_DOME_KEYS,
-  VALID_PIPE_KEYS,
   VALID_STRUT_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
@@ -47,9 +47,6 @@ const VALID_CONE_KEYS: ReadonlySet<string> = new Set([
 ]);
 const VALID_TORUS_KEYS: ReadonlySet<string> = new Set([
   'R', 'major', 'r', 'minor', 'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_HELIX_KEYS: ReadonlySet<string> = new Set([
-  'r', 'R', 'radius', 'pitch', 'p', 'turns', 'n', 'wire', 'wire_r', 'left', 'at', 'rot', 'color', 'material',
 ]);
 
 function parseAnchorOpt(raw: string | undefined, construct: string): 'center' | 'base' {
@@ -358,7 +355,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const [, id, rest] = pipeMatch;
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_PIPE_KEYS, 'pipe');
+    assertCommandSpecKeys(kv, 'pipe');
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('pipe requires positive finite outer radius r');
     const outerR = evalLengthExpr(rRaw, env, 'pipe radius');
@@ -851,7 +848,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     const [, id, rest] = helixMatch;
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_HELIX_KEYS, 'helix');
+    assertCommandSpecKeys(kv, 'helix');
     const majorRaw = kv.r ?? kv.R ?? kv.radius;
     const pitchRaw = kv.pitch ?? kv.p;
     const turnsRaw = kv.turns ?? kv.n;

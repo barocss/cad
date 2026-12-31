@@ -1,4 +1,5 @@
 import type { DocPlane, ModelNode } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
   cross3,
@@ -31,15 +32,6 @@ const VALID_SURFACE_LOFT_KEYS: ReadonlySet<string> = new Set([
 ]);
 const VALID_SURFACE_SWEEP_KEYS: ReadonlySet<string> = new Set([
   'profile', 'path', 'orientation', 'twist', 'scale', 'at', 'rot', 'color', 'material',
-]);
-const VALID_THICKEN_KEYS: ReadonlySet<string> = new Set([
-  't', 'thickness', 'dir', 'side', 'as', 'color', 'material',
-]);
-const VALID_CAP_KEYS: ReadonlySet<string> = new Set([
-  'mode', 'as', 'color', 'material',
-]);
-const VALID_SURFACE_PATCH_KEYS: ReadonlySet<string> = new Set([
-  'continuity', 'bulge', 'at', 'rot', 'color', 'material',
 ]);
 
 function splitTrailingAsClause(targetId: string, restRaw: string): { aliasId: string; rest: string } {
@@ -480,7 +472,7 @@ export function tryEmitSurfaceOrSubdStatement(
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in thicken`);
     const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_THICKEN_KEYS, 'thicken');
+    assertCommandSpecKeys(kv, 'thicken');
     const aliasId = parseOptionalAsId(kv, trailingAlias, targetId, localBodies);
     if (kv.t !== undefined && kv.thickness !== undefined) {
       throw new Error('thicken: specify t or thickness, not both');
@@ -525,7 +517,7 @@ export function tryEmitSurfaceOrSubdStatement(
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in cap`);
     const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CAP_KEYS, 'cap');
+    assertCommandSpecKeys(kv, 'cap');
     const aliasId = parseOptionalAsId(kv, trailingAlias, targetId, localBodies);
     const modeRaw = (parseIdent(kv.mode) ?? (kv.mode ?? 'solid')).toLowerCase();
     if (modeRaw !== 'solid' && modeRaw !== 'sheet') {
@@ -553,7 +545,7 @@ export function tryEmitSurfaceOrSubdStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SURFACE_PATCH_KEYS, 'surface_patch');
+    assertCommandSpecKeys(kv, 'surface_patch');
     const contRaw = (parseIdent(kv.continuity) ?? (kv.continuity ?? 'C0')).toUpperCase();
     if (contRaw !== 'C0' && contRaw !== 'G1') {
       throw new Error(`Invalid surface_patch continuity "${kv.continuity}" (expected C0 | G1)`);

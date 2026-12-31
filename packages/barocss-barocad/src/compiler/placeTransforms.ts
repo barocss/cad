@@ -1,5 +1,5 @@
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   diagnoseStatementIdentifierError,
   eulerXYZToMat3,
   evalAngleExpr,
@@ -31,18 +31,6 @@ export interface Aabb3Tuple {
 }
 
 const PLACE_STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const VALID_PLACE_KEYS: ReadonlySet<string> = new Set([
-  'at',
-  'rot',
-  'color',
-  'material',
-  'mirror',
-  'mirror_keep',
-  'pattern',
-  'gap',
-  'flush',
-  'coaxial',
-]);
 
 /**
  * Finds all top-level `as` keyword positions in a `place` argument tail
@@ -296,7 +284,7 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
   }
 
   const kv = kvSource ? parseKvArgs(kvSource) : {};
-  assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
+  assertCommandSpecKeys(kv, 'place');
 
   let flush: boolean | undefined;
   if (bareFlush && kv.flush !== undefined) {
