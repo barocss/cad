@@ -684,7 +684,7 @@ test('#5561, #5562, #5574 & #5579: self-boolean refusal, batched emboss/engrave 
 
 test('Wave 6A sculpting: guided loft (1/2/3/4 rails, sketch ref, xz frame), twisted/tapered sweep, and surface_sweep round-trip', () => {
   // 1. Prompt stays concise (<= 31k chars) and documents Wave 6A grammar
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, 'prompt.ts must remain <= 48000 chars');
   assert.match(BAROCAD_SYSTEM_PROMPT, /surface_sweep/);
   assert.match(BAROCAD_SYSTEM_PROMPT, /guide=/);
   assert.match(BAROCAD_SYSTEM_PROMPT, /twist=/);

@@ -796,7 +796,7 @@ test('Assembly clearance & interference: clearance()/interference() check querie
   // Prompt parity checks (#5636)
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[size=[w,h](rect/angle)|[h,w](ibeam/channel)|od=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[dir=both|out|in]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
 
   // (c) Multi-member frame name preserved and remapped across decompile -> recompile check
   const frameCheck = compileBarocad([

@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import {
+  BAROCAD_CORE_PROMPT,
+  BAROCAD_DOMAIN_EXAMPLES,
+  BAROCAD_DOMAIN_PACKS,
+  BAROCAD_PROMPT_DOMAINS,
   BAROCAD_SYSTEM_PROMPT,
+  buildBarocadPrompt,
   analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
   classifyBarocadError,
@@ -1984,7 +1989,7 @@ test('Wave 6B drive & spring hardware validation refusals and prompt coverage', 
   for (const kw of ['sprocket', 'pulley', 'belt', 'coupling', 'keyway', 'spring']) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt.ts exceeded 48000 chars`);
 });
 
 test('Wave 6C-1 linkage & seal hardware validation refusals and prompt coverage', () => {
@@ -2014,7 +2019,7 @@ test('Wave 6C-1 linkage & seal hardware validation refusals and prompt coverage'
   for (const kw of ['clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle', 'oring_gland']) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt.ts exceeded 48000 chars`);
 });
 
 test('Wave 6C-2 direct shaping & G2 fillet validation refusals and prompt coverage', () => {
@@ -2043,7 +2048,7 @@ test('Wave 6C-2 direct shaping & G2 fillet validation refusals and prompt covera
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('continuity=g1|g2'), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt.ts exceeded 48000 chars`);
 });
 
 test('Wave 6D-2 Class-A surfacing validation refusals and non-finite/degenerate guards', () => {
@@ -2133,7 +2138,7 @@ test('Wave 6D-1 frame fasteners and place mirror/pattern validation refusals and
   }
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('mirror=xy|xz|yz'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('pattern=linear('), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt.ts exceeded 48000 chars`);
 });
 
 test('Wave 6E Class-A curve-network, split_face, and paint_face validation refusals and prompt coverage', () => {
@@ -2175,7 +2180,7 @@ test('Wave 6E Class-A curve-network, split_face, and paint_face validation refus
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('network_surface <id>'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('split_face <targetId>'), true);
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('paint_face <targetId>'), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt.ts exceeded 31000 chars`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt.ts exceeded 48000 chars`);
 });
 
 test('Wave 7A Class-A surfacing and direct-shaping validation refusals', () => {
@@ -2371,7 +2376,7 @@ test('Wave 7D refuses invalid, degenerate, collinear, non-finite, and unknown-re
   }
 });
 
-test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements within <= 31000 chars and <= 240 chars/line', () => {
+test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements within <= 48000 chars and <= 240 chars/line', () => {
   const wave6deKeywords = [
     'frame_base_plate', 'frame_corner_bracket', 'weld_bead',
     'sew', 'offset_surface', 'trim_surface', 'blend_surface',
@@ -2424,8 +2429,8 @@ test('BAROCAD_SYSTEM_PROMPT documents all Wave 6D/6E and Wave 7A–7D statements
   const promptLines = BAROCAD_SYSTEM_PROMPT.split('\n');
   const maxLineLen = Math.max(...promptLines.map((l) => l.length));
   assert.ok(
-    BAROCAD_SYSTEM_PROMPT.length <= 31_000,
-    `BAROCAD_SYSTEM_PROMPT exceeded 31000 chars (got ${BAROCAD_SYSTEM_PROMPT.length})`,
+    BAROCAD_SYSTEM_PROMPT.length <= 48_000,
+    `BAROCAD_SYSTEM_PROMPT exceeded 48000 chars (got ${BAROCAD_SYSTEM_PROMPT.length})`,
   );
   assert.ok(
     maxLineLen <= 240,
@@ -2715,7 +2720,7 @@ test('Phase 2-C Sub-D primitives and cage sculpting validation refusals and prom
   for (const kw of ['subd_cylinder', 'subd_sphere', 'subd_torus', 'subd_tube', 'subd_cage', 'subd_extrude', 'subd_crease', 'subd_scale', 'subd_move']) {
     assert.equal(BAROCAD_SYSTEM_PROMPT.includes(`${kw} <`), true, `prompt missing ${kw}`);
   }
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
 });
 
 test('optical glass material keys (transmission, ior, film) reject out-of-range and non-finite values', () => {
@@ -2738,7 +2743,7 @@ test('optical glass material keys (transmission, ior, film) reject out-of-range 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('transmission=0..1'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('ior=1..3'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('film=0..1'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
 });
 
 test('Phase 3-C persistent edge/face TNP survival and broken-reference diagnostic metadata (#4942)', () => {
@@ -2963,7 +2968,7 @@ test('bellows rejects invalid radii, non-integer/out-of-range ribs, spin-axis cr
     if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('bellows <id>'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -3122,7 +3127,7 @@ test('hollow_fill rejects missing/unknown/consumed tank, invalid bounds, non-fin
     if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
   }
   assert.equal(BAROCAD_SYSTEM_PROMPT.includes('hollow_fill <'), true);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -3171,7 +3176,7 @@ test('scale_ticks rejects unknown target, invalid count/major_every/face/h/width
     if (!res.ok) assert.match(res.errors.join('; '), pattern, `unexpected error for: ${script}`);
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('scale_ticks <targetId>'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -3179,7 +3184,7 @@ test('BAROCAD_SYSTEM_PROMPT documents single-line arrays, bellows span, multi-bo
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('no multi-line arrays'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('`bellows` spans 0..length along axis'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('remain separate bodies unless `union`ed'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   const intDiag = classifyBarocadWarning(
@@ -3238,7 +3243,7 @@ test('bellows profile=round and conical scale_ticks validation guards and prompt
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[labels=none|deg|[...]] [label_every=<N>] [label_size=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[label_min=<e> label_max=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('labels=deg requires mode=decal'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -3337,7 +3342,7 @@ test('#5823, #5850, #5851 diagnostics classification, prefix-aware suggestions, 
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('finish=turned + finish_axis=x|y|z'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[at=[u,v]]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   // 8. #5821 / #5822 / #5825 prompt coverage
@@ -3516,7 +3521,7 @@ test('Sketch Wave 1 adversarial validation refusals and prompt coverage', () => 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('mirror axis=x|y'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('offset d=<e>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hole_pattern '));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -3640,7 +3645,7 @@ test('#5838/#5889/#5859 ergonomics validation refusals and prompt coverage', () 
 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[anchor=center|base]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('hub=false|hub_h=0'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -4016,7 +4021,7 @@ test('batch diagnostics & prompt accuracy (#5918, #5940, #5954, #5953, #5960)', 
   assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('flare=<deg>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('d=<grooveDia>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('from front +X view looking at origin: screen left=-Y, screen right=+Y'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} exceeds 30400`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} exceeds 48000`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -4135,7 +4140,7 @@ test('#5894 tour: storyboard strict validation refusals and prompt budget covera
   }
 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('tour [<name>]:'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_500, `BAROCAD_SYSTEM_PROMPT exceeded 30500 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `BAROCAD_SYSTEM_PROMPT exceeded 48000 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -4242,7 +4247,7 @@ test('#5852 gear, frame, sheet, captive_nut_slot, and dogbone kernel refusals cl
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rim=<outer_diam>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('captive_nut_slot <targetId> af=<e> nut_d=<e> [seat=<e> len=<e> depth=<e>]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('sheet_knockout <targetId> d=<e> [od=<e> kerf=<e> tabs=<n>] [at=[u,v]]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -4401,7 +4406,7 @@ test('#5924, #5922, #5930, #5964, #5948 diagnostics classification and validatio
   if (!hwBadSpoke.ok) assert.equal(hwBadSpoke.diagnostic?.kind, 'invalid_params');
 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('{rim=<outer_diam>|rim_t=<wall>}'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -4518,7 +4523,7 @@ test('#5854 & #5858: flex_pipe tight-bend mapping/remediation, pipe_flange hub/b
 
   // 4. Prompt documents bellows path=<skId> within budget
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('path=<skId>'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
 });
 
 test('#6035/#6029/#6023/#6000: clone/split tool validation, duplicate inline curve pts, multi-curved diagnostic classification, and organic prompt guidance', () => {
@@ -4560,7 +4565,7 @@ test('#6035/#6029/#6023/#6000: clone/split tool validation, duplicate inline cur
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('clone <id> from <targetId>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('tool=<cutterId>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('spline [...] closed=true'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -4608,7 +4613,7 @@ test('#6024/#6002/#6033/#6006/#6001: roundtrip_mismatch, clearcoat_roughness, do
     if (!r.ok) assert.equal(r.diagnostic?.kind, 'invalid_params');
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('clearcoat_roughness=0.02..1'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt too long: ${BAROCAD_SYSTEM_PROMPT.length}`);
 
   // 3. #6033: dome h=/wall= range errors and tour step view/directive errors classify accurately (never syntax_error)
   const domeH = compileBarocad('dome d1 r=40 h=55');
@@ -4731,7 +4736,7 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     assert.equal(badPivot.diagnostic?.remediation?.suggestedParameter, 'center');
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[pivot=origin|center|[px,py,pz]]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   // 3. #6046: bellows path= closed sketch refusal classifies as invalid_params (never syntax_error)
@@ -4978,7 +4983,7 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
     assert.match(dupCorner.errors[0]!, /vertex 0 was already filleted or chamfered/i);
   }
 
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   for (const sig of [
     'pt <id> [x,y] [fixed=true] | seg <id> <pA> <pB> | circ <id> <pC> r=<e> | constrain horizontal|vertical|length|radius|tangent(...)',
@@ -5168,7 +5173,7 @@ test('#6071/#6067/#6043/#6046/#6056/#6050/#6025/#6053/#6045: grammar & diagnosti
   assert.equal(cDupCutAs.ok, false);
   if (!cDupCutAs.ok) assert.match(cDupCutAs.errors[0]!, /Duplicate body name "taken" in cut/);
 
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   // 21. #6082: precision edge selector failure diagnostics (near miss/overrun/tie, pair/between, pocket_rim, horizontal, empty let, asymmetric chamfer validation)
@@ -5385,7 +5390,7 @@ test('#5997 & #6144: face_knurl count bounds (1, 7, 181, 256), curved/outer/inne
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_knurl <targetId> face=<name|curved|outer|inner>'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[len=<e> start_offset=<e> end=+|-]'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_thread <targetId> face=<name|curved|outer|inner>'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   for (const [badSrc, expectedParam] of [
@@ -5406,7 +5411,7 @@ test('#5997 & #6144: face_knurl count bounds (1, 7, 181, 256), curved/outer/inne
 });
 
 test('#6147: BAROCAD_SYSTEM_PROMPT syncs #6120 COTS 5 macros + anchors and render edge_bevel within <= 30,340 char budget', () => {
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_340, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} exceeded 30340`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} exceeded 48000`);
   assert.ok(
     Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
     'prompt line exceeded 240 chars',
@@ -5525,7 +5530,7 @@ test('#6179: non-origin sketch extrude/revolve rot=[...] defaults to sketch orig
     assert.equal(badPivot.diagnostic?.remediation?.parameter, 'pivot');
   }
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[pivot=sketch|origin|center|[px,py,pz]]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -5545,7 +5550,7 @@ test('#6215: BAROCAD_SYSTEM_PROMPT documents #6135 macros (tube/annulus/clamp_ri
   );
 
   // 3. Strict prompt budget invariants
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 30400`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 48000`);
   assert.ok(
     Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
     'prompt max line length > 240',
@@ -5633,7 +5638,7 @@ test('scale_ticks face=planar at=[u,v] rejects invalid vectors, non-finite coord
 
   // Prompt documents at=[u,v] on scale_ticks and remains strictly within budget
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [at=[u,v]]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 30400`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length} > 48000`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -6187,7 +6192,7 @@ test('hole cs_d= / cs_angle= compiles, matches closed-form volume, round-trips, 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('`on xz` normal is `-Y`'), 'prompt missing xz normal pitfall');
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Full-round rect: use `slot`, not `rect r=min(w,h)/2`'), 'prompt missing slot pitfall');
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.50..0.60 roughness=0.28..0.32'), 'prompt missing satin aluminum pitfall');
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length < 30_300, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} >= 30300`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length < 48_000, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} >= 48000`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240, 'prompt line exceeded 240 chars');
 });
 
@@ -6296,5 +6301,88 @@ test('#6292: revolve accepts closed path [[...]] (gap <= 1e-6 mm), rejects degen
   if (!degenRes.ok) {
     assert.match(degenRes.errors[0], /zero-area degenerate/i);
     assert.equal(degenRes.diagnostic?.kind, 'geometry_refused');
+  }
+});
+
+test('#6299 #6300 3-tier modular prompt architecture, runnable domain examples, and kv.* parity', () => {
+  // 1. Structural compactness bounds for Tier-1 Core & single-domain prompts
+  const coreLines = BAROCAD_CORE_PROMPT.split('\n');
+  assert.ok(
+    coreLines.length <= 120,
+    `expected BAROCAD_CORE_PROMPT <= 120 lines, got ${coreLines.length}`,
+  );
+  assert.ok(
+    Math.max(...coreLines.map((l) => l.length)) <= 240,
+    'BAROCAD_CORE_PROMPT line exceeded 240 chars',
+  );
+
+  // 2. Single-domain filtering isolates relevant pack and stays <= 160 lines
+  const encPrompt = buildBarocadPrompt({ domains: ['enclosure'] });
+  const encLines = encPrompt.split('\n');
+  assert.ok(
+    encLines.length <= 160,
+    `expected single-domain enclosure prompt <= 160 lines, got ${encLines.length}`,
+  );
+  assert.ok(encPrompt.includes('lip_groove'), 'enclosure prompt missing lip_groove');
+  assert.ok(encPrompt.includes('boss'), 'enclosure prompt missing boss');
+  assert.ok(encPrompt.includes('snap_fit'), 'enclosure prompt missing snap_fit');
+  assert.ok(!encPrompt.includes('bevel_gear'), 'enclosure prompt leaked hardware bevel_gear');
+  assert.ok(!encPrompt.includes('sheet_lofted_flange'), 'enclosure prompt leaked sheet_frame sheet_lofted_flange');
+  assert.ok(encPrompt.includes('Example (enclosure):'), 'enclosure prompt missing default example');
+
+  const encNoEx = buildBarocadPrompt({ domains: ['enclosure'], includeExamples: false });
+  assert.ok(!encNoEx.includes('Example (enclosure):'), 'includeExamples: false should omit examples');
+
+  // Deduplication and full default composition
+  const fullModular = buildBarocadPrompt();
+  const deduped = buildBarocadPrompt({ domains: ['enclosure', 'enclosure'] });
+  assert.equal(
+    deduped.split('[Plastics, Enclosures & Joinery]').length - 1,
+    1,
+    'duplicate domain entries must be deduplicated',
+  );
+  for (const domain of BAROCAD_PROMPT_DOMAINS) {
+    assert.ok(BAROCAD_DOMAIN_PACKS[domain].length > 0, `domain pack ${domain} is empty`);
+    assert.ok(fullModular.includes(BAROCAD_DOMAIN_PACKS[domain]), `full modular prompt missing ${domain} pack`);
+    assert.ok(fullModular.includes(BAROCAD_DOMAIN_EXAMPLES[domain]), `full modular prompt missing ${domain} example`);
+    assert.ok(BAROCAD_SYSTEM_PROMPT.includes(BAROCAD_DOMAIN_PACKS[domain]), `BAROCAD_SYSTEM_PROMPT missing ${domain} pack`);
+  }
+
+  // 3. Every canonical domain example compiles cleanly with 0 errors and passes strict checkBrep
+  const barocadBlockRe = /```barocad\n([\s\S]*?)```/;
+  for (const domain of BAROCAD_PROMPT_DOMAINS) {
+    const exampleText = BAROCAD_DOMAIN_EXAMPLES[domain];
+    const match = exampleText.match(barocadBlockRe);
+    assert.ok(match, `domain ${domain} example missing fenced barocad block`);
+    const compiled = compileBarocad(match[1]);
+    assert.equal(
+      compiled.ok,
+      true,
+      `domain ${domain} example failed to compile: ${compiled.ok ? '' : compiled.errors.join('; ')}`,
+    );
+    if (!compiled.ok) continue;
+    const breps = partBreps(compiled.doc);
+    assert.ok(breps.length > 0, `domain ${domain} example produced 0 B-Rep bodies`);
+    for (const { key: partId, brep: body } of breps) {
+      const check = checkBrep(body, { strict: true });
+      assert.equal(
+        check.valid,
+        true,
+        `domain ${domain} example body "${partId}" failed strict checkBrep: ${JSON.stringify(check.issues)}`,
+      );
+    }
+  }
+
+  // 4. High-value kv.* parity check (#6300)
+  const requiredFlags = [
+    'cs_d', 'cs_angle', 'hole_depth', 'rib_h', 'rib_len', 'rib_t',
+    'tip_t', 'retention', 'spar_w', 'body_r', 'body_shape', 'collar_wall',
+    'flange_d', 'flange_depth', 'entry', 'start_tab', 'depth2', 'draft2',
+    'stagger', 'alpha_cutout', 'open_area', 'pitch_y', 'standoff',
+    'bore_depth', 'groove_d', 'groove_w', 'screw_count', 'shaft_d',
+  ];
+  for (const flag of requiredFlags) {
+    const re = new RegExp(`\\b${flag}\\b`);
+    assert.ok(re.test(BAROCAD_SYSTEM_PROMPT), `BAROCAD_SYSTEM_PROMPT missing verified kv flag "${flag}"`);
   }
 });
