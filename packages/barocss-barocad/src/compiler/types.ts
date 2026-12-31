@@ -447,6 +447,18 @@ export interface PlaceCoaxialSpec {
   readonly ref: string;
 }
 
+export type PlaceTangentFace = BarocadFaceDirection | 'outer';
+
+export interface PlaceAlignSpec {
+  readonly targetRef: string;
+  readonly face: BarocadFaceDirection;
+}
+
+export interface PlaceTangentSpec {
+  readonly targetRef: string;
+  readonly ref: PlaceTangentFace;
+}
+
 export interface PlaceStatement {
   readonly lineNo: number;
   readonly partName: string;
@@ -455,6 +467,9 @@ export interface PlaceStatement {
   readonly rotRaw?: string;
   readonly on?: PlaceOnSpec;
   readonly coaxial?: PlaceCoaxialSpec;
+  readonly align?: PlaceAlignSpec;
+  readonly alignOffsetRaw?: string;
+  readonly tangent?: PlaceTangentSpec;
   readonly gapRaw?: string;
   readonly flush?: boolean;
   readonly color?: string;

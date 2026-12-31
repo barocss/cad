@@ -20,6 +20,11 @@ import {
   resolvePlaceCoaxialAt,
   type PlaceCoaxialResolutionHooks,
 } from './placeCoaxialHelper.js';
+import {
+  parsePlaceAlignOpt,
+  parsePlaceTangentOpt,
+  resolvePlaceMultiConstraints,
+} from './placeMultiConstraintHelper.js';
 import type { BodyRecord, GeometryScopeSpec, Mat3, PlaceOnSpec, PlacePatternSpec, PlaceStatement, ScopeTransformFrame, SliceBody, SliceEvaluatorContext } from './types.js';
 import { VALID_FACE_DIRECTIONS } from './types.js';
 
@@ -316,6 +321,15 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
   const { mirror, mirrorKeep } = parsePlaceMirrorOptions(kv);
   const pattern = parsePlacePatternOpt(kv.pattern);
   const coaxial = parsePlaceCoaxialOpt(kv.coaxial);
+  const align = parsePlaceAlignOpt(kv.align);
+  const tangent = parsePlaceTangentOpt(kv.tangent);
+  if (kv.align_offset !== undefined && kv.offset !== undefined) {
+    throw new Error('Specify either align_offset= or offset= in place, not both');
+  }
+  const alignOffsetRaw = kv.align_offset ?? kv.offset;
+  if (alignOffsetRaw !== undefined && !align) {
+    throw new Error('place align_offset=/offset= requires align=<target>.<face>');
+  }
   return {
     lineNo,
     partName,
@@ -324,6 +338,9 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
     rotRaw: kv.rot,
     ...(onSpec ? { on: onSpec } : {}),
     ...(coaxial ? { coaxial } : {}),
+    ...(align ? { align } : {}),
+    ...(alignOffsetRaw !== undefined ? { alignOffsetRaw } : {}),
+    ...(tangent ? { tangent } : {}),
     ...(kv.gap !== undefined ? { gapRaw: kv.gap } : {}),
     ...(flush !== undefined ? { flush } : {}),
     color: parseColor(kv.color),
@@ -911,6 +928,9 @@ export function resolvePlaceOnAt(
   scopePrefix?: string,
   scopeOffset?: readonly [number, number, number],
 ): [number, number, number] {
+  if (pl.align || pl.tangent) {
+    return resolvePlaceMultiConstraints(pl, baseAt, plRot, env, placedTargets, hooks, scopePrefix, scopeOffset);
+  }
   let seatedAt = baseAt;
   if (pl.on && hooks?.measureTargetWorldAabb && hooks?.measureTemplateRotatedAabb) {
     const gap = pl.gapRaw !== undefined ? evalScalarExpr(pl.gapRaw, env, 'place gap') : 0;

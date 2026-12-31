@@ -4833,3 +4833,150 @@ test('decompileStudioDocToBarocad round-trips top-level datum planes/axes and pa
   assert.equal(decPoison.includes('bad_ax'), false);
   assert.match(decPoison, /^datum valid_p plane=xy z=4$/m);
 });
+
+test('place multi-constraint supports on+align, on+coaxial+align, tangent, and conflict diagnostics (#6382)', () => {
+  const boundsOfName = (res: Extract<ReturnType<typeof compileBarocad>, { ok: true }>, name: string) => {
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) throw new Error('evaluateDoc failed');
+    const body = ev.bodies.find((b) => res.doc.bodies?.[b.key]?.name === name);
+    assert.ok(body, `expected body "${name}"`);
+    return body.mesh.bounds;
+  };
+
+  // 1. on + align with align_offset= (and offset= alias)
+  const onAlignRes = compileBarocad([
+    'part base:',
+    '  box b size=[40, 30, 10]',
+    'part brk:',
+    '  box k size=[10, 8, 6]',
+    'place base as base',
+    'place brk as b1 on base.top flush=true align=base.left align_offset=-2',
+    'place brk as b2 on base.top flush=true align=base.front offset=1.5',
+  ].join('\n'));
+  assert.equal(onAlignRes.ok, true, onAlignRes.ok ? '' : onAlignRes.errors.join('\n'));
+  if (onAlignRes.ok) {
+    const baseBox = boundsOfName(onAlignRes, 'base.b');
+    const b1Box = boundsOfName(onAlignRes, 'b1.k');
+    const b2Box = boundsOfName(onAlignRes, 'b2.k');
+    assert.ok(Math.abs(b1Box.min[2] - baseBox.max[2]) < 1e-4, `b1 z flush: ${b1Box.min[2]} vs ${baseBox.max[2]}`);
+    assert.ok(Math.abs(b1Box.max[1] - (baseBox.max[1] - 2)) < 1e-4, `b1 left align offset: ${b1Box.max[1]} vs ${baseBox.max[1] - 2}`);
+    assert.ok(Math.abs(b2Box.min[2] - baseBox.max[2]) < 1e-4, `b2 z flush: ${b2Box.min[2]} vs ${baseBox.max[2]}`);
+    assert.ok(Math.abs(b2Box.max[0] - (baseBox.max[0] + 1.5)) < 1e-4, `b2 front offset: ${b2Box.max[0]} vs ${baseBox.max[0] + 1.5}`);
+  }
+
+  // 2. on + coaxial + align when consistent (0 residual on shared Y axis)
+  // base: 40x30x10 (Y in [-15, 15], hole at [6, 5, 0]). pin: r=3 (Y span [-3, 3]).
+  // align=base.left offset=-7 places pin.max[1] at 15 - 7 = 8, so pin center Y = 5 -> matches hole Y=5!
+  const onCoaxAlignOk = compileBarocad([
+    'part base:',
+    '  box b size=[40, 30, 10]',
+    '  hole b d=8 at=[6, 5, 0] through=true',
+    'part pin:',
+    '  cylinder c r=3 h=12',
+    'place base as base',
+    'place pin as p1 on base.top flush=true coaxial=base.bore align=base.left align_offset=-7',
+  ].join('\n'));
+  assert.equal(onCoaxAlignOk.ok, true, onCoaxAlignOk.ok ? '' : onCoaxAlignOk.errors.join('\n'));
+  if (onCoaxAlignOk.ok) {
+    const baseBox = boundsOfName(onCoaxAlignOk, 'base.b');
+    const p1Box = boundsOfName(onCoaxAlignOk, 'p1.c');
+    const p1Cx = 0.5 * (p1Box.min[0] + p1Box.max[0]);
+    const p1Cy = 0.5 * (p1Box.min[1] + p1Box.max[1]);
+    assert.ok(Math.abs(p1Box.min[2] - baseBox.max[2]) < 1e-4);
+    assert.ok(Math.abs(p1Cx - 6) < 1e-3, `p1 cx=${p1Cx}`);
+    assert.ok(Math.abs(p1Cy - 5) < 1e-3, `p1 cy=${p1Cy}`);
+  }
+
+  // 3. tangent=<target>.outer (coincident defaults to +X, offset vector preserves direction) and planar face tangent
+  const tangentRes = compileBarocad([
+    'part cam:',
+    '  cylinder c r=15 h=8',
+    'part roller:',
+    '  cylinder r r=5 h=8',
+    'place cam as cam',
+    'place roller as r_px tangent=cam.outer',
+    'place roller as r_py at=[0, 10, 0] tangent=cam.outer',
+    'place roller as r_top on cam.top flush=true tangent=cam.outer at=[10, 0, 0]',
+    'place roller as r_face tangent=cam.left',
+  ].join('\n'));
+  assert.equal(tangentRes.ok, true, tangentRes.ok ? '' : tangentRes.errors.join('\n'));
+  if (tangentRes.ok) {
+    const camBox = boundsOfName(tangentRes, 'cam.c');
+    const rPx = boundsOfName(tangentRes, 'r_px.r');
+    const rPy = boundsOfName(tangentRes, 'r_py.r');
+    const rTop = boundsOfName(tangentRes, 'r_top.r');
+    const rFace = boundsOfName(tangentRes, 'r_face.r');
+    assert.ok(Math.abs(0.5 * (rPx.min[0] + rPx.max[0]) - 20) < 1e-3);
+    assert.ok(Math.abs(0.5 * (rPx.min[1] + rPx.max[1])) < 1e-3);
+    assert.ok(Math.abs(0.5 * (rPy.min[1] + rPy.max[1]) - 20) < 1e-3);
+    assert.ok(Math.abs(rTop.min[2] - camBox.max[2]) < 1e-4);
+    assert.ok(Math.abs(0.5 * (rTop.min[0] + rTop.max[0]) - 20) < 1e-3);
+    assert.ok(Math.abs(rFace.min[1] - camBox.max[1]) < 1e-4);
+  }
+
+  // 4. Over-constrained conflicts report both constraint names and exact residual in mm
+  const conflictOnAlign = compileBarocad([
+    'part base:',
+    '  box b size=[40, 30, 10]',
+    'part brk:',
+    '  box k size=[10, 8, 6]',
+    'place base as base',
+    'place brk as b1 on base.top flush=true align=base.top',
+  ].join('\n'));
+  assert.equal(conflictOnAlign.ok, false);
+  if (!conflictOnAlign.ok) {
+    const msg = conflictOnAlign.errors.join('\n');
+    assert.match(msg, /on base\.top/);
+    assert.match(msg, /align=base\.top/);
+    assert.match(msg, /residual=6\.0000 mm/);
+  }
+
+  const conflictCoaxAlign = compileBarocad([
+    'part base:',
+    '  box b size=[40, 30, 10]',
+    '  hole b d=8 at=[6, 5, 0] through=true',
+    'part pin:',
+    '  cylinder c r=3 h=12',
+    'place base as base',
+    'place pin as p1 on base.top flush=true coaxial=base.bore align=base.left',
+  ].join('\n'));
+  assert.equal(conflictCoaxAlign.ok, false);
+  if (!conflictCoaxAlign.ok) {
+    const msg = conflictCoaxAlign.errors.join('\n');
+    assert.match(msg, /coaxial=base\.bore/);
+    assert.match(msg, /align=base\.left/);
+    assert.match(msg, /residual=7\.0000 mm/);
+  }
+
+  // 5. Validation errors: unknown target, invalid face, non-finite offset, orphan align_offset
+  const badCases: { src: string; expectRe: RegExp }[] = [
+    {
+      src: 'part p:\n  box b size=[10,10,10]\nplace p align=missing.left',
+      expectRe: /target part\/instance "missing" has not been placed yet/,
+    },
+    {
+      src: 'part p:\n  box b size=[10,10,10]\nplace p as p1\nplace p align=p1.outer',
+      expectRe: /Invalid place align face "outer"/,
+    },
+    {
+      src: 'part p:\n  box b size=[10,10,10]\nplace p as p1\nplace p tangent=p1.diagonal',
+      expectRe: /Invalid place tangent face "diagonal"/,
+    },
+    {
+      src: 'part p:\n  box b size=[10,10,10]\nplace p as p1\nplace p align=p1.left align_offset=1/0',
+      expectRe: /Division by zero|finite number/,
+    },
+    {
+      src: 'part p:\n  box b size=[10,10,10]\nplace p as p1\nplace p align_offset=2',
+      expectRe: /requires align=/,
+    },
+  ];
+  for (const tc of badCases) {
+    const res = compileBarocad(tc.src);
+    assert.equal(res.ok, false, `expected failure for: ${tc.src}`);
+    if (!res.ok) {
+      assert.match(res.errors.join('\n'), tc.expectRe);
+    }
+  }
+});
