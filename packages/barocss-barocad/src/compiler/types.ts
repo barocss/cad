@@ -75,6 +75,7 @@ export const VALID_GEAR_KEYS: ReadonlySet<string> = new Set([
   'pressure_angle',
   'phase',
   'axis',
+  'anchor',
   'at',
   'rot',
   'color',
