@@ -1,23 +1,12 @@
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
-import {
-  parseThreadDesignation,
-  type ParsedThreadDesignation,
-} from '@barocss/cad-model/standards/threads';
+import { parseThreadDesignation, type ParsedThreadDesignation } from '@barocss/cad-model/standards/threads';
 import { layoutVectorTextStrokes } from '../glyphs.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
-  assertAllowedKvKeys,
-  buildFacePlane,
-  cross3,
-  dot3,
-  evalLengthExpr,
-  parseKvArgs,
-  parseQuotedString,
-  parseVec2,
-  parseVec3,
-  revolvePlaneForAxis,
+  assertAllowedKvKeys, buildFacePlane, cross3, dot3, evalLengthExpr,
+  parseKvArgs, parseQuotedString, parseVec2, parseVec3, revolvePlaneForAxis,
 } from './parseHelpers.js';
 import { extractTargetCurvedHost } from './scaleTicksBuilder.js';
 import {
@@ -344,10 +333,7 @@ export function buildAnnularThreadProfilePoints(
     const inset = Math.min(0.02 * pitch, 0.02);
     const yBot = -length / 2 + inset;
     const yTop = length / 2 - inset;
-    const pts: [number, number][] = [
-      [Math.max(0.1, rCore + rTaper(yBot)), yBot],
-      [Math.max(0.1, rValley + rTaper(yBot)), yBot],
-    ];
+    const pts: [number, number][] = [[Math.max(0.1, rCore + rTaper(yBot)), yBot], [Math.max(0.1, rValley + rTaper(yBot)), yBot]];
     for (let k = 0; k < nRings; k++) {
       const yc = y0 + (k + 0.5) * pitch;
       const zA = Math.max(yBot + 1e-4, yc - crestHalf - flankDy);
@@ -355,11 +341,7 @@ export function buildAnnularThreadProfilePoints(
       const zC = yc + crestHalf;
       const zD = Math.min(yTop - 1e-4, yc + crestHalf + flankDy);
       if (zA > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rValley + rTaper(zA)), zA]);
-      pts.push(
-        [Math.max(0.1, rCrest + rTaper(zB)), zB],
-        [Math.max(0.1, rCrest + rTaper(zC)), zC],
-        [Math.max(0.1, rValley + rTaper(zD)), zD],
-      );
+      pts.push([Math.max(0.1, rCrest + rTaper(zB)), zB], [Math.max(0.1, rCrest + rTaper(zC)), zC], [Math.max(0.1, rValley + rTaper(zD)), zD]);
     }
     if (yTop > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rValley + rTaper(yTop)), yTop]);
     pts.push([Math.max(0.1, rCore + rTaper(yTop)), yTop]);
@@ -381,11 +363,7 @@ export function buildAnnularThreadProfilePoints(
     const zC = yc + crestHalf;
     const zD = yc + crestHalf + flankDy;
     if (zA > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rMinor + rTaper(zA)), zA]);
-    pts.push(
-      [Math.max(0.1, rCrest + rTaper(zB)), zB],
-      [Math.max(0.1, rCrest + rTaper(zC)), zC],
-      [Math.max(0.1, rMinor + rTaper(zD)), zD],
-    );
+    pts.push([Math.max(0.1, rCrest + rTaper(zB)), zB], [Math.max(0.1, rCrest + rTaper(zC)), zC], [Math.max(0.1, rMinor + rTaper(zD)), zD]);
   }
   if (yTop > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rMinor + rTaper(yTop)), yTop]);
   pts.push([0, yTop]);
