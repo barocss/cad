@@ -1,3 +1,16 @@
+## 0.5.154 (2026-12-31)
+
+- **BaroCAD QA bug fixes (`#6320`–`#6327`)**:
+  - Infer dominant horizontal host cylinder axis for `place coaxial=<host>.axis` without `on` (`#6329`).
+  - Accept bare standalone `flush` flag on `place ... on <target>.<face>` and exclude decal helper bodies (`__text_decal_*`, `__scale_ticks_*`) from structural AABB (`#6329`).
+  - Cull fully enclosed cutaway bodies (suppressing exclusive non-sketch upstream nodes) and absorb `1e-6 mm` `min_z` float drift (`#6330`).
+  - Document all 6 `v0.5.153` DSL features in the 3-tier prompt system (`#6328`).
+- **BaroCAD Assembly/DFM & SSoT (`#6309`, `#6303`, `#6300`)**:
+  - Add `datum <name> plane=|axis=` shared reference planes & axes and prompt docs (`#6332`, `#6333`).
+  - Add `part` manufacturing & BOM metadata (`process`, `finish_spec`, `tol`) and prompt docs (`#6334`, `#6335`).
+  - Add `material` `brush_dir=u|v` and `mapping=radial|triplanar|axis` end-to-end into `@barocss/gpu` WGSL via bit-packed `object.finish.x` (`#6336`).
+  - Expand `CommandSpec` SSoT registry from `12` → `38` commands (+26), wire `assertCommandSpecKeys`, document remaining `#6300` `kv.*` flags, and update stale `designCraftPrompt.ts:5` budget comment (`#6331`, `#6335`).
+
 # Changelog
 
 All notable changes to the `@barocss/*` CAD SDK family and workspace are documented in this file.
