@@ -6633,6 +6633,15 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
   // Unknown CommandSpec name fails explicitly
   assert.throws(() => assertCommandSpecKeys({}, 'no_such_command'), /Unknown CommandSpec "no_such_command"/);
 
+  // Exact required-key SSoT assertions for curve_feature_pattern, sheet_dimple, sheet_bead
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.curve_feature_pattern.required, ['path', 'spacing', 'count']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.sheet_dimple.required, ['size', 'depth']);
+  assert.deepEqual(BAROCAD_COMMAND_SPECS.sheet_bead.required, ['w', 'depth']);
+  assert.ok(
+    BAROCAD_SYSTEM_PROMPT.includes('curve_feature_pattern <targetId> path=<sId> spacing=<e> count=<n>'),
+    'prompt must mark curve_feature_pattern count=<n> as required',
+  );
+
   // #6300 parity check: key previously undocumented compiler kv.* flags appear in BAROCAD_SYSTEM_PROMPT
   const flags6300 = [
     'cs_d', 'cs_angle', 'countersink_d', 'countersink_angle',

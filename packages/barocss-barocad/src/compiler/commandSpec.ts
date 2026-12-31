@@ -142,12 +142,14 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'sheet_dimple',
     domain: 'sheet_frame',
     keys: ['shape', 'size', 'len', 'depth', 'draft', 'hole_d', 'angle', 'dir', 'at', 'face', 'as'],
+    required: ['size', 'depth'],
     example: 'sketch s on xy:\n  rect w=80 h=60\nsheet p from s t=1.5 r=2\nsheet_dimple p shape=round size=12 depth=3 face=top',
   },
   sheet_bead: {
     name: 'sheet_bead',
     domain: 'sheet_frame',
     keys: ['from', 'path', 'closed', 'w', 'depth', 'draft', 'fillet_r', 'end', 'dir', 'face', 'as'],
+    required: ['w', 'depth'],
     example: 'sketch s on xy:\n  rect w=80 h=60\nsheet p from s t=1.5 r=2\nsheet_bead p path=[[20,30],[60,30]] w=6 depth=2 face=top',
   },
   sheet_knockout: {
@@ -190,7 +192,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'curve_feature_pattern',
     domain: 'surface_subd',
     keys: ['path', 'spacing', 'count', 'source', 'as'],
-    required: ['path', 'spacing'],
+    required: ['path', 'spacing', 'count'],
     example: 'box b size=[60,30,10]\nsketch p on xy:\n  move [-15,0]\n  line [15,0]\nhole b d=4 through=true at=[-15,0,0] axis=z\ncurve_feature_pattern b path=p spacing=15 count=3',
   },
   cable_grommet: {

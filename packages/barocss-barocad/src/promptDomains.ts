@@ -233,7 +233,7 @@ linear_feature_pattern <targetId> axis=x|y|z spacing=<e> count=<n> [source=...] 
 circular_feature_pattern <targetId> [axis=x|y|z|axis_vec=[...]] count=<n> [span=<deg>] [full=true|false] [pivot=[...]] [as <id>]
 fill_feature_pattern <targetId> region=[[x,y],...] anchor=[x,y] spacing=<e> [count=<n>] [spacing2=<e> count2=<n>]
   [stagger=0..1] [holes=[...]] [margin=<e>] [source=...] [as <id>]
-curve_feature_pattern <targetId> path=<sId> spacing=<e> [count=<n>] [source=...] [as <id>]`,
+curve_feature_pattern <targetId> path=<sId> spacing=<e> count=<n> [source=...] [as <id>]`,
 
   render_mate: `[Parameters, Materials & Render]
 param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
