@@ -14,6 +14,7 @@ import {
   splitTargetAndAsAlias,
   unquoteStr,
 } from './enclosureJoineryBuilders.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -206,15 +207,10 @@ function parseFrameAttachmentHeader(
 
 const VALID_TSLOT_KEYS = new Set(['path', 'segments', 'size', 'cells', 'open_slots', 'opening', 'lip', 'undercut', 'depth', 'bore', 'corner', 'closed', 'at', 'rot', 'color', 'material']);
 const VALID_SHEET_JOG_KEYS = new Set(['edge', 'offset', 'len', 'length', 'angle', 'r', 'bend_r', 'dir', 'as']);
-const VALID_SHEET_DIMPLE_KEYS = new Set(['shape', 'size', 'len', 'depth', 'draft', 'hole_d', 'angle', 'dir', 'at', 'face', 'as']);
-const VALID_SHEET_BEAD_KEYS = new Set(['from', 'path', 'closed', 'w', 'depth', 'draft', 'fillet_r', 'end', 'dir', 'face', 'as']);
 const VALID_SHEET_GUSSET_KEYS = new Set(['w', 'leg1', 'leg2', 'profile', 'stamped', 'count', 'spacing', 'offset', 'face', 'as']);
 const VALID_SHEET_EXTRUDED_HOLE_KEYS = new Set(['d', 'h', 'wall', 'flare', 'count', 'spacing', 'angle', 'dir', 'at', 'face', 'as']);
-const VALID_SHEET_KNOCKOUT_KEYS = new Set(['d', 'od', 'kerf', 'tabs', 'tab_w', 'angle', 'depth', 'at', 'face', 'as']);
 const VALID_SHEET_LANCE_TAB_KEYS = new Set(['len', 'w', 'bend_angle', 'hole_d', 'angle', 'dir', 'at', 'face', 'as']);
 const VALID_SHEET_BRIDGE_LANCE_KEYS = new Set(['len', 'w', 'h', 'leg_angle', 'count', 'spacing', 'angle', 'dir', 'at', 'face', 'as']);
-const VALID_SHEET_PERFORATE_KEYS = new Set(['pattern', 'hole', 'slot_len', 'pitch', 'pitch_y', 'margin', 'bend_margin', 'angle', 'boundary', 'face', 'as']);
-const VALID_SHEET_LOFTED_KEYS = new Set(['t', 'thickness', 'r', 'bend_r', 'k', 'forming', 'facets', 'side', 'seam_gap', 'at', 'rot', 'color', 'material']);
 const VALID_SHEET_PATH_FLANGE_KEYS = new Set(['from', 'path', 'closed', 'side', 'dir', 'width', 'len', 'length', 'angle', 't', 'thickness', 'r', 'bend_r', 'k', 'corner_r', 'measure', 'position', 'at', 'rot', 'color', 'material']);
 const VALID_FRAME_CLAMP_KEYS = new Set(['member', 'face', 'center', 'at', 'style', 'tube_d', 'band_w', 't', 'ear_len', 'bolt_d', 'standoff', 'angle', 'join', 'color', 'material']);
 const VALID_FRAME_LUG_KEYS = new Set(['member', 'face', 'center', 'at', 'style', 'w', 'h', 't', 'hole_d', 'clevis_gap', 'angle', 'join', 'color', 'material']);
@@ -318,7 +314,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_dimple`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_DIMPLE_KEYS, 'sheet_dimple');
+    assertCommandSpecKeys(kv, 'sheet_dimple');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const shape = kv.shape ? unquoteStr(kv.shape).toLowerCase() : undefined;
     if (shape !== undefined && shape !== 'round' && shape !== 'rectangle' && shape !== 'hex') {
@@ -360,7 +356,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_bead`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_BEAD_KEYS, 'sheet_bead');
+    assertCommandSpecKeys(kv, 'sheet_bead');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     if ((kv.from !== undefined) === (kv.path !== undefined)) {
       throw new Error('sheet_bead requires exactly one of from=<sketchId> or path=[[x1,y1],...]');
@@ -517,7 +513,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_knockout`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_KNOCKOUT_KEYS, 'sheet_knockout');
+    assertCommandSpecKeys(kv, 'sheet_knockout');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const diameter = parseStrictPositiveLength(kv.d, env, 'sheet_knockout d');
     const outerDiameter = kv.od !== undefined ? parseStrictPositiveLength(kv.od, env, 'sheet_knockout od') : undefined;
@@ -628,7 +624,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_perforate`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_PERFORATE_KEYS, 'sheet_perforate');
+    assertCommandSpecKeys(kv, 'sheet_perforate');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const pattern = kv.pattern ? unquoteStr(kv.pattern).toLowerCase() : 'round';
     if (pattern !== 'hex' && pattern !== 'round' && pattern !== 'square' && pattern !== 'slotted') {
@@ -682,7 +678,7 @@ export function tryEmitSheetAndFrameExtStatement(
     if (!skA) throw new Error(`Unknown sketch "${secNames[0]}" in sheet_lofted_flange`);
     if (!skB) throw new Error(`Unknown sketch "${secNames[1]}" in sheet_lofted_flange`);
     const kv = parseKvArgs(m[3]);
-    assertAllowedKvKeys(kv, VALID_SHEET_LOFTED_KEYS, 'sheet_lofted_flange');
+    assertCommandSpecKeys(kv, 'sheet_lofted_flange');
     const thickness = parseStrictPositiveLength(kv.t ?? kv.thickness, env, 'sheet_lofted_flange t');
     const bendRadius = parseStrictPositiveLength(kv.r ?? kv.bend_r, env, 'sheet_lofted_flange r');
     const kFactor = parseKFactorOpt(kv.k, env, 'sheet_lofted_flange');

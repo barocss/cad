@@ -1,6 +1,7 @@
 import { splitTopLevelBrackets } from './builderSharedHelpers.js';
 import { bodyKey, type FrameCorners, type MemberSection, type ModelNode } from '@barocss/cad-model/doc';
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
   dot3,
@@ -18,11 +19,6 @@ import {
 import { evaluateBarocadDocCached } from './sliceEvalCache.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
-const VALID_FRAME_KEYS: ReadonlySet<string> = new Set([
-  'path', 'segments', 'profile', 'size', 'od', 'd', 'wall', 't',
-  'flange', 'web', 'r', 'corner', 'tee', 'gap', 'closed',
-  'at', 'rot', 'color', 'material',
-]);
 const VALID_GUSSET_KEYS: ReadonlySet<string> = new Set([
   'point', 'members', 'legs', 't', 'thickness', 'clip', 'offset', 'along', 'color', 'material',
 ]);
@@ -329,7 +325,7 @@ export function tryEmitFrameStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FRAME_KEYS, 'frame');
+    assertCommandSpecKeys(kv, 'frame');
     const points = parseFramePointList(kv.path, env, scope);
     const closed = parseStrictBool(kv.closed, 'closed', false);
     if (closed && kv.segments !== undefined) {

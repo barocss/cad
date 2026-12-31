@@ -21,6 +21,7 @@ import { evaluateConstructionPlaneNode, partBreps } from '@barocss/cad-model/eng
 import { buildFaceSigMap, resolveAlias, resolveFaceNameOnBody, splitTargetAndAlias, unquote } from './directShapingBuilders.js';
 import { emitFillFeaturePatternStatement } from './patternSpreadHelper.js';
 import { resolveCurvedFaceOnBody as resolveCurvedFaceImpl, resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
   cross3,
@@ -38,9 +39,6 @@ import { evaluateBarocadDocCached } from './sliceEvalCache.js';
 import { composeConstructionSketchPlane } from './sketchBuilders.js';
 import type { BodyRecord, PlaneRecord, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
-const VALID_LIN_FP_KEYS = new Set(['axis', 'spacing', 'count', 'source', 'as']);
-const VALID_CIRC_FP_KEYS = new Set(['axis', 'axis_vec', 'pivot', 'count', 'span', 'full', 'source', 'as']);
-const VALID_CURVE_FP_KEYS = new Set(['path', 'spacing', 'count', 'source', 'as']);
 const VALID_CURVE_BP_KEYS = new Set([
   'path', 'target', 'edge', 'face', 'count', 'spacing', 'ratios',
   'start_offset', 'end_offset', 'orientation', 'bank', 'anchor', 'result', 'as',
@@ -296,7 +294,7 @@ function splitPlaneHeader(rawHeader: string, construct: string, planes: Readonly
 function emitLinearFeaturePattern(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'linear_feature_pattern');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_LIN_FP_KEYS, 'linear_feature_pattern');
+  assertCommandSpecKeys(kv, 'linear_feature_pattern');
   const targetRec = requireBody(localBodies, targetId, 'linear_feature_pattern');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'linear_feature_pattern', localBodies);
   const axis = parseAxis(kv.axis, 'linear_feature_pattern axis');
@@ -310,7 +308,7 @@ function emitLinearFeaturePattern(raw: string, env: Readonly<Record<string, numb
 function emitCircularFeaturePattern(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'circular_feature_pattern');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CIRC_FP_KEYS, 'circular_feature_pattern');
+  assertCommandSpecKeys(kv, 'circular_feature_pattern');
   const targetRec = requireBody(localBodies, targetId, 'circular_feature_pattern');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'circular_feature_pattern', localBodies);
   const count = parseIntInRange(kv.count, env, 'circular_feature_pattern count', 1, 64);
@@ -355,7 +353,7 @@ function emitCurveFeaturePattern(
 ): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'curve_feature_pattern');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CURVE_FP_KEYS, 'curve_feature_pattern');
+  assertCommandSpecKeys(kv, 'curve_feature_pattern');
   const targetRec = requireBody(localBodies, targetId, 'curve_feature_pattern');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'curve_feature_pattern', localBodies);
   const pathId = parseIdent(kv.path);

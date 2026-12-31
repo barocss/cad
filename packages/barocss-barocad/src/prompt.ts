@@ -95,7 +95,7 @@ scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inwar
   [h=<e>] [width=<e>] [depth=<e>] [start=<deg>] [span=<deg>] [clockwise=true] [mode=decal|engrave] [axis=x|y|z]
   [labels=none|deg|[...]] [label_every=<N>] [label_size=<e>] [label_min=<e> label_max=<e>] [label_decimals=<0..3>] [label_orientation=upright|radial] [color=...] [material=...]  # labels=deg requires mode=decal; 0°:+Z(x|y),-Y(z)
 surface_emboss <targetId> {face=<sel>|faces=[...]} {sketch=<sId>|sketches=[...]} mode=emboss|deboss|split-face
-  [depth=<e>] [projection=along-direction|closest-point|wrap] [as <id>]
+  [depth=<e>] [projection=along-direction|closest-point|wrap] [tolerance=<e> tangent_chain=true|false] [as <id>]
 emboss <targetId> text="<str>" [depth=<mm>] [size=<mm>] [face=top|...|curved] [rot=<deg>] [arc_r=<e> arc_start=<deg>] [at=[u,v]] [mode=solid|decal] [color=...] [material=...]
 engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]] [mode=solid|decal] [rot=<deg>] [color=...] [material=...]
   # text: A-Z/0-9, Korean Hangul 가-힣/ㄱ-ㅣ, ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " < > | ~ ^ @ & ! ? ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻ ∞
