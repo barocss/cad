@@ -3889,3 +3889,152 @@ check floating_parts == 0
   assert.ok(fallbackBox !== null, 'expected decal-only fallback AABB');
   assert.ok(Math.abs(fallbackBox.max[2] - 6.07) < 1e-4, `expected fallback maxZ=6.07, got ${fallbackBox.max[2]}`);
 });
+
+test('datum: named reference planes & axes in sketch, cutaway, render section, mate, param expr, and adversarial rejections (#6309)', () => {
+  // 1. Plane datums (xy, xz, yz) + param expression + axis datum
+  const src = `
+param deck_h = 35.625
+datum deck_plane plane=xy z=deck_h * 2
+datum front_plane plane=xz y=-40
+datum side_plane plane=yz x=12
+datum tube_axis axis=z at=[-65.701, -54.207, 0]
+
+part plate:
+  sketch sp on deck_plane
+    rect w=20 h=20
+  extrude body from sp depth=5
+
+part post:
+  sketch fp on front_plane
+    rect w=10 h=10
+  extrude pbody from fp depth=4
+
+part hub:
+  sketch hp on side_plane at=[0, 5, 0]
+    rect w=6 h=6
+  extrude hbody from hp depth=3
+
+place plate as pl
+place post as po
+place hub as hu
+
+mate pivot revolute pl po axis=tube_axis
+mate slide slider pl hu axis=tube_axis at=[1, 2, 3]
+
+render:
+  section deck_plane flip=true
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+
+  assert.ok(res.datums, 'expected compiled datums record');
+  assert.deepEqual(res.datums.deck_plane, {
+    kind: 'plane',
+    name: 'deck_plane',
+    plane: 'xy',
+    offset: 71.25,
+    origin: [0, 0, 71.25],
+    normal: [0, 0, 1],
+    xAxis: [1, 0, 0],
+  });
+  assert.deepEqual(res.datums.front_plane, {
+    kind: 'plane',
+    name: 'front_plane',
+    plane: 'xz',
+    offset: -40,
+    origin: [0, -40, 0],
+    normal: [0, -1, 0],
+    xAxis: [1, 0, 0],
+  });
+  assert.deepEqual(res.datums.side_plane, {
+    kind: 'plane',
+    name: 'side_plane',
+    plane: 'yz',
+    offset: 12,
+    origin: [12, 0, 0],
+    normal: [1, 0, 0],
+    xAxis: [0, 1, 0],
+  });
+  assert.deepEqual(res.datums.tube_axis, {
+    kind: 'axis',
+    name: 'tube_axis',
+    axis: 'z',
+    at: [-65.701, -54.207, 0],
+  });
+
+  // Verify sketch on datum positions match exact right-handed planeFor offsets
+  const ev = res.evalResult;
+  assert.ok(ev && ev.ok);
+  const plBody = ev.bodies.find((b) => (res.doc.bodies?.[b.key]?.name ?? '').startsWith('pl'));
+  assert.ok(plBody, 'expected pl body');
+  assert.ok(Math.abs(plBody.mesh.bounds.min[2] - 71.25) < 1e-4, `pl minZ=${plBody.mesh.bounds.min[2]}`);
+  assert.ok(Math.abs(plBody.mesh.bounds.max[2] - 76.25) < 1e-4, `pl maxZ=${plBody.mesh.bounds.max[2]}`);
+
+  const poBody = ev.bodies.find((b) => (res.doc.bodies?.[b.key]?.name ?? '').startsWith('po'));
+  assert.ok(poBody, 'expected po body');
+  // planeFor('xz') normal is [0, -1, 0], so extrude depth=4 goes from y=-40 to y=-44
+  assert.ok(Math.abs(poBody.mesh.bounds.max[1] - (-40)) < 1e-4, `po maxY=${poBody.mesh.bounds.max[1]}`);
+  assert.ok(Math.abs(poBody.mesh.bounds.min[1] - (-44)) < 1e-4, `po minY=${poBody.mesh.bounds.min[1]}`);
+
+  const huBody = ev.bodies.find((b) => (res.doc.bodies?.[b.key]?.name ?? '').startsWith('hu'));
+  assert.ok(huBody, 'expected hu body');
+  assert.ok(Math.abs(huBody.mesh.bounds.min[0] - 12) < 1e-4, `hu minX=${huBody.mesh.bounds.min[0]}`);
+  assert.ok(Math.abs(huBody.mesh.bounds.max[0] - 15) < 1e-4, `hu maxX=${huBody.mesh.bounds.max[0]}`);
+  assert.ok(Math.abs((huBody.mesh.bounds.min[1] + huBody.mesh.bounds.max[1]) * 0.5 - 5) < 1e-4, 'hu y center=5');
+
+  // Verify render section resolved plane datum
+  assert.deepEqual(res.render?.section, { axis: 'z', offset: 71.25, flip: true });
+
+  // Verify mates resolved axis datum (default at & explicit override)
+  const pivot = res.mates.find((m) => m.id === 'pivot');
+  assert.ok(pivot);
+  assert.equal(pivot.axis, 'z');
+  assert.deepEqual(pivot.at, [-65.701, -54.207, 0]);
+  const slide = res.mates.find((m) => m.id === 'slide');
+  assert.ok(slide);
+  assert.equal(slide.axis, 'z');
+  assert.deepEqual(slide.at, [1, 2, 3]);
+
+  // 2. Cutaway referencing plane datum
+  const cutSrc = `
+datum cut_mid plane=xy z=10
+box blk size=[20, 20, 20] at=[0, 0, 10]
+cutaway plane=cut_mid keep=positive
+`;
+  const cutRes = compileBarocad(cutSrc);
+  assert.equal(cutRes.ok, true, cutRes.ok ? '' : cutRes.errors.join('; '));
+  if (cutRes.ok && cutRes.evalResult?.ok) {
+    const blk = cutRes.evalResult.bodies[0];
+    assert.ok(Math.abs(blk.mesh.bounds.min[2] - 10) < 1e-3, `cutaway minZ=${blk.mesh.bounds.min[2]}`);
+    assert.ok(Math.abs(blk.mesh.bounds.max[2] - 20) < 1e-3, `cutaway maxZ=${blk.mesh.bounds.max[2]}`);
+  }
+
+  // 3. Adversarial rejections
+  const rejectCases: readonly [string, string, RegExp][] = [
+    ['duplicate datum', 'datum d1 plane=xy z=1\ndatum d1 plane=xy z=2\nbox b size=[10,10,10]', /Duplicate datum/i],
+    ['invalid ident', 'datum 123bad plane=xy\nbox b size=[10,10,10]', /Invalid datum name/i],
+    ['__proto__ key', 'datum __proto__ plane=xy z=1\nbox b size=[10,10,10]', /reserved/i],
+    ['constructor key', 'datum constructor plane=xy z=1\nbox b size=[10,10,10]', /reserved/i],
+    ['built-in xy shadow', 'datum xy plane=xy z=1\nbox b size=[10,10,10]', /reserved/i],
+    ['wrong-axis offset', 'datum d1 plane=xy x=10\nbox b size=[10,10,10]', /expects optional offset "z="/i],
+    ['non-finite plane offset', 'datum d1 plane=xy z=NaN\nbox b size=[10,10,10]', /finite/i],
+    ['non-finite axis at', 'datum a1 axis=z at=[1, Infinity, 0]\nbox b size=[10,10,10]', /finite/i],
+    ['axis missing at', 'datum a1 axis=z\nbox b size=[10,10,10]', /requires at=/i],
+    ['both plane and axis', 'datum d1 plane=xy axis=z at=[0,0,0]\nbox b size=[10,10,10]', /cannot combine/i],
+    ['plane datum in mate axis', 'datum p1 plane=xy z=5\nbox a size=[10,10,10]\nbox b size=[10,10,10] at=[10,0,0]\nmate m revolute a b axis=p1', /requires an axis datum/i],
+    ['axis datum in sketch on', 'datum a1 axis=z at=[0,0,0]\nsketch s on a1\n  rect w=10 h=10\nextrude b from s depth=5', /requires a plane datum/i],
+    ['axis datum in cutaway', 'datum a1 axis=z at=[0,0,0]\nbox b size=[10,10,10]\ncutaway plane=a1', /requires a plane datum/i],
+    ['axis datum in render section', 'datum a1 axis=z at=[0,0,0]\nbox b size=[10,10,10]\nrender:\n  section a1', /requires a plane datum/i],
+    ['cutaway datum + offset conflict', 'datum p1 plane=xy z=5\nbox b size=[10,10,10]\ncutaway plane=p1 offset=2', /cannot also specify offset=/i],
+    ['render section datum + offset conflict', 'datum p1 plane=xy z=5\nbox b size=[10,10,10]\nrender:\n  section p1 offset=2', /cannot also specify offset=/i],
+    ['indented datum in part', 'part p:\n  datum d1 plane=xy z=5\n  box b size=[10,10,10]\nplace p as p1', /datum|Unknown|Unrecognized/i],
+  ];
+  for (const [label, badSrc, pattern] of rejectCases) {
+    const r = compileBarocad(badSrc);
+    assert.equal(r.ok, false, `expected failure for ${label}`);
+    if (!r.ok) {
+      assert.match(r.errors.join(' | '), pattern, `${label}: ${r.errors.join(' | ')}`);
+    }
+  }
+});
