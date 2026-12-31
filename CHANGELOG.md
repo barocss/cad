@@ -1,3 +1,11 @@
+## 0.5.158 — 2027-01-01
+
+### Fixed
+- **cad**: split flat/curved Catmull-Clark SubD blocks into separate patches (with `NaN`/`Infinity` guards) and deduplicate Boolean `along` cuts per target face with forward/reverse interior-point checks (Part of #6400, #6426)
+
+### Refactored
+- **gpu**: establish `viewer/` 4-layer barrels (`core/`, `materials/`, `photoreal/`, `extras/`), `layers.ts` SSoT classifier, and boundary ratchet test; decouple `REFRACT_PARAMS_BYTES` and reclassify raster-only `shaders/product-studio.ts` to `core` reaching **0** upward edges across all 74 `viewer/` files (Part of #6413, #6423, #6424, #6425)
+
 ## 0.5.157 — 2026-12-31
 
 ### Added
