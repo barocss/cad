@@ -328,10 +328,11 @@ function quadFlatFlags(t: Topo, caps: ReadonlyMap<number, Cap>): Uint8Array {
     if (caps.has(face)) continue;
     const n = quadNormal(t, face);
     const nLen = Math.hypot(n[0], n[1], n[2]);
-    if (nLen <= 1e-12) continue;
+    if (!Number.isFinite(nLen) || !(nLen > 1e-12)) continue;
     const nx = n[0] / nLen, ny = n[1] / nLen, nz = n[2] / nLen;
     const v0 = t.F[face][0];
     const ox = t.P[3 * v0], oy = t.P[3 * v0 + 1], oz = t.P[3 * v0 + 2];
+    if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) continue;
     let diag2 = 0;
     for (let k = 1; k < 4; k++) {
       const vk = t.F[face][k];
@@ -339,6 +340,7 @@ function quadFlatFlags(t: Topo, caps: ReadonlyMap<number, Cap>): Uint8Array {
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > diag2) diag2 = d2;
     }
+    if (!Number.isFinite(diag2)) continue;
     const flatTol = Math.max(1e-9, Math.sqrt(diag2) * 1e-7);
     const net = netOf(t, { face, r: 0 });
     let isFlat = true;
@@ -346,7 +348,7 @@ function quadFlatFlags(t: Topo, caps: ReadonlyMap<number, Cap>): Uint8Array {
       for (let b = 0; b < 4; b++) {
         const p = net[a][b];
         const d = (p[0] - ox) * nx + (p[1] - oy) * ny + (p[2] - oz) * nz;
-        if (Math.abs(d) > flatTol) { isFlat = false; break; }
+        if (!(Math.abs(d) <= flatTol)) { isFlat = false; break; }
       }
     }
     if (isFlat) flat[face] = 1;
@@ -356,15 +358,16 @@ function quadFlatFlags(t: Topo, caps: ReadonlyMap<number, Cap>): Uint8Array {
 /** Whether a candidate flat quad lies on the same plane as the seed flat quad. */
 function quadsCoplanar(t: Topo, seed: number, n0: P3, face: number): boolean {
   const nLen = Math.hypot(n0[0], n0[1], n0[2]);
-  if (nLen <= 1e-12) return false;
+  if (!Number.isFinite(nLen) || !(nLen > 1e-12)) return false;
   const nx = n0[0] / nLen, ny = n0[1] / nLen, nz = n0[2] / nLen;
   const v0 = t.F[seed][0];
   const ox = t.P[3 * v0], oy = t.P[3 * v0 + 1], oz = t.P[3 * v0 + 2];
+  if (!Number.isFinite(ox) || !Number.isFinite(oy) || !Number.isFinite(oz)) return false;
   const n = quadNormal(t, face);
   const mLen = Math.hypot(n[0], n[1], n[2]);
-  if (mLen <= 1e-12) return false;
+  if (!Number.isFinite(mLen) || !(mLen > 1e-12)) return false;
   const align = (n[0] * nx + n[1] * ny + n[2] * nz) / mLen;
-  if (align < 1 - 1e-10) return false;
+  if (!(align >= 1 - 1e-10)) return false;
   const vf = t.F[face];
   let diag2 = 0;
   for (let k = 0; k < 4; k++) {
@@ -373,11 +376,12 @@ function quadsCoplanar(t: Topo, seed: number, n0: P3, face: number): boolean {
     const d2 = dx * dx + dy * dy + dz * dz;
     if (d2 > diag2) diag2 = d2;
   }
+  if (!Number.isFinite(diag2)) return false;
   const flatTol = Math.max(1e-9, Math.sqrt(diag2) * 1e-7);
   for (let k = 0; k < 4; k++) {
     const vk = vf[k];
     const d = (t.P[3 * vk] - ox) * nx + (t.P[3 * vk + 1] - oy) * ny + (t.P[3 * vk + 2] - oz) * nz;
-    if (Math.abs(d) > flatTol) return false;
+    if (!(Math.abs(d) <= flatTol)) return false;
   }
   return true;
 }

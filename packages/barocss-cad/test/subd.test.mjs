@@ -831,10 +831,8 @@ test('Issue #5305 (2): SubD -> NURBS asymmetric extruded/creased cowl cut-edge F
 
 test('Part of #6400: packBlocks separates flat regular SubD quads from curved rim quads so flat interiors promote to exact planes', async () => {
   const { surfaceOf } = await import('../dist/brep/analytic-surface.js');
-  // A 6×6×3 grid box with a raised corner peak has flat z=0 interior quads adjacent to curved lifted rim quads.
+  // A 4×4×2 subdivided box after 2 Catmull–Clark steps has strictly flat z=0 interior quads adjacent to curved lifted rim quads.
   const cage = makeSubdBoxCageGrid(44, 30, 18, 4, 4, 2);
-  // Lift only one outer bottom perimeter vertex slightly? No — lift an upper corner wall vertex so Catmull–Clark
-  // smoothly curves the rim while leaving the inner bottom quads strictly flat at z=0.
   const minZ = Math.min(...Array.from({ length: cage.positions.length / 3 }, (_, i) => cage.positions[3 * i + 2]));
   const brep = subdBrep(cage, { id: 'flat_split_6400', steps: 2 });
   assert.equal(checkBrep(brep, { strict: true }).valid, true);
