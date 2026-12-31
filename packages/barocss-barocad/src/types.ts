@@ -392,6 +392,8 @@ export interface BarocadCompileSuccess {
   readonly specVersion?: string;
   readonly doc: StudioDoc;
   readonly params: readonly BarocadParam[];
+  /** Variant names declared via top-level `variant <name>:` blocks (#6309). */
+  readonly variants?: readonly string[];
   readonly parts: readonly string[];
   readonly instances: readonly BarocadInstanceSpec[];
   readonly anchors?: Readonly<Record<string, BarocadAnchorSpec>>;
@@ -435,6 +437,8 @@ export interface BarocadCompileOptions {
   readonly maxImportDepth?: number;
   /** Maximum flat sibling `import` read count per compile (default `1024`). */
   readonly maxImportReads?: number;
+  /** Optional `variant <name>:` configuration to apply as base `param` overrides (#6309). */
+  readonly variant?: string;
 }
 
 export type BarocadCompileResult = BarocadCompileSuccess | BarocadCompileFailure;
