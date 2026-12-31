@@ -4042,3 +4042,45 @@ test('#6297: hex_fitting with 3 transverse cylinder subtracts across non-orthogo
     assert.ok(fp.volRelErr < 1e-7, `rot=${ang} volRelErr=${fp.volRelErr}`);
   }
 });
+
+test('#6370: gear supports anchor=base|center|top (default unchanged, invalid rejected, decompile round-trip)', () => {
+  const faceW = 10;
+  const cases: ReadonlyArray<{ label: string; src: string; minZ: number; maxZ: number }> = [
+    { label: 'default', src: `gear g teeth=16 module=2 h=${faceW}`, minZ: -faceW / 2, maxZ: faceW / 2 },
+    { label: 'base', src: `gear g teeth=16 module=2 h=${faceW} anchor=base`, minZ: 0, maxZ: faceW },
+    { label: 'center', src: `gear g teeth=16 module=2 h=${faceW} anchor=center`, minZ: -faceW / 2, maxZ: faceW / 2 },
+    { label: 'top', src: `gear g teeth=16 module=2 h=${faceW} anchor=top`, minZ: -faceW, maxZ: 0 },
+    { label: 'base+at', src: `gear g teeth=16 module=2 h=${faceW} anchor=base at=[0, 0, 5]`, minZ: 5, maxZ: 5 + faceW },
+    { label: 'internal base', src: `gear g teeth=24 module=2 h=${faceW} internal=true anchor=base`, minZ: 0, maxZ: faceW },
+    { label: 'internal top', src: `gear g teeth=24 module=2 h=${faceW} internal=true anchor=top`, minZ: -faceW, maxZ: 0 },
+  ];
+
+  for (const tc of cases) {
+    const c1 = compileBarocad(tc.src);
+    assert.equal(c1.ok, true, `${tc.label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    const b1 = c1.evalResult!.bodies[0];
+    assert.ok(b1, `${tc.label} expected body`);
+    assert.ok(Math.abs(b1.mesh.bounds.min[2] - tc.minZ) < 1e-4, `${tc.label} minZ=${b1.mesh.bounds.min[2]} != ${tc.minZ}`);
+    assert.ok(Math.abs(b1.mesh.bounds.max[2] - tc.maxZ) < 1e-4, `${tc.label} maxZ=${b1.mesh.bounds.max[2]} != ${tc.maxZ}`);
+
+    // Decompile round-trip preserves exact Z bounds and volume
+    const dec = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dec);
+    assert.equal(c2.ok, true, `${tc.label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) continue;
+    const b2 = c2.evalResult!.bodies[0];
+    assert.ok(b2, `${tc.label} expected recompiled body`);
+    assert.ok(Math.abs(b2.mesh.bounds.min[2] - tc.minZ) < 1e-4, `${tc.label} rt minZ=${b2.mesh.bounds.min[2]} != ${tc.minZ}`);
+    assert.ok(Math.abs(b2.mesh.bounds.max[2] - tc.maxZ) < 1e-4, `${tc.label} rt maxZ=${b2.mesh.bounds.max[2]} != ${tc.maxZ}`);
+    const volRelErr = Math.abs(b2.volume - b1.volume) / Math.max(1e-9, b1.volume);
+    assert.ok(volRelErr < 1e-6, `${tc.label} rt volRelErr=${volRelErr}`);
+  }
+
+  // Reject unknown anchor value clearly
+  const bad = compileBarocad('gear g teeth=16 module=2 h=10 anchor=bogus');
+  assert.equal(bad.ok, false, 'invalid anchor=bogus must be rejected');
+  if (!bad.ok) {
+    assert.match(bad.errors.join(' '), /Invalid gear anchor "bogus" \(expected base \| center \| top\)/);
+  }
+});

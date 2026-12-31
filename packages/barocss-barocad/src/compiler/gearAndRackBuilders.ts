@@ -233,6 +233,11 @@ export function tryEmitGearOrRackStatement(
       }
     }
     const localPhaseDeg = normalizeAngle180(rawPhaseDeg);
+    const anchorRaw = kv.anchor !== undefined ? kv.anchor.replace(/^["']|["']$/g, '').trim().toLowerCase() : 'center';
+    if (anchorRaw !== 'base' && anchorRaw !== 'center' && anchorRaw !== 'top') {
+      throw new Error(`Invalid gear anchor "${kv.anchor}" (expected base | center | top)`);
+    }
+    const zStart = anchorRaw === 'base' ? 0 : anchorRaw === 'top' ? -h : -h / 2;
 
     let bore = 0;
     let rim = 0;
@@ -259,7 +264,7 @@ export function tryEmitGearOrRackStatement(
         center: [0, 0],
         radius: outerHousingR,
         holes: [holeSegments],
-        plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        plane: { origin: [0, 0, zStart], normal: [0, 0, 1], xAxis: [1, 0, 0] },
       });
     } else {
       if (kv.rim !== undefined) {
@@ -286,7 +291,7 @@ export function tryEmitGearOrRackStatement(
         ...(bore > 0
           ? { holes: [[{ kind: 'arc', start: [bore / 2, 0], center: [0, 0], direction: 'ccw' }]] }
           : {}),
-        plane: { origin: [0, 0, -h / 2], normal: [0, 0, 1], xAxis: [1, 0, 0] },
+        plane: { origin: [0, 0, zStart], normal: [0, 0, 1], xAxis: [1, 0, 0] },
       });
     }
     const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: h });
