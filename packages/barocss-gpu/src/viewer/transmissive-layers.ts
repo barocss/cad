@@ -2,9 +2,9 @@ import type { Box3 } from './bounds.js';
 import type { Background, Environment } from './lights.js';
 import type { Mat4, Vec3 } from './math.js';
 import type { Mesh } from './scene.js';
+import { REFRACT_PARAMS_BYTES } from './viewer-types.js';
 
-/** Byte size of one RefractParams uniform block (5 × vec4f = 80 bytes). */
-export const REFRACT_PARAMS_BYTES = 80;
+export { REFRACT_PARAMS_BYTES };
 /** WebGPU dynamic uniform buffer alignment stride for RefractParams (256 bytes). */
 export const REFRACT_PARAMS_STRIDE = 256;
 /** Maximum sequential refraction backdrop layers per frame to keep complex scenes bounded. */

@@ -7,6 +7,9 @@ import { Mesh, ViewerError } from './scene.js';
 
 export type View = ReturnType<Texture['createView']>;
 
+/** Byte size of one RefractParams uniform block (5 × vec4f = 80 bytes). */
+export const REFRACT_PARAMS_BYTES = 80;
+
 /** The ground grid on the plane across the camera's up axis. */
 export interface GridOptions {
   visible?: boolean;

@@ -1,37 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  classifyViewerModule,
+  VIEWER_LAYER_BASELINE_CORE_TO_PHOTOREAL,
+} from '../src/viewer/layers.ts';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const viewerRoot = resolve(__dirname, '../src/viewer');
+const viewerRootPrefix = viewerRoot.endsWith(sep) ? viewerRoot : viewerRoot + sep;
 
-const ORCHESTRATOR_FILES = new Set([
-  'index.ts',
-  'layers.ts',
-  'viewer.ts',
-  'viewer-types.ts',
-  'viewer-helpers.ts',
-  'viewer-error.ts',
-  'shaders.ts',
-]);
-const MATERIALS_FILES = new Set(['shaders/material-layer.ts']);
-const PHOTOREAL_RE = /^(?:atrous-denoiser|path-trace[^/]*|studio-env|product-ground|transmissive-layers|viewer-post|viewer-env)\.ts$|^shaders\/(?:path-trace|product-studio|bloom|depth-of-field|gtao|env)\.ts$/;
-const EXTRAS_RE = /^(?:webxr-spatial|digital-twin|bim-floating-origin|hiz-occlusion-culling|class-a-surface)\.ts$/;
-const BASELINE_CORE_TO_PHOTOREAL = new Set([
-  'shaders/surface.ts -> shaders/product-studio.ts',
-  'viewer-pipelines.ts -> transmissive-layers.ts',
-]);
+const BASELINE_CORE_TO_PHOTOREAL = new Set(VIEWER_LAYER_BASELINE_CORE_TO_PHOTOREAL);
 
-function classify(rel) {
-  if (ORCHESTRATOR_FILES.has(rel) || /^(?:core|materials|photoreal|extras)\/index\.ts$/.test(rel)) {
-    return 'orchestrator';
+const STATIC_FROM_RE = /(?:import|export)\s+(?:type\s+)?[\s\S]*?from\s+['"](\.[^'"]+)['"]/g;
+const SIDE_EFFECT_IMPORT_RE = /\bimport\s+['"](\.[^'"]+)['"]/g;
+const DYNAMIC_IMPORT_RE = /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+
+function extractRelativeSpecifiers(src) {
+  const specs = [];
+  for (const re of [STATIC_FROM_RE, SIDE_EFFECT_IMPORT_RE, DYNAMIC_IMPORT_RE]) {
+    re.lastIndex = 0;
+    let m;
+    while ((m = re.exec(src))) specs.push(m[1]);
   }
-  if (MATERIALS_FILES.has(rel)) return 'materials';
-  if (PHOTOREAL_RE.test(rel)) return 'photoreal';
-  if (EXTRAS_RE.test(rel)) return 'extras';
-  return 'core';
+  return specs;
 }
 
 function walkTs(dir) {
@@ -52,22 +46,19 @@ test('viewer/ 4-layer dependency boundaries hold with zero new upward leakage (#
   const coreToExtras = [];
   const materialsUpward = [];
   const extrasToPhotoreal = [];
-  const importRe = /(?:import|export)\s+(?:type\s+)?[\s\S]*?from\s+['"](\.[^'"]+)['"]/g;
 
   for (const file of files) {
     const rel = relative(viewerRoot, file).replace(/\\/g, '/');
-    const fromLayer = classify(rel);
+    const fromLayer = classifyViewerModule(rel);
     const src = readFileSync(file, 'utf8');
-    let m;
-    importRe.lastIndex = 0;
-    while ((m = importRe.exec(src))) {
-      let target = resolve(dirname(file), m[1]).replace(/\.js$/, '.ts');
+    for (const spec of extractRelativeSpecifiers(src)) {
+      let target = resolve(dirname(file), spec).replace(/\.js$/, '.ts');
       if (!existsSync(target) && existsSync(join(target, 'index.ts'))) {
         target = join(target, 'index.ts');
       }
-      if (!target.startsWith(viewerRoot)) continue;
+      if (!target.startsWith(viewerRootPrefix)) continue;
       const toRel = relative(viewerRoot, target).replace(/\\/g, '/');
-      const toLayer = classify(toRel);
+      const toLayer = classifyViewerModule(toRel);
       const edge = `${rel} -> ${toRel}`;
       if (fromLayer === 'core' && toLayer === 'photoreal') coreToPhotoreal.push(edge);
       if (fromLayer === 'core' && toLayer === 'extras') coreToExtras.push(edge);
@@ -91,5 +82,16 @@ test('viewer/ 4-layer dependency boundaries hold with zero new upward leakage (#
   assert.ok(
     coreToPhotoreal.length <= BASELINE_CORE_TO_PHOTOREAL.size,
     `expected <= ${BASELINE_CORE_TO_PHOTOREAL.size} baselined core -> photoreal edges, got ${coreToPhotoreal.length}`,
+  );
+});
+
+test('viewer/ layer classifier maps barrels to their actual layers and catches dynamic/side-effect imports (#6413)', () => {
+  assert.equal(classifyViewerModule('core/index.ts'), 'core');
+  assert.equal(classifyViewerModule('materials/index.ts'), 'materials');
+  assert.equal(classifyViewerModule('photoreal/index.ts'), 'photoreal');
+  assert.equal(classifyViewerModule('extras/index.ts'), 'extras');
+  assert.deepEqual(
+    extractRelativeSpecifiers(`import { a } from './studio-env.js';\nimport './webxr-spatial.js';\nconst m = import('./photoreal/index.js');`),
+    ['./studio-env.js', './webxr-spatial.js', './photoreal/index.js'],
   );
 });
