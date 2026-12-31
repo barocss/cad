@@ -93,8 +93,11 @@ export {
   type ExactInterferenceVolumeStatus,
 } from './assemblyClearance.js';
 export {
+  BAROCAD_MATERIAL_PRESET_FINISHES,
   BAROCAD_MATERIAL_PRESETS,
+  getMaterialPresetImpliedFinish,
   type BarocadMaterialPreset,
+  type BarocadMaterialPresetFinish,
   type BarocadMaterialPresetId,
 } from './compiler/materialPresets.js';
 export {

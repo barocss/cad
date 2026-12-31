@@ -649,6 +649,7 @@ function getSliceTargetBrep(ctx?: SliceEvaluatorContext, target?: BodyRecord): B
     const entry = entries.find((e) => e.key === key) ?? (entries.length === 1 ? entries[0] : undefined);
     return entry?.brep ?? null;
   } catch {
+    // Intentional fallback: return null when sub-doc B-Rep evaluation fails so resolveCurvedFaceOnBody falls back cleanly.
     return null;
   }
 }

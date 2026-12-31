@@ -504,6 +504,7 @@ export function emitDecompiledTours(
   try {
     list = JSON.parse(raw);
   } catch {
+    // Intentional fallback: match emitCalloutsFromMeta by skipping malformed barocad:tours metadata JSON during decompile.
     return;
   }
   if (!Array.isArray(list) || list.length === 0) return;
