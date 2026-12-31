@@ -4084,3 +4084,117 @@ test('#6370: gear supports anchor=base|center|top (default unchanged, invalid re
     assert.match(bad.errors.join(' '), /Invalid gear anchor "bogus" \(expected base \| center \| top\)/);
   }
 });
+
+test('#6385: thread and face_thread resolve standard specs (ISO M6x1, UNC 1/4-20, tapered NPT 1/4) with round-trip and refusal', () => {
+  // 1. thread with ISO metric spec="M6x1"
+  const m6Src = [
+    'cylinder bolt r=3 h=16 at=[0, 0, 8]',
+    'thread bolt spec="M6x1" length=10',
+  ].join('\n');
+  const m6Res = compileBarocad(m6Src);
+  assert.equal(m6Res.ok, true, m6Res.ok ? '' : m6Res.errors.join('; '));
+  if (m6Res.ok) {
+    const rev = m6Res.doc.nodes.find((n) => n.kind === 'revolve' && n.made?.command === 'thread');
+    assert.ok(rev && rev.kind === 'revolve', 'expected thread revolve node');
+    assert.equal(rev.made?.values?.d, 6);
+    assert.equal(rev.made?.values?.pitch, 1);
+    assert.equal(rev.made?.values?.spec, 'M6x1.0');
+    const dsl = decompileStudioDocToBarocad(m6Res.doc);
+    assert.match(dsl, /thread bolt spec="M6x1\.0" d=6 pitch=1 length=10/);
+    const rt = compileBarocad(dsl);
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  }
+
+  // 2. thread with prefix-ordered Unified spec="UNC 1/4-20"
+  const uncSrc = [
+    'cylinder stud r=3.175 h=16 at=[0, 0, 8]',
+    'thread stud spec="UNC 1/4-20" length=10',
+  ].join('\n');
+  const uncRes = compileBarocad(uncSrc);
+  assert.equal(uncRes.ok, true, uncRes.ok ? '' : uncRes.errors.join('; '));
+  if (uncRes.ok) {
+    const rev = uncRes.doc.nodes.find((n) => n.kind === 'revolve' && n.made?.command === 'thread');
+    assert.ok(rev && rev.kind === 'revolve');
+    assert.equal(rev.made?.values?.d, 6.35);
+    assert.equal(rev.made?.values?.pitch, 1.27);
+    assert.equal(rev.made?.values?.spec, '1/4-20 UNC');
+    const dsl = decompileStudioDocToBarocad(uncRes.doc);
+    assert.match(dsl, /thread stud spec="1\/4-20 UNC" d=6\.35 pitch=1\.27 length=10/);
+    const rt = compileBarocad(dsl);
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  }
+
+  // 3. thread with tapered pipe spec="NPT 1/4"
+  const nptSrc = [
+    'cylinder pipe r=6.858 h=20 at=[0, 0, 10]',
+    'thread pipe spec="NPT 1/4" length=12',
+  ].join('\n');
+  const nptRes = compileBarocad(nptSrc);
+  assert.equal(nptRes.ok, true, nptRes.ok ? '' : nptRes.errors.join('; '));
+  if (nptRes.ok) {
+    const rev = nptRes.doc.nodes.find((n) => n.kind === 'revolve' && n.made?.command === 'thread');
+    assert.ok(rev && rev.kind === 'revolve');
+    assert.equal(rev.made?.values?.d, 13.716);
+    assert.equal(rev.made?.values?.pitch, 1.411);
+    assert.equal(rev.made?.values?.spec, '1/4-18 NPT');
+    assert.equal(rev.made?.values?.tapered, 1);
+    const sk = nptRes.doc.nodes[rev.sketch];
+    assert.ok(sk && sk.kind === 'sketch' && sk.profile === 'polygon');
+    // First and last core vertices must differ in radius due to 1:16 diameter taper.
+    const rBot = sk.points[0][0];
+    const rTop = sk.points[sk.points.length - 1][0];
+    assert.ok(rTop > rBot + 0.2, `expected tapered NPT core radius increase, got rBot=${rBot}, rTop=${rTop}`);
+    const dsl = decompileStudioDocToBarocad(nptRes.doc);
+    assert.match(dsl, /thread pipe spec="1\/4-18 NPT" d=13\.716 pitch=1\.411 length=12/);
+    const rt = compileBarocad(dsl);
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+  }
+
+  // 4. face_thread with spec="M6x1", "UNC 1/4-20", "NPT 1/4", and explicit override
+  const ftCases = [
+    ['M6x1', 'M6x1.0', 6, 1, 60],
+    ['UNC 1/4-20', '1/4-20 UNC', 6.35, 1.27, 60],
+    ['NPT 1/4', '1/4-18 NPT', 13.716, 1.411, 60],
+  ] as const;
+  for (const [specStr, expDesig, expD, expPitch, expFlank] of ftCases) {
+    const src = [
+      `cylinder c r=${expD / 2} h=20 at=[0, 0, 10]`,
+      `face_thread c face=curved mode=cosmetic spec="${specStr}" len=10`,
+    ].join('\n');
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, res.ok ? '' : `${specStr}: ${res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    const ft = res.doc.nodes.find((n) => n.kind === 'face-thread');
+    assert.ok(ft && ft.kind === 'face-thread', `${specStr}: missing face-thread node`);
+    assert.equal(ft.designation, expDesig);
+    assert.equal(ft.diameter, expD);
+    assert.equal(ft.pitch, expPitch);
+    assert.equal(ft.flankAngle, expFlank);
+    const dsl = decompileStudioDocToBarocad(res.doc);
+    assert.match(dsl, new RegExp(`designation="${expDesig}"`));
+    const rt = compileBarocad(dsl);
+    assert.equal(rt.ok, true, rt.ok ? '' : `${specStr} rt: ${rt.errors.join('; ')}`);
+  }
+
+  // Explicit pitch/d overrides spec values.
+  const overrideRes = compileBarocad([
+    'cylinder c r=5 h=20 at=[0, 0, 10]',
+    'face_thread c face=curved mode=cosmetic spec="M6x1" d=10 pitch=1.5 len=10',
+  ].join('\n'));
+  assert.equal(overrideRes.ok, true, overrideRes.ok ? '' : overrideRes.errors.join('; '));
+  if (overrideRes.ok) {
+    const ft = overrideRes.doc.nodes.find((n) => n.kind === 'face-thread');
+    assert.ok(ft && ft.kind === 'face-thread');
+    assert.equal(ft.diameter, 10);
+    assert.equal(ft.pitch, 1.5);
+  }
+
+  // 5. Unknown spec strings refused clearly on both thread and face_thread.
+  const badThread = compileBarocad('cylinder c r=5 h=20\nthread c spec="M999" length=10');
+  assert.equal(badThread.ok, false);
+  assert.match(badThread.errors.join(' '), /Invalid thread spec "M999"/i);
+
+  const badFt = compileBarocad('cylinder c r=5 h=20\nface_thread c face=curved spec="FAKE 1/2"');
+  assert.equal(badFt.ok, false);
+  assert.match(badFt.errors.join(' '), /Invalid face_thread spec "FAKE 1\/2"/i);
+});

@@ -389,6 +389,7 @@ export interface DecompiledThreadOpSpec {
   readonly internal: boolean;
   readonly axis: 'x' | 'y' | 'z';
   readonly at?: readonly [number, number, number];
+  readonly spec?: string;
   readonly toolNodeIndices: readonly number[];
 }
 
@@ -498,6 +499,7 @@ export function createDecompileTransformContext(
         const at: readonly [number, number, number] | undefined = hasExplicitAt
           ? [Number(vals.atX), Number(vals.atY), Number(vals.atZ)]
           : undefined;
+        const spec = typeof vals.spec === 'string' && vals.spec.trim() ? vals.spec.trim() : undefined;
         return {
           d,
           pitch,
@@ -505,6 +507,7 @@ export function createDecompileTransformContext(
           internal,
           axis,
           ...(at ? { at } : {}),
+          ...(spec ? { spec } : {}),
           toolNodeIndices: [n.sketch, cur, ...chain],
         };
       }

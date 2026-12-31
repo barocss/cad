@@ -134,6 +134,7 @@ export const VALID_MIRROR_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export const VALID_THREAD_KEYS: ReadonlySet<string> = new Set([
+  'spec',
   'd',
   'diameter',
   'pitch',
