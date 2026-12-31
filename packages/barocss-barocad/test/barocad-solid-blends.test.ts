@@ -3902,3 +3902,104 @@ test('computeAssemblyMinZ prefers exact mesh positions over conservative control
   assert.equal(withoutMeshFallsBackToAabb.lhs, -0.5);
   assert.equal(withoutMeshFallsBackToAabb.passed, false);
 });
+
+test('explode axis=z keeps bottom parts grounded by default and honors z_ground=false and from= (#6362)', () => {
+  const reproBase = `
+part housing:
+  box h_box size=[100,64,26] anchor=base
+  shell h_box t=3 open=top
+part shaft:
+  cylinder s r=2.9 h=36 anchor=base
+
+place housing as h1
+place shaft as s1 at=[-18,0,0]
+`;
+
+  const boundsOf = (doc: ReturnType<typeof compileBarocad> extends { doc: infer D } ? D : never, nameSubstr: string) => {
+    const evalRes = evaluateDoc(doc, 1);
+    assert.equal(evalRes.ok, true);
+    if (!evalRes.ok) throw new Error('eval failed');
+    const b = evalRes.bodies.find((entry) => (doc.bodies?.[entry.key]?.name ?? '').includes(nameSubstr));
+    assert.ok(b, `missing body matching "${nameSubstr}"`);
+    const pos = b.mesh.positions;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 2; i < pos.length; i += 3) {
+      if (pos[i] < minZ) minZ = pos[i];
+      if (pos[i] > maxZ) maxZ = pos[i];
+    }
+    return { minZ, maxZ };
+  };
+
+  // 1. Default axis=z (z_ground=true): exact #6362 repro passes min_z >= 0 and grounded == true.
+  const defaultRes = compileBarocad(`${reproBase}
+explode axis=z factor=1.6
+check min_z >= 0
+check grounded == true
+`);
+  assert.equal(defaultRes.ok, true, defaultRes.ok ? '' : defaultRes.errors.join('; '));
+  if (!defaultRes.ok) return;
+  assert.equal(defaultRes.kernelErrors.length, 0);
+  assert.equal(defaultRes.checks[0].passed, true, `min_z check failed: ${JSON.stringify(defaultRes.checks[0])}`);
+  assert.ok(Math.abs(defaultRes.checks[0].lhs) < 1e-6, `expected min_z ≈ 0, got ${defaultRes.checks[0].lhs}`);
+  assert.equal(defaultRes.checks[1].passed, true, `grounded check failed: ${JSON.stringify(defaultRes.checks[1])}`);
+  assert.equal(defaultRes.checks[1].lhs, 1);
+
+  // Relative spacing preserved: c0=18, h1 c=13 -> raw delta -3, s1 c=18 -> raw delta 0; lifted by +3.
+  const hDefault = boundsOf(defaultRes.doc, 'h1.');
+  const sDefault = boundsOf(defaultRes.doc, 's1.');
+  assert.ok(Math.abs(hDefault.minZ - 0) < 1e-4, `expected h1 minZ=0, got ${hDefault.minZ}`);
+  assert.ok(Math.abs(sDefault.minZ - 3) < 1e-4, `expected s1 minZ=3, got ${sDefault.minZ}`);
+
+  // 2. Explicit z_ground=false preserves raw symmetric expansion around assembly center (h1 -> minZ=-3).
+  const rawRes = compileBarocad(`${reproBase}
+explode axis=z factor=1.6 z_ground=false
+`);
+  assert.equal(rawRes.ok, true, rawRes.ok ? '' : rawRes.errors.join('; '));
+  if (!rawRes.ok) return;
+  const hRaw = boundsOf(rawRes.doc, 'h1.');
+  const sRaw = boundsOf(rawRes.doc, 's1.');
+  assert.ok(Math.abs(hRaw.minZ - -3) < 1e-4, `expected raw h1 minZ=-3, got ${hRaw.minZ}`);
+  assert.ok(Math.abs(sRaw.minZ - 0) < 1e-4, `expected raw s1 minZ=0, got ${sRaw.minZ}`);
+
+  // 3a. axis=z with bottom anchor from=h1 keeps h1 stationary at z=0 and lifts s1 to z=3.
+  const fromBottomRes = compileBarocad(`${reproBase}
+explode axis=z factor=1.6 from=h1
+check min_z >= 0
+check grounded == true
+`);
+  assert.equal(fromBottomRes.ok, true, fromBottomRes.ok ? '' : fromBottomRes.errors.join('; '));
+  if (!fromBottomRes.ok) return;
+  assert.equal(fromBottomRes.checks[0].passed, true);
+  assert.equal(fromBottomRes.checks[1].passed, true);
+  const hFromBottom = boundsOf(fromBottomRes.doc, 'h1.');
+  const sFromBottom = boundsOf(fromBottomRes.doc, 's1.');
+  assert.ok(Math.abs(hFromBottom.minZ - 0) < 1e-4, `expected h1 minZ=0, got ${hFromBottom.minZ}`);
+  assert.ok(Math.abs(sFromBottom.minZ - 3) < 1e-4, `expected s1 minZ=3, got ${sFromBottom.minZ}`);
+
+  // 3b. axis=z with upper anchor from=s1 still stays grounded by default (lifts both so h1 minZ=0, s1 minZ=3).
+  const fromTopGrounded = compileBarocad(`${reproBase}
+explode axis=z factor=1.6 from=s1
+check min_z >= 0
+check grounded == true
+`);
+  assert.equal(fromTopGrounded.ok, true, fromTopGrounded.ok ? '' : fromTopGrounded.errors.join('; '));
+  if (!fromTopGrounded.ok) return;
+  assert.equal(fromTopGrounded.checks[0].passed, true);
+  assert.equal(fromTopGrounded.checks[1].passed, true);
+  const hFromTop = boundsOf(fromTopGrounded.doc, 'h1.');
+  const sFromTop = boundsOf(fromTopGrounded.doc, 's1.');
+  assert.ok(Math.abs(hFromTop.minZ - 0) < 1e-4, `expected h1 minZ=0, got ${hFromTop.minZ}`);
+  assert.ok(Math.abs(sFromTop.minZ - 3) < 1e-4, `expected s1 minZ=3, got ${sFromTop.minZ}`);
+
+  // 3c. axis=z with upper anchor from=s1 and z_ground=false keeps anchor s1 stationary and drops h1 to -3.
+  const fromTopRaw = compileBarocad(`${reproBase}
+explode axis=z factor=1.6 from=s1 z_ground=false
+`);
+  assert.equal(fromTopRaw.ok, true, fromTopRaw.ok ? '' : fromTopRaw.errors.join('; '));
+  if (!fromTopRaw.ok) return;
+  const hFromTopRaw = boundsOf(fromTopRaw.doc, 'h1.');
+  const sFromTopRaw = boundsOf(fromTopRaw.doc, 's1.');
+  assert.ok(Math.abs(hFromTopRaw.minZ - -3) < 1e-4, `expected raw h1 minZ=-3, got ${hFromTopRaw.minZ}`);
+  assert.ok(Math.abs(sFromTopRaw.minZ - 0) < 1e-4, `expected raw s1 minZ=0, got ${sFromTopRaw.minZ}`);
+});
