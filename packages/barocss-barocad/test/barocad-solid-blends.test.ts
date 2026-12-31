@@ -5,6 +5,10 @@ import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/ca
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { filterTargetEdges } from '../src/compiler/edgeFilterClassification.ts';
 import {
+  evaluateDeferredAssemblyChecksImpl,
+  MIN_Z_COMPARE_EPS_MM,
+} from '../src/assemblyClearanceQueries.ts';
+import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
   classifyBarocadError,
@@ -3591,4 +3595,159 @@ test('assembly-wide solid cutaway rejects invalid directive combinations (#6307)
     const res = compileBarocad(`box b size=[20, 20, 20]\n${tc.directive}`);
     assert.equal(res.ok, false, `expected failure for ${tc.name}`);
   }
+});
+
+test('cutaway culls fully enclosed bodies cleanly without false floating_parts (#6323, #6325)', () => {
+  // 1. Exact minimal repro from #6323
+  const repro6323 = compileBarocad(`
+box base size=[60, 60, 10] at=[0, 0, 5]
+cylinder bolt_neg_y r=4 h=5 at=[0, -20, 12.5]
+cutaway plane=y offset=0 keep=positive
+check min_z == 0
+check floating_parts == 0
+`);
+  assert.equal(repro6323.ok, true, repro6323.ok ? '' : repro6323.errors.join('; '));
+  if (!repro6323.ok) return;
+  assert.equal(repro6323.kernelErrors.length, 0);
+  assert.equal(repro6323.warnings.length, 0, `unexpected warnings: ${repro6323.warnings.join(' | ')}`);
+  assert.equal(repro6323.checks.length, 2);
+  for (const chk of repro6323.checks) {
+    assert.equal(chk.passed, true, `expected PASS for "${chk.expr}" (lhs=${chk.lhs}, rhs=${chk.rhs}, note=${chk.note})`);
+  }
+  const ev6323 = evaluateDoc(repro6323.doc, 1);
+  assert.equal(ev6323.ok, true);
+  if (!ev6323.ok) return;
+  assert.equal(ev6323.bodies.length, 1);
+  const bodyNames6323 = Object.values(repro6323.doc.bodies ?? {}).map((b) => b.name);
+  assert.deepEqual(bodyNames6323, ['base']);
+  assert.ok(Math.abs(ev6323.bodies[0].volume - 18000) < 1e-2, `expected half base volume 18000 mm^3, got ${ev6323.bodies[0].volume}`);
+  for (const pb of partBreps(repro6323.doc)) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+  }
+
+  // 2. Exact minimal repro from #6325 (placed part + bolt instance on removed side)
+  const repro6325 = compileBarocad(`
+part base:
+  box b size=[40,40,10] at=[0,0,5]
+part bolt:
+  cylinder h r=3 h=4 axis=z at=[0,0,2]
+place base as p at=[0,0,0]
+place bolt as b_neg on p.top flush=true at=[0,-12,0]
+cutaway plane=y offset=0 keep=positive
+check floating_parts == 0
+check min_z == 0
+`);
+  assert.equal(repro6325.ok, true, repro6325.ok ? '' : repro6325.errors.join('; '));
+  if (!repro6325.ok) return;
+  assert.equal(repro6325.kernelErrors.length, 0);
+  assert.equal(repro6325.warnings.length, 0, `unexpected warnings: ${repro6325.warnings.join(' | ')}`);
+  assert.equal(repro6325.checks.length, 2);
+  for (const chk of repro6325.checks) {
+    assert.equal(chk.passed, true, `expected PASS for "${chk.expr}" (lhs=${chk.lhs}, rhs=${chk.rhs}, note=${chk.note})`);
+  }
+  const ev6325 = evaluateDoc(repro6325.doc, 1);
+  assert.equal(ev6325.ok, true);
+  if (!ev6325.ok) return;
+  assert.equal(ev6325.bodies.length, 1);
+  assert.ok(Math.abs(ev6325.bodies[0].volume - 8000) < 1e-2, `expected half base volume 8000 mm^3, got ${ev6325.bodies[0].volume}`);
+  for (const pb of partBreps(repro6325.doc)) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+  }
+
+  // 3. exclude=[bolt_neg_y] preserves enclosed body with exact volume
+  const excludedRes = compileBarocad(`
+box base size=[60, 60, 10] at=[0, 0, 5]
+cylinder bolt_neg_y r=4 h=5 at=[0, -20, 12.5]
+cutaway plane=y offset=0 keep=positive exclude=[bolt_neg_y]
+`);
+  assert.equal(excludedRes.ok, true, excludedRes.ok ? '' : excludedRes.errors.join('; '));
+  if (!excludedRes.ok) return;
+  assert.equal(excludedRes.warnings.length, 0, `unexpected warnings: ${excludedRes.warnings.join(' | ')}`);
+  const evExcl = evaluateDoc(excludedRes.doc, 1);
+  assert.equal(evExcl.ok, true);
+  if (!evExcl.ok) return;
+  assert.equal(evExcl.bodies.length, 2);
+  const exclByName = new Map<string, number>();
+  for (const b of evExcl.bodies) {
+    const name = excludedRes.doc.bodies?.[b.key]?.name ?? b.key;
+    exclByName.set(name, b.volume);
+  }
+  assert.ok(Math.abs((exclByName.get('base') ?? 0) - 18000) < 1e-2);
+  assert.ok(Math.abs((exclByName.get('bolt_neg_y') ?? 0) - Math.PI * 16 * 5) < 1e-1);
+
+  // 4. Adversarial guard: when ALL active bodies are completely enclosed, warn and retain instead of empty assembly
+  const allEnclosedRes = compileBarocad(`
+box only_a size=[10, 10, 10] at=[0, -20, 5]
+box only_b size=[10, 10, 10] at=[0, -40, 5]
+cutaway plane=y offset=0 keep=positive
+`);
+  assert.equal(allEnclosedRes.ok, true, allEnclosedRes.ok ? '' : allEnclosedRes.errors.join('; '));
+  if (!allEnclosedRes.ok) return;
+  assert.ok(
+    allEnclosedRes.warnings.some((w) => /completely encloses all active bodies/i.test(w)),
+    `expected all-enclosed warning, got: ${allEnclosedRes.warnings.join(' | ')}`,
+  );
+  const evAll = evaluateDoc(allEnclosedRes.doc, 1);
+  assert.equal(evAll.ok, true);
+  if (!evAll.ok) return;
+  assert.equal(evAll.bodies.length, 2);
+});
+
+test('min_z comparison absorbs 1e-6 mm cutaway drift while rejecting genuine offsets (#6323)', () => {
+  assert.equal(MIN_Z_COMPARE_EPS_MM, 1e-5);
+  const runChecks = (minZ: number, exprs: readonly [string, string, string][]) => {
+    const checksOut: { expr: string; passed: boolean; lhs: number; rhs: number; note?: string }[] = [];
+    const errorsOut: string[] = [];
+    evaluateDeferredAssemblyChecksImpl(
+      exprs.map(([lhsRaw, op, rhsRaw], i) => ({
+        lineNo: i + 1,
+        expr: `${lhsRaw} ${op} ${rhsRaw}`,
+        lhsRaw,
+        op,
+        rhsRaw,
+        env: {},
+      })),
+      { nodes: [] } as never,
+      new Map(),
+      { ok: true, bodies: [] } as never,
+      checksOut,
+      errorsOut,
+      {
+        buildPreparedBodies: () => [{
+          id: 'base',
+          key: 'n0:solid',
+          aabb: { minX: -10, minY: -10, minZ, maxX: 10, maxY: 10, maxZ: 10 },
+        }],
+        measurePair: () => null,
+        pairKey: (a, b) => `${a}|${b}`,
+        touchTolMm: 0.25,
+        interferenceVolTolMm3: 1e-3,
+      },
+    );
+    assert.equal(errorsOut.length, 0, errorsOut.join('; '));
+    return checksOut;
+  };
+
+  // -1e-6 mm drift from B-Rep boolean/cutaway passes min_z == 0 and min_z >= 0
+  const driftRes = runChecks(-0.000001, [
+    ['min_z', '==', '0'],
+    ['min_z', '>=', '0'],
+    ['min_z', '!=', '0'],
+  ]);
+  assert.equal(driftRes[0].passed, true);
+  assert.equal(driftRes[0].lhs, -0.000001);
+  assert.equal(driftRes[1].passed, true);
+  assert.equal(driftRes[2].passed, false);
+
+  // Genuine -1e-4 mm offset (10x above tolerance) still fails
+  const realOffsetRes = runChecks(-0.0001, [
+    ['min_z', '==', '0'],
+    ['min_z', '>=', '0'],
+    ['min_z', '<', '0'],
+  ]);
+  assert.equal(realOffsetRes[0].passed, false);
+  assert.equal(realOffsetRes[1].passed, false);
+  assert.equal(realOffsetRes[2].passed, true);
 });

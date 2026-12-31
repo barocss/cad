@@ -4,7 +4,9 @@ import {
   parseKvArgs,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import { getUpstreamNodeRefs } from './pathAndSweepBuilders.js';
 import { computeAabbFromSliceBody, type Aabb3Tuple } from './placeTransforms.js';
+import type { ModelNode } from '@barocss/cad-model/doc';
 import type { BarocadInstanceSpec } from '../types.js';
 import type { BodyRecord, SliceEvaluatorContext, SourceLine } from './types.js';
 
@@ -347,11 +349,13 @@ export function applyCutawayDirectives(
   for (const spec of specs) {
     const matchers = buildExcludedPrefixes(spec.exclude, instances);
     const measured: { key: string; rec: BodyRecord; aabb: Aabb3Tuple }[] = [];
+    let totalActiveCount = 0;
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
 
     for (const [key, rec] of emittedBodies) {
       if (rec.consumed) continue;
+      totalActiveCount++;
       if (isBodyExcluded(key, matchers)) continue;
       const sliced = sliceCtx.evaluateTargetSlice(rec.nodeIdx, rec.side ?? 'solid');
       if (!sliced.ok) continue;
@@ -370,25 +374,98 @@ export function applyCutawayDirectives(
     const cutterBox = buildCutterBoxAabb(spec, { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] });
     if (!cutterBox) continue;
 
-    let cutterNodeIdx: number | undefined;
+    const toCull: string[] = [];
+    const toCut: { key: string; rec: BodyRecord }[] = [];
     for (const { key, rec, aabb } of measured) {
       if (!aabbsOverlap(aabb, cutterBox)) continue;
       if (aabbContainedIn(aabb, cutterBox)) {
-        warnings.push(`Line ${spec.lineNo}: cutaway cutter completely encloses body "${key}"; skipped to avoid empty solid.`);
+        toCull.push(key);
         continue;
       }
-      if (cutterNodeIdx === undefined) {
-        cutterNodeIdx = pushCutterBoxNode(sliceCtx, cutterBox);
+      toCut.push({ key, rec });
+    }
+
+    const culledRoots: number[] = [];
+    if (toCull.length > 0) {
+      if (totalActiveCount - toCull.length <= 0) {
+        warnings.push(
+          `Line ${spec.lineNo}: cutaway cutter completely encloses all active bodies (${toCull.length}); skipped culling to avoid empty assembly.`,
+        );
+      } else {
+        for (const key of toCull) {
+          const rec = emittedBodies.get(key);
+          if (rec) culledRoots.push(rec.nodeIdx);
+          emittedBodies.delete(key);
+        }
       }
-      const side = rec.side ?? 'solid';
-      const diffIdx = side === 'solid'
-        ? sliceCtx.pushRobustDifferenceNode(rec.nodeIdx, cutterNodeIdx, 'cutaway_cutter')
-        : sliceCtx.pushNode({
-            kind: 'difference',
-            parent: { node: rec.nodeIdx, side },
-            tool: { node: cutterNodeIdx, side: 'solid' },
-          });
-      emittedBodies.set(key, { ...rec, nodeIdx: diffIdx, side: 'solid', loftMeta: undefined });
+    }
+
+    if (toCut.length > 0) {
+      const cutterNodeIdx = pushCutterBoxNode(sliceCtx, cutterBox);
+      for (const { key, rec } of toCut) {
+        const side = rec.side ?? 'solid';
+        const diffIdx = side === 'solid'
+          ? sliceCtx.pushRobustDifferenceNode(rec.nodeIdx, cutterNodeIdx, 'cutaway_cutter')
+          : sliceCtx.pushNode({
+              kind: 'difference',
+              parent: { node: rec.nodeIdx, side },
+              tool: { node: cutterNodeIdx, side: 'solid' },
+            });
+        emittedBodies.set(key, { ...rec, nodeIdx: diffIdx, side: 'solid', loftMeta: undefined });
+      }
+    }
+
+    if (culledRoots.length > 0) {
+      suppressExclusiveUpstreamNodes(sliceCtx.nodes, emittedBodies, culledRoots);
+    }
+  }
+}
+
+function suppressExclusiveUpstreamNodes(
+  nodes: ModelNode[],
+  emittedBodies: ReadonlyMap<string, BodyRecord>,
+  culledRoots: readonly number[],
+): void {
+  const keepReachable = new Set<number>();
+  const stack: number[] = [];
+  for (const rec of emittedBodies.values()) {
+    if (rec.consumed) continue;
+    if (!keepReachable.has(rec.nodeIdx)) {
+      keepReachable.add(rec.nodeIdx);
+      stack.push(rec.nodeIdx);
+    }
+  }
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    const node = nodes[idx];
+    if (!node) continue;
+    for (const ref of getUpstreamNodeRefs(node)) {
+      if (!keepReachable.has(ref)) {
+        keepReachable.add(ref);
+        stack.push(ref);
+      }
+    }
+  }
+
+  const visited = new Set<number>();
+  for (const rootIdx of culledRoots) {
+    if (!keepReachable.has(rootIdx) && !visited.has(rootIdx)) {
+      visited.add(rootIdx);
+      stack.push(rootIdx);
+    }
+  }
+  while (stack.length > 0) {
+    const idx = stack.pop()!;
+    const node = nodes[idx];
+    if (!node) continue;
+    if (node.kind !== 'sketch') {
+      nodes[idx] = { ...node, suppressed: true };
+    }
+    for (const ref of getUpstreamNodeRefs(node)) {
+      if (!keepReachable.has(ref) && !visited.has(ref)) {
+        visited.add(ref);
+        stack.push(ref);
+      }
     }
   }
 }

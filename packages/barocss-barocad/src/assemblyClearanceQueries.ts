@@ -38,6 +38,31 @@ export interface PreparedAssemblyBodyRef {
 /** Floor/contact Z tolerance (mm) used by `check grounded` (matches joint contact tol). */
 export const GROUNDED_Z_TOL_MM = 0.25;
 
+/**
+ * Linear Z comparison tolerance (mm) for `check min_z`.
+ * Absorbs ~1e-6 mm B-Rep boolean/cutaway floating-point drift on z=0 planes
+ * without loosening `evaluateBarocadComparison`'s strict 1e-9 epsilon for general checks.
+ */
+export const MIN_Z_COMPARE_EPS_MM = 1e-5;
+
+function evaluateMinZComparison(lhs: number, op: string, rhs: number): boolean {
+  if (Number.isNaN(lhs) || Number.isNaN(rhs)) return false;
+  if (!Number.isFinite(lhs) || !Number.isFinite(rhs)) {
+    return evaluateBarocadComparison(lhs, op, rhs);
+  }
+  const eps = Math.max(MIN_Z_COMPARE_EPS_MM, 1e-9 * Math.max(1, Math.abs(lhs), Math.abs(rhs)));
+  const diff = lhs - rhs;
+  switch (op) {
+    case '==': return Math.abs(diff) <= eps;
+    case '!=': return Math.abs(diff) > eps;
+    case '<': return diff < -eps;
+    case '<=': return diff <= eps;
+    case '>': return diff > eps;
+    case '>=': return diff >= -eps;
+    default: return false;
+  }
+}
+
 export interface AssemblyQueryPairMeasurement {
   readonly minClearanceMm: number;
   readonly interferenceVolumeMm3: number;
@@ -609,7 +634,9 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
       }
       const lhs = lhsDet.value;
       const rhs = rhsDet.value;
-      const passed = evaluateBarocadComparison(lhs, dc.op, rhs);
+      const passed = sawMinZ && !sawGrounded
+        ? evaluateMinZComparison(lhs, dc.op, rhs)
+        : evaluateBarocadComparison(lhs, dc.op, rhs);
       if (minWallHit) {
         const loc = minWallHit.measured.location;
         const mw = minWallHit.measured.minWallMm;
