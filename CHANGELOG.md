@@ -4,6 +4,18 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.153] - 2026-12-31
+
+### Added (`@barocss/barocad`)
+- **3-Tier Modular Prompt & `CommandSpec` SSoT (#6298, #6305, #6310, closes #6299, part of #6300, #6303)**: Lifted brittle hard prompt char ceilings, split prompt docs into `BAROCAD_CORE_PROMPT` + 5 `BAROCAD_DOMAIN_PACKS` + 5 verified runnable `BAROCAD_DOMAIN_EXAMPLES` via `buildBarocadPrompt({ domains })`, expanded the Shape Selection Matrix & coordinate/normal/material pitfalls, documented `hole [cs_d=<e> [cs_angle=90]]`, added 28 high-value `kv.*` parity checks, and introduced `BAROCAD_COMMAND_SPECS` wired live across 12 core commands.
+- **Relative Placement Seating & Coaxial Alignment (#6308, #6318, closes #6313)**: Added `place <tpl> [as <alias>] on <target>.<face> [gap=<mm>] [flush=true]` (world-BBox 6-face contact seating with rotation awareness) and `place coaxial=<host>.<bore|axis>` (exact cylindrical axis alignment with split-half deduplication).
+- **Assembly-Wide Solid `cutaway` & `explode` (#6311, #6315, closes #6307, part of #6309)**: Added top-level `cutaway plane=|quadrant= [exclude=[...]]` for watertight B-Rep cutaway solids and top-level `explode grid=true z_ground=true gap=... | axis=<x|y|z> factor=<n> from=<id>` for automated knolling and axial exploded views.
+- **`boss style=corner`, `variant <name>:`, and `check` Assembly Queries (#6312, #6314, #6316, #6317)**: Added wall-integrated corner bosses (`relErr = 1.7e-14`), single-file `variant <name>:` multi-config `param` overrides (`compileBarocad(src, { variant })`), `min_wall(...)` docs, and `check` queries for `floating_parts`, `max_air_gap`, `grounded`, and `min_z`.
+
+### Fixed (`@barocss/barocad`, `@barocss/cad-model`)
+- **Closed `path` in `revolve` & Accurate Open-Path Diagnostics (#6302, closes #6292)**: Accepted coincident-endpoint `path [[...]]` (`gap <= 1e-6 mm`) in `revolve` and replaced the impossible `add "close"` hint on open `path` sketches with `polygon [[...]]` guidance.
+- **Collinear Straight `DisplayEdge` 1D Interval Connectivity (#6304, closes #6297)**: Prevented disjoint hole-split straight edge pieces from fusing across air gaps (`rot=[0,0,{0..45}]` round-trip topology exact match `46 === 46`).
+- **Plane Basis Docs, Preset Implied-Finish SSoT & Catch Rationale (#6306, part of #6301)**: Documented and verified right-handedness across all 9 `planeFor`/`axisPlane`/`revolvePlaneForAxis` bases, exported `BAROCAD_MATERIAL_PRESET_FINISHES` + `getMaterialPresetImpliedFinish()`, and documented 5 intentional fallback `catch` blocks.
 ## [0.5.152] - 2026-12-31
 
 ### Fixed (`@barocss/cad`, `@barocss/barocad`)
