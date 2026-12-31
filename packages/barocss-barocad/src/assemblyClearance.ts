@@ -130,6 +130,13 @@ interface PreparedBody {
   readonly frameRootIdx?: number;
 }
 
+function isSurfaceDecalBody(body: PreparedBody): boolean {
+  return Boolean(
+    body.decalOfKey ||
+    /(?:^|\.)(?:__text_decal_|__scale_ticks_)/.test(body.id),
+  );
+}
+
 function aabbStrictlyEncloses(outer: Aabb3, inner: Aabb3, tol: number): boolean {
   return (
     outer.minX < inner.minX - tol &&
@@ -784,7 +791,7 @@ export function analyzeBarocadAssemblyClearance(
     const a = bodies[i];
     const b = bodies[j];
     if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) return;
-    if (a.decalOfKey === b.key || b.decalOfKey === a.key) return;
+    if (isSurfaceDecalBody(a) || isSurfaceDecalBody(b)) return;
     if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) return;
     if (aabbGapMm(a.aabb, b.aabb) <= 0.05) coplanarPairs.push([i, j]);
     const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState, tightClearanceMm);
