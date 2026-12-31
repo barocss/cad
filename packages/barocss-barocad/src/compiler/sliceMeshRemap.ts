@@ -111,6 +111,27 @@ export function renameNodePersistentRefs(
   if (node.kind === 'shell' && node.open) {
     return { ...node, open: node.open.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
   }
+  if (node.kind === 'shell-walls') {
+    const walls = renameSigsMap(node.walls, idMap, knownSourceFaces) ?? {};
+    const sigs = renameSigsMap(node.sigs, idMap, knownSourceFaces) ?? {};
+    if ('version' in node && node.version === 2) {
+      return {
+        ...node,
+        open: node.open.map((f) => renamePersistentName(f, idMap, knownSourceFaces)),
+        walls,
+        sigs,
+      };
+    }
+    return {
+      ...node,
+      opening: node.opening === null ? null : renamePersistentName(node.opening, idMap, knownSourceFaces),
+      ...(node.secondOpening !== undefined ? { secondOpening: renamePersistentName(node.secondOpening, idMap, knownSourceFaces) } : {}),
+      ...(node.thirdOpening !== undefined ? { thirdOpening: renamePersistentName(node.thirdOpening, idMap, knownSourceFaces) } : {}),
+      ...(node.fourthOpening !== undefined ? { fourthOpening: renamePersistentName(node.fourthOpening, idMap, knownSourceFaces) } : {}),
+      walls,
+      sigs,
+    };
+  }
   if (
     node.kind === 'mounting-boss' ||
     node.kind === 'lip-groove' ||
