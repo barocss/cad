@@ -65,7 +65,7 @@ sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]]:
 extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] | revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]
 box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
 sphere <id> r=<e> | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
-fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false] [edges=...]
+fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false] [edges=...]
 union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
 check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm`;
 
