@@ -289,6 +289,7 @@ function step(t: Topo, p: Placed, side: number): Placed | null {
 interface Block { grid: Placed[][]; seed: number; cap?: Cap }
 function packBlocks(t: Topo, caps: ReadonlyMap<number, Cap>): Block[] {
   const taken = new Int32Array(t.F.length).fill(-1), blocks: Block[] = [];
+  const flat = quadFlatFlags(t, caps);
   // (A cap is a block of its own quad, in its frame from the irregular corner; no regular block grows into one.)
   for (const f of caps.keys()) taken[f] = -2;
   const totalSeeds = Math.max(1, t.F.length);
@@ -297,12 +298,13 @@ function packBlocks(t: Topo, caps: ReadonlyMap<number, Cap>): Block[] {
     const cap = caps.get(seed);
     if (cap) { taken[seed] = blocks.length; blocks.push({ grid: [[{ face: seed, r: cap.r }]], seed, cap }); continue; }
     if (taken[seed] >= 0) continue;
+    const seedFlat = flat[seed];
     const mine = new Set<number>([seed]), row: Placed[] = [{ face: seed, r: 0 }], n0 = quadNormal(t, seed);
-    for (let next = step(t, row[0], 1); next && row.length < BLOCK && taken[next.face] === -1 && !mine.has(next.face) && !touchesRow(t, next, mine, 1) && dot3(quadNormal(t, next.face), n0) > 0; next = step(t, next, 1)) { row.push(next); mine.add(next.face); }
+    for (let next = step(t, row[0], 1); next && row.length < BLOCK && taken[next.face] === -1 && flat[next.face] === seedFlat && !mine.has(next.face) && !touchesRow(t, next, mine, 1) && dot3(quadNormal(t, next.face), n0) > 0 && (!seedFlat || quadsCoplanar(t, seed, n0, next.face)); next = step(t, next, 1)) { row.push(next); mine.add(next.face); }
     const grid: Placed[][] = [row];
     while (grid.length < BLOCK) {
       const up: Placed[] = [];
-      for (const p of grid[grid.length - 1]) { const q = step(t, p, 2); if (!q || taken[q.face] !== -1 || mine.has(q.face) || up.some(x => x.face === q.face) || !(dot3(quadNormal(t, q.face), n0) > 0)) break; up.push(q); }
+      for (const p of grid[grid.length - 1]) { const q = step(t, p, 2); if (!q || taken[q.face] !== -1 || flat[q.face] !== seedFlat || mine.has(q.face) || up.some(x => x.face === q.face) || !(dot3(quadNormal(t, q.face), n0) > 0) || (seedFlat && !quadsCoplanar(t, seed, n0, q.face))) break; up.push(q); }
       if (up.length !== row.length || !rowConsistent(t, up) || touchesRow(t, up[0], mine, 2, up)) break;
       grid.push(up); for (const p of up) mine.add(p.face);
     }
@@ -313,6 +315,71 @@ function packBlocks(t: Topo, caps: ReadonlyMap<number, Cap>): Block[] {
     blocks.push({ grid, seed });
   }
   return blocks;
+}
+/**
+ * Whether a regular quad's 4×4 bicubic control net is flat within tolerance of its quad plane.
+ * Keeping flat quads separate from curved quads lets analytic booleans promote exact flat SubD
+ * regions to planes rather than treating merged flat+curved NURBS patches as non-coincident (#6400).
+ */
+function quadFlatFlags(t: Topo, caps: ReadonlyMap<number, Cap>): Uint8Array {
+  const nf = t.F.length;
+  const flat = new Uint8Array(nf);
+  for (let face = 0; face < nf; face++) {
+    if (caps.has(face)) continue;
+    const n = quadNormal(t, face);
+    const nLen = Math.hypot(n[0], n[1], n[2]);
+    if (nLen <= 1e-12) continue;
+    const nx = n[0] / nLen, ny = n[1] / nLen, nz = n[2] / nLen;
+    const v0 = t.F[face][0];
+    const ox = t.P[3 * v0], oy = t.P[3 * v0 + 1], oz = t.P[3 * v0 + 2];
+    let diag2 = 0;
+    for (let k = 1; k < 4; k++) {
+      const vk = t.F[face][k];
+      const dx = t.P[3 * vk] - ox, dy = t.P[3 * vk + 1] - oy, dz = t.P[3 * vk + 2] - oz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > diag2) diag2 = d2;
+    }
+    const flatTol = Math.max(1e-9, Math.sqrt(diag2) * 1e-7);
+    const net = netOf(t, { face, r: 0 });
+    let isFlat = true;
+    for (let a = 0; a < 4 && isFlat; a++) {
+      for (let b = 0; b < 4; b++) {
+        const p = net[a][b];
+        const d = (p[0] - ox) * nx + (p[1] - oy) * ny + (p[2] - oz) * nz;
+        if (Math.abs(d) > flatTol) { isFlat = false; break; }
+      }
+    }
+    if (isFlat) flat[face] = 1;
+  }
+  return flat;
+}
+/** Whether a candidate flat quad lies on the same plane as the seed flat quad. */
+function quadsCoplanar(t: Topo, seed: number, n0: P3, face: number): boolean {
+  const nLen = Math.hypot(n0[0], n0[1], n0[2]);
+  if (nLen <= 1e-12) return false;
+  const nx = n0[0] / nLen, ny = n0[1] / nLen, nz = n0[2] / nLen;
+  const v0 = t.F[seed][0];
+  const ox = t.P[3 * v0], oy = t.P[3 * v0 + 1], oz = t.P[3 * v0 + 2];
+  const n = quadNormal(t, face);
+  const mLen = Math.hypot(n[0], n[1], n[2]);
+  if (mLen <= 1e-12) return false;
+  const align = (n[0] * nx + n[1] * ny + n[2] * nz) / mLen;
+  if (align < 1 - 1e-10) return false;
+  const vf = t.F[face];
+  let diag2 = 0;
+  for (let k = 0; k < 4; k++) {
+    const vk = vf[k];
+    const dx = t.P[3 * vk] - ox, dy = t.P[3 * vk + 1] - oy, dz = t.P[3 * vk + 2] - oz;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 > diag2) diag2 = d2;
+  }
+  const flatTol = Math.max(1e-9, Math.sqrt(diag2) * 1e-7);
+  for (let k = 0; k < 4; k++) {
+    const vk = vf[k];
+    const d = (t.P[3 * vk] - ox) * nx + (t.P[3 * vk + 1] - oy) * ny + (t.P[3 * vk + 2] - oz) * nz;
+    if (Math.abs(d) > flatTol) return false;
+  }
+  return true;
 }
 /** A quad's normal (its diagonals crossed; not unit). */
 function quadNormal(t: Topo, face: number): P3 {
