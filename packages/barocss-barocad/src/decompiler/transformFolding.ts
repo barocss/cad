@@ -22,6 +22,7 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'fillet',
   'chamfer',
   'shell',
+  'shell-walls',
   'hole',
   'translate',
   'rotate',

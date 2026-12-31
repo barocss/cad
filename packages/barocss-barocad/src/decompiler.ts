@@ -10,6 +10,7 @@ import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './deco
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
 import { createWave7bDecompileState, tryDecompileWave7bMechanicalNode } from './decompiler/wave7bMechanicalEmitter.js';
 import { tryDecompileDirectShapingNode } from './decompiler/directShapingEmitter.js';
+import { emitShellWallsLine } from './decompiler/shellWallsEmitter.js';
 import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
 import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
 import type { BarocadFlexPipeSpec } from './types.js';
@@ -816,6 +817,7 @@ export function decompileStudioDocToBarocad(
       continue;
     }
 
+    if (node.kind === 'shell-walls') { const pid = refId(node.parent); if (pid) { lines.push(emitShellWallsLine(node, pid, doc)); bodyIdOfNode.set(i, pid); tf.emitTrailingTransformIfNeeded(pid, i, lines); } continue; }
     if (node.kind === 'shell') {
       const parentId = refId(node.parent);
       if (!parentId) continue;

@@ -29,7 +29,7 @@ function findTerminalSideKey(doc: StudioDoc, splitIdx: number, side: 'negative' 
       const n = nodes[k];
       if (!n || !('parent' in n) || !n.parent) continue;
       if (n.parent.node === curNode && (n.parent.side ?? 'solid') === curSide) {
-        if (n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'shell' || n.kind === 'hole'
+        if (n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'shell' || n.kind === 'shell-walls' || n.kind === 'hole'
           || n.kind === 'draft' || n.kind === 'offset-face' || n.kind === 'delete-face'
           || n.kind === 'translate' || n.kind === 'rotate') {
           nexts.push(k);

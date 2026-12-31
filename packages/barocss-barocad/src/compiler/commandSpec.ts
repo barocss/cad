@@ -36,7 +36,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   shell: {
     name: 'shell',
     domain: 'enclosure',
-    keys: ['t', 'open'],
+    keys: ['t', 'open', 'floor_t', 'ceiling_t', 'face_thickness'],
     required: ['t'],
     aliases: { thickness: 't' },
     example: 'box b size=[40,30,20]\nshell b t=2 open=top',
