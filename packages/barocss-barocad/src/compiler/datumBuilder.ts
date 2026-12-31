@@ -20,6 +20,7 @@ const SKETCH_ON_RE = /^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-
 const SECTION_LINE_RE = /^section\s+([^\s]+)(.*)$/i;
 const CUTAWAY_PLANE_RE = /(\bplane\s*=\s*)([^\s]+)/i;
 const MATE_AXIS_RE = /(\baxis\s*=\s*)([^\s]+)/i;
+const MIRROR_PLANE_RE = /^(mirror\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:from\s+)?[A-Za-z_][A-Za-z0-9_]*\s+(?:across|plane=)\s*)([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
 
 const RESERVED_DATUM_NAMES: ReadonlySet<string> = new Set([
   '__proto__',
@@ -387,6 +388,50 @@ export function rewriteRenderSectionDatumRefs(
     out.push({
       ...line,
       text: `section ${normalAxis} offset=${datumFmtNum(datum.offset)}${tail}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Rewrites `mirror <id> [from] <target> across|plane=<datum> ...` lines to canonical
+ * `xy`/`xz`/`yz` planes with an optional `offset=<mm>` for non-zero plane datum offsets.
+ * Built-in `xy`/`xz`/`yz` references are left untouched.
+ */
+export function rewriteMirrorDatumRefs(
+  lines: readonly SourceLine[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): SourceLine[] {
+  if (datums.size === 0) return [...lines];
+  const out: SourceLine[] = [];
+  for (const line of lines) {
+    const m = line.text.match(MIRROR_PLANE_RE);
+    if (!m) {
+      out.push(line);
+      continue;
+    }
+    const [, prefix, target, tail] = m;
+    const datum = datums.get(target);
+    if (!datum) {
+      out.push(line);
+      continue;
+    }
+    if (datum.kind !== 'plane') {
+      errors.push(`Line ${line.lineNo}: mirror across "${target}" requires a plane datum, got axis datum`);
+      out.push(line);
+      continue;
+    }
+    const kv = parseKvArgs(tail);
+    if (kv.offset !== undefined) {
+      errors.push(`Line ${line.lineNo}: mirror across "${target}" cannot also specify offset=`);
+      out.push(line);
+      continue;
+    }
+    const offsetSuffix = datum.offset !== 0 ? ` offset=${datumFmtNum(datum.offset)}` : '';
+    out.push({
+      ...line,
+      text: `${prefix}${datum.plane}${offsetSuffix}${tail}`,
     });
   }
   return out;
