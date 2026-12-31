@@ -2992,7 +2992,7 @@ test('#6309: check floating_parts & max_air_gap assembly connectivity queries an
     'box a2 size=[10, 10, 10] at=[10, 0, 5]',
     'box b1 size=[10, 10, 10] at=[25, 0, 5]',
     'box b2 size=[10, 10, 10] at=[35, 0, 5]',
-    'check floating_parts == 2',
+    'check floating_parts == 0',
     'check max_air_gap >= 4.99',
     'check max_air_gap <= 5.01',
   ].join('\n'));

@@ -4097,3 +4097,66 @@ part cap:
   // Exact overlap: 16 * 12 * (10 - 8) = 384 mm^3
   assert.ok(Math.abs(overlapClr.overlappingPairs[0].interferenceVolumeMm3 - 384) < 1e-2, `expected 384 mm³, got ${overlapClr.overlappingPairs[0].interferenceVolumeMm3}`);
 });
+
+test('check floating_parts treats independent grounded subassemblies as grounded (#6357)', () => {
+  // 1. Exact #6357 repro: two independent stools both grounded at z=0 -> floating_parts == 0
+  const twoGroundedSrc = `
+part leg:
+  cylinder l r=4 h=20 anchor=base
+part top_plate:
+  box t size=[50,50,6] anchor=base
+
+subassembly stool:
+  place top_plate as tp at=[0,0,20]
+  repeat 4 circular axis=z span=360 center=[0,0,0]:
+    place leg as lg at=[18,0,0]
+
+place stool as st1 at=[0,0,0]
+place stool as st2 at=[80,0,0]
+check floating_parts == 0
+`;
+  const groundedRes = compileBarocad(twoGroundedSrc);
+  assert.equal(groundedRes.ok, true, groundedRes.ok ? '' : groundedRes.errors.join('; '));
+  if (groundedRes.ok) {
+    assert.equal(groundedRes.checks.length, 1);
+    assert.equal(groundedRes.checks[0].lhs, 0, JSON.stringify(groundedRes.checks[0]));
+    assert.equal(groundedRes.checks[0].passed, true, JSON.stringify(groundedRes.checks[0]));
+  }
+
+  // 2. Second stool hovering at z=10 -> all 5 parts of st2 are counted as floating
+  const oneHoveringSrc = `
+part leg:
+  cylinder l r=4 h=20 anchor=base
+part top_plate:
+  box t size=[50,50,6] anchor=base
+
+subassembly stool:
+  place top_plate as tp at=[0,0,20]
+  repeat 4 circular axis=z span=360 center=[0,0,0]:
+    place leg as lg at=[18,0,0]
+
+place stool as st1 at=[0,0,0]
+place stool as st2 at=[80,0,10]
+check floating_parts == 5
+`;
+  const hoverRes = compileBarocad(oneHoveringSrc);
+  assert.equal(hoverRes.ok, true, hoverRes.ok ? '' : hoverRes.errors.join('; '));
+  if (hoverRes.ok) {
+    assert.equal(hoverRes.checks.length, 1);
+    assert.equal(hoverRes.checks[0].lhs, 5, JSON.stringify(hoverRes.checks[0]));
+    assert.equal(hoverRes.checks[0].passed, true, JSON.stringify(hoverRes.checks[0]));
+  }
+
+  // 3. Single hovering body (min_z = 10) -> floating_parts == 1
+  const singleHoverSrc = `
+box solo size=[20, 20, 10] anchor=base at=[0, 0, 10]
+check floating_parts == 1
+`;
+  const singleHoverRes = compileBarocad(singleHoverSrc);
+  assert.equal(singleHoverRes.ok, true, singleHoverRes.ok ? '' : singleHoverRes.errors.join('; '));
+  if (singleHoverRes.ok) {
+    assert.equal(singleHoverRes.checks.length, 1);
+    assert.equal(singleHoverRes.checks[0].lhs, 1, JSON.stringify(singleHoverRes.checks[0]));
+    assert.equal(singleHoverRes.checks[0].passed, true, JSON.stringify(singleHoverRes.checks[0]));
+  }
+});
