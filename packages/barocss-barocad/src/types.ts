@@ -385,6 +385,12 @@ export interface BarocadInstanceSpec {
   readonly at: readonly [number, number, number];
   readonly rot: readonly [number, number, number];
   readonly mirrored?: 'xy' | 'xz' | 'yz';
+  /** Manufacturing process metadata declared on `part ... process=<val>:` (#6309). */
+  readonly process?: string;
+  /** Surface finish specification declared on `part ... finish_spec="<val>":` (#6309). */
+  readonly finishSpec?: string;
+  /** Dimensional tolerance metadata declared on `part ... tol="<val>":` (#6309). */
+  readonly tol?: string;
   readonly bodyIds: readonly string[];
 }
 
