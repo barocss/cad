@@ -529,7 +529,45 @@ export function tryEmitPlasticFeatureStatement(
         ? Math.max(1, (maxZ - worldFrom[2]) * 0.5)
         : 5;
     if (!Number.isFinite(h) || h <= 0) throw new Error('rib requires positive height h=<mm>');
+    const draft = kv.draft !== undefined ? evalAngleExpr(kv.draft, env, 'rib draft') : 0;
+    if (!Number.isFinite(draft) || draft < 0 || draft >= 45) {
+      throw new Error('rib draft must be a finite angle in [0, 45) degrees');
+    }
     const embed = Math.min(0.5, Math.max(0.1, t * 0.25));
+    if (draft > 1e-9) {
+      const tanD = Math.tan((draft * Math.PI) / 180);
+      const tTop = t - 2 * h * tanD;
+      const tBot = t + 2 * embed * tanD;
+      if (!(tTop > 1e-3)) {
+        throw new Error(
+          `rib draft=${draft}° pinches thickness t=${t} mm to ${tTop.toFixed(3)} mm at height h=${h} mm (top thickness must be > 0)`,
+        );
+      }
+      const uUnit = normalize3([segDx, segDy, segDz]);
+      const vUnit = normalize3(cross3(normal, uUnit));
+      // Plane normal = uUnit, xAxis = vUnit (thickness), yAxis = uUnit x vUnit = normal (height).
+      // Extruding this exact analytic trapezoid along uUnit tapers the two side walls by draft°
+      // while keeping both end faces vertical against adjoining enclosure walls.
+      const skIdx = ctx.pushNode({
+        kind: 'sketch',
+        profile: 'polygon',
+        points: ensureCCW2D([
+          [-tBot / 2, -embed],
+          [tBot / 2, -embed],
+          [tTop / 2, h],
+          [-tTop / 2, h],
+        ]),
+        plane: {
+          origin: [worldFrom[0], worldFrom[1], worldFrom[2]],
+          normal: [uUnit[0], uUnit[1], uUnit[2]],
+          xAxis: [vUnit[0], vUnit[1], vUnit[2]],
+        },
+      });
+      const ribExtIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: segLen });
+      const joinedIdx = pushUnion(ctx, target.nodeIdx, ribExtIdx);
+      finalizePlasticModifier(localBodies, targetId, aliasId, target, joinedIdx);
+      return true;
+    }
     const alongX = Math.abs(p2.pt[1] - p1.pt[1]) < 1e-6;
     const alongY = Math.abs(p2.pt[0] - p1.pt[0]) < 1e-6;
     const isLegacyAxisAligned = !p1.hasZ && kv.dir === undefined && isHorizontal && normal[2] > 0 && (alongX !== alongY);

@@ -4087,3 +4087,131 @@ test('#6364: asymmetric chamfer accepts d= d2= alias alongside d1= d2= and d= an
   assert.match(BAROCAD_SYSTEM_PROMPT, /chamfer <targetId> d=<e> \[d2=<e>\|angle=<deg>\] \[flip=true\|false\|along=<face>\]/);
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
 });
+
+test('extrude draft= and rib draft= closed-form volumes, draft=0 parity, round-trip, and refusals (Part of #6370)', () => {
+  // 1. Rect extrude draft=0 matches omitted draft
+  const rectBaseSrc = 'sketch s on xy:\n  rect w=40 h=30\nextrude p from s depth=20';
+  const rectZeroSrc = 'sketch s on xy:\n  rect w=40 h=30\nextrude p from s depth=20 draft=0';
+  const rectBaseV = verifyBarocadScript(rectBaseSrc, { strictBrep: true, checkRoundTrip: true });
+  const rectZeroV = verifyBarocadScript(rectZeroSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(rectBaseV.ok, true, rectBaseV.errors.join('; '));
+  assert.equal(rectZeroV.ok, true, rectZeroV.errors.join('; '));
+  assert.ok(Math.abs((rectBaseV.totalVolumeMm3 ?? 0) - 40 * 30 * 20) < 1e-3);
+  assert.ok(Math.abs((rectZeroV.totalVolumeMm3 ?? 0) - (rectBaseV.totalVolumeMm3 ?? 0)) < 1e-6);
+
+  // 2. Rect extrude positive (inward) & negative (outward) draft closed-form frustum volume + round-trip
+  for (const deg of [5, -5]) {
+    const src = `sketch s on xy:\n  rect w=40 h=30\nextrude p from s depth=20 draft=${deg}`;
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.ok, true, `draft=${deg}: ${v.errors.join('; ')}`);
+    const d = 20 * Math.tan((deg * Math.PI) / 180);
+    const aBot = 40 * 30;
+    const aMid = (40 - d) * (30 - d);
+    const aTop = (40 - 2 * d) * (30 - 2 * d);
+    const expectedVol = (20 / 6) * (aBot + 4 * aMid + aTop);
+    assert.ok(
+      Math.abs((v.totalVolumeMm3 ?? 0) - expectedVol) < 1e-2,
+      `rect draft=${deg}: expected ${expectedVol}, got ${v.totalVolumeMm3}`,
+    );
+    assert.ok((v.roundTripVolRelErr ?? 1) < 1e-5, `rect draft=${deg} RT err=${v.roundTripVolRelErr}`);
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true);
+    if (c.ok) {
+      const dec = decompileStudioDocToBarocad(c.doc);
+      assert.match(dec, new RegExp(`\\bextrude\\s+\\S+\\s+from\\s+\\S+\\s+depth=20\\s+draft=${deg}\\b`));
+    }
+  }
+
+  // 3. Circle extrude draft= exact cone frustum volume; decompile must NOT collapse to cylinder
+  const circDeg = 10;
+  const circSrc = `sketch s on xy:\n  circle r=15\nextrude cone from s depth=20 draft=${circDeg}`;
+  const circV = verifyBarocadScript(circSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(circV.ok, true, circV.errors.join('; '));
+  const rTop = 15 - 20 * Math.tan((circDeg * Math.PI) / 180);
+  const expectedConeVol = ((Math.PI * 20) / 3) * (15 * 15 + 15 * rTop + rTop * rTop);
+  assert.ok(
+    Math.abs((circV.totalVolumeMm3 ?? 0) - expectedConeVol) < 1e-1,
+    `circle draft=${circDeg}: expected ${expectedConeVol}, got ${circV.totalVolumeMm3}`,
+  );
+  assert.ok((circV.roundTripVolRelErr ?? 1) < 1e-5, `circle draft RT err=${circV.roundTripVolRelErr}`);
+  const circC = compileBarocad(circSrc);
+  assert.equal(circC.ok, true);
+  if (circC.ok) {
+    const dec = decompileStudioDocToBarocad(circC.doc);
+    assert.match(dec, /\bdraft=10\b/);
+    assert.doesNotMatch(dec, /\bcylinder\b/);
+  }
+
+  // 4. extrude symmetric=true draft= keeps volume and round-trips
+  const symDraftSrc = 'sketch s on xy:\n  rect w=40 h=30\nextrude p from s depth=20 symmetric=true draft=5';
+  const symDraftV = verifyBarocadScript(symDraftSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(symDraftV.ok, true, symDraftV.errors.join('; '));
+  const dSym = 20 * Math.tan((5 * Math.PI) / 180);
+  const expectedSymVol = (20 / 6) * (40 * 30 + 4 * (40 - dSym) * (30 - dSym) + (40 - 2 * dSym) * (30 - 2 * dSym));
+  assert.ok(Math.abs((symDraftV.totalVolumeMm3 ?? 0) - expectedSymVol) < 1e-2);
+  assert.ok((symDraftV.roundTripVolRelErr ?? 1) < 1e-5);
+
+  // 5. extrude draft= refusals
+  for (const [badSrc, pattern] of [
+    ['sketch s on xy:\n  rect w=20 h=20\nextrude p from s depth=10 draft=89', /strictly between -89 and 89/i],
+    ['sketch s on xy:\n  rect w=20 h=20\nextrude p from s depth=10 draft=-89', /strictly between -89 and 89/i],
+    ['sketch s on xy:\n  rect w=20 h=20\nextrude p from s depth=10 draft=95', /strictly between -89 and 89/i],
+    ['sketch s on xy:\n  rect w=20 h=20\nextrude p from s depth=10 draft=1/0', /division by zero|finite|strictly between -89 and 89/i],
+  ] as const) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0]!, pattern, `unexpected error for "${badSrc}": ${res.errors[0]}`);
+    }
+  }
+
+  // 6. rib draft=0 parity with omitted draft (legacy rib node preserved)
+  const shellSrc = 'box b size=[60, 40, 20] at=[0, 0, 10]\nshell b t=2 open=top';
+  const shellV = verifyBarocadScript(shellSrc, { strictBrep: true });
+  assert.equal(shellV.ok, true, shellV.errors.join('; '));
+  const ribOmitSrc = `${shellSrc}\nrib b from=[-28, 0] to=[28, 0] t=4 h=10 face=floor`;
+  const ribZeroSrc = `${shellSrc}\nrib b from=[-28, 0] to=[28, 0] t=4 h=10 draft=0 face=floor`;
+  const ribOmitC = compileBarocad(ribOmitSrc);
+  const ribZeroC = compileBarocad(ribZeroSrc);
+  assert.equal(ribOmitC.ok, true, ribOmitC.ok ? '' : ribOmitC.errors.join('; '));
+  assert.equal(ribZeroC.ok, true, ribZeroC.ok ? '' : ribZeroC.errors.join('; '));
+  if (ribOmitC.ok && ribZeroC.ok) {
+    assert.deepEqual(
+      ribOmitC.doc.nodes.find((n) => n.kind === 'rib'),
+      ribZeroC.doc.nodes.find((n) => n.kind === 'rib'),
+    );
+  }
+  const ribOmitV = verifyBarocadScript(ribOmitSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ribOmitV.ok, true, ribOmitV.errors.join('; '));
+
+  // 7. rib draft=5 exact trapezoidal volume delta + round-trip
+  const ribDraftDeg = 5;
+  const ribDraftSrc = `${shellSrc}\nrib b from=[-28, 0] to=[28, 0] t=4 h=10 draft=${ribDraftDeg} face=floor`;
+  const ribDraftV = verifyBarocadScript(ribDraftSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(ribDraftV.ok, true, ribDraftV.errors.join('; '));
+  const expectedRibAdded = 56 * 10 * (4 - 10 * Math.tan((ribDraftDeg * Math.PI) / 180));
+  const actualRibAdded = (ribDraftV.totalVolumeMm3 ?? 0) - (shellV.totalVolumeMm3 ?? 0);
+  assert.ok(
+    Math.abs(actualRibAdded - expectedRibAdded) < 1e-1,
+    `rib draft=${ribDraftDeg}: expected added ${expectedRibAdded}, got ${actualRibAdded}`,
+  );
+  assert.ok(
+    (ribDraftV.totalVolumeMm3 ?? 0) < (ribOmitV.totalVolumeMm3 ?? 0),
+    'drafted rib must have strictly smaller volume than undrafted rib',
+  );
+  assert.ok((ribDraftV.roundTripVolRelErr ?? 1) < 1e-4, `rib draft RT err=${ribDraftV.roundTripVolRelErr}`);
+
+  // 8. rib draft= refusals
+  for (const [badSrc, pattern] of [
+    [`${shellSrc}\nrib b from=[-20,0] to=[20,0] t=4 h=10 draft=-2 face=floor`, /\[0, 45\)/i],
+    [`${shellSrc}\nrib b from=[-20,0] to=[20,0] t=4 h=10 draft=45 face=floor`, /\[0, 45\)/i],
+    [`${shellSrc}\nrib b from=[-20,0] to=[20,0] t=4 h=10 draft=1/0 face=floor`, /division by zero|finite|\[0, 45\)/i],
+    [`${shellSrc}\nrib b from=[-20,0] to=[20,0] t=2 h=10 draft=10 face=floor`, /pinches thickness/i],
+  ] as const) {
+    const res = compileBarocad(badSrc);
+    assert.equal(res.ok, false, `expected failure for: ${badSrc}`);
+    if (!res.ok) {
+      assert.match(res.errors[0]!, pattern, `unexpected error for "${badSrc}": ${res.errors[0]}`);
+    }
+  }
+});
