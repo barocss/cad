@@ -71,7 +71,7 @@ check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interfer
 
 export const BAROCAD_DOMAIN_PACKS: Record<BarocadPromptDomain, string> = {
   enclosure: `[Plastics, Enclosures & Joinery]
-shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
+shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] [floor_t=<e>] [ceiling_t=<e>] [face_thickness={bottom=<e>,left=<e>,...}] | draft <targetId> angle=<deg> [axis=x|y|z]
 hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>]
 hole <targetId> d=<e> [thread="M<n>"] [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [side=min|max] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]  # countersink_d, countersink_angle
 rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [draft=<deg>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]  # draft in [0,45)

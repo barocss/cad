@@ -40,6 +40,7 @@ import {
   warnIfSubtractMissedStock,
 } from './versionAndParamOrder.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
+import { compileShellMultiThickness, parseFaceThicknessOverrides } from './shellMultiThickness.js';
 import {
   SHELL_OPEN_DIRS,
   VALID_CHAMFER_KEYS,
@@ -351,6 +352,11 @@ export function tryEmitBodyModifierStatement(
       );
     }
     const openTokens = parseShellOpenTokens(kv.open);
+    const faceOverrides = parseFaceThicknessOverrides(kv.face_thickness, env, kv.floor_t, kv.ceiling_t);
+    if (faceOverrides) {
+      compileShellMultiThickness(ctx, localBodies, targetId, target, thickness, openTokens, faceOverrides);
+      return true;
+    }
 
     const canUseLoftShellFastPath =
       openTokens.length > 0 &&

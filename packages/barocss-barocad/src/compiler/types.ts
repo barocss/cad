@@ -117,6 +117,9 @@ export const VALID_SHELL_KEYS: ReadonlySet<string> = new Set([
   't',
   'thickness',
   'open',
+  'floor_t',
+  'ceiling_t',
+  'face_thickness',
 ]);
 
 export const VALID_DRAFT_KEYS: ReadonlySet<string> = new Set([

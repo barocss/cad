@@ -4690,3 +4690,106 @@ paint_face c face=where(cylindrical) color="#ff5500"
     }
   }
 });
+
+test('#6387: shell multi-thickness (floor_t, ceiling_t, face_thickness) matches exact closed-form volumes, round-trips losslessly, and refuses invalid specs', () => {
+  // 1. Open-top box 40x30x20, side wall t=2, floor_t=4
+  const floorSrc = 'box b size=[40, 30, 20]\nshell b t=2 open=top floor_t=4';
+  const floorRes = compileBarocad(floorSrc);
+  assert.equal(floorRes.ok, true, floorRes.ok ? '' : floorRes.errors.join('; '));
+  if (!floorRes.ok) return;
+  const floorEval = evaluateDoc(floorRes.doc);
+  assert.equal(floorEval.ok, true, floorEval.ok ? '' : floorEval.error.message);
+  if (!floorEval.ok) return;
+  const expectedFloorVol = 40 * 30 * 20 - (40 - 4) * (30 - 4) * (20 - 4);
+  assert.ok(
+    Math.abs(floorEval.bodies[0].volume - expectedFloorVol) < 1e-2,
+    `expected floor_t shell volume ${expectedFloorVol}, got ${floorEval.bodies[0].volume}`,
+  );
+  const floorDecomp = decompileStudioDocToBarocad(floorRes.doc);
+  assert.match(floorDecomp, /shell b t=2 open=top floor_t=4\b/);
+  const floorRt = verifyBarocadScript(floorSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(floorRt.ok, true, floorRt.errors.join('; '));
+  assert.ok((floorRt.roundTripVolRelErr ?? 1) < 1e-4, `floor_t RT err=${floorRt.roundTripVolRelErr}`);
+
+  // 2. Closed box 40x30x20, side wall t=2, floor_t=5, ceiling_t=3
+  const closedSrc = 'box b size=[40, 30, 20]\nshell b t=2 open=none floor_t=5 ceiling_t=3';
+  const closedRes = compileBarocad(closedSrc);
+  assert.equal(closedRes.ok, true, closedRes.ok ? '' : closedRes.errors.join('; '));
+  if (!closedRes.ok) return;
+  const closedEval = evaluateDoc(closedRes.doc);
+  assert.equal(closedEval.ok, true, closedEval.ok ? '' : closedEval.error.message);
+  if (!closedEval.ok) return;
+  const expectedClosedVol = 40 * 30 * 20 - (40 - 4) * (30 - 4) * (20 - 5 - 3);
+  assert.ok(
+    Math.abs(closedEval.bodies[0].volume - expectedClosedVol) < 1e-2,
+    `expected closed caps shell volume ${expectedClosedVol}, got ${closedEval.bodies[0].volume}`,
+  );
+  const closedDecomp = decompileStudioDocToBarocad(closedRes.doc);
+  assert.match(closedDecomp, /shell b t=2 open=none floor_t=5 ceiling_t=3\b/);
+  const closedRt = verifyBarocadScript(closedSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(closedRt.ok, true, closedRt.errors.join('; '));
+  assert.ok((closedRt.roundTripVolRelErr ?? 1) < 1e-4, `closed caps RT err=${closedRt.roundTripVolRelErr}`);
+
+  // 3. Asymmetric box 50x40x30, open=top, face_thickness map on all 5 kept walls
+  const mapSrc = 'box b size=[50, 40, 30]\nshell b t=2 open=top face_thickness={bottom=5, left=3, right=4, front=2.5, back=3.5}';
+  const mapRes = compileBarocad(mapSrc);
+  assert.equal(mapRes.ok, true, mapRes.ok ? '' : mapRes.errors.join('; '));
+  if (!mapRes.ok) return;
+  const mapEval = evaluateDoc(mapRes.doc);
+  assert.equal(mapEval.ok, true, mapEval.ok ? '' : mapEval.error.message);
+  if (!mapEval.ok) return;
+  const expectedMapVol = 50 * 40 * 30 - (50 - 2.5 - 3.5) * (40 - 3 - 4) * (30 - 5);
+  assert.ok(
+    Math.abs(mapEval.bodies[0].volume - expectedMapVol) < 1e-2,
+    `expected asymmetric face_thickness volume ${expectedMapVol}, got ${mapEval.bodies[0].volume}`,
+  );
+  const mapDecomp = decompileStudioDocToBarocad(mapRes.doc);
+  const mapRtCompile = compileBarocad(mapDecomp);
+  assert.equal(mapRtCompile.ok, true, mapRtCompile.ok ? '' : mapRtCompile.errors.join('; '));
+  if (!mapRtCompile.ok) return;
+  const mapRtEval = evaluateDoc(mapRtCompile.doc);
+  assert.equal(mapRtEval.ok, true, mapRtEval.ok ? '' : mapRtEval.error.message);
+  if (!mapRtEval.ok) return;
+  assert.ok(
+    Math.abs(mapRtEval.bodies[0].volume - expectedMapVol) < 1e-2,
+    `round-tripped asymmetric volume ${mapRtEval.bodies[0].volume} != ${expectedMapVol}\ndecompiled:\n${mapDecomp}`,
+  );
+
+  // 4. Parametric expression support for floor_t
+  const paramRes = compileBarocad('param tb = 4\nbox b size=[40, 30, 20]\nshell b t=2 open=top floor_t=tb');
+  assert.equal(paramRes.ok, true, paramRes.ok ? '' : paramRes.errors.join('; '));
+  if (paramRes.ok) {
+    const paramEval = evaluateDoc(paramRes.doc);
+    assert.equal(paramEval.ok, true, paramEval.ok ? '' : paramEval.error.message);
+    if (paramEval.ok) {
+      assert.ok(Math.abs(paramEval.bodies[0].volume - expectedFloorVol) < 1e-2);
+    }
+  }
+
+  // 5. Invalid / negative / non-finite / unknown-face / prototype-key / conflict refusals
+  const badShells: readonly { readonly src: string; readonly re: RegExp }[] = [
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top floor_t=0', re: /positive finite/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top floor_t=-2', re: /positive finite/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top floor_t=1/0', re: /division by zero|positive finite/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=none ceiling_t=-1', re: /positive finite/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={}', re: /cannot be empty/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={diagonal=3}', re: /Unknown shell face_thickness face/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={__proto__=3}', re: /Invalid shell face_thickness face key/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={constructor=3}', re: /Invalid shell face_thickness face key/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={bottom=3, bottom=4}', re: /Duplicate shell thickness override/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top floor_t=3 face_thickness={bottom=4}', re: /Duplicate shell thickness override/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top ceiling_t=3', re: /cannot set thickness for open face "top"/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness=bottom=3', re: /expected \{face=thickness/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={{bottom=3}}', re: /nested braces/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={bottom=0}', re: /positive finite/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={bottom=-2}', re: /positive finite/i },
+    { src: 'box b size=[20,20,20]\nshell b t=2 open=top face_thickness={bottom=1/0}', re: /division by zero|positive finite/i },
+  ];
+  for (const tc of badShells) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for:\n${tc.src}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('\n'), tc.re, `unexpected error for:\n${tc.src}`);
+    }
+  }
+});
