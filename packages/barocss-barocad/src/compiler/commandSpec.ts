@@ -52,7 +52,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   rib: {
     name: 'rib',
     domain: 'enclosure',
-    keys: ['from', 'to', 't', 'h', 'at_z', 'face', 'dir', 'as'],
+    keys: ['from', 'to', 't', 'h', 'draft', 'at_z', 'face', 'dir', 'as'],
     required: ['from', 'to', 't'],
     aliases: { thickness: 't', height: 'h' },
     example: 'box b size=[60,40,20]\nshell b t=2 open=top\nrib b from=[-20,0] to=[20,0] t=1.5 h=8 face=floor',

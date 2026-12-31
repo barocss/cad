@@ -220,6 +220,8 @@ export function decompileStudioDocToBarocad(
       if (!skNode || skNode.kind !== 'sketch') continue;
       const height = numDim(node.height, params, 10);
       const fromOffset = node.from !== undefined ? numDim(node.from, params, 0) : 0;
+      const draft = node.draft ?? 0;
+      const hasDraft = Math.abs(draft) > 1e-9;
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
@@ -230,7 +232,7 @@ export function decompileStudioDocToBarocad(
         ? [plane.origin[0], plane.origin[1], plane.origin[2]]
         : [0, 0, 0];
 
-      const strut = tryDetectStrutExtrude(skNode, node, height, rot, at, params);
+      const strut = !hasDraft ? tryDetectStrutExtrude(skNode, node, height, rot, at, params) : null;
       if (strut) {
         const secArg = strut.r !== undefined
           ? ` r=${fmtNum(strut.r)}`
@@ -244,7 +246,7 @@ export function decompileStudioDocToBarocad(
         continue;
       }
 
-      if (skNode.planeRef === undefined && skNode.profile === 'circle' && !skNode.holes?.length && isAxisAlignedNormal(plane)) {
+      if (!hasDraft && skNode.planeRef === undefined && skNode.profile === 'circle' && !skNode.holes?.length && isAxisAlignedNormal(plane)) {
         const r = numDim(skNode.radius, params, 5);
         const cx = numDim(skNode.center[0], params, 0);
         const cy = numDim(skNode.center[1], params, 0);
@@ -285,7 +287,7 @@ export function decompileStudioDocToBarocad(
       }
 
       const planeSpec = detectPlaneSpec(plane);
-      if (planeSpec.planeName === 'xy' && isZeroVec3(planeSpec.rot)) {
+      if (!hasDraft && planeSpec.planeName === 'xy' && isZeroVec3(planeSpec.rot)) {
         const internalGear = tryDetectInternalGearSketch(skNode, params);
         if (internalGear) {
           const nzDir = (plane ? plane.normal[2] : 1) >= 0 ? 1 : -1;
@@ -391,7 +393,8 @@ export function decompileStudioDocToBarocad(
       const skId = `sk_${sketchSeq++}`;
       lines.push(formatSketchPlaneHeader(skId, skNode, planeNameOfNode, skOrigin));
       lines.push(...emitSketchPrimitiveLines(skNode, params));
-      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${formatSketchOpTransformSuffix(rot, at, skOrigin, skNode.planeRef !== undefined)}${suffix}`);
+      const draftArg = hasDraft ? ` draft=${fmtNum(draft)}` : '';
+      lines.push(`extrude ${id} from ${skId} depth=${fmtNum(height)}${draftArg}${formatSketchOpTransformSuffix(rot, at, skOrigin, skNode.planeRef !== undefined)}${suffix}`);
       continue;
     }
 

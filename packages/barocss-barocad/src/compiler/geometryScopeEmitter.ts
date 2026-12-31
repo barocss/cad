@@ -102,18 +102,10 @@ export const MAX_TOTAL_DOC_NODES = 16384;
 
 const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
 const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx', 'cy']);
-const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set([
-  'depth', 'h', 'height', 'symmetric', 'at', 'rot', 'pivot', 'color', 'material',
-]);
-const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set([
-  'axis', 'angle', 'at', 'rot', 'pivot', 'color', 'material',
-]);
-const VALID_LOFT_KEYS: ReadonlySet<string> = new Set([
-  'smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set([
-  'profile', 'path', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material',
-]);
+const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set(['depth', 'h', 'height', 'symmetric', 'draft', 'at', 'rot', 'pivot', 'color', 'material']);
+const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set(['axis', 'angle', 'at', 'rot', 'pivot', 'color', 'material']);
+const VALID_LOFT_KEYS: ReadonlySet<string> = new Set(['smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material']);
+const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set(['profile', 'path', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material']);
 
 export interface GeometryEmitterState {
   readonly topEnv: Record<string, number>;
@@ -497,13 +489,11 @@ export function emitGeometryLines(
         assertAllowedKvKeys(kv, VALID_EXTRUDE_KEYS, 'extrude');
         const symmetric = parseStrictBool(kv.symmetric, 'symmetric', false);
         const depthRaw = kv.depth ?? kv.h ?? kv.height;
-        if (depthRaw === undefined) {
-          throw new Error('extrude requires depth=<mm>');
-        }
+        if (depthRaw === undefined) throw new Error('extrude requires depth=<mm>');
         const depth = evalLengthExpr(depthRaw, env, 'extrude depth');
-        if (!Number.isFinite(depth) || depth <= 0) {
-          throw new Error('extrude requires positive finite depth');
-        }
+        if (!Number.isFinite(depth) || depth <= 0) throw new Error('extrude requires positive finite depth');
+        const draft = kv.draft !== undefined ? evalAngleExpr(kv.draft, env, 'extrude draft') : 0;
+        if (!Number.isFinite(draft) || Math.abs(draft) >= 89) throw new Error('extrude draft must be a finite angle strictly between -89 and 89 degrees');
         const sk = sketches.get(sketchId);
         if (!sk) {
           if (failedSketches.has(sketchId)) continue;
@@ -526,7 +516,7 @@ export function emitGeometryLines(
           throw new Error('extrude symmetric=true is not supported on a construction-plane sketch (use offset_plane instead)');
         }
         const skIdx = pushSketchNodeForRef(sliceCtx, sk, sk.planeRef === undefined ? plane : undefined);
-        const extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth });
+        const extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth, ...(Math.abs(draft) > 1e-12 ? { draft } : {}) });
         const finalIdx = applySketchOpTransform(sliceCtx, 'extrude', id, extIdx, kv, sk.origin, env, anchorScope);
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
