@@ -30,9 +30,9 @@ const EXTRAS_RE = /^(?:webxr-spatial|digital-twin|bim-floating-origin|hiz-occlus
  */
 export function classifyViewerModule(relativePath: string): ViewerLayer {
   const norm = relativePath.replace(/\\/g, '/');
-  if (ORCHESTRATOR_FILES.has(norm) || /^(?:core|materials|photoreal|extras)\/index\.ts$/.test(norm)) {
-    return 'orchestrator';
-  }
+  if (ORCHESTRATOR_FILES.has(norm)) return 'orchestrator';
+  const barrel = norm.match(/^(core|materials|photoreal|extras)\/index\.ts$/);
+  if (barrel) return barrel[1] as ViewerLayer;
   if (MATERIALS_FILES.has(norm)) return 'materials';
   if (PHOTOREAL_RE.test(norm)) return 'photoreal';
   if (EXTRAS_RE.test(norm)) return 'extras';
@@ -41,5 +41,4 @@ export function classifyViewerModule(relativePath: string): ViewerLayer {
 
 export const VIEWER_LAYER_BASELINE_CORE_TO_PHOTOREAL: readonly string[] = Object.freeze([
   'shaders/surface.ts -> shaders/product-studio.ts',
-  'viewer-pipelines.ts -> transmissive-layers.ts',
 ]);

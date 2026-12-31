@@ -13,7 +13,7 @@ import {
   pointWGSL,
   surfaceWGSL,
 } from './shaders.js';
-import { REFRACT_PARAMS_BYTES } from './transmissive-layers.js';
+import { REFRACT_PARAMS_BYTES } from './viewer-types.js';
 import {
   CAP_SAMPLES_FORMAT,
   OIT_ACCUM,
