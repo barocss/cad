@@ -510,8 +510,21 @@ const letVarsByDoc = new WeakMap<StudioDoc, Readonly<Record<string, number>>>();
 
 const BUILTIN_CHECK_IDENTS: ReadonlySet<string> = new Set([
   'sin', 'cos', 'tan', 'asin', 'acos', 'atan2', 'sqrt', 'pow', 'abs', 'min', 'max',
-  'floor', 'ceil', 'round', 'rad', 'deg', 'PI', 'clearance', 'interference',
+  'floor', 'ceil', 'round', 'rad', 'deg', 'PI',
+  'clearance', 'interference', 'min_wall',
+  'floating_parts', 'max_air_gap', 'min_z', 'grounded',
+  'true', 'false',
 ]);
+
+const CASE_INSENSITIVE_CHECK_IDENTS: ReadonlySet<string> = new Set([
+  'clearance', 'interference', 'min_wall',
+  'floating_parts', 'max_air_gap', 'min_z', 'grounded',
+  'true', 'false',
+]);
+
+function isBuiltinCheckIdent(name: string): boolean {
+  return BUILTIN_CHECK_IDENTS.has(name) || CASE_INSENSITIVE_CHECK_IDENTS.has(name.toLowerCase());
+}
 
 /** Records evaluated top-level `let` variables so mixed `check` expressions round-trip cleanly (#5655). */
 export function registerCompiledLetVars(
@@ -554,7 +567,7 @@ function hasUndeclaredCheckIdent(side: string, declaredParams: ReadonlySet<strin
   let m: RegExpExecArray | null;
   while ((m = re.exec(side)) !== null) {
     const name = m[1];
-    if (BUILTIN_CHECK_IDENTS.has(name) || declaredParams.has(name)) continue;
+    if (isBuiltinCheckIdent(name) || declaredParams.has(name)) continue;
     return true;
   }
   return false;
@@ -576,7 +589,7 @@ function substituteLetVarsOutsideAssemblyCalls(
     },
   );
   const replaced = placeholderExpr.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b(\s*\()?/g, (full, name: string, openParen: string | undefined) => {
-    if (openParen || BUILTIN_CHECK_IDENTS.has(name) || declaredParams.has(name) || name.startsWith('__ASM_CALL_')) {
+    if (openParen || isBuiltinCheckIdent(name) || declaredParams.has(name) || name.startsWith('__ASM_CALL_')) {
       return full;
     }
     if (Object.hasOwn(letVars, name) && Number.isFinite(letVars[name])) {
@@ -635,8 +648,9 @@ export function emitDecompiledChecks(
         return `(${pairs.map(([ra, rb]) => `interference(${ra}, ${rb})`).join(' + ')})`;
       });
   const asmCallRe = /\b(clearance|interference|min_wall)\s*\(/i;
+  const symbolicAsmQueryRe = /\b(floating_parts|max_air_gap|min_z|grounded)(?![A-Za-z0-9_.])/i;
   const formatSide = (sideRaw: string, sideVal: number | undefined): string => {
-    if (asmCallRe.test(sideRaw)) {
+    if (asmCallRe.test(sideRaw) || symbolicAsmQueryRe.test(sideRaw)) {
       const sub = Object.keys(letVars).length > 0
         ? substituteLetVarsOutsideAssemblyCalls(sideRaw, letVars, declaredParams)
         : sideRaw;
