@@ -166,6 +166,7 @@ function tryExtractTargetBrep(ctx: SliceEvaluatorContext, target?: BodyRecord): 
     const entries = partBreps(subDoc);
     return (entries.find((e) => e.key === key) ?? (entries.length === 1 ? entries[0] : undefined))?.brep;
   } catch {
+    // Intentional fallback: optional B-Rep enrichment degrades to mesh-only edge geometry if sub-doc evaluation fails.
     return undefined;
   }
 }
@@ -491,6 +492,7 @@ export function buildFaceMatcherForToken(
         };
       }
     } catch {
+      // Intentional fallback: ambiguous or absent semantic curved/fillet faces yield null so callers emit an edge-selector diagnostic.
       return null;
     }
   }

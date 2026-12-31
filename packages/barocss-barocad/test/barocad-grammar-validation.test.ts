@@ -5,6 +5,8 @@ import {
   BAROCAD_CORE_PROMPT,
   BAROCAD_DOMAIN_EXAMPLES,
   BAROCAD_DOMAIN_PACKS,
+  BAROCAD_MATERIAL_PRESETS,
+  BAROCAD_MATERIAL_PRESET_FINISHES,
   BAROCAD_PROMPT_DOMAINS,
   BAROCAD_SYSTEM_PROMPT,
   buildBarocadPrompt,
@@ -15,6 +17,7 @@ import {
   compileBarocad,
   decompileStudioDocToBarocad,
   evaluateBarocadExpr,
+  getMaterialPresetImpliedFinish,
   levenshteinDistance,
   suggestClosestIdentifier,
   updateBarocadParam,
@@ -34,9 +37,12 @@ import {
   resolvePersistentFaceToken,
 } from '../src/compiler/edgeKeyMatching.js';
 import {
+  axisPlane,
   parseQuotedString,
   parseShellOpenTokens,
   parseStrictBool,
+  planeFor,
+  revolvePlaneForAxis,
   stripComment,
 } from '../src/compiler/parseHelpers.js';
 
@@ -6384,5 +6390,105 @@ test('#6299 #6300 3-tier modular prompt architecture, runnable domain examples, 
   for (const flag of requiredFlags) {
     const re = new RegExp(`\\b${flag}\\b`);
     assert.ok(re.test(BAROCAD_SYSTEM_PROMPT), `BAROCAD_SYSTEM_PROMPT missing verified kv flag "${flag}"`);
+  }
+});
+
+test('#6301 planeFor, axisPlane, and revolvePlaneForAxis bases are right-handed and match documented normals', () => {
+  const cross = (a: readonly [number, number, number], b: readonly [number, number, number]): [number, number, number] => [
+    a[1] * b[2] - a[2] * b[1],
+    a[2] * b[0] - a[0] * b[2],
+    a[0] * b[1] - a[1] * b[0],
+  ];
+  const dot = (a: readonly [number, number, number], b: readonly [number, number, number]): number =>
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+  const assertRightHanded = (
+    label: string,
+    basis: { readonly normal: readonly [number, number, number]; readonly xAxis: readonly [number, number, number] },
+    expectedNormal: readonly [number, number, number],
+  ) => {
+    assert.deepEqual(basis.normal, expectedNormal, `${label} normal`);
+    const yAxis = cross(basis.normal, basis.xAxis);
+    assert.equal(dot(basis.xAxis, basis.normal), 0, `${label} xAxis orthogonal to normal`);
+    assert.equal(dot(cross(basis.xAxis, yAxis), basis.normal), 1, `${label} right-handed (+1)`);
+  };
+
+  assertRightHanded("planeFor('xy')", planeFor('xy'), [0, 0, 1]);
+  assertRightHanded("planeFor('xz')", planeFor('xz'), [0, -1, 0]);
+  assertRightHanded("planeFor('yz')", planeFor('yz'), [1, 0, 0]);
+
+  assertRightHanded("axisPlane('x')", axisPlane('x', [0, 0, 0]), [1, 0, 0]);
+  assertRightHanded("axisPlane('y')", axisPlane('y', [0, 0, 0]), [0, 1, 0]);
+  assertRightHanded("axisPlane('z')", axisPlane('z', [0, 0, 0]), [0, 0, 1]);
+
+  assertRightHanded("revolvePlaneForAxis('x')", revolvePlaneForAxis('x'), [0, 0, 1]);
+  assertRightHanded("revolvePlaneForAxis('y')", revolvePlaneForAxis('y'), [0, 0, 1]);
+  assertRightHanded("revolvePlaneForAxis('z')", revolvePlaneForAxis('z'), [0, -1, 0]);
+
+  // trim_surface plane=xz uses +Y half-space normal matching axis=y and round-trips cleanly
+  const trimRes = compileBarocad([
+    'box b size=[20, 20, 20]',
+    'offset_surface b face=top d=0 as s',
+    'trim_surface s plane=xz at=4 keep=positive',
+  ].join('\n'));
+  assert.equal(trimRes.ok, true);
+  if (trimRes.ok) {
+    const trimNode = trimRes.doc.nodes.find((n) => n.kind === 'trim-surface');
+    assert.ok(trimNode && trimNode.kind === 'trim-surface' && trimNode.tool.kind === 'plane');
+    assert.deepEqual(trimNode.tool.normal, [0, 1, 0]);
+    assert.deepEqual(trimNode.tool.origin, [0, 4, 0]);
+    const decompiled = decompileStudioDocToBarocad(trimRes.doc);
+    assert.match(decompiled, /trim_surface\s+\S+\s+plane=xz\s+at=4/);
+  }
+});
+
+test('#6301 BAROCAD_MATERIAL_PRESET_FINISHES stays in sync with BAROCAD_MATERIAL_PRESETS and malformed tours degrade safely', () => {
+  const expectedEntries = Object.entries(BAROCAD_MATERIAL_PRESETS).filter(
+    ([, preset]) => preset.finish !== undefined && preset.finish !== 'none',
+  );
+  assert.equal(
+    Object.keys(BAROCAD_MATERIAL_PRESET_FINISHES).length,
+    expectedEntries.length,
+    'every preset with a non-none finish appears in BAROCAD_MATERIAL_PRESET_FINISHES',
+  );
+  for (const [id, preset] of expectedEntries) {
+    const meta = getMaterialPresetImpliedFinish(id);
+    assert.ok(meta, `expected implied finish for ${id}`);
+    assert.equal(meta.finish, preset.finish);
+    assert.equal(meta.finishScale, preset.finishScale);
+    assert.equal(meta.finishStrength, preset.finishStrength);
+    assert.deepEqual(meta.finishAxis, preset.finishAxis);
+    assert.deepEqual(getMaterialPresetImpliedFinish(`"${id.toUpperCase()}"`), meta, `case-insensitive lookup for ${id}`);
+  }
+  assert.equal(getMaterialPresetImpliedFinish('chrome_mirror'), undefined);
+  assert.equal(getMaterialPresetImpliedFinish('ceramic_ivory'), undefined);
+  assert.equal(getMaterialPresetImpliedFinish('borosilicate_glass'), undefined);
+  assert.equal(getMaterialPresetImpliedFinish('nonexistent_preset'), undefined);
+
+  // Decompiler gracefully skips malformed barocad:tours metadata JSON
+  const boxRes = compileBarocad('box b size=[10, 10, 10]');
+  assert.equal(boxRes.ok, true);
+  if (boxRes.ok) {
+    const corruptedDoc = {
+      ...boxRes.doc,
+      render: {
+        ...(boxRes.doc.render ?? {
+          look: 'studio' as const,
+          floor: 'none' as const,
+          background: '#ffffff',
+          env: 'studio' as const,
+          show: { grid: false, axes: false, edges: false },
+          lights: [],
+          camera: null,
+          scene: 'studio',
+          sceneScale: 1,
+          animation: { duration: 1, tracks: {}, turntable: false },
+        }),
+        materials: { 'barocad:tours': '{not-valid-json' },
+      },
+    };
+    const out = decompileStudioDocToBarocad(corruptedDoc);
+    assert.match(out, /extrude\s+b\s+/);
+    assert.doesNotMatch(out, /tour:/);
   }
 });

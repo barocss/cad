@@ -486,6 +486,7 @@ function inspectExtremalPlanarFaceBounds(
     const breps = partBreps(subDoc);
     brep = breps.find((b) => b.key === targetKey)?.brep ?? breps[0]?.brep;
   } catch {
+    // Intentional fallback: skip planar-face B-Rep check and fall back to global body AABB text bounds validation.
     return null;
   }
   if (!brep || brep.faces.length === 0) return null;

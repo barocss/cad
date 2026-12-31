@@ -125,6 +125,8 @@ function buildCylinderY(
   cz: number,
   h: number,
 ): number {
+  // Right-handed +Y extrusion (matches axisPlane('y'): normal=[0,1,0], xAxis=[1,0,0], yAxis=[0,0,-1])
+  // so callers pass y0 as the min-Y start and extrude positively by h along +Y.
   const skIdx = ctx.pushNode({
     kind: 'sketch',
     profile: 'circle',

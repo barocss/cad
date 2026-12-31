@@ -843,18 +843,31 @@ export function rotatePrincipalAxis(
   return 'z';
 }
 
+/**
+ * Canonical right-handed sketch plane basis for `xy`, `xz`, and `yz`.
+ * Every basis satisfies `dot(cross(xAxis, yAxis), normal) === +1` where `yAxis = cross(normal, xAxis)`:
+ * - `xy`: `normal=[0,0,1]`, `xAxis=[1,0,0]` (`yAxis=[0,1,0]`)
+ * - `xz`: `normal=[0,-1,0]`, `xAxis=[1,0,0]` (`yAxis=[0,0,1]`, front view with +X right, +Z up)
+ * - `yz`: `normal=[1,0,0]`, `xAxis=[0,1,0]` (`yAxis=[0,0,1]`)
+ */
 export function planeFor(name: 'xy' | 'xz' | 'yz', origin: [number, number, number] = [0, 0, 0]): DocPlane {
   if (name === 'xz') return { origin, normal: [0, -1, 0], xAxis: [1, 0, 0] };
   if (name === 'yz') return { origin, normal: [1, 0, 0], xAxis: [0, 1, 0] };
   return { origin, normal: [0, 0, 1], xAxis: [1, 0, 0] };
 }
 
+/**
+ * Right-handed extrusion/feature plane whose normal points strictly along the positive world axis (`+X`, `+Y`, `+Z`).
+ * Note: `axis='y'` intentionally uses `normal=[0,1,0], xAxis=[1,0,0]` (`yAxis=[0,0,-1]`, still right-handed),
+ * whereas `planeFor('xz')` uses `normal=[0,-1,0]` so front-view sketches keep `+Z` pointing up.
+ */
 export function axisPlane(axis: 'x' | 'y' | 'z', origin: [number, number, number]): DocPlane {
   if (axis === 'x') return { origin, normal: [1, 0, 0], xAxis: [0, 1, 0] };
   if (axis === 'y') return { origin, normal: [0, 1, 0], xAxis: [1, 0, 0] };
   return { origin, normal: [0, 0, 1], xAxis: [1, 0, 0] };
 }
 
+/** Right-handed revolve profile plane for rotation around world `x`, `y`, or `z`. */
 export function revolvePlaneForAxis(axis: 'x' | 'y' | 'z'): DocPlane {
   if (axis === 'x') return { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [0, -1, 0] };
   if (axis === 'y') return { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };

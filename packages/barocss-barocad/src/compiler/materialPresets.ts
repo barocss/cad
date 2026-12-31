@@ -182,6 +182,49 @@ export const BAROCAD_MATERIAL_PRESETS = Object.freeze({
 
 export type BarocadMaterialPresetId = keyof typeof BAROCAD_MATERIAL_PRESETS;
 
+export interface BarocadMaterialPresetFinish {
+  readonly finish: Exclude<BarocadMaterialFinish, 'none'>;
+  readonly finishScale?: number;
+  readonly finishStrength?: number;
+  readonly finishAxis?: readonly [number, number, number];
+}
+
+/**
+ * Single source of truth for material presets that implicitly inject a procedural
+ * surface finish (bump/normal map), derived directly from {@link BAROCAD_MATERIAL_PRESETS}.
+ */
+export const BAROCAD_MATERIAL_PRESET_FINISHES: Readonly<
+  Partial<Record<BarocadMaterialPresetId, BarocadMaterialPresetFinish>>
+> = Object.freeze(
+  Object.fromEntries(
+    (Object.entries(BAROCAD_MATERIAL_PRESETS) as [BarocadMaterialPresetId, BarocadMaterialPreset][])
+      .filter(([, p]) => p.finish !== undefined && p.finish !== 'none')
+      .map(([id, p]) => [
+        id,
+        Object.freeze<BarocadMaterialPresetFinish>({
+          finish: p.finish as Exclude<BarocadMaterialFinish, 'none'>,
+          ...(p.finishScale !== undefined ? { finishScale: p.finishScale } : {}),
+          ...(p.finishStrength !== undefined ? { finishStrength: p.finishStrength } : {}),
+          ...(p.finishAxis !== undefined ? { finishAxis: p.finishAxis } : {}),
+        }),
+      ]),
+  ) as Partial<Record<BarocadMaterialPresetId, BarocadMaterialPresetFinish>>,
+);
+
+/**
+ * Returns the implied procedural finish metadata for a material preset name
+ * (case-insensitive), or `undefined` if the preset is unknown or finish-free.
+ */
+export function getMaterialPresetImpliedFinish(
+  presetName: string,
+): BarocadMaterialPresetFinish | undefined {
+  const id = presetName.replace(/^["']|["']$/g, '').trim().toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(BAROCAD_MATERIAL_PRESET_FINISHES, id)) {
+    return undefined;
+  }
+  return BAROCAD_MATERIAL_PRESET_FINISHES[id as BarocadMaterialPresetId];
+}
+
 const PRESET_LIST = Object.keys(BAROCAD_MATERIAL_PRESETS).join(', ');
 
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([

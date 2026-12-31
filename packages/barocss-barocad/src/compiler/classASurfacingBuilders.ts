@@ -482,6 +482,8 @@ function emitTrimSurface(
     }
     let normal: [number, number, number];
     if (kv.plane !== undefined) {
+      // Half-space trim normals intentionally point along +Z/+Y/+X (unlike sketch planeFor('xz')'s -Y front-view normal)
+      // so `at=<d> keep=positive` consistently keeps z>=d / y>=d / x>=d and round-trips via fmtTrimPlaneArgs.
       const p = unquote(kv.plane).toLowerCase();
       if (p === 'xy') normal = [0, 0, 1];
       else if (p === 'xz') normal = [0, 1, 0];
