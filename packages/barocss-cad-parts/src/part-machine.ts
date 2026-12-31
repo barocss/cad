@@ -159,6 +159,8 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
           ...(src.gearPlace ? { gearPlace: src.gearPlace } : {}),
           ...(src.internalGear ? { internalGear: src.internalGear } : {}),
           ...(src.internalPlace ? { internalPlace: src.internalPlace } : {}),
+          ...(src.shaft ? { shaft: src.shaft } : {}),
+          ...(src.shaftPlace ? { shaftPlace: src.shaftPlace } : {}),
         }] };
       };
     }
