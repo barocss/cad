@@ -128,7 +128,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   explode: {
     name: 'explode',
     domain: 'render_mate',
-    keys: ['grid', 'z_ground', 'gap', 'axis', 'factor', 'from'],
+    keys: ['grid', 'radial', 'z_ground', 'gap', 'axis', 'factor', 'from'],
     example: 'part a:\n  box b1 size=[10,10,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa\nplace b as pb at=[10,0,0]\nexplode grid=true gap=15',
   },
   frame: {

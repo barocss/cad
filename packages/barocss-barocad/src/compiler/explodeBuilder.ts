@@ -28,7 +28,15 @@ export interface ExplodeAxisDirective {
   readonly zGround: boolean;
 }
 
-export type ExplodeDirective = ExplodeGridDirective | ExplodeAxisDirective;
+export interface ExplodeRadialDirective {
+  readonly mode: 'radial';
+  readonly lineNo: number;
+  readonly factor: number;
+  readonly from?: string;
+  readonly zGround: boolean;
+}
+
+export type ExplodeDirective = ExplodeGridDirective | ExplodeAxisDirective | ExplodeRadialDirective;
 
 const DEFAULT_GRID_GAP_MM = 15;
 const DEFAULT_AXIS_FACTOR = 1.5;
@@ -60,6 +68,7 @@ export function extractExplodeLines(lines: readonly SourceLine[]): {
  *
  * Supported forms:
  * - `explode grid=true [z_ground=true|false] [gap=<lengthExpr>]`
+ * - `explode radial=true [factor=<scalarExpr>] [from=<partOrInstanceId>] [z_ground=true|false]`
  * - `explode axis=<x|y|z> [factor=<scalarExpr>] [from=<partOrInstanceId>] [z_ground=true|false]`
  */
 export function parseExplodeDirective(
@@ -78,19 +87,23 @@ export function parseExplodeDirective(
   try {
     const rest = line.text.replace(/^explode\b/i, '').trim();
     if (!rest) {
-      throw new Error('explode requires either grid=true or axis=<x|y|z>');
+      throw new Error('explode requires either grid=true, radial=true, or axis=<x|y|z>');
     }
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'explode');
 
     const grid = kv.grid !== undefined ? parseStrictBool(kv.grid, 'explode grid', false) : false;
+    const radial = kv.radial !== undefined ? parseStrictBool(kv.radial, 'explode radial', false) : false;
     const hasAxis = kv.axis !== undefined;
 
+    if (radial && (grid || hasAxis)) {
+      throw new Error('explode cannot combine radial=true with grid=true or axis=');
+    }
     if (grid && hasAxis) {
       throw new Error('explode cannot combine grid=true with axis=');
     }
-    if (!grid && !hasAxis) {
-      throw new Error('explode requires either grid=true or axis=<x|y|z>');
+    if (!grid && !radial && !hasAxis) {
+      throw new Error('explode requires either grid=true, radial=true, or axis=<x|y|z>');
     }
 
     if (grid) {
@@ -103,6 +116,28 @@ export function parseExplodeDirective(
         throw new Error(`explode gap must be a finite length >= 0 mm (got ${gap})`);
       }
       return { mode: 'grid', lineNo: line.lineNo, zGround, gap };
+    }
+
+    if (radial) {
+      if (kv.gap !== undefined) {
+        throw new Error('explode radial=true does not accept gap=');
+      }
+      const zGround = parseStrictBool(kv.z_ground, 'explode z_ground', true);
+      const factor = kv.factor !== undefined ? evalScalarExpr(kv.factor, env, 'explode factor') : DEFAULT_AXIS_FACTOR;
+      if (!Number.isFinite(factor) || factor < 1) {
+        throw new Error(`explode factor must be a finite scalar >= 1.0 (got ${factor})`);
+      }
+      const fromRaw = kv.from !== undefined ? kv.from.replace(/^["']|["']$/g, '').trim() : undefined;
+      if (kv.from !== undefined && !fromRaw) {
+        throw new Error('explode from= requires a non-empty part or instance id');
+      }
+      return {
+        mode: 'radial',
+        lineNo: line.lineNo,
+        factor,
+        zGround,
+        ...(fromRaw ? { from: fromRaw } : {}),
+      };
     }
 
     if (kv.gap !== undefined) {
@@ -270,6 +305,71 @@ function computeExplodeShifts(
       const dy = targetMinY - t.min[1];
       const dz = directive.zGround ? -t.min[2] : 0;
       shifts.set(t.key, [dx, dy, dz]);
+    }
+    return shifts;
+  }
+
+  if (directive.mode === 'radial') {
+    const anchorKeys = new Set<string>();
+    const matchTargets = directive.from
+      ? targets.filter(
+          (t) => t.name === directive.from || t.name.startsWith(`${directive.from}.`) || t.key === directive.from,
+        )
+      : targets;
+    if (directive.from && matchTargets.length === 0) {
+      errors.push(`Line ${directive.lineNo}: explode from="${directive.from}" did not match any solid body`);
+      return null;
+    }
+    if (directive.from) {
+      for (const m of matchTargets) anchorKeys.add(m.key);
+    }
+    let uMinX = Infinity, uMinY = Infinity, uMinZ = Infinity;
+    let uMaxX = -Infinity, uMaxY = -Infinity, uMaxZ = -Infinity;
+    for (const m of matchTargets) {
+      if (m.min[0] < uMinX) uMinX = m.min[0];
+      if (m.min[1] < uMinY) uMinY = m.min[1];
+      if (m.min[2] < uMinZ) uMinZ = m.min[2];
+      if (m.max[0] > uMaxX) uMaxX = m.max[0];
+      if (m.max[1] > uMaxY) uMaxY = m.max[1];
+      if (m.max[2] > uMaxZ) uMaxZ = m.max[2];
+    }
+    const c0: readonly [number, number, number] = [
+      0.5 * (uMinX + uMaxX),
+      0.5 * (uMinY + uMaxY),
+      0.5 * (uMinZ + uMaxZ),
+    ];
+    const scale = directive.factor - 1;
+    for (const t of targets) {
+      if (anchorKeys.has(t.key)) {
+        shifts.set(t.key, [0, 0, 0]);
+        continue;
+      }
+      const cx = 0.5 * (t.min[0] + t.max[0]);
+      const cy = 0.5 * (t.min[1] + t.max[1]);
+      const cz = 0.5 * (t.min[2] + t.max[2]);
+      shifts.set(t.key, [
+        (cx - c0[0]) * scale,
+        (cy - c0[1]) * scale,
+        (cz - c0[2]) * scale,
+      ]);
+    }
+    if (directive.zGround && targets.length > 0) {
+      let minPreZ = Infinity;
+      let minPostZ = Infinity;
+      for (const t of targets) {
+        if (t.min[2] < minPreZ) minPreZ = t.min[2];
+        const shift = shifts.get(t.key);
+        const postMinZ = t.min[2] + (shift ? shift[2] : 0);
+        if (postMinZ < minPostZ) minPostZ = postMinZ;
+      }
+      const targetMinZ = minPreZ >= 0 ? minPreZ : 0;
+      if (Number.isFinite(minPostZ) && minPostZ < targetMinZ - ZERO_DELTA_TOL) {
+        const zLift = targetMinZ - minPostZ;
+        for (const t of targets) {
+          const cur = shifts.get(t.key) ?? [0, 0, 0];
+          shifts.set(t.key, [cur[0], cur[1], cur[2] + zLift]);
+        }
+      }
     }
     return shifts;
   }
