@@ -49,8 +49,9 @@ const VALID_PLANE_AT_ANGLE_KEYS = new Set(['axis', 'target', 'edge', 'origin', '
 const VALID_THREE_PT_PLANE_KEYS = new Set(['p1', 'p2', 'p3', 'flip']);
 const VALID_TANGENT_PLANE_KEYS = new Set(['on', 'face', 'angle', 'elevation', 'parallel', 'flip']);
 const VALID_FACE_KNURL_KEYS = new Set(['face', 'pattern', 'mode', 'count', 'depth', 'helix_angle', 'len', 'start_offset', 'end', 'as']);
+import { resolveThreadSpec } from './threadAndTextModifiers.js';
 const VALID_FACE_THREAD_KEYS = new Set([
-  'face', 'mode', 'designation', 'pitch', 'd', 'len', 'end', 'relief',
+  'face', 'mode', 'spec', 'designation', 'pitch', 'd', 'len', 'end', 'relief',
   'clearance', 'hand', 'flank_angle', 'tolerance_class', 'start_offset', 'as',
 ]);
 const VALID_SURFACE_EMBOSS_KEYS = new Set([
@@ -694,8 +695,9 @@ function emitFaceThread(raw: string, env: Readonly<Record<string, number>>, ctx:
   const face = resolveCurvedFaceOnBody(slice.body, kv.face, targetId, 'face_thread', true, ctx, targetRec);
   const mode = kv.mode !== undefined ? unquote(kv.mode).toLowerCase() : undefined;
   if (mode !== undefined && !VALID_THREAD_MODES.has(mode)) throw new Error(`Invalid face_thread mode "${kv.mode}"`);
-  const pitch = parseOptPosLen(kv.pitch, env, 'face_thread pitch');
-  const diameter = parseOptPosLen(kv.d, env, 'face_thread d');
+  const spec = kv.spec !== undefined ? resolveThreadSpec(kv.spec, 'face_thread') : undefined;
+  const pitch = kv.pitch !== undefined ? parseOptPosLen(kv.pitch, env, 'face_thread pitch') : spec?.pitchMM;
+  const diameter = kv.d !== undefined ? parseOptPosLen(kv.d, env, 'face_thread d') : spec?.majorDiameterMM;
   const length = parseOptPosLen(kv.len, env, 'face_thread len');
   const relief = parseOptNonNegLen(kv.relief, env, 'face_thread relief');
   const startOffset = parseOptNonNegLen(kv.start_offset, env, 'face_thread start_offset');
@@ -703,16 +705,18 @@ function emitFaceThread(raw: string, env: Readonly<Record<string, number>>, ctx:
   if (clearance !== undefined && (!Number.isFinite(clearance) || clearance < 0)) {
     throw new Error(`Invalid face_thread clearance "${kv.clearance}" (expected finite >= 0)`);
   }
-  const flankAngle = kv.flank_angle !== undefined ? evalAngleExpr(kv.flank_angle, env, 'face_thread flank_angle') : undefined;
+  const flankAngle = kv.flank_angle !== undefined
+    ? evalAngleExpr(kv.flank_angle, env, 'face_thread flank_angle')
+    : spec?.flankAngleDeg;
   if (flankAngle !== undefined && (!Number.isFinite(flankAngle) || flankAngle <= 0 || flankAngle >= 180)) {
     throw new Error(`Invalid face_thread flank_angle "${kv.flank_angle}" (expected 0 < angle < 180)`);
   }
-  const hand = kv.hand !== undefined ? unquote(kv.hand).toLowerCase() : undefined;
+  const hand = kv.hand !== undefined ? unquote(kv.hand).toLowerCase() : spec?.hand;
   if (hand !== undefined && hand !== 'left' && hand !== 'right') throw new Error(`Invalid face_thread hand "${kv.hand}" (expected left | right)`);
   const end = kv.end !== undefined ? unquote(kv.end) : undefined;
   if (end !== undefined && end !== '+' && end !== '-') throw new Error(`Invalid face_thread end "${kv.end}" (expected + | -)`);
-  const designation = kv.designation !== undefined ? unquote(kv.designation) : undefined;
-  const toleranceClass = kv.tolerance_class !== undefined ? unquote(kv.tolerance_class) : undefined;
+  const designation = kv.designation !== undefined ? unquote(kv.designation) : spec?.designation;
+  const toleranceClass = kv.tolerance_class !== undefined ? unquote(kv.tolerance_class) : spec?.toleranceClass;
   const node: ModelNode = {
     kind: 'face-thread',
     parent: bodyRefOf(targetRec),

@@ -743,8 +743,9 @@ export function decompileStudioDocToBarocad(
         const internalArg = threadSpec.internal ? ' internal=true' : '';
         const axisArg = threadSpec.axis !== 'z' ? ` axis=${threadSpec.axis}` : '';
         const atArg = threadSpec.at ? ` at=${fmtVec3(threadSpec.at)}` : '';
+        const specArg = threadSpec.spec ? ` spec=${JSON.stringify(threadSpec.spec)}` : '';
         lines.push(
-          `thread ${parentId} d=${fmtNum(threadSpec.d)} pitch=${fmtNum(threadSpec.pitch)} length=${fmtNum(threadSpec.length)}${internalArg}${axisArg}${atArg}`,
+          `thread ${parentId}${specArg} d=${fmtNum(threadSpec.d)} pitch=${fmtNum(threadSpec.pitch)} length=${fmtNum(threadSpec.length)}${internalArg}${axisArg}${atArg}`,
         );
         tf.emitTrailingTransformIfNeeded(parentId, i, lines);
         continue;

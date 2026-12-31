@@ -1,19 +1,12 @@
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
+import { parseThreadDesignation, type ParsedThreadDesignation } from '@barocss/cad-model/standards/threads';
 import { layoutVectorTextStrokes } from '../glyphs.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
-  assertAllowedKvKeys,
-  buildFacePlane,
-  cross3,
-  dot3,
-  evalLengthExpr,
-  parseKvArgs,
-  parseQuotedString,
-  parseVec2,
-  parseVec3,
-  revolvePlaneForAxis,
+  assertAllowedKvKeys, buildFacePlane, cross3, dot3, evalLengthExpr,
+  parseKvArgs, parseQuotedString, parseVec2, parseVec3, revolvePlaneForAxis,
 } from './parseHelpers.js';
 import { extractTargetCurvedHost } from './scaleTicksBuilder.js';
 import {
@@ -32,6 +25,21 @@ import {
   type GeometryScopeSpec,
   type SliceEvaluatorContext,
 } from './types.js';
+
+/**
+ * Resolves a standard thread spec string (ISO Metric, UNC/UNF, BSPP/BSPT, NPT)
+ * using the `@barocss/cad` SSoT catalog re-exported via `@barocss/cad-model/standards/threads`.
+ */
+export function resolveThreadSpec(rawSpec: string, cmdName: string): ParsedThreadDesignation {
+  const cleaned = rawSpec.replace(/^["']|["']$/g, '').trim();
+  // Normalize prefix-ordered Unified designations (e.g. "UNC 1/4-20" -> "1/4-20 UNC").
+  const normalized = cleaned.replace(/^(UNC|UNF)\s+(\S+)(.*)$/i, '$2 $1$3');
+  const parsed = parseThreadDesignation(normalized);
+  if (!parsed.ok) {
+    throw new Error(`Invalid ${cmdName} spec "${cleaned}": ${parsed.message}`);
+  }
+  return parsed.spec;
+}
 
 export function parseStrictBoolOption(
   raw: string | undefined,
@@ -295,6 +303,7 @@ export function isGuaranteedSafeInteriorBoxHole(
 /**
  * Builds an axisymmetric ISO 60°-flank trapezoidal thread profile (`sketch` + `360° revolve`)
  * composed purely of exact analytic planes, cones, and cylinders with embedded non-grazing roots (#5553, #5554).
+ * When `tapered` is true (e.g. NPT/BSPT), applies a 1:16 diameter taper (1:32 on radius) along the thread axis.
  */
 export function buildAnnularThreadProfilePoints(
   d: number,
@@ -303,12 +312,16 @@ export function buildAnnularThreadProfilePoints(
   internal: boolean,
   extendMinMm: number,
   extendMaxMm: number,
+  tapered = false,
 ): [number, number][] {
   const majorR = d / 2;
   const nRings = Math.max(1, Math.floor(length / pitch + 1e-6));
   const activeLen = nRings * pitch;
   const y0 = -activeLen / 2;
   const tan30 = 1 / Math.sqrt(3);
+  const maxTaperShift = 0.25 * majorR;
+  const rTaper = (y: number): number =>
+    tapered ? Math.max(-maxTaperShift, Math.min(maxTaperShift, y / 32)) : 0;
 
   if (!internal) {
     const rCore = Math.max(0.2 * majorR, majorR - 0.55 * pitch);
@@ -320,18 +333,18 @@ export function buildAnnularThreadProfilePoints(
     const inset = Math.min(0.02 * pitch, 0.02);
     const yBot = -length / 2 + inset;
     const yTop = length / 2 - inset;
-    const pts: [number, number][] = [[rCore, yBot], [rValley, yBot]];
+    const pts: [number, number][] = [[Math.max(0.1, rCore + rTaper(yBot)), yBot], [Math.max(0.1, rValley + rTaper(yBot)), yBot]];
     for (let k = 0; k < nRings; k++) {
       const yc = y0 + (k + 0.5) * pitch;
       const zA = Math.max(yBot + 1e-4, yc - crestHalf - flankDy);
       const zB = yc - crestHalf;
       const zC = yc + crestHalf;
       const zD = Math.min(yTop - 1e-4, yc + crestHalf + flankDy);
-      if (zA > pts[pts.length - 1][1] + 1e-5) pts.push([rValley, zA]);
-      pts.push([rCrest, zB], [rCrest, zC], [rValley, zD]);
+      if (zA > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rValley + rTaper(zA)), zA]);
+      pts.push([Math.max(0.1, rCrest + rTaper(zB)), zB], [Math.max(0.1, rCrest + rTaper(zC)), zC], [Math.max(0.1, rValley + rTaper(zD)), zD]);
     }
-    if (yTop > pts[pts.length - 1][1] + 1e-5) pts.push([rValley, yTop]);
-    pts.push([rCore, yTop]);
+    if (yTop > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rValley + rTaper(yTop)), yTop]);
+    pts.push([Math.max(0.1, rCore + rTaper(yTop)), yTop]);
     return pts;
   }
 
@@ -342,17 +355,17 @@ export function buildAnnularThreadProfilePoints(
   const crestHalf = 0.07 * pitch;
   const yBot = -length / 2 - extendMinMm;
   const yTop = length / 2 + extendMaxMm;
-  const pts: [number, number][] = [[0, yBot], [rMinor, yBot]];
+  const pts: [number, number][] = [[0, yBot], [Math.max(0.1, rMinor + rTaper(yBot)), yBot]];
   for (let k = 0; k < nRings; k++) {
     const yc = y0 + (k + 0.5) * pitch;
     const zA = yc - crestHalf - flankDy;
     const zB = yc - crestHalf;
     const zC = yc + crestHalf;
     const zD = yc + crestHalf + flankDy;
-    if (zA > pts[pts.length - 1][1] + 1e-5) pts.push([rMinor, zA]);
-    pts.push([rCrest, zB], [rCrest, zC], [rMinor, zD]);
+    if (zA > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rMinor + rTaper(zA)), zA]);
+    pts.push([Math.max(0.1, rCrest + rTaper(zB)), zB], [Math.max(0.1, rCrest + rTaper(zC)), zC], [Math.max(0.1, rMinor + rTaper(zD)), zD]);
   }
-  if (yTop > pts[pts.length - 1][1] + 1e-5) pts.push([rMinor, yTop]);
+  if (yTop > pts[pts.length - 1][1] + 1e-5) pts.push([Math.max(0.1, rMinor + rTaper(yTop)), yTop]);
   pts.push([0, yTop]);
   return pts;
 }
@@ -608,8 +621,19 @@ export function tryEmitThreadOrTextModifier(
     if (!target) throw new Error(`Unknown body "${targetId}" in thread`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_THREAD_KEYS, 'thread');
-    const d = evalLengthExpr(kv.d ?? kv.diameter ?? '', env, 'thread d');
-    const pitch = evalLengthExpr(kv.pitch ?? kv.p ?? '', env, 'thread pitch');
+    const spec = kv.spec !== undefined ? resolveThreadSpec(kv.spec, 'thread') : undefined;
+    const dRaw = kv.d ?? kv.diameter;
+    const d = dRaw !== undefined
+      ? evalLengthExpr(dRaw, env, 'thread d')
+      : spec
+        ? spec.majorDiameterMM
+        : evalLengthExpr('', env, 'thread d');
+    const pitchRaw = kv.pitch ?? kv.p;
+    const pitch = pitchRaw !== undefined
+      ? evalLengthExpr(pitchRaw, env, 'thread pitch')
+      : spec
+        ? spec.pitchMM
+        : evalLengthExpr('', env, 'thread pitch');
     const length = evalLengthExpr(kv.length ?? kv.len ?? kv.l ?? '', env, 'thread length');
     if (!Number.isFinite(d) || !Number.isFinite(pitch) || !Number.isFinite(length)) {
       throw new Error('thread requires finite d, pitch, and length');
@@ -627,7 +651,7 @@ export function tryEmitThreadOrTextModifier(
     if (turns > 40) {
       throw new Error('thread length / pitch must not exceed 40 turns');
     }
-    const internal = parseStrictBoolOption(kv.internal, 'internal', 'thread') ?? false;
+    const internal = parseStrictBoolOption(kv.internal, 'internal', 'thread') ?? spec?.internalHint ?? false;
     const axisRaw = (kv.axis?.toLowerCase() ?? 'z') as 'x' | 'y' | 'z';
     if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
       throw new Error(`Invalid thread axis "${kv.axis}" (expected x | y | z)`);
@@ -663,7 +687,7 @@ export function tryEmitThreadOrTextModifier(
     const axisIdx: 0 | 1 | 2 = axisRaw === 'x' ? 0 : axisRaw === 'y' ? 1 : 2;
     const extendMinMm = internal && at[axisIdx] - length / 2 <= b.min[axisIdx] + 1e-3 ? 0.05 : 0;
     const extendMaxMm = internal && at[axisIdx] + length / 2 >= b.max[axisIdx] - 1e-3 ? 0.05 : 0;
-    const profilePts = buildAnnularThreadProfilePoints(d, pitch, length, internal, extendMinMm, extendMaxMm);
+    const profilePts = buildAnnularThreadProfilePoints(d, pitch, length, internal, extendMinMm, extendMaxMm, spec?.tapered ?? false);
     const skIdx = ctx.pushNode({
       kind: 'sketch',
       profile: 'polygon',
@@ -683,6 +707,8 @@ export function tryEmitThreadOrTextModifier(
           length,
           internal: internal ? 1 : 0,
           axis: axisRaw,
+          ...(spec ? { spec: spec.designation } : {}),
+          ...(spec?.tapered ? { tapered: 1 } : {}),
           ...(kv.at !== undefined ? { atX: at[0], atY: at[1], atZ: at[2] } : {}),
         },
       },
