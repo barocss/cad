@@ -714,6 +714,8 @@ export function attachBodiesRenderAndMatesToDoc(
                 ...(matDef.finishScale !== undefined ? { finish_scale: matDef.finishScale } : {}),
                 ...(matDef.finishStrength !== undefined ? { finish_strength: matDef.finishStrength } : {}),
                 ...(matDef.finishAxis !== undefined ? { finish_axis: matDef.finishAxis[0] > 0.5 ? 'x' : matDef.finishAxis[1] > 0.5 ? 'y' : 'z' } : {}),
+                ...(matDef.brushDir !== undefined ? { brush_dir: matDef.brushDir } : {}),
+                ...(matDef.mapping !== undefined ? { mapping: matDef.mapping } : {}),
               } : {}),
               ...(matDef.alphaCutoff !== undefined && matDef.alphaCutoff > 0 ? { open_area: matDef.alphaCutoff } : {}),
             });
@@ -738,6 +740,8 @@ export function attachBodiesRenderAndMatesToDoc(
             ...(rec.material.finishScale !== undefined ? { finishScale: rec.material.finishScale } : {}),
             ...(rec.material.finishStrength !== undefined ? { finishStrength: rec.material.finishStrength } : {}),
             ...(rec.material.finishAxis !== undefined ? { finishAxis: rec.material.finishAxis } : {}),
+            ...(rec.material.brushDir !== undefined ? { brushDir: rec.material.brushDir } : {}),
+            ...(rec.material.mapping !== undefined ? { mapping: rec.material.mapping } : {}),
           } : {}),
           ...(rec.material.alphaCutoff !== undefined && rec.material.alphaCutoff > 0 ? { alphaCutoff: rec.material.alphaCutoff } : {}),
         };
@@ -816,6 +820,8 @@ export function attachBodiesRenderAndMatesToDoc(
               scale: app.finishScale ?? preset.scale,
               strength: app.finishStrength ?? preset.strength,
               ...(app.finishAxis ? { axis: [app.finishAxis[0], app.finishAxis[1], app.finishAxis[2]] as [number, number, number] } : {}),
+              ...(app.brushDir ? { brushDir: app.brushDir } : {}),
+              ...(app.mapping ? { mapping: app.mapping } : {}),
             },
           } : {}),
         };

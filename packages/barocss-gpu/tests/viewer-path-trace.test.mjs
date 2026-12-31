@@ -21,7 +21,7 @@ import { STUDIO_ENVIRONMENTS, studioEnvironment, studioEnvironmentHdr, encodeRgb
 import { linear, packFrame, packOutput } from '../dist/viewer/lights.js';
 import { FRAME_BYTES, MAX_CLIP_PLANES, MAX_DIRECTIONAL, MAX_OUTLINES, MAX_POINT, MAX_SHADOWS, MAX_SPOT, OBJECT_BYTES } from '../dist/viewer/shaders.js';
 import { renderStyleOf } from '../dist/viewer/viewer-types.js';
-import { Geometry, Mesh, localBboxCenter, materialOf, resolveFinishAxis, hasExplicitFinishAxis } from '../dist/viewer/scene.js';
+import { Geometry, Mesh, localBboxCenter, materialOf, packSurfaceFinishCode, resolveFinishAxis, hasExplicitFinishAxis } from '../dist/viewer/scene.js';
 import { computeOcclusionFrame } from '../dist/viewer/viewer-helpers.js';
 import { Scene } from '../dist/api/scene.js';
 import { productStudioWGSL } from '../dist/viewer/shaders/product-studio.js';
@@ -997,7 +997,7 @@ test('WebGPU PT & RT PBR Wave 5 contracts (#6015, #6016, #6017, #6021, #6022, #6
   assert.match(materialLayerWGSL, /let b1 = select\(band\(1\.0, fp\), 1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
   assert.match(materialLayerWGSL, /1\.0 - smoothstep\(0\.18, 0\.44, fp\), kind == 4u\);/);
   assert.match(rtWgsl, /let maxFp = max\(length\(dpx\), length\(dpy\)\);/);
-  assert.match(rtWgsl, /let finishKind = u32\(object\.finish\.x \+ 0\.5\);/);
+  assert.match(rtWgsl, /let finishKind = u32\(object\.finish\.x \+ 0\.5\) & 31u;/);
   assert.match(rtWgsl, /let finishFp = select\(footprint, maxFp, finishKind == 4u \|\| finishKind == 8u\);/);
   assert.match(rtWgsl, /if \(warmStudioStyle\(\)\) \{ crGlass \*= mix\(0\.24, 1\.0, frost\); \}/);
 });
@@ -1062,7 +1062,7 @@ test('WebGPU PT/RT micro-crevice engrave visibility (#5875) and studio-warm chro
 
   // #6098: wood_grain centers evaluation on per-body finishOrigin (p - o / local - o).
   assert.match(materialLayerWGSL, /woodGrainEval\(p - o, nl, a, s, fp\)/);
-  assert.match(materialLayerWGSL, /woodGrainEval\(local - o, nl, a, s, fp\)/);
+  assert.match(materialLayerWGSL, /woodGrainEvalMapped\(local - o, nl, a, s, fp, mappingMode\)/);
 });
 
 test('Rounded-edge micro-bevel normal shader (edgeBevelMm) packing, clamping, PT/RT WGSL & --no-ao safety (#6098)', async (t) => {
@@ -1588,4 +1588,45 @@ test('dual studio glass transmission backdrop lobe and 3D concentric cathedral w
   const farWood = evalRingContrast(0.8, 12.0);
   assert.ok(Math.abs(farWood.maxAlb - farWood.minAlb) < 0.05,
     `expected wood_grain to filter cleanly at extreme zoom-out, got span ${(farWood.maxAlb - farWood.minAlb).toFixed(4)}`);
+});
+
+test('Surface finish brushDir and mapping bit-packing & WGSL wiring (#6309)', () => {
+  // packSurfaceFinishCode packs kind in bits 0..4, brushDir='v' in bit 5 (32), mapping in bits 6..7 (64/128).
+  assert.equal(packSurfaceFinishCode(null), 0);
+  assert.equal(packSurfaceFinishCode({ kind: 'brushed_metal' }), 9);
+  assert.equal(packSurfaceFinishCode({ kind: 'brushed_metal', brushDir: 'u' }), 9);
+  assert.equal(packSurfaceFinishCode({ kind: 'brushed_metal', brushDir: 'v' }), 9 | 32);
+  assert.equal(packSurfaceFinishCode({ kind: 'wood_grain' }), 15);
+  assert.equal(packSurfaceFinishCode({ kind: 'wood_grain', mapping: 'radial' }), 15);
+  assert.equal(packSurfaceFinishCode({ kind: 'wood_grain', mapping: 'triplanar' }), 15 | 64);
+  assert.equal(packSurfaceFinishCode({ kind: 'wood_grain', mapping: 'axis' }), 15 | 128);
+  assert.equal(packSurfaceFinishCode({ kind: 'wire_mesh', brushDir: 'v', mapping: 'triplanar' }), 14 | 32 | 64);
+
+  // traceScene writes packed code into TraceMaterial.finish.x without changing stride.
+  const mU = mesh({ material: { color: '#cccccc', finish: { kind: 'brushed_metal', brushDir: 'u' } } });
+  const mV = mesh({ material: { color: '#cccccc', finish: { kind: 'brushed_metal', brushDir: 'v' } } });
+  const mTri = mesh({ material: { color: '#6b3e26', finish: { kind: 'wood_grain', mapping: 'triplanar' } } });
+  const ts = traceScene([mU, mV, mTri]);
+  assert.equal(ts.materials[24], 9);
+  assert.equal(ts.materials[52 + 24], 9 | 32);
+  assert.equal(ts.materials[52 * 2 + 24], 15 | 64);
+
+  // materialOf preserves valid brushDir/mapping and strips invalid ones.
+  assert.equal(materialOf({ finish: { kind: 'brushed_metal', brushDir: 'v' } }).finish?.brushDir, 'v');
+  assert.equal(materialOf({ finish: { kind: 'wood_grain', mapping: 'triplanar' } }).finish?.mapping, 'triplanar');
+  assert.equal(materialOf({ finish: { kind: 'wood_grain', mapping: 'axis' } }).finish?.mapping, 'axis');
+  assert.equal(materialOf({ finish: { kind: 'wood_grain', mapping: 'invalid' } }).finish?.mapping, undefined);
+
+  // All shader consumers mask finish.x with & 31u and unpack brushV / mappingMode.
+  assert.match(materialLayerWGSL, /let kind = finishCode & 31u;/);
+  assert.match(materialLayerWGSL, /let brushV = \(finishCode & 32u\) != 0u;/);
+  assert.match(materialLayerWGSL, /let mappingMode = \(finishCode >> 6u\) & 3u;/);
+  assert.match(materialLayerWGSL, /fn triplanarBrushedDir\(/);
+  assert.match(materialLayerWGSL, /fn woodGrainTriplanar\(/);
+  assert.match(materialLayerWGSL, /fn woodGrainAxis\(/);
+  assert.match(materialLayerWGSL, /fn woodGrainEvalMapped\(/);
+  assert.match(pathTraceWGSL, /\(u32\(object\.finish\.x \+ 0\.5\) & 31u\) != 14u/);
+  assert.match(pathTraceWGSL, /\(u32\(m\.finish\.x \+ 0\.5\) & 31u\) == 14u/);
+  assert.match(pickWGSL, /\(u32\(object\.finish\.x \+ 0\.5\) & 31u\) == 14u/);
+  assert.match(surfaceWGSL(), /let finishKind = u32\(object\.finish\.x \+ 0\.5\) & 31u;/);
 });

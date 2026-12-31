@@ -2,7 +2,7 @@
 import { packBvh, type PackedBvh } from '../compute/bvhPack.js';
 import { linear, parseColor } from './lights.js';
 import { identity, invert, multiply, normalize, transformPoint, type Vec3 } from './math.js';
-import { SURFACE_FINISHES, resolveFinishAxis, resolveFinishOrigin, type ImageTexture, type Mesh } from './scene.js';
+import { packSurfaceFinishCode, resolveFinishAxis, resolveFinishOrigin, type ImageTexture, type Mesh } from './scene.js';
 import { ViewerError } from './viewer-error.js';
 import { RenderTargetTexture } from './render-target.js';
 
@@ -28,7 +28,7 @@ export function traceScene(meshes: readonly Mesh[]): TraceScene {
     const f = m.finish;
     const rawBevel = typeof m.edgeBevelMm === 'number' && Number.isFinite(m.edgeBevelMm) ? Math.min(1.5, Math.max(0, m.edgeBevelMm)) : 0;
     const texFlags = (m.map?.options.wrap === 'repeat' ? 1 : 0) + (m.map?.options.filter === 'nearest' ? 2 : 0) + (Math.round(rawBevel * 1000) << 4);
-    materials.push(f ? SURFACE_FINISHES.indexOf(f.kind) + 1 : 0, f?.scale ?? 1, f?.strength ?? 0.5, m.clearcoat ?? 0,
+    materials.push(packSurfaceFinishCode(f), f?.scale ?? 1, f?.strength ?? 0.5, m.clearcoat ?? 0,
       ...resolveFinishAxis(f, mesh.explicitFinishAxis, g), m.clearcoatRoughness ?? 0.04, ...resolveFinishOrigin(f, mesh.explicitFinishOrigin, mesh.geometry.bounds), m.film ?? 0,
       layer(m.map), m.doubleSided ? 1 : 0, m.alphaCutoff ?? 0, texFlags);
     const normalScale = m.normalScale ?? [1, 1];

@@ -95,6 +95,24 @@ fn triplanarBrushed(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> f32 {
   let gz = mix(base, vnoise(vec3f(q.x * 0.065, q.y * 3.6, 5.5)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.y * 7.5, 7.2)), b2) * 0.42;
   return gx * w.x + gy * w.y + gz * w.z;
 }
+fn finishBasisU(a: vec3f, brushV: bool) -> vec3f {
+  let u0 = crossAxis(a);
+  return select(u0, cross(a, u0), brushV);
+}
+fn triplanarBrushedDir(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32, brushV: bool) -> f32 {
+  if (!brushV) { return triplanarBrushed(p, nl, a, s, fp); }
+  let u = finishBasisU(a, true);
+  let v = -crossAxis(a);
+  let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
+  let w = triplanarWeights(vec3f(dot(nl, u), dot(nl, v), dot(nl, a)));
+  let b1 = band(3.0, fp);
+  let b2 = band(6.5, fp);
+  let base = 0.5;
+  let gx = mix(base, vnoise(vec3f(q.y * 0.065, q.z * 3.6, 1.3)), b1) * 0.58 + mix(base, vnoise(vec3f(q.y * 0.04, q.z * 7.5, 4.7)), b2) * 0.42;
+  let gy = mix(base, vnoise(vec3f(q.x * 0.065, q.z * 3.6, 8.1)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.z * 7.5, 2.9)), b2) * 0.42;
+  let gz = mix(base, vnoise(vec3f(q.x * 0.065, q.y * 3.6, 5.5)), b1) * 0.58 + mix(base, vnoise(vec3f(q.x * 0.04, q.y * 7.5, 7.2)), b2) * 0.42;
+  return gx * w.x + gy * w.y + gz * w.z;
+}
 fn triplanarCastGrain(p: vec3f, nl: vec3f, s: f32, fp: f32) -> f32 {
   let q = p / s;
   let w = triplanarWeights(nl);
@@ -325,6 +343,68 @@ fn relief(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32) -
     default: { return 0.0; }
   }
 }
+fn woodGrainPlane(uv: vec2f, fp: f32) -> vec2f {
+  let c = uv * 0.135;
+  let warp = fbm(vec3f(c.x * 0.055, c.y * 0.26, 1.7), 3, fp * 0.14);
+  let grainCoord = c.y + warp * 1.65;
+  let ph = fract(grainCoord);
+  let lateBand = pow(smoothstep(0.0, 0.28, ph) * (1.0 - smoothstep(0.68, 0.97, ph)), 1.35);
+  let subRing = 0.5 + 0.5 * sin(grainCoord * 12.56637 + warp * 1.8);
+  let macroDrift = vnoise(vec3f(c.x * 0.035 + 4.1, c.y * 0.18 - 2.3, 3.1));
+  let ringBand = band(0.18, fp);
+  let rawRing = clamp(lateBand * (0.86 + 0.14 * subRing) + (macroDrift - 0.5) * 0.44 * lateBand, 0.0, 1.0);
+  let ring = mix(0.5, smoothstep(0.04, 0.92, rawRing), ringBand);
+  let streakBand = band(0.55, fp);
+  let poreBand = band(0.95, fp);
+  let fineWarp = vnoise(vec3f(uv.x * 0.025, uv.y * 0.22, 5.3)) * 1.2;
+  let streak = vnoise(vec3f(uv.x * 0.045, uv.y * 0.55 + fineWarp, 2.7));
+  let fiber = vnoise(vec3f(uv.x * 0.085, uv.y * 1.05 + fineWarp, 7.9));
+  let pore = smoothstep(0.58, 0.86, fiber) * poreBand;
+  let tone = clamp(ring + (streak - 0.5) * 0.26 * streakBand, 0.0, 1.0);
+  return vec2f(tone, pore);
+}
+fn woodGrainTriplanar(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f {
+  let u = crossAxis(a);
+  let v = cross(a, u);
+  let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
+  let w = triplanarWeights(vec3f(dot(nl, u), dot(nl, v), dot(nl, a)));
+  var acc = vec2f(0.0);
+  var ws = 0.0;
+  if (w.x > 1e-3) { acc += woodGrainPlane(vec2f(q.z, q.y), fp) * w.x; ws += w.x; }
+  if (w.y > 1e-3) { acc += woodGrainPlane(vec2f(q.z, q.x), fp) * w.y; ws += w.y; }
+  if (w.z > 1e-3) { acc += woodGrainPlane(vec2f(q.x, q.y), fp) * w.z; ws += w.z; }
+  return acc / max(ws, 1e-6);
+}
+fn woodGrainAxis(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32) -> vec2f {
+  let u = crossAxis(a);
+  let v = cross(a, u);
+  let q = vec3f(dot(p, u), dot(p, v), dot(p, a)) / s;
+  let nF = vec3f(dot(nl, u), dot(nl, v), dot(nl, a));
+  let w = triplanarWeights(nF);
+  let across = select(q.x, q.y, w.x > w.y);
+  return woodGrainPlane(vec2f(q.z, across), fp);
+}
+fn woodGrainEvalMapped(p: vec3f, nl: vec3f, a: vec3f, s: f32, fp: f32, mappingMode: u32) -> vec2f {
+  if (mappingMode == 1u) { return woodGrainTriplanar(p, nl, a, s, fp); }
+  if (mappingMode == 2u) { return woodGrainAxis(p, nl, a, s, fp); }
+  return woodGrainEval(p, nl, a, s, fp);
+}
+fn reliefMapped(kind: u32, p: vec3f, nl: vec3f, a: vec3f, o: vec3f, s: f32, fp: f32, brushV: bool, mappingMode: u32) -> f32 {
+  if (kind == 5u && brushV) {
+    let q = p / s;
+    let rel = p - o;
+    let along = dot(rel, a) / s;
+    let b = finishBasisU(a, true);
+    let b1 = band(1.0, fp);
+    return (vnoise(vec3f(dot(rel, b) / s * 0.03, along, dot(rel, cross(a, b)) / s)) * 0.7 * b1 + 0.3 * vnoise(q * vec3f(2.0, 0.2, 2.0)) * band(2.0, fp));
+  }
+  if (kind == 9u && brushV) { return triplanarBrushedDir(p, nl, a, s, fp, true); }
+  if (kind == 15u && mappingMode != 0u) {
+    let wd = woodGrainEvalMapped(p - o, nl, a, s, fp, mappingMode);
+    return wd.x * 0.55 - wd.y * 0.65;
+  }
+  return relief(kind, p, nl, a, o, s, fp);
+}
 fn finishLook(kind: u32) -> vec3f {
   switch kind {
     case 1u: { return vec3f(0.35, 0.10, 0.0); }
@@ -350,7 +430,10 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
   layer.coat = object.finish.w;
   layer.coatRough = object.finishAxis.w;
   layer.film = object.finishOrigin.w;
-  let kind = u32(object.finish.x + 0.5);
+  let finishCode = u32(object.finish.x + 0.5);
+  let kind = finishCode & 31u;
+  let brushV = (finishCode & 32u) != 0u;
+  let mappingMode = (finishCode >> 6u) & 3u;
   if (kind == 0u) { return layer; }
   let s = max(object.finish.y, 1e-6);
   let aLen2 = dot(object.finishAxis.xyz, object.finishAxis.xyz);
@@ -414,11 +497,11 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     layer.rough = clamp(rough0 + mix(0.06, -0.05, kn.x) * k * kn.z + (1.0 - knFade) * 0.04 * k * kn.z, 0.04, 1.0);
     return layer;
   }
-  let h0 = relief(kind, local, nl, a, o, s, fp);
+  let h0 = reliefMapped(kind, local, nl, a, o, s, fp, brushV, mappingMode);
   var gtEff = vec3f(0.0);
   if (fade > 0.0) {
     let e = select(select(select(select(0.12 * s, 0.18 * s, kind == 8u || kind == 6u || kind == 11u), 0.10 * s, kind == 9u), 0.22 * s, kind == 15u), 0.055 * s, kind == 12u);
-    let g = vec3f(relief(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp) - h0, relief(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp) - h0) / (e / s);
+    let g = vec3f(reliefMapped(kind, local + vec3f(e, 0.0, 0.0), nl, a, o, s, fp, brushV, mappingMode) - h0, reliefMapped(kind, local + vec3f(0.0, e, 0.0), nl, a, o, s, fp, brushV, mappingMode) - h0, reliefMapped(kind, local + vec3f(0.0, 0.0, e), nl, a, o, s, fp, brushV, mappingMode) - h0) / (e / s);
     let gt = g - dot(g, nl) * nl;
     let gtLen = length(gt);
     gtEff = select(gt, gt * min(1.0, 1.5 / max(gtLen, 1e-6)), kind == 8u);
@@ -480,7 +563,7 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
     let cavityRough = 0.76;
     layer.rough = clamp(rough0 + mix(cavityRough, wireRough, wm.y) * k + (1.0 - fade) * 0.10 * k, 0.04, 1.0);
   } else if (kind == 15u) {
-    let wd = woodGrainEval(local - o, nl, a, s, fp);
+    let wd = woodGrainEvalMapped(local - o, nl, a, s, fp, mappingMode);
     let ringAlb = mix(0.54, 1.18, wd.x);
     let veinDepth = mix(0.72, 1.14, wd.x);
     let woodAlb = ringAlb * veinDepth * (1.0 - wd.y * 0.34);
@@ -507,9 +590,12 @@ fn finishLayer(local: vec3f, n: vec3f, rough0: f32, footprint: f32) -> Layer {
         anisoScale = 0.0;
       }
     }
+    if (kind == 5u && brushV) { dirl = finishBasisU(a, true); }
     if (kind == 9u) {
-      let u = crossAxis(a);
-      let v = cross(a, u);
+      let u0 = crossAxis(a);
+      let v0 = cross(a, u0);
+      let u = select(u0, v0, brushV);
+      let v = select(v0, -u0, brushV);
       let poleBlend = smoothstep(0.55, 0.88, abs(dot(nl, a)));
       let dH = cross(nl, a);
       let dT = u - nl * dot(u, nl);

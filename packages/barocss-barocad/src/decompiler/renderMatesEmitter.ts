@@ -94,6 +94,8 @@ export function emitDecompiledMaterialsAndRender(
       const fAxis = fAxisVec
         ? (Math.abs(fAxisVec[0]) > 0.99 ? 'x' : Math.abs(fAxisVec[1]) > 0.99 ? 'y' : Math.abs(fAxisVec[2]) > 0.99 ? 'z' : undefined)
         : undefined;
+      const fBrushDir = finish && (app.finish?.brushDir === 'u' || app.finish?.brushDir === 'v') ? app.finish.brushDir : undefined;
+      const fMapping = finish && (app.finish?.mapping === 'radial' || app.finish?.mapping === 'triplanar' || app.finish?.mapping === 'axis') ? app.finish.mapping : undefined;
       const emissive = typeof matMeta[`barocad:emissive:${bKey}`] === 'string'
         ? matMeta[`barocad:emissive:${bKey}`]
         : undefined;
@@ -103,7 +105,7 @@ export function emitDecompiledMaterialsAndRender(
       const rawCut = matMeta[`barocad:alphaCutoff:${bKey}`];
       const cutNum = rawCut !== undefined ? Number(rawCut) : NaN;
       const openArea = Number.isFinite(cutNum) && cutNum > 0 && cutNum <= 0.85 ? cutNum : undefined;
-      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${ccr !== undefined ? fmtNum(ccr) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}|${openArea !== undefined ? fmtNum(openArea) : ''}`;
+      const sig = `${app.color}|${fmtNum(app.metallic)}|${fmtNum(app.roughness)}|${fmtNum(app.opacity)}|${cc !== undefined ? fmtNum(cc) : ''}|${ccr !== undefined ? fmtNum(ccr) : ''}|${tr !== undefined ? fmtNum(tr) : ''}|${ior !== undefined ? fmtNum(ior) : ''}|${film !== undefined ? fmtNum(film) : ''}|${emissive ?? ''}|${emissiveStrength !== undefined ? fmtNum(emissiveStrength) : ''}|${finish ?? ''}|${fScale !== undefined ? fmtNum(fScale) : ''}|${fStrength !== undefined ? fmtNum(fStrength) : ''}|${fAxis ?? ''}|${fBrushDir ?? ''}|${fMapping ?? ''}|${openArea !== undefined ? fmtNum(openArea) : ''}`;
       let matName = matDedupe.get(sig);
       if (!matName) {
         while (reservedMatNames.has(`mat_${matSeq}`) || emittedMatNames.has(`mat_${matSeq}`)) matSeq++;
@@ -117,7 +119,7 @@ export function emitDecompiledMaterialsAndRender(
         const filmArg = film !== undefined ? ` film=${fmtNum(film)}` : '';
         const emissiveArg = emissive ? ` emissive="${emissive}"${emissiveStrength !== undefined ? ` emissive_strength=${fmtNum(emissiveStrength)}` : ''}` : '';
         const finishArg = finish
-          ? ` finish=${finish}${fScale !== undefined ? ` finish_scale=${fmtNum(fScale)}` : ''}${fStrength !== undefined ? ` finish_strength=${fmtNum(fStrength)}` : ''}${fAxis ? ` finish_axis=${fAxis}` : ''}`
+          ? ` finish=${finish}${fScale !== undefined ? ` finish_scale=${fmtNum(fScale)}` : ''}${fStrength !== undefined ? ` finish_strength=${fmtNum(fStrength)}` : ''}${fAxis ? ` finish_axis=${fAxis}` : ''}${fBrushDir ? ` brush_dir=${fBrushDir}` : ''}${fMapping ? ` mapping=${fMapping}` : ''}`
           : '';
         const openAreaArg = openArea !== undefined ? ` open_area=${fmtNum(openArea)}` : '';
         lines.push(
@@ -149,6 +151,8 @@ export function emitDecompiledMaterialsAndRender(
         finish_scale?: unknown;
         finish_strength?: unknown;
         finish_axis?: unknown;
+        brush_dir?: unknown;
+        mapping?: unknown;
         open_area?: unknown;
       };
       if (typeof def.base !== 'string') continue;
@@ -174,6 +178,8 @@ export function emitDecompiledMaterialsAndRender(
         if (typeof def.finish_scale === 'number' && Number.isFinite(def.finish_scale) && def.finish_scale > 0) parts.push(`finish_scale=${fmtNum(def.finish_scale)}`);
         if (typeof def.finish_strength === 'number' && Number.isFinite(def.finish_strength)) parts.push(`finish_strength=${fmtNum(def.finish_strength)}`);
         if (def.finish_axis === 'x' || def.finish_axis === 'y' || def.finish_axis === 'z') parts.push(`finish_axis=${def.finish_axis}`);
+        if (def.brush_dir === 'u' || def.brush_dir === 'v') parts.push(`brush_dir=${def.brush_dir}`);
+        if (def.mapping === 'radial' || def.mapping === 'triplanar' || def.mapping === 'axis') parts.push(`mapping=${def.mapping}`);
       }
       if (typeof def.open_area === 'number' && Number.isFinite(def.open_area) && def.open_area > 0 && def.open_area <= 0.85) {
         parts.push(`open_area=${fmtNum(def.open_area)}`);

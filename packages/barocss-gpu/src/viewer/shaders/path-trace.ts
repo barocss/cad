@@ -194,7 +194,7 @@ fn safeRawGeoNormal(triIdx: u32, bary: vec3f) -> vec3f {
   return select(cUnit, nUnit, useVertN);
 }
 fn wireMeshApertureHit(world: vec3f, rawGn: vec3f) -> bool {
-  if (u32(object.finish.x + 0.5) != 14u || object.tex.z <= 0.0) { return true; }
+  if ((u32(object.finish.x + 0.5) & 31u) != 14u || object.tex.z <= 0.0) { return true; }
   let rM = meshAxes();
   let nlM = normalize(transpose(rM) * rawGn);
   let wm = triplanarWireMeshOpen(meshPoint(world), nlM, max(object.finish.y, 1e-6), 0.0, object.tex.z);
@@ -301,7 +301,7 @@ fn creviceProbe(o: vec3f, d: vec3f, gn: vec3f, maxT: f32) -> f32 {
   let attr = attrs[tr.id];
   let m = materials[u32(attr.n0.w)];
   if (m.params.w > 1.5 || m.normalScale.z > 0.5) { return 0.0; }
-  if (u32(m.finish.x + 0.5) == 14u && m.tex.z > 0.0) { return 0.0; }
+  if ((u32(m.finish.x + 0.5) & 31u) == 14u && m.tex.z > 0.0) { return 0.0; }
   let rawN = safeRawGeoNormal(h.index, vec3f(1.0 - h.uv.x - h.uv.y, h.uv));
   let hitGn = select(-rawN, rawN, dot(rawN, d) < 0.0);
   let wallK = 1.0 - smoothstep(0.35, 0.72, dot(hitGn, gn));
@@ -798,7 +798,7 @@ fn traceShadowCatcher(o: vec3f, d: vec3f, pixel: vec2u, sampleIdx: u32) -> vec4f
     let footprint = 2.0 * params.up.w / f32(params.size.y) * select(1.0, h.t, params.eye.w > 0.0);
     let localPt = meshPoint(world);
     var layer = finishLayer(localPt, n, clamp(rough, 0.04, 1.0), footprint);
-    if (u32(object.finish.x + 0.5) == 14u && object.tex.z > 0.0) {
+    if ((u32(object.finish.x + 0.5) & 31u) == 14u && object.tex.z > 0.0) {
       let rW = meshAxes();
       let nlW = normalize(transpose(rW) * n);
       let sW = max(object.finish.y, 1e-6);

@@ -3426,3 +3426,83 @@ test('#6309 item 6: part manufacturing & BOM metadata (process, finish_spec, tol
     }
   }
 });
+
+test('#6309 material brush_dir and mapping compile, round-trip, preserve preset rules, and reject invalid values', () => {
+  const src = [
+    'material mat_alu base="#f0ece2" metalness=0.55 roughness=0.30 finish=brushed_metal brush_dir=v',
+    'material mat_wood base="#4a2410" finish=wood_grain mapping=triplanar',
+    'material mat_wood_axis preset=walnut_oiled mapping=axis',
+    'material mat_face base="#c8ccd2" metalness=0.8 roughness=0.25 finish=brushed_metal brush_dir=u',
+    'box plate size=[40, 20, 4] material=mat_alu',
+    'box slab size=[40, 20, 8] at=[60, 0, 0] material=mat_wood',
+    'box plank size=[40, 20, 8] at=[120, 0, 0] material=mat_wood_axis',
+    'box housing size=[20, 20, 20] at=[180, 0, 0] material=mat_alu',
+    'paint_face housing face=top material=mat_face',
+  ].join('\n');
+
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+
+  assert.equal(res.materials.find((m) => m.name === 'mat_alu')?.brushDir, 'v');
+  assert.equal(res.materials.find((m) => m.name === 'mat_wood')?.mapping, 'triplanar');
+  assert.equal(res.materials.find((m) => m.name === 'mat_wood_axis')?.mapping, 'axis');
+  assert.equal(res.materials.find((m) => m.name === 'mat_face')?.brushDir, 'u');
+
+  const render = res.doc.render;
+  assert.ok(render);
+  const keyFor = (doc: typeof res.doc, name: string) =>
+    Object.entries(doc.bodies ?? {}).find(([, b]) => b.name === name)?.[0];
+  const plateKey = keyFor(res.doc, 'plate')!;
+  const slabKey = keyFor(res.doc, 'slab')!;
+  const plankKey = keyFor(res.doc, 'plank')!;
+  const plateApp = render.appearances?.[plateKey];
+  const slabApp = render.appearances?.[slabKey];
+  const plankApp = render.appearances?.[plankKey];
+  assert.equal(plateApp?.finish?.brushDir, 'v');
+  assert.equal(slabApp?.finish?.mapping, 'triplanar');
+  assert.equal(plankApp?.finish?.mapping, 'axis');
+
+  const faceDefJson = render.materials?.['barocad:faceMatDef:mat_face'];
+  assert.ok(faceDefJson);
+  assert.equal(JSON.parse(faceDefJson).brush_dir, 'u');
+
+  // Round-trip decompile preserves brush_dir and mapping
+  const dsl = decompileStudioDocToBarocad(res.doc);
+  assert.match(dsl, /\bfinish=brushed_metal\b.*\bbrush_dir=v\b/);
+  assert.match(dsl, /\bfinish=wood_grain\b.*\bmapping=triplanar\b/);
+  assert.match(dsl, /\bfinish=wood_grain\b.*\bmapping=axis\b/);
+  assert.match(dsl, /material mat_face\b.*\bbrush_dir=u\b/);
+
+  // Re-compile after decompile preserves appearance metadata identically
+  const re = compileBarocad(dsl);
+  assert.equal(re.ok, true, re.ok ? '' : re.errors.join('; '));
+  if (re.ok) {
+    assert.equal(re.doc.render?.appearances?.[keyFor(re.doc, 'plate')!]?.finish?.brushDir, 'v');
+    assert.equal(re.doc.render?.appearances?.[keyFor(re.doc, 'slab')!]?.finish?.mapping, 'triplanar');
+    assert.equal(re.doc.render?.appearances?.[keyFor(re.doc, 'plank')!]?.finish?.mapping, 'axis');
+  }
+
+  // Case-insensitive quoted values work cleanly
+  const quoted = compileBarocad('material m base="#aaaaaa" finish=brushed_metal brush_dir="V" mapping="TRIPLANAR"\nbox b size=[10,10,10] material=m');
+  assert.equal(quoted.ok, true, quoted.ok ? '' : quoted.errors.join('; '));
+  if (quoted.ok) {
+    assert.equal(quoted.materials[0].brushDir, 'v');
+    assert.equal(quoted.materials[0].mapping, 'triplanar');
+  }
+
+  // Validation rejections
+  for (const [label, line, errRe] of [
+    ['invalid brush_dir', 'material m base="#aaaaaa" finish=brushed_metal brush_dir=z', /Invalid material brush_dir/],
+    ['invalid mapping', 'material m base="#aaaaaa" finish=wood_grain mapping=cylindrical', /Invalid material mapping/],
+    ['brush_dir without finish', 'material m base="#aaaaaa" brush_dir=v', /requires a non-"none" finish/],
+    ['mapping without finish', 'material m base="#aaaaaa" mapping=triplanar', /requires a non-"none" finish/],
+    ['brush_dir with finish=none', 'material m base="#aaaaaa" finish=none brush_dir=u', /requires a non-"none" finish/],
+  ] as const) {
+    const bad = compileBarocad(`${line}\nbox b size=[10,10,10] material=m`);
+    assert.equal(bad.ok, false, `expected failure for ${label}`);
+    if (!bad.ok) {
+      assert.match(bad.errors[0], errRe, `unexpected error for ${label}: ${bad.errors[0]}`);
+    }
+  }
+});
