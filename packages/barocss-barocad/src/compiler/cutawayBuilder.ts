@@ -1,5 +1,5 @@
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalLengthExpr,
   parseKvArgs,
   splitTopLevelCommas,
@@ -37,13 +37,6 @@ export interface QuadrantCutawaySpec {
 export type CutawaySpec = PlaneCutawaySpec | QuadrantCutawaySpec;
 
 const CUTAWAY_LINE_RE = /^cutaway(?:\s+|$)/i;
-const VALID_CUTAWAY_KEYS: ReadonlySet<string> = new Set([
-  'plane',
-  'offset',
-  'keep',
-  'quadrant',
-  'exclude',
-]);
 const EXCLUDE_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)?$/;
 const AXIS_INDEX: Record<CutawayAxis, 0 | 1 | 2> = { x: 0, y: 1, z: 2 };
 
@@ -154,7 +147,7 @@ export function parseCutawayDirectives(
     try {
       const rest = line.text.replace(/^cutaway\b/i, '').trim();
       const kv = parseKvArgs(rest);
-      assertAllowedKvKeys(kv, VALID_CUTAWAY_KEYS, 'cutaway');
+      assertCommandSpecKeys(kv, 'cutaway');
 
       const hasPlane = kv.plane !== undefined;
       const hasQuadrant = kv.quadrant !== undefined;

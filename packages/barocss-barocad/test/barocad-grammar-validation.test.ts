@@ -6541,7 +6541,7 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
     'render_mate',
   ]);
   const specs = Object.entries(BAROCAD_COMMAND_SPECS);
-  assert.ok(specs.length >= 12, `expected at least 12 registered CommandSpecs, got ${specs.length}`);
+  assert.ok(specs.length >= 26, `expected at least 26 registered CommandSpecs, got ${specs.length}`);
 
   const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const hasToken = (text: string, token: string): boolean =>
@@ -6632,4 +6632,26 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
 
   // Unknown CommandSpec name fails explicitly
   assert.throws(() => assertCommandSpecKeys({}, 'no_such_command'), /Unknown CommandSpec "no_such_command"/);
+
+  // #6300 parity check: key previously undocumented compiler kv.* flags appear in BAROCAD_SYSTEM_PROMPT
+  const flags6300 = [
+    'cs_d', 'cs_angle', 'countersink_d', 'countersink_angle',
+    'hole_depth', 'rib_h', 'rib_len', 'rib_t', 'tip_t', 'retention', 'spar_w',
+    'body_r', 'body_shape', 'collar_wall', 'flange_d', 'flange_depth', 'entry', 'start_tab',
+    'depth2', 'draft2',
+    'ref_face', 'ref_normal', 'flip_a', 'flip_b', 'tolerance', 'u_samples', 'v_samples',
+    'alpha_cutout',
+    'draft', 'fillet_r', 'undercut', 'forming', 'facets', 'stamped', 'standoff', 'tab_w',
+    'seam_gap', 'seam_span', 'pitch_y', 'row_gauge', 'rows', 'bend_margin', 'boundary',
+    'gap', 'tee', 'web',
+    'cutter_shift', 'cutter_teeth', 'cutter_tip_r', 'bore_depth', 'groove_d', 'groove_w',
+    'pocket_side', 'rake', 'screw_count', 'shaft_d',
+    'stagger', 'tangent_chain', 'damping', 'effort', 'velocity',
+  ];
+  for (const flag of flags6300) {
+    assert.ok(
+      hasToken(BAROCAD_SYSTEM_PROMPT, flag),
+      `#6300 flag "${flag}" missing from BAROCAD_SYSTEM_PROMPT`,
+    );
+  }
 });

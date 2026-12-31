@@ -2,6 +2,7 @@ import { faceCentroidOfMesh } from '../sharedHelpers.js';
 import { emitProbeAndPush, splitTargetAndAsAlias } from './builderSharedHelpers.js';
 import type { ConnectorRow, ConnectorSection } from '@barocss/cad';
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
   dot3,
@@ -322,16 +323,13 @@ function registerOrVerifyConnectorRow(
   return row;
 }
 
-const VALID_CABLE_GROMMET_KEYS = new Set(['style', 'bore', 'span', 'flange_d', 'flange_depth', 'collar_h', 'collar_wall', 'depth', 'angle', 'at', 'face', 'as']);
 const VALID_CONNECTOR_OPENING_KEYS = new Set(['w', 'h', 'depth', 'shape', 'r', 'body_w', 'body_h', 'body_len', 'body_shape', 'body_r', 'keepout_margin', 'keepout_depth', 'name', 'row', 'at', 'rot', 'face', 'as']);
 const VALID_CONNECTOR_BODY_KEYS = new Set(['opening', 'at', 'rot', 'color', 'material']);
 const VALID_PANEL_CUTOUT_KEYS = new Set(['style', 'd', 'flat', 'key_w', 'key_d', 'mount_d', 'mount_spacing', 'depth', 'angle', 'at', 'face', 'as']);
 const VALID_KEYHOLE_SLOT_KEYS = new Set(['style', 'head_d', 'neck_w', 'len', 'depth', 'ledge', 'angle', 'at', 'face', 'as']);
 const VALID_CAPTIVE_NUT_KEYS = new Set(['entry', 'af', 'nut_d', 'bolt_d', 'seat', 'len', 'depth', 'angle', 'at', 'face', 'as']);
-const VALID_LIVING_HINGE_KEYS = new Set(['pattern', 'len', 'w', 'slit_w', 'pitch', 'bridge', 'depth', 'angle', 'at', 'face', 'as']);
 const VALID_CRUSH_RIB_KEYS = new Set(['count', 'profile', 'h', 'w', 'lead_in', 'len', 'offset', 'angle', 'end', 'face', 'as']);
 const VALID_DOGBONE_KEYS = new Set(['bit_d', 'style', 'edges', 'edge', 'faces', 'flip', 'as']);
-const VALID_FINGER_JOINT_KEYS = new Set(['count', 'w', 'clearance', 'start_tab', 'as']);
 const VALID_TAB_AND_SLOT_KEYS = new Set(['edge', 'face', 'len', 'h', 'count', 'pitch', 'offset', 'clearance', 'through', 'depth', 'as']);
 
 /**
@@ -352,7 +350,7 @@ export function tryEmitEnclosureJoineryStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in cable_grommet`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CABLE_GROMMET_KEYS, 'cable_grommet');
+    assertCommandSpecKeys(kv, 'cable_grommet');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const style = kv.style ? unquoteStr(kv.style).toLowerCase() : 'round';
     if (style !== 'round' && style !== 'slot' && style !== 'twin') {
@@ -613,7 +611,7 @@ export function tryEmitEnclosureJoineryStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in living_hinge`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_LIVING_HINGE_KEYS, 'living_hinge');
+    assertCommandSpecKeys(kv, 'living_hinge');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const pattern = kv.pattern ? unquoteStr(kv.pattern).toLowerCase() : 'staggered';
     if (pattern !== 'staggered' && pattern !== 'straight' && pattern !== 'lattice') {
@@ -742,7 +740,7 @@ export function tryEmitEnclosureJoineryStatement(
     if (!plateA || plateA.consumed) throw new Error(`Unknown body "${aId}" in finger_joint`);
     if (!plateB || plateB.consumed) throw new Error(`Unknown body "${bId}" in finger_joint`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FINGER_JOINT_KEYS, 'finger_joint');
+    assertCommandSpecKeys(kv, 'finger_joint');
     const outId = parseOptionalAsId(kv, aliasId, aId, localBodies);
     const fingerCount = kv.count !== undefined ? parseStrictIntInRange(kv.count, env, undefined, 2, 100, 'finger_joint count') : undefined;
     const fingerWidth = kv.w !== undefined ? parseStrictPositiveLength(kv.w, env, 'finger_joint w') : undefined;

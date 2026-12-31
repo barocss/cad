@@ -72,7 +72,7 @@ export const BAROCAD_DOMAIN_PACKS: Record<BarocadPromptDomain, string> = {
   enclosure: `[Plastics, Enclosures & Joinery]
 shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
 hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>]
-hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [side=min|max] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]
+hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [side=min|max] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]  # countersink_d, countersink_angle
 rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]
 boss <targetId> od=<e> [id=<e> hole_depth=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [style=cylinder|corner] [draft=<deg>]
   [ribs=<n> rib_t=<e> rib_h=<e> rib_len=<e>] [as <id>]  # style=corner bridges corner walls (draft=0 only)
@@ -152,7 +152,7 @@ flex_pipe <id> from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z] r=<e> [wall=<t>
 helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false]
 thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]`,
 
-  sheet_frame: `[Structural Frames & T-Slot]
+  sheet_frame: `[Structural Frames & T-Slot] (common: [at=...] [rot=...] [color=...] [material=...])
 frame <id> path=[[x,y,z],...] [segments=[[i,j],...]] [profile=rect|round|ibeam|channel|angle]
   [size=[w,h](rect/angle)|[h,w](ibeam/channel)|od=<e>] [wall=<e> web=<e>] [corner=miter|butt|cope] [tee=butt|cope|none] [gap=<e>] [closed=true]
 tslot <id> path=[[x,y,z],...] size=<e> [cells=1|2] [open_slots=0..4] [undercut=<e>] [corner=miter|butt|cope] [closed=true]
@@ -164,7 +164,7 @@ frame_corner_bracket <id> leg_len=<e> leg_h=<e> w=<e> t=<e> [style=twin-side|cen
   [slot_len=<e> holes=1|2]
 frame_clamp <id> on <frameId> tube_d=<e> band_w=<e> t=<e> ear_len=<e> [style=u-strap|p-clip] [member=<idx>] [bolt_d=<e> standoff=<e>]
 frame_lug <id> on <frameId> w=<e> h=<e> t=<e> hole_d=<e> [style=single|clevis] [clevis_gap=<e>] [member=<idx>]
-frame_splice <id> on <frameId> len=<e> w=<e> t=<e> bolt_d=<e> [member=<idx>] [bolts_per_side=<n> rows=1|2 seam_span=<e>]
+frame_splice <id> on <frameId> len=<e> w=<e> t=<e> bolt_d=<e> [member=<idx>] [bolts_per_side=<n> rows=1|2 seam_span=<e> row_gauge=<e>]
 weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<id>} leg=<e> [inner=true]
 
 [Sheet Metal] (front=+X, back=-X, left=+Y, right=-Y)
@@ -184,7 +184,7 @@ sheet_knockout <targetId> d=<e> [od=<e> kerf=<e> tabs=<n>] [at=[u,v]] [tab_w=<e>
 sheet_lance_tab <targetId> len=<e> w=<e> [bend_angle=<deg> hole_d=<e>] [face=...] [as <id>]
 sheet_bridge_lance <targetId> len=<e> w=<e> h=<e> [count=<n>] [face=...] [as <id>]
 sheet_perforate <targetId> hole=<e> pitch=<e> [pitch_y=<e> bend_margin=<e> boundary=<sId>] [pattern=hex|round|square|slotted] [slot_len=<e>] [face=...] [as <id>]
-sheet_lofted_flange <id> from [<s1>,<s2>] t=<e> r=<e> [k=0.5 forming=bent|formed seam_gap=<e>]
+sheet_lofted_flange <id> from [<s1>,<s2>] t=<e> r=<e> [k=0.5 forming=bent|formed facets=<1..32> seam_gap=<e>]
 sheet_path_flange <id> {from=<sId>|path=[[x,y],...]} t=<e> r=<e> [width=<e>] [len=<e>] [corner_r=<e>] [side=left|right]  # corner_r > width-r-t on concave bends`,
 
   surface_subd: `[Surfaces & Sub-D]
@@ -196,15 +196,15 @@ surface_loft <id> from [<s1>,<s2>,...] [smooth=true] [closed=true]
 surface_sweep <id> profile=<sId> path=<pId|[[x,y,z],...]> [orientation=perpendicular|parallel] [twist=<deg>] [scale=<e>]
 surface_patch <id> from <sketchId> [continuity=C0|G1] [bulge=<e>]
 network_surface <id> [u_curves=[...] v_curves=[...] | u_sides=[...] v_sides=[...] | width=<e> depth=<e>]
-  [u_crown=<e> v_crown=<e>] [mode=smooth|ruled]
+  [u_crown=<e> v_crown=<e>] [mode=smooth|ruled] [u_samples=<5..25> v_samples=<5..25>]
 thicken <targetId> t=<e> [dir=both|out|in] [as <id>] | cap <targetId> [mode=solid|sheet] [as <id>]
-sew <id> from [<b1>,<b2>,...] [tol=<e>] [open=true|false]
+sew <id> from [<b1>,<b2>,...] [tol=<e>|tolerance=<e>] [open=true|false]
 offset_surface <targetId> d=<e> [face=<sel>|faces=[...]] [flip=true] [as <id>]
 trim_surface <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[...]|tool=<bId>} [at=<e>|origin=[...]]
   [keep=positive|negative|inside|outside|both] [as <id>]
-blend_surface <id> a=<bA> edges_a=[...] b=<bB> edges_b=[...] [continuity=g0|g1|g2] [bulge1=<e>] [bulge2=<e>]
+blend_surface <id> a=<bA> edges_a=[...] b=<bB> edges_b=[...] [continuity=g0|g1|g2] [bulge1=<e>] [bulge2=<e>] [flip_a=true|false flip_b=true|false]
 ruled_surface <id> {from <bId> edges=[...]|curves=[...]} length=<e> [mode=normal|tangent|direction]
-  [draft=<deg>] [dir=[...]] [flip=true] [corner=miter|split]
+  [draft=<deg>] [dir=[...]] [ref_face=<sel>|ref_normal=[nx,ny,nz]] [flip=true] [corner=miter|split]
 extend_surface <targetId> d=<e> [edges=[...]|side=u-min|u-max|v-min|v-max] [mode=linear|natural] [as <id>]
 replace_face <targetId> face=<sel> sheet=<bId> [consume=true|false] [as <id>]
 untrim_surface <targetId> [face=<sel>|faces=[...]] [mode=internal|all] [keep_parent=true] [as <id>]

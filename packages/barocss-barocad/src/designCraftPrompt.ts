@@ -2,7 +2,7 @@
  * Single-source-of-truth industrial-design craft prompt and 4-view visual self-critique
  * rubric for two-stage BaroCAD planning, code generation, and automated visual review.
  *
- * Kept separate from `prompt.ts` so `BAROCAD_SYSTEM_PROMPT` stays readable and compact (`<= 31,000` chars, `<= 240` chars/line).
+ * Kept separate from `prompt.ts` so `BAROCAD_SYSTEM_PROMPT` stays readable and compact (`<= 48,000` chars, `<= 240` chars/line).
  */
 
 export type BarocadVisualCriticView = 'iso' | 'front' | 'right' | 'top';

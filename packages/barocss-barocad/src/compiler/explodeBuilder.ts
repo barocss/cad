@@ -1,6 +1,6 @@
 import { bodyKey, bodyNodeOf, withNode, type ModelNode, type Side, type StudioDoc } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalLengthExpr,
   evalScalarExpr,
   parseKvArgs,
@@ -29,7 +29,6 @@ export interface ExplodeAxisDirective {
 
 export type ExplodeDirective = ExplodeGridDirective | ExplodeAxisDirective;
 
-const VALID_EXPLODE_KEYS = new Set(['grid', 'z_ground', 'gap', 'axis', 'factor', 'from']);
 const DEFAULT_GRID_GAP_MM = 15;
 const DEFAULT_AXIS_FACTOR = 1.5;
 const ZERO_DELTA_TOL = 1e-9;
@@ -81,7 +80,7 @@ export function parseExplodeDirective(
       throw new Error('explode requires either grid=true or axis=<x|y|z>');
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_EXPLODE_KEYS, 'explode');
+    assertCommandSpecKeys(kv, 'explode');
 
     const grid = kv.grid !== undefined ? parseStrictBool(kv.grid, 'explode grid', false) : false;
     const hasAxis = kv.axis !== undefined;
