@@ -17,6 +17,7 @@ import {
   registerTextDecalBody,
   rotatePlanarTextPlane,
 } from './textArcDecalHelper.js';
+import { applyHostFaceCoordToBounds, findPreviousTextHostCoord } from './textHostFaceHelper.js';
 import {
   VALID_FACE_DIRECTIONS,
   VALID_TEXT_OP_KEYS,
@@ -801,16 +802,20 @@ export function tryEmitThreadOrTextModifier(
       throw new Error(`${op} text "${label}" produced no drawable strokes`);
     }
     const fastAabb = tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx);
-    let bounds: { readonly min: [number, number, number]; readonly max: [number, number, number] };
+    let rawBounds: { readonly min: [number, number, number]; readonly max: [number, number, number] };
     if (fastAabb) {
-      bounds = { min: fastAabb.min, max: fastAabb.max };
+      rawBounds = { min: fastAabb.min, max: fastAabb.max };
     } else {
       const slice = ctx.evaluateTargetSlice(target.nodeIdx);
       if (!slice.ok) {
         throw new Error(`Could not evaluate "${targetId}" for ${op} face placement: ${slice.errorMessage}`);
       }
-      bounds = slice.body.mesh.bounds;
+      rawBounds = slice.body.mesh.bounds;
     }
+    const prevHostCoord = findPreviousTextHostCoord(ctx.nodes, target.nodeIdx, faceRaw);
+    const bounds = prevHostCoord !== null
+      ? applyHostFaceCoordToBounds(rawBounds, faceRaw, prevHostCoord)
+      : rawBounds;
     const faceW =
       faceRaw === 'front' || faceRaw === 'back'
         ? bounds.max[1] - bounds.min[1]
@@ -939,16 +944,21 @@ export function tryEmitThreadOrTextModifier(
       });
       return true;
     }
+    const isMaxFace = faceRaw === 'top' || faceRaw === 'front' || faceRaw === 'left';
+    const hostCoord = isMaxFace ? bounds.max[normalAxisIdx] : bounds.min[normalAxisIdx];
+    const made = { command: op, values: { face: faceRaw, hostCoord } };
     const nextIdx = op === 'emboss'
       ? ctx.pushNode({
           kind: 'union',
           left: { node: target.nodeIdx, side: 'solid' },
           right: { node: combinedStrokeToolIdx, side: 'solid' },
+          made,
         })
       : ctx.pushNode({
           kind: 'difference',
           parent: { node: target.nodeIdx, side: 'solid' },
           tool: { node: combinedStrokeToolIdx, side: 'solid' },
+          made,
         });
     localBodies.set(targetId, { ...target, nodeIdx: nextIdx, loftMeta: undefined });
     return true;
