@@ -1,3 +1,29 @@
+## 0.5.157 — 2026-12-31
+
+### Added
+- **barocad**: conditional edge/face Selector DSL (`edges=where(...)` on `fillet`/`chamfer`/`let`, `face=max|min(x|y|z)` & `face=where(...)` on `paint_face`) (#6380, #6419)
+- **barocad**: multi-constraint `place` solver (`on` + `coaxial` + `align`/`align_offset` + `tangent`, per-axis over-constraint residual diagnostics) (#6382, #6418)
+- **barocad**: multi-thickness `shell` (`floor_t`, `ceiling_t`, `face_thickness={...}`) reusing `shell-walls` v2 & `perFaceShell` with closed-form volume parity and lossless decompile (#6387, #6420)
+- **barocad**: variable-radius `fillet r1=<e> r2=<e>` wired natively to kernel `radii` stations with lossless decompile (#6388, #6421)
+- **barocad**: `variant` `suppress` & `override material=` with dangling-mate diagnostics and zero-ref template pruning (#6383, #6416)
+- **barocad**: `with <targetId>:` context block preprocessor (#6381, #6415)
+- **barocad**: `gear anchor=base|center|top`, `mirror across <datum>`, `extrude draft=` / `rib draft=`, `hole thread="M<n>"` ISO tap-drill & multi-coord `at=`, `explode radial=true`, `loft start_continuity=/end_continuity=`, and `thread`/`face_thread` standard `spec="..."` lookup via `@barocss/cad-model` SSoT (#6370, #6376, #6377, #6378, #6379, #6384, #6385, #6386, #6390, #6391, #6392)
+- **barocad**: `chamfer d= d2=` two-distance alias and asymmetric chamfer docs (#6364, #6369)
+
+### Fixed
+- **barocad**: persist and re-emit top-level `datum` declarations on `decompileStudioDocToBarocad()` (#6372, #6417)
+- **barocad**: preserve planar host face across sequential `emboss`/`engrave` (#6375, #6410)
+- **barocad**: materialize GCS loops inline before `offset`, `hole_pattern`, and corner ops (#6398, #6409)
+- **barocad**: preserve explode shifts on multi-instance round-trip (#6396, #6407)
+- **barocad**: expose top-level sketches read-only inside `part` blocks (#6374, #6404)
+- **cad**: select whole-round cylindrical band in `face_thread` after knurl split (#6401, #6414)
+- **cad**: analytically thicken C0 line+arc `surface_extrude` sheets (#6389, #6412)
+- **cad**: report join coordinate and kink angle on non-tangent `OPEN_SWEEP_RAIL` (#6373, #6408)
+- **cad-parts**: preserve shaft metadata across `keyway` (#6399, #6406)
+
+### Docs
+- **barocad**: document v0.5.157 DSL features, `gusset` `clip>=leg`, and `sheet_dimple` bottom-left origin in prompt & `promptDomains` (#6397, #6402, #6403, #6405, #6411)
+
 ## 0.5.156 (2026-12-31)
 
 - **BaroCAD QA fixes (`#6355`, `#6357`, `#6361`, `#6362`, `#6363`)**:
