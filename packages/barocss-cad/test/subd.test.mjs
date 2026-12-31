@@ -828,3 +828,57 @@ test('Issue #5305 (2): SubD -> NURBS asymmetric extruded/creased cowl cut-edge F
   const removed = cutVol - filVol;
   assert.ok(removed > 3 && removed < 8, `expected R1 mm rim fillet removal ~4.5 mm^3, got ${removed.toFixed(3)} mm^3`);
 });
+
+test('Part of #6400: packBlocks separates flat regular SubD quads from curved rim quads so flat interiors promote to exact planes', async () => {
+  const { surfaceOf } = await import('../dist/brep/analytic-surface.js');
+  // A 4×4×2 subdivided box after 2 Catmull–Clark steps has strictly flat z=0 interior quads adjacent to curved lifted rim quads.
+  const cage = makeSubdBoxCageGrid(44, 30, 18, 4, 4, 2);
+  const minZ = Math.min(...Array.from({ length: cage.positions.length / 3 }, (_, i) => cage.positions[3 * i + 2]));
+  const brep = subdBrep(cage, { id: 'flat_split_6400', steps: 2 });
+  assert.equal(checkBrep(brep, { strict: true }).valid, true);
+
+  let flatPlaneCount = 0;
+  let mixedFlatCurvedCount = 0;
+  for (const f of brep.faces) {
+    const s = f.surface;
+    const cps = s.controlPoints.flat();
+    const zs = cps.map(p => p[2]);
+    const zMin = Math.min(...zs);
+    const zMax = Math.max(...zs);
+    if (zMin >= minZ - 1e-6 && zMax <= minZ + 1e-6) {
+      const promoted = surfaceOf(f, 1e-6, true);
+      assert.equal(promoted.kind, 'plane', `flat bottom SubD face ${f.name} must promote to plane`);
+      flatPlaneCount++;
+    } else if (zMin <= minZ + 1e-6 && zMax > minZ + 1e-2) {
+      // No single merged patch may contain an entire 4×4 interior block of strictly flat z=0 poles
+      // alongside lifted curved poles.
+      const nu = s.controlPoints.length;
+      const nv = s.controlPoints[0].length;
+      if (nu >= 7 && nv >= 7) {
+        let flatRows = 0;
+        for (let i = 0; i < nu; i++) {
+          if (s.controlPoints[i].every(p => Math.abs(p[2] - minZ) <= 1e-6)) flatRows++;
+        }
+        if (flatRows >= 4) mixedFlatCurvedCount++;
+      }
+    }
+  }
+  assert.ok(flatPlaneCount >= 1, `expected at least 1 promoted flat bottom plane face, got ${flatPlaneCount}`);
+  assert.equal(mixedFlatCurvedCount, 0, 'flat interior quads must not be merged into curved rim patches');
+
+  // Unioning the flat-bottomed SubD box flush with a z=0 bored plate must succeed cleanly in both orders
+  // (verifying `along` cut deduplication & flat plane promotion with zero open edges).
+  const plate = booleanAnalytic(
+    brepFromPrismatic(prismaticFromProfile({ outer: [{ kind: 'line', start: [-12, -12] }, { kind: 'line', start: [12, -12] }, { kind: 'line', start: [12, 12] }, { kind: 'line', start: [-12, 12] }], from: minZ, height: 12, tag: 'p' }), { id: 'p' }),
+    brepFromPrismatic(prismaticFromProfile({ outer: [{ kind: 'arc', start: [6, 0], center: [0, 0], direction: 'ccw' }], from: minZ - 2, height: 20, tag: 'h' }), { id: 'h' }),
+    'difference',
+    { id: 'bored_plate' },
+  );
+  const uAB = booleanAnalytic(brep, plate, 'union', { id: 'u_ab' });
+  const uBA = booleanAnalytic(plate, brep, 'union', { id: 'u_ba' });
+  assert.equal(checkBrep(uAB, { strict: true }).valid, true);
+  assert.equal(checkBrep(uBA, { strict: true }).valid, true);
+  const vAB = brepMassProperties(uAB, 1).volume;
+  const vBA = brepMassProperties(uBA, 1).volume;
+  assert.ok(Math.abs(vAB - vBA) < 1e-1 * Math.max(1, Math.abs(vAB)), `union must be commutative: ${vAB} vs ${vBA}`);
+});
