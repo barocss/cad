@@ -25,6 +25,7 @@ export interface ExplodeAxisDirective {
   readonly axis: ExplodeAxis;
   readonly factor: number;
   readonly from?: string;
+  readonly zGround: boolean;
 }
 
 export type ExplodeDirective = ExplodeGridDirective | ExplodeAxisDirective;
@@ -59,7 +60,7 @@ export function extractExplodeLines(lines: readonly SourceLine[]): {
  *
  * Supported forms:
  * - `explode grid=true [z_ground=true|false] [gap=<lengthExpr>]`
- * - `explode axis=<x|y|z> [factor=<scalarExpr>] [from=<partOrInstanceId>]`
+ * - `explode axis=<x|y|z> [factor=<scalarExpr>] [from=<partOrInstanceId>] [z_ground=true|false]`
  */
 export function parseExplodeDirective(
   explodeLines: readonly SourceLine[],
@@ -104,13 +105,14 @@ export function parseExplodeDirective(
       return { mode: 'grid', lineNo: line.lineNo, zGround, gap };
     }
 
-    if (kv.z_ground !== undefined || kv.gap !== undefined) {
-      throw new Error('explode axis= does not accept z_ground= or gap=');
+    if (kv.gap !== undefined) {
+      throw new Error('explode axis= does not accept gap=');
     }
     const axisRaw = kv.axis!.replace(/^["']|["']$/g, '').trim().toLowerCase();
     if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
       throw new Error(`Invalid explode axis "${kv.axis}" (expected x, y, or z)`);
     }
+    const zGround = parseStrictBool(kv.z_ground, 'explode z_ground', axisRaw === 'z');
     const factor = kv.factor !== undefined ? evalScalarExpr(kv.factor, env, 'explode factor') : DEFAULT_AXIS_FACTOR;
     if (!Number.isFinite(factor) || factor < 1) {
       throw new Error(`explode factor must be a finite scalar >= 1.0 (got ${factor})`);
@@ -124,6 +126,7 @@ export function parseExplodeDirective(
       lineNo: line.lineNo,
       axis: axisRaw,
       factor,
+      zGround,
       ...(fromRaw ? { from: fromRaw } : {}),
     };
   } catch (err) {
@@ -313,6 +316,26 @@ function computeExplodeShifts(
     offset[axisIdx] = delta;
     shifts.set(t.key, offset);
   }
+
+  if (directive.axis === 'z' && directive.zGround && targets.length > 0) {
+    let minPreZ = Infinity;
+    let minPostZ = Infinity;
+    for (const t of targets) {
+      if (t.min[2] < minPreZ) minPreZ = t.min[2];
+      const shift = shifts.get(t.key);
+      const postMinZ = t.min[2] + (shift ? shift[2] : 0);
+      if (postMinZ < minPostZ) minPostZ = postMinZ;
+    }
+    const targetMinZ = minPreZ >= 0 ? minPreZ : 0;
+    if (Number.isFinite(minPostZ) && minPostZ < targetMinZ - ZERO_DELTA_TOL) {
+      const zLift = targetMinZ - minPostZ;
+      for (const t of targets) {
+        const cur = shifts.get(t.key) ?? [0, 0, 0];
+        shifts.set(t.key, [cur[0], cur[1], cur[2] + zLift]);
+      }
+    }
+  }
+
   return shifts;
 }
 
