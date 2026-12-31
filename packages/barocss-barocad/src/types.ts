@@ -360,6 +360,25 @@ export interface BarocadAnchorSpec {
   readonly dir?: readonly [number, number, number];
 }
 
+export interface BarocadDatumPlaneSpec {
+  readonly kind: 'plane';
+  readonly name: string;
+  readonly plane: 'xy' | 'xz' | 'yz';
+  readonly offset: number;
+  readonly origin: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly xAxis: readonly [number, number, number];
+}
+
+export interface BarocadDatumAxisSpec {
+  readonly kind: 'axis';
+  readonly name: string;
+  readonly axis: 'x' | 'y' | 'z';
+  readonly at: readonly [number, number, number];
+}
+
+export type BarocadDatumSpec = BarocadDatumPlaneSpec | BarocadDatumAxisSpec;
+
 export interface BarocadInstanceSpec {
   readonly templateName: string;
   readonly instanceName: string;
@@ -397,6 +416,8 @@ export interface BarocadCompileSuccess {
   readonly parts: readonly string[];
   readonly instances: readonly BarocadInstanceSpec[];
   readonly anchors?: Readonly<Record<string, BarocadAnchorSpec>>;
+  /** Named reference planes and axes declared via top-level `datum` statements (#6309). */
+  readonly datums?: Readonly<Record<string, BarocadDatumSpec>>;
   readonly callouts?: readonly BarocadCalloutSpec[];
   readonly checks: readonly BarocadCheckResult[];
   readonly materials: readonly BarocadMaterialDef[];

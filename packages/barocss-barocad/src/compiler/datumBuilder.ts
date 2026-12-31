@@ -1,0 +1,434 @@
+import {
+  assertAllowedKvKeys,
+  evalLengthExpr,
+  parseKvArgs,
+  parseVec3,
+  planeFor,
+  splitTopLevelCommas,
+} from './parseHelpers.js';
+import type {
+  BarocadDatumAxisSpec,
+  BarocadDatumPlaneSpec,
+  BarocadDatumSpec,
+} from '../types.js';
+import type { ScopedMateLine, SourceLine } from './types.js';
+
+const DATUM_LINE_RE = /^datum\b/i;
+const DATUM_HEADER_RE = /^datum\s+(\S+)(?:\s+(.*))?$/i;
+const DATUM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SKETCH_ON_RE = /^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
+const SECTION_LINE_RE = /^section\s+([^\s]+)(.*)$/i;
+const CUTAWAY_PLANE_RE = /(\bplane\s*=\s*)([^\s]+)/i;
+const MATE_AXIS_RE = /(\baxis\s*=\s*)([^\s]+)/i;
+
+const RESERVED_DATUM_NAMES: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'xy',
+  'xz',
+  'yz',
+  'x',
+  'y',
+  'z',
+]);
+
+const PLANE_OFFSET_KEY: Readonly<Record<'xy' | 'xz' | 'yz', 'x' | 'y' | 'z'>> = {
+  xy: 'z',
+  xz: 'y',
+  yz: 'x',
+};
+
+const VALID_DATUM_AXIS_KEYS: ReadonlySet<string> = new Set(['axis', 'at']);
+
+function datumNormZero(v: number): number {
+  return Object.is(v, -0) ? 0 : v;
+}
+
+function datumFmtNum(v: number): string {
+  return String(datumNormZero(v));
+}
+
+function datumStripQuotes(raw: string): string {
+  return raw.replace(/^["']|["']$/g, '').trim();
+}
+
+function formatOffsetOrigin(plane: 'xy' | 'xz' | 'yz', offset: number): [number, number, number] {
+  const o = datumNormZero(offset);
+  if (plane === 'yz') return [o, 0, 0];
+  if (plane === 'xz') return [0, o, 0];
+  return [0, 0, o];
+}
+
+function isNonFiniteLiteral(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return (
+    lower === 'nan'
+    || lower === 'infinity'
+    || lower === '+infinity'
+    || lower === '-infinity'
+    || lower === 'inf'
+    || lower === '+inf'
+    || lower === '-inf'
+  );
+}
+
+function parseScalarLengthStrict(raw: string, env: Record<string, number>, label: string): number {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`${label} cannot be empty`);
+  }
+  if (isNonFiniteLiteral(trimmed)) {
+    throw new Error(`${label} must be finite, got "${raw}"`);
+  }
+  const val = evalLengthExpr(trimmed, env, label);
+  if (!Number.isFinite(val)) {
+    throw new Error(`${label} must evaluate to a finite number, got ${val}`);
+  }
+  return datumNormZero(val);
+}
+
+/**
+ * Separates top-level `datum ...` declarations from the rest of the script lines.
+ * Indented `datum` declarations are rejected immediately.
+ */
+export function extractDatumLines(
+  lines: readonly SourceLine[],
+  errors: string[],
+): { readonly datumLines: SourceLine[]; readonly remainingLines: SourceLine[] } {
+  const datumLines: SourceLine[] = [];
+  const remainingLines: SourceLine[] = [];
+  for (const line of lines) {
+    if (DATUM_LINE_RE.test(line.text)) {
+      if (line.indent !== 0) {
+        errors.push(`Line ${line.lineNo}: datum must be declared at top-level (indent 0)`);
+        continue;
+      }
+      datumLines.push(line);
+    } else {
+      remainingLines.push(line);
+    }
+  }
+  return { datumLines, remainingLines };
+}
+
+/**
+ * Parses and validates top-level `datum` declarations into a prototype-safe `Map`.
+ *
+ * Supported forms:
+ * - `datum <name> plane=xy|xz|yz [x=|y=|z=<expr>]`
+ * - `datum <name> axis=x|y|z at=[x,y,z]`
+ */
+export function parseDatumDeclarations(
+  datumLines: readonly SourceLine[],
+  env: Record<string, number>,
+  errors: string[],
+): Map<string, BarocadDatumSpec> {
+  const datums = new Map<string, BarocadDatumSpec>();
+  for (const line of datumLines) {
+    try {
+      const m = line.text.match(DATUM_HEADER_RE);
+      if (!m) {
+        throw new Error(
+          `Invalid datum syntax "${line.text}" (expected datum <name> plane=xy|xz|yz [x=|y=|z=<expr>] or datum <name> axis=x|y|z at=[x,y,z])`,
+        );
+      }
+      const name = m[1];
+      const rest = (m[2] ?? '').trim();
+      if (!DATUM_NAME_RE.test(name)) {
+        throw new Error(`Invalid datum name "${name}" (must match [A-Za-z_][A-Za-z0-9_]*)`);
+      }
+      if (RESERVED_DATUM_NAMES.has(name.toLowerCase())) {
+        throw new Error(`Datum name "${name}" is reserved and cannot shadow built-in planes, axes, or object keys`);
+      }
+      if (datums.has(name)) {
+        throw new Error(`Duplicate datum "${name}"`);
+      }
+      if (!rest) {
+        throw new Error(`datum "${name}" requires either plane=xy|xz|yz or axis=x|y|z at=[x,y,z]`);
+      }
+
+      const kv = parseKvArgs(rest);
+      const hasPlane = kv.plane !== undefined;
+      const hasAxis = kv.axis !== undefined;
+      if (hasPlane && hasAxis) {
+        throw new Error(`datum "${name}" cannot combine "plane" and "axis"`);
+      }
+      if (!hasPlane && !hasAxis) {
+        throw new Error(`datum "${name}" requires either plane=xy|xz|yz or axis=x|y|z at=[x,y,z]`);
+      }
+
+      if (hasPlane) {
+        const planeToken = datumStripQuotes(kv.plane).toLowerCase();
+        if (planeToken !== 'xy' && planeToken !== 'xz' && planeToken !== 'yz') {
+          throw new Error(`Invalid datum plane "${kv.plane}" (expected xy | xz | yz)`);
+        }
+        const offsetKey = PLANE_OFFSET_KEY[planeToken];
+        const allowedKeys = new Set<string>(['plane', offsetKey]);
+        for (const k of Object.keys(kv)) {
+          if (!allowedKeys.has(k)) {
+            if (k === 'x' || k === 'y' || k === 'z') {
+              throw new Error(
+                `datum "${name}" with plane=${planeToken} expects optional offset "${offsetKey}=", got "${k}="`,
+              );
+            }
+            if (k === 'at') {
+              throw new Error(
+                `datum "${name}" with plane=${planeToken} does not accept "at=" (use "${offsetKey}=<expr>")`,
+              );
+            }
+            throw new Error(`Unknown option "${k}" in datum "${name}"`);
+          }
+        }
+        const offset = kv[offsetKey] !== undefined
+          ? parseScalarLengthStrict(kv[offsetKey], env, `datum ${name} ${offsetKey}`)
+          : 0;
+        const origin = formatOffsetOrigin(planeToken, offset);
+        const basis = planeFor(planeToken, origin);
+        const spec: BarocadDatumPlaneSpec = {
+          kind: 'plane',
+          name,
+          plane: planeToken,
+          offset,
+          origin,
+          normal: basis.normal,
+          xAxis: basis.xAxis,
+        };
+        datums.set(name, spec);
+      } else {
+        assertAllowedKvKeys(kv, VALID_DATUM_AXIS_KEYS, `datum "${name}"`);
+        const axisToken = datumStripQuotes(kv.axis).toLowerCase();
+        if (axisToken !== 'x' && axisToken !== 'y' && axisToken !== 'z') {
+          throw new Error(`Invalid datum axis "${kv.axis}" (expected x | y | z)`);
+        }
+        if (kv.at === undefined) {
+          throw new Error(`datum "${name}" with axis=${axisToken} requires at=[x,y,z]`);
+        }
+        const atTrim = kv.at.trim();
+        if (atTrim.startsWith('[') && atTrim.endsWith(']')) {
+          const parts = splitTopLevelCommas(atTrim.slice(1, -1));
+          if (parts.some((p) => isNonFiniteLiteral(p))) {
+            throw new Error(`datum "${name}" at= must evaluate to finite coordinates, got "${kv.at}"`);
+          }
+        }
+        const atRaw = parseVec3(kv.at, env, [0, 0, 0], 'length', `datum ${name} at`);
+        if (!atRaw.every((v) => Number.isFinite(v))) {
+          throw new Error(`datum "${name}" at= must evaluate to finite coordinates, got "${kv.at}"`);
+        }
+        const at: [number, number, number] = [datumNormZero(atRaw[0]), datumNormZero(atRaw[1]), datumNormZero(atRaw[2])];
+        const spec: BarocadDatumAxisSpec = {
+          kind: 'axis',
+          name,
+          axis: axisToken,
+          at,
+        };
+        datums.set(name, spec);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(msg.startsWith(`Line ${line.lineNo}:`) ? msg : `Line ${line.lineNo}: ${msg}`);
+    }
+  }
+  return datums;
+}
+
+/**
+ * Converts a validated datum `Map` to a plain record (all reserved/prototype keys are already rejected).
+ */
+export function datumsMapToRecord(datums: ReadonlyMap<string, BarocadDatumSpec>): Record<string, BarocadDatumSpec> {
+  const out: Record<string, BarocadDatumSpec> = {};
+  for (const [k, v] of datums) {
+    out[k] = v;
+  }
+  return out;
+}
+
+function addOriginToSketchAt(restRaw: string, origin: readonly [number, number, number]): string {
+  const hasColon = /:\s*$/.test(restRaw);
+  const body = restRaw.replace(/:\s*$/, '');
+  const kv = parseKvArgs(body);
+  if (kv.at === undefined) {
+    const atStr = `[${datumFmtNum(origin[0])}, ${datumFmtNum(origin[1])}, ${datumFmtNum(origin[2])}]`;
+    const spacer = body.trim().length > 0 ? `${body.trimEnd()} ` : ' ';
+    return `${spacer}at=${atStr}${hasColon ? ':' : ''}`;
+  }
+
+  const trimmedAt = kv.at.trim();
+  if (!trimmedAt.startsWith('[') || !trimmedAt.endsWith(']')) {
+    return restRaw;
+  }
+  const parts = splitTopLevelCommas(trimmedAt.slice(1, -1));
+  if (parts.length !== 3) {
+    return restRaw;
+  }
+  const combined = parts.map((p, i) => {
+    const off = origin[i];
+    if (off === 0) return p.trim();
+    return `(${p.trim()}) + (${datumFmtNum(off)})`;
+  });
+  const newAt = `[${combined.join(', ')}]`;
+  const rebuilt = body.replace(/\bat\s*=\s*\[[^\]]*\]/i, `at=${newAt}`);
+  return `${rebuilt}${hasColon ? ':' : ''}`;
+}
+
+/**
+ * Rewrites `sketch <id> on <datum>` lines to canonical right-handed `xy`/`xz`/`yz` planes
+ * with the datum's offset folded into `at=[...]`.
+ */
+export function rewriteSketchDatumRefs(
+  lines: readonly SourceLine[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): SourceLine[] {
+  if (datums.size === 0) return [...lines];
+  const out: SourceLine[] = [];
+  for (const line of lines) {
+    const m = line.text.match(SKETCH_ON_RE);
+    if (!m) {
+      out.push(line);
+      continue;
+    }
+    const [, id, target, restRaw] = m;
+    const datum = datums.get(target);
+    if (!datum) {
+      out.push(line);
+      continue;
+    }
+    if (datum.kind !== 'plane') {
+      errors.push(`Line ${line.lineNo}: sketch "${id}" on "${target}" requires a plane datum, got axis datum`);
+      out.push(line);
+      continue;
+    }
+    const nextRest = addOriginToSketchAt(restRaw, datum.origin);
+    out.push({
+      ...line,
+      text: `sketch ${id} on ${datum.plane}${nextRest}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Rewrites `cutaway plane=<datum>` lines to `cutaway plane=<axis> offset=<mm>`.
+ */
+export function rewriteCutawayDatumRefs(
+  lines: readonly SourceLine[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): SourceLine[] {
+  if (datums.size === 0) return [...lines];
+  const out: SourceLine[] = [];
+  for (const line of lines) {
+    const pm = line.text.match(CUTAWAY_PLANE_RE);
+    if (!pm) {
+      out.push(line);
+      continue;
+    }
+    const target = datumStripQuotes(pm[2]);
+    const datum = datums.get(target);
+    if (!datum) {
+      out.push(line);
+      continue;
+    }
+    if (datum.kind !== 'plane') {
+      errors.push(`Line ${line.lineNo}: cutaway plane="${target}" requires a plane datum, got axis datum`);
+      out.push(line);
+      continue;
+    }
+    const rest = line.text.replace(/^cutaway\b/i, '').trim();
+    const kv = parseKvArgs(rest);
+    if (kv.offset !== undefined) {
+      errors.push(`Line ${line.lineNo}: cutaway plane="${target}" cannot also specify offset=`);
+      out.push(line);
+      continue;
+    }
+    const normalAxis = PLANE_OFFSET_KEY[datum.plane];
+    const replaced = line.text.replace(CUTAWAY_PLANE_RE, `$1${normalAxis} offset=${datumFmtNum(datum.offset)}`);
+    out.push({ ...line, text: replaced });
+  }
+  return out;
+}
+
+/**
+ * Rewrites `render:` `section <datum> ...` lines to `section <axis> offset=<mm> ...`.
+ */
+export function rewriteRenderSectionDatumRefs(
+  lines: readonly SourceLine[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): SourceLine[] {
+  if (datums.size === 0) return [...lines];
+  const out: SourceLine[] = [];
+  for (const line of lines) {
+    const sm = line.text.match(SECTION_LINE_RE);
+    if (!sm) {
+      out.push(line);
+      continue;
+    }
+    const target = datumStripQuotes(sm[1]);
+    const datum = datums.get(target);
+    if (!datum) {
+      out.push(line);
+      continue;
+    }
+    if (datum.kind !== 'plane') {
+      errors.push(`Line ${line.lineNo}: render section "${target}" requires a plane datum, got axis datum`);
+      out.push(line);
+      continue;
+    }
+    const tail = sm[2];
+    const kv = parseKvArgs(tail);
+    if (kv.offset !== undefined) {
+      errors.push(`Line ${line.lineNo}: render section "${target}" cannot also specify offset=`);
+      out.push(line);
+      continue;
+    }
+    const normalAxis = PLANE_OFFSET_KEY[datum.plane];
+    out.push({
+      ...line,
+      text: `section ${normalAxis} offset=${datumFmtNum(datum.offset)}${tail}`,
+    });
+  }
+  return out;
+}
+
+/**
+ * Rewrites `mate ... axis=<datum>` lines to `axis=<x|y|z> [at=[x,y,z]]`.
+ * Explicit `at=` on the mate line is preserved.
+ */
+export function rewriteMateAxisDatumRefs(
+  rawMateLines: readonly ScopedMateLine[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): ScopedMateLine[] {
+  if (datums.size === 0) return [...rawMateLines];
+  const out: ScopedMateLine[] = [];
+  for (const line of rawMateLines) {
+    const am = line.text.match(MATE_AXIS_RE);
+    if (!am) {
+      out.push(line);
+      continue;
+    }
+    const target = datumStripQuotes(am[2]);
+    const datum = datums.get(target);
+    if (!datum) {
+      out.push(line);
+      continue;
+    }
+    if (datum.kind !== 'axis') {
+      errors.push(`Line ${line.lineNo}: mate axis="${target}" requires an axis datum, got plane datum`);
+      out.push(line);
+      continue;
+    }
+    const hasExplicitAt = /\bat\s*=/i.test(line.text);
+    const replaced = line.text.replace(MATE_AXIS_RE, `$1${datum.axis}`);
+    const atSuffix = hasExplicitAt
+      ? ''
+      : ` at=[${datumFmtNum(datum.at[0])}, ${datumFmtNum(datum.at[1])}, ${datumFmtNum(datum.at[2])}]`;
+    out.push({
+      ...line,
+      text: `${replaced}${atSuffix}`,
+    });
+  }
+  return out;
+}

@@ -46,6 +46,15 @@ import {
   extractCutawayLines,
   parseCutawayDirectives,
 } from './compiler/cutawayBuilder.js';
+import {
+  datumsMapToRecord,
+  extractDatumLines,
+  parseDatumDeclarations,
+  rewriteCutawayDatumRefs,
+  rewriteMateAxisDatumRefs,
+  rewriteRenderSectionDatumRefs,
+  rewriteSketchDatumRefs,
+} from './compiler/datumBuilder.js';
 import { applyExplodeDirective, extractExplodeLines, parseExplodeDirective } from './compiler/explodeBuilder.js';
 import { applyVariantOverrides, extractVariantBlocks } from './compiler/variantBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
@@ -231,23 +240,44 @@ function compileBarocadInternal(
     variantNames,
     remainingLines: topLevelLinesBeforeVariant,
   } = extractVariantBlocks(topLevelLinesWithoutExplode, errors);
-  const topLevelLines = applyVariantOverrides(
+  const topLevelLinesBeforeDatum = applyVariantOverrides(
     topLevelLinesBeforeVariant,
     variantBlocks,
     variantNames,
     options?.variant,
     errors,
   );
+  const { datumLines, remainingLines: topLevelLinesAfterDatum } = extractDatumLines(topLevelLinesBeforeDatum, errors);
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
-  const hoistedParamLines = hoistAndEvaluateTopLevelParams(topLevelLines, emitterState);
+  const hoistedParamLines = hoistAndEvaluateTopLevelParams(topLevelLinesAfterDatum, emitterState);
   emitterState.hoistedParamLines = hoistedParamLines;
+  const datums = parseDatumDeclarations(datumLines, topEnv, errors);
+  const topLevelLines = datums.size > 0
+    ? rewriteSketchDatumRefs(topLevelLinesAfterDatum, datums, errors)
+    : topLevelLinesAfterDatum;
+  const resolvedCutawayLines = datums.size > 0
+    ? rewriteCutawayDatumRefs(cutawayLines, datums, errors)
+    : cutawayLines;
+  const resolvedRenderLines = datums.size > 0
+    ? rewriteRenderSectionDatumRefs(partitioned.renderLines, datums, errors)
+    : partitioned.renderLines;
+  const resolvedRawMateLines = datums.size > 0
+    ? rewriteMateAxisDatumRefs(partitioned.rawMateLines, datums, errors)
+    : partitioned.rawMateLines;
+  if (datums.size > 0) {
+    for (const tpl of partitioned.partOrder) {
+      const rewrittenBody = rewriteSketchDatumRefs(tpl.bodyLines, datums, errors);
+      tpl.bodyLines.splice(0, tpl.bodyLines.length, ...rewrittenBody);
+    }
+  }
+  if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
   // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
   emitGeometryLines(topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
 
   // Parse `render:` block after params are evaluated.
-  const initialRenderSpec = parseRenderSpec(partitioned.renderLines, topEnv, warnings, errors);
+  const initialRenderSpec = parseRenderSpec(resolvedRenderLines, topEnv, warnings, errors);
 
   // Measure a template's exact rotated AABB in a scratch emitter so `place ... on <target>.<face>`
   // emits only the final seated translate node into the real document (clean round-trip & zero extra nodes).
@@ -360,10 +390,10 @@ function compileBarocadInternal(
   );
 
   // Validate assembly mates, simulation study blocks, guided tour storyboards, and explode directive.
-  const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings, anchorsMap);
+  const matesList = parseMateSpecs(resolvedRawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings, anchorsMap);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
   const toursList = parseTourSpecs(partitioned.tourBlocks, topEnv, params, emittedBodies, partsList, anchorsMap, errors);
-  const cutawaySpecs = parseCutawayDirectives(cutawayLines, topEnv, errors);
+  const cutawaySpecs = parseCutawayDirectives(resolvedCutawayLines, topEnv, errors);
   const explodeDirective = parseExplodeDirective(explodeLines, topEnv, errors);
 
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
@@ -518,6 +548,7 @@ function compileBarocadInternal(
     parts: finalParts,
     instances,
     ...(anchorsMap.size > 0 ? { anchors: anchorsMapToRecord(anchorsMap) } : {}),
+    ...(datums.size > 0 ? { datums: datumsMapToRecord(datums) } : {}),
     ...(calloutsList.length > 0 ? { callouts: calloutsList } : {}),
     checks,
     materials: materialsList,
