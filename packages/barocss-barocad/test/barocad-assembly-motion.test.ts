@@ -4269,3 +4269,168 @@ test('cutaway quadrant round-trip preserves clipped decal geometry, topology, an
     );
   }
 });
+
+test('mirror across declared plane datums supports xy/xz/yz offsets, variant overrides, and rejects invalid usages (#6370)', () => {
+  // Exact non-zero offsets on yz, xz, xy plane datums
+  const cases = [
+    {
+      name: 'yz_offset',
+      src: [
+        'param off = 25',
+        'datum mid_x plane=yz x=off',
+        'box a size=[10, 8, 6] at=[5, 2, 1]',
+        'mirror b from a across mid_x keep=false',
+      ].join('\n'),
+      // a center: [5, 2, 1]; reflect across x=25 => x' = 2*25 - 5 = 45
+      expectedCenter: [45, 2, 1] as const,
+      expectedOrigin: [25, 0, 0] as const,
+      expectedNormal: [1, 0, 0] as const,
+    },
+    {
+      name: 'xz_offset',
+      src: [
+        'datum mid_y plane=xz y=-15',
+        'box a size=[10, 8, 6] at=[5, 2, 1]',
+        'mirror b from a across mid_y keep=false',
+      ].join('\n'),
+      // a center: [5, 2, 1]; reflect across y=-15 => y' = 2*(-15) - 2 = -32
+      expectedCenter: [5, -32, 1] as const,
+      expectedOrigin: [0, -15, 0] as const,
+      expectedNormal: [0, 1, 0] as const,
+    },
+    {
+      name: 'xy_offset',
+      src: [
+        'datum mid_z plane=xy z=40',
+        'box a size=[10, 8, 6] at=[5, 2, 1]',
+        'mirror b from a across mid_z keep=false',
+      ].join('\n'),
+      // a center: [5, 2, 1]; reflect across z=40 => z' = 2*40 - 1 = 79
+      expectedCenter: [5, 2, 79] as const,
+      expectedOrigin: [0, 0, 40] as const,
+      expectedNormal: [0, 0, 1] as const,
+    },
+  ];
+
+  for (const tc of cases) {
+    const res = compileBarocad(tc.src);
+    assert.equal(res.ok, true, `${tc.name}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    const mirrorNode = res.doc.nodes.find((n) => n.kind === 'mirror');
+    assert.ok(mirrorNode && mirrorNode.kind === 'mirror', `${tc.name}: missing mirror node`);
+    assert.deepEqual(mirrorNode.plane, {
+      origin: [...tc.expectedOrigin],
+      normal: [...tc.expectedNormal],
+    }, `${tc.name}: mirror node plane mismatch`);
+
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true, `${tc.name}: evaluateDoc failed`);
+    if (!ev.ok) continue;
+    assert.equal(ev.bodies.length, 1, `${tc.name}: expected 1 reflected body`);
+    const vol = ev.bodies[0].volume ?? 0;
+    assert.ok(Math.abs(vol - 480) < 1e-3, `${tc.name}: expected volume 480, got ${vol}`);
+    const bb = ev.bodies[0].mesh.bounds;
+    assert.ok(bb, `${tc.name}: missing bounding box`);
+    const center = [
+      (bb.min[0] + bb.max[0]) / 2,
+      (bb.min[1] + bb.max[1]) / 2,
+      (bb.min[2] + bb.max[2]) / 2,
+    ];
+    for (let i = 0; i < 3; i++) {
+      assert.ok(
+        Math.abs(center[i] - tc.expectedCenter[i]) < 1e-4,
+        `${tc.name}: axis ${i} center expected ${tc.expectedCenter[i]}, got ${center[i]}`,
+      );
+    }
+  }
+
+  // Zero-offset datum preserves canonical string plane & built-in plane remains untouched
+  const zeroRes = compileBarocad([
+    'datum mid_x plane=yz',
+    'box a size=[10, 8, 6] at=[15, 0, 0]',
+    'mirror b from a across mid_x keep=false',
+  ].join('\n'));
+  assert.equal(zeroRes.ok, true, zeroRes.ok ? '' : zeroRes.errors.join('; '));
+  if (zeroRes.ok) {
+    const mirrorNode = zeroRes.doc.nodes.find((n) => n.kind === 'mirror');
+    assert.ok(mirrorNode && mirrorNode.kind === 'mirror');
+    assert.equal(mirrorNode.plane, 'yz');
+  }
+
+  // Variant override updates datum offset used by mirror
+  const varSrc = [
+    'param off = 20',
+    'variant wide:',
+    '  param off = 50',
+    'datum mid_x plane=yz x=off',
+    'box a size=[10, 8, 6] at=[5, 0, 0]',
+    'mirror b from a across mid_x keep=false',
+  ].join('\n');
+  const varRes = compileBarocad(varSrc, undefined, { variant: 'wide' });
+  assert.equal(varRes.ok, true, varRes.ok ? '' : varRes.errors.join('; '));
+  if (varRes.ok) {
+    const mirrorNode = varRes.doc.nodes.find((n) => n.kind === 'mirror');
+    assert.ok(mirrorNode && mirrorNode.kind === 'mirror');
+    assert.deepEqual(mirrorNode.plane, { origin: [50, 0, 0], normal: [1, 0, 0] });
+    const ev = evaluateDoc(varRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const bb = ev.bodies[0].mesh.bounds;
+      // reflect x=5 across x=50 => x' = 95
+      const cx = (bb.min[0] + bb.max[0]) / 2;
+      assert.ok(Math.abs(cx - 95) < 1e-4, `expected variant center x=95, got ${cx}`);
+    }
+  }
+
+  // Mirror across plane datum inside part: template
+  const partRes = compileBarocad([
+    'datum sym_x plane=yz x=30',
+    'part bracket:',
+    '  box leg size=[8, 8, 8] at=[10, 0, 0]',
+    '  mirror leg_m from leg across sym_x keep=false',
+    'place bracket',
+  ].join('\n'));
+  assert.equal(partRes.ok, true, partRes.ok ? '' : partRes.errors.join('; '));
+  if (partRes.ok) {
+    const ev = evaluateDoc(partRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const bb = ev.bodies[0].mesh.bounds;
+      // reflect x=10 across x=30 => x' = 50
+      const cx = (bb.min[0] + bb.max[0]) / 2;
+      assert.ok(Math.abs(cx - 50) < 1e-4, `expected part mirror center x=50, got ${cx}`);
+    }
+  }
+
+  // Reject axis datum in mirror across
+  const axisErr = compileBarocad([
+    'datum hinge_axis axis=z at=[10, 0, 0]',
+    'box a size=[10, 8, 6] at=[5, 0, 0]',
+    'mirror b from a across hinge_axis',
+  ].join('\n'));
+  assert.equal(axisErr.ok, false);
+  if (!axisErr.ok) {
+    assert.match(axisErr.errors.join('\n'), /requires a plane datum, got axis datum/i);
+  }
+
+  // Reject conflicting offset= alongside plane datum
+  const conflictErr = compileBarocad([
+    'datum mid_x plane=yz x=25',
+    'box a size=[10, 8, 6] at=[5, 0, 0]',
+    'mirror b from a across mid_x offset=10',
+  ].join('\n'));
+  assert.equal(conflictErr.ok, false);
+  if (!conflictErr.ok) {
+    assert.match(conflictErr.errors.join('\n'), /cannot also specify offset=/i);
+  }
+
+  // Reject non-finite offset on direct mirror
+  const nonFiniteErr = compileBarocad([
+    'box a size=[10, 8, 6] at=[5, 0, 0]',
+    'mirror b from a across yz offset=NaN',
+  ].join('\n'));
+  assert.equal(nonFiniteErr.ok, false);
+  if (!nonFiniteErr.ok) {
+    assert.match(nonFiniteErr.errors.join('\n'), /finite|NaN|Unknown|offset/i);
+  }
+});

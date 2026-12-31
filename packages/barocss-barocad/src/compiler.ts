@@ -52,6 +52,7 @@ import {
   parseDatumDeclarations,
   rewriteCutawayDatumRefs,
   rewriteMateAxisDatumRefs,
+  rewriteMirrorDatumRefs,
   rewriteRenderSectionDatumRefs,
   rewriteSketchDatumRefs,
 } from './compiler/datumBuilder.js';
@@ -253,7 +254,7 @@ function compileBarocadInternal(
   emitterState.hoistedParamLines = hoistedParamLines;
   const datums = parseDatumDeclarations(datumLines, topEnv, errors);
   const topLevelLines = datums.size > 0
-    ? rewriteSketchDatumRefs(topLevelLinesAfterDatum, datums, errors)
+    ? rewriteMirrorDatumRefs(rewriteSketchDatumRefs(topLevelLinesAfterDatum, datums, errors), datums, errors)
     : topLevelLinesAfterDatum;
   const resolvedCutawayLines = datums.size > 0
     ? rewriteCutawayDatumRefs(cutawayLines, datums, errors)
@@ -266,7 +267,7 @@ function compileBarocadInternal(
     : partitioned.rawMateLines;
   if (datums.size > 0) {
     for (const tpl of partitioned.partOrder) {
-      const rewrittenBody = rewriteSketchDatumRefs(tpl.bodyLines, datums, errors);
+      const rewrittenBody = rewriteMirrorDatumRefs(rewriteSketchDatumRefs(tpl.bodyLines, datums, errors), datums, errors);
       tpl.bodyLines.splice(0, tpl.bodyLines.length, ...rewrittenBody);
     }
   }

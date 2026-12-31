@@ -126,6 +126,7 @@ export const VALID_DRAFT_KEYS: ReadonlySet<string> = new Set([
 
 export const VALID_MIRROR_KEYS: ReadonlySet<string> = new Set([
   'keep',
+  'offset',
   'rot',
   'at',
   'color',

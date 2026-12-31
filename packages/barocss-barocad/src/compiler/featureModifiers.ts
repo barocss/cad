@@ -225,6 +225,21 @@ export function tryEmitBodyModifierStatement(
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_MIRROR_KEYS, 'mirror');
     const keep = parseStrictBoolOption(kv.keep, 'keep', 'mirror') ?? true;
+    const rawOffset = kv.offset !== undefined
+      ? evalLengthExpr(kv.offset, env, 'mirror offset')
+      : 0;
+    if (!Number.isFinite(rawOffset)) {
+      throw new Error(`mirror offset must be finite, got "${kv.offset}"`);
+    }
+    const offset = Object.is(rawOffset, -0) ? 0 : rawOffset;
+    const mirrorPlane: 'xy' | 'xz' | 'yz' | { origin: [number, number, number]; normal: [number, number, number] } =
+      offset === 0
+        ? plane
+        : plane === 'yz'
+          ? { origin: [offset, 0, 0], normal: [1, 0, 0] }
+          : plane === 'xz'
+            ? { origin: [0, offset, 0], normal: [0, 1, 0] }
+            : { origin: [0, 0, offset], normal: [0, 0, 1] };
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot');
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'mirror at');
     const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
@@ -247,7 +262,7 @@ export function tryEmitBodyModifierStatement(
         const mIdx = ctx.pushNode({
           kind: 'mirror',
           parent: { node: mirrorParentNodeIdx, side: `part${k}` as const },
-          plane,
+          plane: mirrorPlane,
           keep: false,
         });
         const finalIdx = ctx.applyTransforms(mIdx, rot, at, 'solid');
@@ -265,7 +280,7 @@ export function tryEmitBodyModifierStatement(
     const mirrorIdx = ctx.pushNode({
       kind: 'mirror',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
-      plane,
+      plane: mirrorPlane,
       keep,
     });
     target.consumed = true;
