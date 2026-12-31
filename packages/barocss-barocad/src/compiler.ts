@@ -45,6 +45,7 @@ import {
   extractCutawayLines,
   parseCutawayDirectives,
 } from './compiler/cutawayBuilder.js';
+import { applyExplodeDirective, extractExplodeLines, parseExplodeDirective } from './compiler/explodeBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
 import {
   DEFAULT_MAX_IMPORT_DEPTH,
@@ -222,12 +223,13 @@ function compileBarocadInternal(
   detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   const { cutawayLines, remainingLines: topLevelLinesWithoutCutaway } = extractCutawayLines(partitioned.topLevelLines);
-  const hoistedParamLines = hoistAndEvaluateTopLevelParams(topLevelLinesWithoutCutaway, emitterState);
+  const { explodeLines, remainingLines: topLevelLines } = extractExplodeLines(topLevelLinesWithoutCutaway);
+  const hoistedParamLines = hoistAndEvaluateTopLevelParams(topLevelLines, emitterState);
   emitterState.hoistedParamLines = hoistedParamLines;
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
   // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
-  emitGeometryLines(topLevelLinesWithoutCutaway, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
+  emitGeometryLines(topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
 
   // Parse `render:` block after params are evaluated.
   const initialRenderSpec = parseRenderSpec(partitioned.renderLines, topEnv, warnings, errors);
@@ -333,11 +335,12 @@ function compileBarocadInternal(
     warnings,
   );
 
-  // Validate assembly mates, simulation study blocks, and guided tour storyboards.
+  // Validate assembly mates, simulation study blocks, guided tour storyboards, and explode directive.
   const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings, anchorsMap);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
   const toursList = parseTourSpecs(partitioned.tourBlocks, topEnv, params, emittedBodies, partsList, anchorsMap, errors);
   const cutawaySpecs = parseCutawayDirectives(cutawayLines, topEnv, errors);
+  const explodeDirective = parseExplodeDirective(explodeLines, topEnv, errors);
 
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   if (nodes.length === 0) {
@@ -367,9 +370,9 @@ function compileBarocadInternal(
   if (connectorRowsMap.size > 0) {
     base.connectors = { version: 1, rows: [...connectorRowsMap.values()] };
   }
-  const doc = prefixDoc(base, nodes.length);
+  let doc = prefixDoc(base, nodes.length);
 
-  const { expectedBodyCount, renderSpec } = attachBodiesRenderAndMatesToDoc(
+  const { expectedBodyCount, renderSpec: initialAttachedRenderSpec } = attachBodiesRenderAndMatesToDoc(
     doc,
     emittedBodies,
     initialRenderSpec,
@@ -380,12 +383,13 @@ function compileBarocadInternal(
     calloutsList,
     warnings,
   );
+  let renderSpec = initialAttachedRenderSpec;
   attachToursToDoc(doc, toursList);
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
   const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);
   registerCompiledFlexPipes(doc, resolvedFlexPipes);
 
-  const evalRes = evaluateBarocadDocCached(doc);
+  let evalRes = evaluateBarocadDocCached(doc);
   if (!evalRes.ok || evalRes.bodies.length === 0) {
     let evalErr: string;
     if (!evalRes.ok) {
@@ -407,6 +411,21 @@ function compileBarocadInternal(
     }
     kernelErrors.push(evalErr);
     return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
+  }
+
+  if (explodeDirective) {
+    const explodeOut = applyExplodeDirective(explodeDirective, doc, evalRes, emittedBodies, errors, renderSpec);
+    if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
+    if (explodeOut.changed) {
+      doc = explodeOut.doc;
+      renderSpec = explodeOut.renderSpec;
+      evalRes = evaluateBarocadDocCached(doc);
+      if (!evalRes.ok || evalRes.bodies.length === 0) {
+        const evalErr = !evalRes.ok ? formatKernelEvalError(evalRes.error) : 'Explode evaluated to 0 solid bodies';
+        kernelErrors.push(evalErr);
+        return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
+      }
+    }
   }
 
   if (deferredAssemblyChecks.length > 0) {
