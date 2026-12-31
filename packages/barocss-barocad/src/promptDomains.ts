@@ -48,7 +48,7 @@ variant <name>:
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [finish=<id>]
 part <name> [material=<m>] [process="<str>"] [finish_spec="<str>"] [tol="<str>"] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
-place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush=true]] [coaxial=<host>.<bore|axis>]
+place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush|flush=true]] [coaxial=<host>.<bore|axis>]
   [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]] [material=<m>]
 cutaway {plane=x|y|z [offset=<e>] [keep=positive|negative] | quadrant=[±a,±b] [offset=[o1,o2]]} [exclude=[id,...]]
 explode {grid=true [z_ground=true|false] [gap=<e>] | axis=<x|y|z> [factor=<n>] [from=<id>]}
@@ -246,7 +246,7 @@ material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1]
     walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted
   [transmission=0..1] [ior=1..3] [film=0..1]
   [finish=none|carbon_weave|brushed_metal|cast_grain|knurled|leather_grain|bead_blasted|straight_knurl|wire_mesh|wood_grain|turned|machined|brushed|cast|sand-cast|blasted]
-  [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z]  # finish=turned + finish_axis=x|y|z; wood_grain: 3D concentric cathedral veins
+  [finish_scale=<num>] [finish_strength=0..1] [finish_axis=x|y|z] [brush_dir=u|v] [mapping=triplanar|radial|axis]  # finish=turned + finish_axis=x|y|z; non-none finish req.; wood_grain: 3D concentric cathedral veins
   [alpha_cutout=true|false|0..0.85] [open_area=0..0.85]  # requires finish=wire_mesh
 render:
   look dark-rim | studio-white | matte-black | warm-hero | cad-clay
@@ -263,7 +263,7 @@ part <name> [color=...] [material=<m>] [process="<str>"] [finish_spec="<str>"] [
   <geometry/let>
 subassembly <name> [color=...] [material=<m>] [at=...] [rot=...]:
   place <tpl> [as <id>] [at=...] [rot=...] [material=<m>] | repeat ... | mate ...
-place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush=true]] [coaxial=<host>.<bore|bore_<n>|shaft|axis|<face>>]
+place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush|flush=true]] [coaxial=<host>.<bore|bore_<n>|shaft|axis|<face>>]
   [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]  # mirror reflects seed at/rot even if mirror_keep=false (pass pre-mirror coords)
   [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])] [material=<m>]
 cutaway {plane=x|y|z [offset=<e>] [keep=positive|negative] | quadrant=[±a,±b] [offset=[o1,o2]]} [exclude=[id,...]]  # plane=x|y|z only (not xy|xz|yz); keep= invalid with quadrant
