@@ -431,6 +431,7 @@ export function createDecompileTransformContext(
   const nodes = doc.nodes ?? [];
   const consumers = new Map<number, number[]>();
   for (let i = 0; i < nodes.length; i++) {
+    if (!nodes[i] || nodes[i].suppressed) continue;
     for (const pIdx of parentIndicesOf(nodes[i])) {
       const arr = consumers.get(pIdx);
       if (arr) arr.push(i);

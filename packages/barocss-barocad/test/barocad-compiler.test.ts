@@ -3506,3 +3506,90 @@ test('#6309 material brush_dir and mapping compile, round-trip, preserve preset 
     }
   }
 });
+
+test('#6344 #6342 #6338 cutaway culled bodies and #6339 #6347 explode decals round-trip with exact body and appearance counts', () => {
+  // #6344: cutaway plane=y culls completely enclosed bolt; decompile -> recompile must keep 1 body
+  const src6344 = [
+    'part base:',
+    '  box b size=[40,40,10] at=[0,0,5]',
+    'part bolt:',
+    '  cylinder h r=3 h=4 axis=z at=[0,0,2]',
+    'place base as p at=[0,0,0]',
+    'place bolt as b_neg on p.top flush at=[0,-12,0]',
+    'cutaway plane=y offset=0 keep=positive',
+  ].join('\n');
+  const v6344 = verifyBarocadScript(src6344, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6344.ok, true, `#6344 failed: ${v6344.errors.join('; ')}`);
+  assert.equal(v6344.bodyCount, 1);
+
+  // #6342: cutaway plane=x culls inner_right; decompile -> recompile must keep 2 bodies
+  const src6342 = [
+    'part housing:',
+    '  box b1 size=[40, 40, 20] at=[0, 0, 10]',
+    'part inner_right:',
+    '  box b2 size=[8, 8, 8] at=[10, 0, 10]',
+    'part inner_left:',
+    '  box b3 size=[8, 8, 8] at=[-10, 0, 10]',
+    'cutaway plane=x offset=0 keep=negative',
+  ].join('\n');
+  const v6342 = verifyBarocadScript(src6342, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6342.ok, true, `#6342 failed: ${v6342.errors.join('; ')}`);
+  assert.equal(v6342.bodyCount, 2);
+
+  // #6338: cutaway quadrant=[+x, -y] culls foot_fr; decompile -> recompile must keep 2 bodies
+  const src6338 = [
+    'part foot_tpl:',
+    '  rubber_foot rf od=14 h=4 taper_deg=8 anchor=base',
+    'place foot_tpl as foot_fl at=[45, 28, 0]',
+    'place foot_tpl as foot_fr at=[45, -28, 0]',
+    'part sump_tpl:',
+    '  box body size=[116, 78, 26] anchor=base',
+    'place sump_tpl as sump at=[0, 0, 4]',
+    'cutaway quadrant=[+x, -y] offset=[0, 0]',
+  ].join('\n');
+  const v6338 = verifyBarocadScript(src6338, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6338.ok, true, `#6338 failed: ${v6338.errors.join('; ')}`);
+  assert.equal(v6338.bodyCount, 2);
+
+  // #6347 & #6339: explode remaps barocad:decal:<decalKey> -> hostKey; decompile must preserve textDecal body & appearance
+  for (const [label, explodeLine] of [
+    ['#6347 explode grid', 'explode grid=true z_ground=true gap=22'],
+    ['#6339 explode axis=z', 'explode axis=z factor=1.9 from=base'],
+  ] as const) {
+    const src = [
+      'material ink_white base="#f0f2f5" metalness=0.0 roughness=0.45',
+      'part base_plate:',
+      '  box base_body size=[60, 50, 8] at=[0, 0, 4]',
+      'part lid_plate:',
+      '  box lid_body size=[48, 40, 4] at=[0, 0, 2]',
+      '  engrave lid_body text="PMU-1" face=top size=9 depth=0.3 mode=decal material=ink_white at=[0, 0]',
+      'place base_plate as base',
+      'place lid_plate as lid on base.top flush',
+      explodeLine,
+    ].join('\n');
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `${label} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    const dsl = decompileStudioDocToBarocad(c1.doc);
+    assert.match(dsl, /engrave\s+\S+\s+text="PMU-1".*mode=decal/, `${label} dropped textDecal:\n${dsl}`);
+    const v = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v.bodyCount, 3, `${label} bodyCount mismatch`);
+    for (const err of v.errors) {
+      assert.doesNotMatch(err, /body count mismatch|material appearances count mismatch/i, `${label} unexpected mismatch: ${err}`);
+    }
+    const c2 = compileBarocad(dsl);
+    assert.equal(c2.ok, true, `${label} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (c2.ok) {
+      assert.equal(
+        c2.evalResult?.ok ? c2.evalResult.bodies.length : -1,
+        c1.evalResult?.ok ? c1.evalResult.bodies.length : -2,
+        `${label} recompile body count mismatch`,
+      );
+      assert.equal(
+        Object.keys(c2.render?.bodyAppearances ?? {}).length,
+        Object.keys(c1.render?.bodyAppearances ?? {}).length,
+        `${label} bodyAppearances count mismatch`,
+      );
+    }
+  }
+});
