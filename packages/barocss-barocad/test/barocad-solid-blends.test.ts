@@ -3464,3 +3464,131 @@ part glass_bulb:
   assert.equal(rt.ok, true, rt.errors.join('; '));
   assert.equal(rt.exactTextFixedPoint, true);
 });
+
+test('assembly-wide solid cutaway slices plane half-spaces with exact volume and strict B-Rep validity (#6307)', () => {
+  // 1. Half cutaway on a centered 40x40x40 box along plane=y offset=0 keep=positive -> 32,000 mm^3
+  const halfSrc = `
+box block size=[40, 40, 40] at=[0, 0, 0]
+cutaway plane=y offset=0 keep=positive
+`;
+  const halfRes = compileBarocad(halfSrc);
+  assert.equal(halfRes.ok, true, halfRes.ok ? '' : halfRes.errors.join('; '));
+  if (!halfRes.ok) return;
+  assert.equal(halfRes.kernelErrors.length, 0);
+  const halfEv = evaluateDoc(halfRes.doc, 1);
+  assert.equal(halfEv.ok, true);
+  if (!halfEv.ok) return;
+  assert.equal(halfEv.bodies.length, 1);
+  const halfVol = halfEv.bodies[0].volume;
+  assert.ok(Math.abs(halfVol - 32000) < 1e-2, `expected half cutaway volume 32000 mm^3, got ${halfVol}`);
+  for (const pb of partBreps(halfRes.doc)) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+  }
+
+  // 2. Non-zero offset with keep=negative: x in [-20, 5] -> 25 * 40 * 40 = 40,000 mm^3
+  const offsetSrc = `
+param cut_x = 5
+box block size=[40, 40, 40] at=[0, 0, 0]
+cutaway plane=x offset=cut_x keep=negative
+`;
+  const offRes = compileBarocad(offsetSrc);
+  assert.equal(offRes.ok, true, offRes.ok ? '' : offRes.errors.join('; '));
+  if (!offRes.ok) return;
+  assert.equal(offRes.kernelErrors.length, 0);
+  const offEv = evaluateDoc(offRes.doc, 1);
+  assert.equal(offEv.ok, true);
+  if (!offEv.ok) return;
+  assert.equal(offEv.bodies.length, 1);
+  const offVol = offEv.bodies[0].volume;
+  assert.ok(Math.abs(offVol - 40000) < 1e-2, `expected offset cutaway volume 40000 mm^3, got ${offVol}`);
+  for (const pb of partBreps(offRes.doc)) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+  }
+
+  // 3. Disjoint body outside the cut zone keeps 100% original volume
+  const disjointSrc = `
+box near_box size=[40, 40, 40] at=[0, 0, 0]
+box far_box size=[10, 10, 10] at=[0, 80, 0]
+cutaway plane=y offset=0 keep=positive
+`;
+  const djRes = compileBarocad(disjointSrc);
+  assert.equal(djRes.ok, true, djRes.ok ? '' : djRes.errors.join('; '));
+  if (!djRes.ok) return;
+  const djEv = evaluateDoc(djRes.doc, 1);
+  assert.equal(djEv.ok, true);
+  if (!djEv.ok) return;
+  assert.equal(djEv.bodies.length, 2);
+  const vols = djEv.bodies.map((b) => b.volume).sort((a, b) => a - b);
+  assert.ok(Math.abs(vols[0] - 1000) < 1e-2, `expected disjoint far_box volume 1000 mm^3, got ${vols[0]}`);
+  assert.ok(Math.abs(vols[1] - 32000) < 1e-2, `expected near_box cutaway volume 32000 mm^3, got ${vols[1]}`);
+  for (const pb of partBreps(djRes.doc)) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+  }
+});
+
+test('assembly-wide solid cutaway quadrant removes exact 1/4 volume and honors exclude (#6307)', () => {
+  const baseSrc = `
+cylinder outer_tube r=20 h=30 axis=z at=[0, 0, 0]
+cylinder inner_bore r=12 h=40 axis=z at=[0, 0, 0]
+subtract outer_tube inner_bore
+cylinder shaft r=8 h=50 axis=z at=[0, 0, 0]
+`;
+  const baseRes = compileBarocad(baseSrc);
+  assert.equal(baseRes.ok, true, baseRes.ok ? '' : baseRes.errors.join('; '));
+  if (!baseRes.ok) return;
+  const baseEv = evaluateDoc(baseRes.doc, 1);
+  assert.equal(baseEv.ok, true);
+  if (!baseEv.ok) return;
+  assert.equal(baseEv.bodies.length, 2);
+  const origTubeVol = Math.max(...baseEv.bodies.map((b) => b.volume));
+  const origShaftVol = Math.min(...baseEv.bodies.map((b) => b.volume));
+
+  const cutSrc = `${baseSrc}
+cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[shaft]
+`;
+  const cutRes = compileBarocad(cutSrc);
+  assert.equal(cutRes.ok, true, cutRes.ok ? '' : cutRes.errors.join('; '));
+  if (!cutRes.ok) return;
+  assert.equal(cutRes.kernelErrors.length, 0);
+  const cutEv = evaluateDoc(cutRes.doc, 1);
+  assert.equal(cutEv.ok, true);
+  if (!cutEv.ok) return;
+  assert.equal(cutEv.bodies.length, 2);
+
+  const byName = new Map<string, number>();
+  for (const b of cutEv.bodies) {
+    const name = cutRes.doc.bodies?.[b.key]?.name ?? b.key;
+    byName.set(name, b.volume);
+  }
+  const tubeVol = byName.get('outer_tube');
+  const shaftVol = byName.get('shaft');
+  assert.ok(tubeVol !== undefined && shaftVol !== undefined, `expected outer_tube and shaft bodies, got ${[...byName.keys()].join(', ')}`);
+  const tubeRatio = tubeVol / origTubeVol;
+  const shaftRatio = shaftVol / origShaftVol;
+  assert.ok(Math.abs(tubeRatio - 0.75) < 1e-3, `expected outer_tube 75% volume remaining, got ${(tubeRatio * 100).toFixed(4)}%`);
+  assert.ok(Math.abs(shaftRatio - 1.0) < 1e-6, `expected excluded shaft 100% volume remaining, got ${(shaftRatio * 100).toFixed(6)}%`);
+  for (const pb of partBreps(cutRes.doc)) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+  }
+});
+
+test('assembly-wide solid cutaway rejects invalid directive combinations (#6307)', () => {
+  const cases: { name: string; directive: string }[] = [
+    { name: 'plane + quadrant', directive: 'cutaway plane=x quadrant=[+x, -y]' },
+    { name: 'invalid keep', directive: 'cutaway plane=y keep=sideways' },
+    { name: 'duplicate quadrant axis', directive: 'cutaway quadrant=[+x, -x]' },
+    { name: 'non-finite offset', directive: 'cutaway plane=z offset=Infinity' },
+    { name: 'NaN offset', directive: 'cutaway plane=z offset=NaN' },
+    { name: 'unknown key', directive: 'cutaway plane=x bogus=1' },
+    { name: 'missing plane and quadrant', directive: 'cutaway offset=5' },
+    { name: 'keep with quadrant', directive: 'cutaway quadrant=[+x, +y] keep=positive' },
+  ];
+  for (const tc of cases) {
+    const res = compileBarocad(`box b size=[20, 20, 20]\n${tc.directive}`);
+    assert.equal(res.ok, false, `expected failure for ${tc.name}`);
+  }
+});

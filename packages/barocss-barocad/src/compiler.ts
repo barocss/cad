@@ -40,6 +40,11 @@ import {
   parseStudySpecs,
 } from './compiler/renderMatesStudies.js';
 import { attachToursToDoc, parseTourSpecs } from './compiler/tourBuilder.js';
+import {
+  applyCutawayDirectives,
+  extractCutawayLines,
+  parseCutawayDirectives,
+} from './compiler/cutawayBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
 import {
   DEFAULT_MAX_IMPORT_DEPTH,
@@ -216,12 +221,13 @@ function compileBarocadInternal(
   // forward references & flexible declaration order, #6080), and pre-resolve template anchors.
   detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
-  const hoistedParamLines = hoistAndEvaluateTopLevelParams(partitioned.topLevelLines, emitterState);
+  const { cutawayLines, remainingLines: topLevelLinesWithoutCutaway } = extractCutawayLines(partitioned.topLevelLines);
+  const hoistedParamLines = hoistAndEvaluateTopLevelParams(topLevelLinesWithoutCutaway, emitterState);
   emitterState.hoistedParamLines = hoistedParamLines;
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
   // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
-  emitGeometryLines(partitioned.topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
+  emitGeometryLines(topLevelLinesWithoutCutaway, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
 
   // Parse `render:` block after params are evaluated.
   const initialRenderSpec = parseRenderSpec(partitioned.renderLines, topEnv, warnings, errors);
@@ -331,11 +337,16 @@ function compileBarocadInternal(
   const matesList = parseMateSpecs(partitioned.rawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings, anchorsMap);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
   const toursList = parseTourSpecs(partitioned.tourBlocks, topEnv, params, emittedBodies, partsList, anchorsMap, errors);
+  const cutawaySpecs = parseCutawayDirectives(cutawayLines, topEnv, errors);
 
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   if (nodes.length === 0) {
     const msg = 'BaroCAD script produced no 3D geometry nodes.';
     return { ok: false, errors: [msg], kernelErrors: [msg], diagnostic: classifyBarocadError(msg, { source }) };
+  }
+
+  if (cutawaySpecs.length > 0) {
+    applyCutawayDirectives(cutawaySpecs, emittedBodies, sliceCtx, warnings, rawInstances);
   }
 
   const base = emptyDoc();
