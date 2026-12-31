@@ -6775,3 +6775,48 @@ test('#6397 v0.5.157 prompt parity: gear anchor, mirror datum, extrude/rib draft
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   assert.ok(Math.max(...BAROCAD_CORE_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#6402/#6403 prompt parity: gusset clip>=leg for weld_bead and sheet_dimple bottom-left [0,0] origin', () => {
+  // #6402: gusset [clip=<e>] required when combined with weld_bead (clip >= leg)
+  assert.ok(BAROCAD_DOMAIN_PACKS.sheet_frame.includes('gusset <id> on <frameId> point=<idx> legs=[l1,l2] t=<e> [clip=<e>]'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.sheet_frame.includes('clip>=leg'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('gusset <id> on <frameId> point=<idx> legs=[l1,l2] t=<e> [clip=<e>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('clip>=leg'));
+
+  // #6402 compiler parity: default clip=0 fails BEAD_SIZE with weld_bead, clip >= leg passes
+  const gussetBase = [
+    'frame fr path=[[0,0,0],[0,0,140],[120,0,140]] profile=ibeam size=[40,30] wall=4 web=4 corner=butt',
+    'gusset g1 on fr point=1 legs=[40,40] t=5',
+    'weld_bead wb1 on fr gusset=g1 leg=2',
+  ].join('\n');
+  const gussetClip0 = compileBarocad(gussetBase);
+  assert.equal(gussetClip0.ok, false);
+  if (!gussetClip0.ok) {
+    assert.match(gussetClip0.errors.join('\n'), /BEAD_SIZE/);
+  }
+  const gussetClipOk = compileBarocad(
+    gussetBase.replace('legs=[40,40] t=5', 'legs=[40,40] t=5 clip=5'),
+  );
+  assert.equal(gussetClipOk.ok, true, gussetClipOk.ok ? '' : gussetClipOk.errors.join('; '));
+
+  // #6403: sheet_dimple at=[u,v] measured from bottom-left [0,0] corner origin
+  assert.ok(BAROCAD_DOMAIN_PACKS.sheet_frame.includes('at=[u,v] from bottom-left [0,0]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('at=[u,v] from bottom-left [0,0]'));
+
+  // #6403 compiler parity: at=[0,0] fails out-of-bounds, at=[70,45] (center of 140x90) passes
+  const dimpleAt0 = compileBarocad(
+    'sketch p on xy:\n  rect w=140 h=90\nsheet sh from p t=2 r=2 k=0.5\nsheet_dimple sh shape=round size=12 depth=3 hole_d=5 at=[0, 0] face=top',
+  );
+  assert.equal(dimpleAt0.ok, false);
+  const dimpleAtCenter = compileBarocad(
+    'sketch p on xy:\n  rect w=140 h=90\nsheet sh from p t=2 r=2 k=0.5\nsheet_dimple sh shape=round size=12 depth=3 hole_d=5 at=[70, 45] face=top',
+  );
+  assert.equal(dimpleAtCenter.ok, true, dimpleAtCenter.ok ? '' : dimpleAtCenter.errors.join('; '));
+
+  // Prompt budget checks
+  assert.ok(BAROCAD_CORE_PROMPT.split('\n').length <= 120, `BAROCAD_CORE_PROMPT lines=${BAROCAD_CORE_PROMPT.split('\n').length}`);
+  assert.ok(buildBarocadPrompt({ domains: ['enclosure'] }).split('\n').length <= 160);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `BAROCAD_SYSTEM_PROMPT len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+  assert.ok(Math.max(...BAROCAD_CORE_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});

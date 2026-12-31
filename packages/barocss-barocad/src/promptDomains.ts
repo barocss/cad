@@ -157,7 +157,7 @@ thread <targetId> [spec="..."] [d=<nominalD> pitch=<p>] length=<len> [internal=t
 frame <id> path=[[x,y,z],...] [segments=[[i,j],...]] [profile=rect|round|ibeam|channel|angle]
   [size=[w,h](rect/angle)|[h,w](ibeam/channel)|od=<e>] [wall=<e> web=<e>] [corner=miter|butt|cope] [tee=butt|cope|none] [gap=<e>] [closed=true]
 tslot <id> path=[[x,y,z],...] size=<e> [cells=1|2] [open_slots=0..4] [undercut=<e>] [corner=miter|butt|cope] [closed=true]
-gusset <id> on <frameId> point=<idx> legs=[l1,l2] t=<e>
+gusset <id> on <frameId> point=<idx> legs=[l1,l2] t=<e> [clip=<e>]  # weld_bead needs clip>=leg
 end_cap <id> on <frameId> member=<idx> [end=start|end] [fit=over|inset] t=<e>
 frame_base_plate <id> on <targetId> [member=<idx>] [face=bottom|...] [center=[u,v]] w=<e> len=<e> t=<e>
   [r=<e> bolts=4-bolt|2-bolt|none bolt_d=<e> margin=<e> angle=<deg> join=true]
@@ -177,7 +177,7 @@ hem <targetId> edge=<e> [type=closed|open|teardrop|rolled] [len=<e>] [gap=<e>] [
 corner_relief <targetId> [type=circular|rectangular|obround|tear] [r=<e>|size=<e>] [edge=...] [as <id>]
 sheet_jog <targetId> edge=<e> offset=<e> [len=<e> angle=<deg> r=<e> dir=up|down] [as <id>]
 louver <targetId> w=<e> h=<e> [depth=<e>] [count=<n>] [spacing=<e>] [at=[x,y[,z]]] [face=top] [dir=up|down] [as <id>]
-sheet_dimple <targetId> [shape=round|rectangle|hex] [size=<e> depth=<e> hole_d=<e>] [at=[u,v]] [face=...] [as <id>]  # at=[u,v] face coords
+sheet_dimple <targetId> [shape=round|rectangle|hex] [size=<e> depth=<e> hole_d=<e>] [at=[u,v]] [face=...] [as <id>]  # at=[u,v] from bottom-left [0,0]
 sheet_bead <targetId> {from=<sId>|path=[...]} [w=<e> depth=<e> draft=<deg> fillet_r=<e>] [face=...] [as <id>]
 sheet_gusset <targetId> [w=<e> leg1=<e> leg2=<e> count=<n> stamped=true|false] [face=...] [as <id>]
 sheet_extruded_hole <targetId> [d=<e> h=<e> wall=<e> flare=<mm>] [face=...] [as <id>]
