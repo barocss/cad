@@ -71,7 +71,7 @@ export function shellWallFieldsProblem(node: Record<string, unknown>): string | 
       Object.keys(parent).length !== 2) {
       return 'Per-face Shell needs a valid solid parent body.';
     }
-    if (!Array.isArray(open) || open.some(name => typeof name !== 'string' || !name || name.includes('+') || /#\d+$/.test(name)) ||
+    if (!Array.isArray(open) || open.some(name => typeof name !== 'string' || !name || name.includes('+')) ||
       new Set(open).size !== open.length) {
       return 'Per-face Shell needs distinct logical face names without seam halves.';
     }
@@ -79,7 +79,7 @@ export function shellWallFieldsProblem(node: Record<string, unknown>): string | 
       return 'Per-face Shell join must be Sharp or Round.';
     }
     if (!isObj(walls) || Object.keys(walls).length === 0 ||
-      Object.keys(walls).some(name => !name || name.includes('+') || /#\d+$/.test(name) || open.includes(name)) ||
+      Object.keys(walls).some(name => !name || name.includes('+') || open.includes(name)) ||
       !Object.values(walls).every(value => typeof value === 'number' && Number.isFinite(value) && value > 0)) {
       return 'Per-face Shell needs positive finite wall thicknesses for every kept logical face.';
     }

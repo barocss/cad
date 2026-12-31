@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
+import { brepMassProperties, checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { filterTargetEdges } from '../src/compiler/edgeFilterClassification.ts';
@@ -4883,5 +4883,61 @@ test('variable-radius fillet r1=/r2= compiles genuine radii stations, passes str
     if (!r.ok) {
       assert.match(r.errors.join('\n'), tc.re, `unexpected error for:\n${tc.src}`);
     }
+  }
+});
+
+test('#6428 #6429: multi-thickness shell works on n10+ node IDs and after vertical fillet with exact B-Rep face names', () => {
+  // #6428: 10 preceding boxes assign n30+ to bay; sliceMeshRemap must remap shell-walls open/walls/sigs.
+  const src6428 = [
+    ...Array.from({ length: 10 }, (_, i) => `box d${i} size=[5,5,5] at=[${i * 10},0,0] anchor=base`),
+    'box bay size=[28,36,20] anchor=base at=[87,0,0]',
+    'shell bay t=3 floor_t=5 face_thickness={left=4} open=top',
+  ].join('\n');
+  const r1 = compileBarocad(src6428);
+  assert.equal(r1.ok, true, r1.ok ? '' : r1.errors.join('\n'));
+  if (r1.ok) {
+    const bay = partBreps(r1.doc).at(-1)!;
+    const vol1 = brepMassProperties(bay.brep, 1).volume;
+    assert.ok(Math.abs(vol1 - 10590) < 1e-4, `expected 10590 mm^3, got ${vol1}`);
+    assert.equal(checkBrep(bay.brep, { strict: true }).valid, true);
+    const r1Rt = compileBarocad(decompileStudioDocToBarocad(r1.doc));
+    assert.equal(r1Rt.ok, true, r1Rt.ok ? '' : r1Rt.errors.join('\n'));
+    if (r1Rt.ok) {
+      const vol1Rt = brepMassProperties(partBreps(r1Rt.doc).at(-1)!.brep, 1).volume;
+      assert.ok(Math.abs(vol1Rt - vol1) < 1e-4, `round-trip volume drift: ${vol1} vs ${vol1Rt}`);
+    }
+  }
+
+  // #6429: fillet r=6 > wall t=4 preserves n3.face#1..#4 into shell-walls v2 & perFaceShell.
+  const src6429Ok = [
+    'box ch size=[110,72,22] anchor=base at=[0,0,4]',
+    'fillet ch r=6 edges=vertical',
+    'shell ch t=4 floor_t=6 open=top',
+  ].join('\n');
+  const r2 = compileBarocad(src6429Ok);
+  assert.equal(r2.ok, true, r2.ok ? '' : r2.errors.join('\n'));
+  if (r2.ok) {
+    const ch = partBreps(r2.doc)[0];
+    const vol2 = brepMassProperties(ch.brep, 1).volume;
+    assert.equal(checkBrep(ch.brep, { strict: true }).valid, true);
+    const r2Rt = compileBarocad(decompileStudioDocToBarocad(r2.doc));
+    assert.equal(r2Rt.ok, true, r2Rt.ok ? '' : r2Rt.errors.join('\n'));
+    if (r2Rt.ok) {
+      const vol2Rt = brepMassProperties(partBreps(r2Rt.doc)[0].brep, 1).volume;
+      assert.ok(Math.abs(vol2Rt - vol2) < 1e-4, `round-trip volume drift: ${vol2} vs ${vol2Rt}`);
+    }
+  }
+
+  // #6429: fillet r=4 == wall t=4 must resolve n3.face#1..#4 and report [OFFSET_FOLDS], not unknown face "n3.face".
+  const src6429Fold = [
+    'box ch size=[110,72,22] anchor=base at=[0,0,4]',
+    'fillet ch r=4 edges=vertical',
+    'shell ch t=4 floor_t=6 open=top',
+  ].join('\n');
+  const r3 = compileBarocad(src6429Fold);
+  assert.equal(r3.ok, false);
+  if (!r3.ok) {
+    assert.match(r3.errors.join('\n'), /OFFSET_FOLDS/);
+    assert.equal(/unknown face "n3\.face"/i.test(r3.errors.join('\n')), false);
   }
 });

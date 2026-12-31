@@ -1,5 +1,5 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
-import type { Sig } from '@barocss/cad-model/engine';
+import type { Brep, Sig } from '@barocss/cad-model/engine';
 import { dot3, evalLengthExpr } from './parseHelpers.js';
 import {
   SHELL_OPEN_DIRS,
@@ -124,8 +124,9 @@ function registerLogicalFace(
   },
   name: string,
   sig: Sig,
+  allowIndexed = false,
 ): void {
-  if (!name || name.includes('+') || /#\d+$/.test(name)) {
+  if (!name || name.includes('+') || (!allowIndexed && /#\d+$/.test(name))) {
     throw new Error(`shell multi-thickness cannot address face "${name}"`);
   }
   if (!Number.isFinite(sig.s) || !(sig.s > 0)) {
@@ -155,7 +156,36 @@ function registerLogicalFace(
   }
 }
 
-function extractLogicalFaces(body: SliceBody): LogicalFaceInfo {
+function extractBrepLogicalFaces(body: SliceBody, brep: Brep): LogicalFaceInfo | undefined {
+  if (!brep.faces || brep.faces.length === 0 || brep.faces.length !== body.mesh.faces.length) return undefined;
+  const state = {
+    names: [] as string[],
+    sigs: {} as Record<string, Sig>,
+    normals: {} as Record<string, readonly [number, number, number] | undefined>,
+    centroids: {} as Record<string, readonly [number, number, number]>,
+    seen: new Set<string>(),
+  };
+  for (let i = 0; i < brep.faces.length; i++) {
+    const bFace = brep.faces[i];
+    const mFace = body.mesh.faces[i];
+    if (!bFace.name || !mFace) return undefined;
+    if (stripShellSeamSuffix(bFace.name) !== stripShellSeamSuffix(mFace.name ?? '')) return undefined;
+    const isPlane = mFace.kind === 'plane' && Boolean(mFace.normal);
+    const sig: Sig = {
+      k: isPlane ? 'plane' : 'curved',
+      p: [mFace.centroid[0], mFace.centroid[1], mFace.centroid[2]],
+      ...(isPlane && mFace.normal ? { d: [mFace.normal[0], mFace.normal[1], mFace.normal[2]] as [number, number, number] } : {}),
+      s: mFace.area,
+      ...(mFace.radius !== undefined ? { r: mFace.radius } : {}),
+    };
+    registerLogicalFace(state, bFace.name, sig, true);
+  }
+  return { names: state.names, sigs: state.sigs, normals: state.normals, centroids: state.centroids };
+}
+
+function extractLogicalFaces(body: SliceBody, brep?: Brep): LogicalFaceInfo {
+  const fromBrep = brep ? extractBrepLogicalFaces(body, brep) : undefined;
+  if (fromBrep) return fromBrep;
   const state = {
     names: [] as string[],
     sigs: {} as Record<string, Sig>,
@@ -277,7 +307,8 @@ export function compileShellMultiThickness(
   if (!slice.ok) {
     throw new Error(`Could not evaluate "${targetId}" for multi-thickness shell: ${slice.errorMessage}`);
   }
-  const info = extractLogicalFaces(slice.body);
+  const brep = ctx.getTargetBrep?.(target.nodeIdx, target.side);
+  const info = extractLogicalFaces(slice.body, brep);
   const openFaces: string[] = [];
   for (const tok of openTokens) {
     const faceName = resolveDirToLogicalFace(info, tok, targetId, 'open');
