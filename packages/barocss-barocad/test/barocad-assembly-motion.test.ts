@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { brepMassProperties, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
+import { brepMassProperties, checkBrep, evaluateDoc, exportStudioStep, partBreps } from '@barocss/cad-model/engine';
 import { bodyKey, emptyDoc, prefixDoc } from '@barocss/cad-model/doc';
 import { exportMjcf, exportUrdf, forwardKinematics, readRobot } from '@barocss/cad-model/robot';
 import { exportUsd } from '@barocss/cad-model/robot/usd';
@@ -3353,6 +3353,147 @@ test('place ... on rejects invalid face, missing target, dangling gap/flush, con
       name: 'duplicate on',
       src: 'part a:\n  box b size=[10,10,10]\nplace a\nplace a on a.top on a.bottom',
       expectRe: /Duplicate "on" clause/,
+    },
+  ];
+  for (const tc of cases) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for ${tc.name}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('; '), tc.expectRe, `unexpected error for ${tc.name}: ${r.errors.join('; ')}`);
+    }
+  }
+});
+
+test('explode grid=true z_ground=true gap=18 lays out 4 stacked/overlapping parts with >=18mm gap, minZ=0, and valid B-Rep', () => {
+  const src = `
+material alu base="#cbd5e1" metalness=0.8 roughness=0.3
+material red base="#ef4444" metalness=0.2 roughness=0.5
+box part_a size=[30, 20, 12] at=[0, 0, 5] material=alu
+box part_b size=[24, 36, 18] at=[2, 3, 17] material=red
+box part_c size=[18, 18, 10] at=[-4, 1, 35] material=alu
+box part_d size=[40, 22, 14] at=[5, -6, 45] material=red
+explode grid=true z_ground=true gap=18
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  assert.equal(ev.bodies.length, 4);
+
+  const eps = 1e-4;
+  for (const body of ev.bodies) {
+    assert.ok(
+      res.doc.bodies?.[body.key],
+      `missing doc.bodies metadata for ${body.key} (doc.bodies=${Object.keys(res.doc.bodies ?? {}).join(',')}, ev=${ev.bodies.map((x) => x.key).join(',')}, outputs=${Object.keys(res.doc.outputs ?? {}).join(',')})`,
+    );
+    assert.ok(res.render?.bodyAppearances?.[body.key], `missing bodyAppearances for ${body.key}`);
+    const minZ = body.mesh.bounds.min[2];
+    assert.ok(Math.abs(minZ) < eps, `expected minZ=0 for ${body.key}, got ${minZ}`);
+  }
+
+  for (let i = 0; i < ev.bodies.length; i++) {
+    for (let j = i + 1; j < ev.bodies.length; j++) {
+      const a = ev.bodies[i].mesh.bounds;
+      const b = ev.bodies[j].mesh.bounds;
+      const xGap = Math.max(a.min[0] - b.max[0], b.min[0] - a.max[0]);
+      const yGap = Math.max(a.min[1] - b.max[1], b.min[1] - a.max[1]);
+      const maxPlanarGap = Math.max(xGap, yGap);
+      assert.ok(
+        maxPlanarGap >= 18 - eps,
+        `expected pairwise gap >= 18 mm between body ${i} and ${j}, got xGap=${xGap}, yGap=${yGap}`,
+      );
+    }
+  }
+
+  const breps = partBreps(res.doc);
+  assert.equal(breps.length, 4, `expected 4 B-Reps from partBreps, got ${breps.length}`);
+  for (const { key, brep } of breps) {
+    const rep = checkBrep(brep, { strict: true });
+    assert.equal(rep.valid, true, `strict checkBrep failed for ${key}: ${rep.issues.join('; ')}`);
+  }
+});
+
+test('explode axis=y factor=2.0 from=base keeps anchor stationary and shifts others by (ci - c0) * (factor - 1)', () => {
+  const baseSrc = `
+box base size=[20, 10, 10] at=[0, 0, 0]
+box left_cap size=[16, 8, 8] at=[0, -20, 0]
+box right_cap size=[16, 12, 8] at=[0, 30, 0]
+`;
+  const explodedSrc = `${baseSrc}\nexplode axis=y factor=2.0 from=base\n`;
+
+  const r0 = compileBarocad(baseSrc);
+  const r1 = compileBarocad(explodedSrc);
+  assert.equal(r0.ok, true, r0.ok ? '' : r0.errors.join('; '));
+  assert.equal(r1.ok, true, r1.ok ? '' : r1.errors.join('; '));
+  if (!r0.ok || !r1.ok) return;
+
+  const ev0 = evaluateDoc(r0.doc, 1);
+  const ev1 = evaluateDoc(r1.doc, 1);
+  assert.equal(ev0.ok, true);
+  assert.equal(ev1.ok, true);
+  if (!ev0.ok || !ev1.ok) return;
+
+  const centerY = (doc: typeof r0.doc, bodies: typeof ev0.bodies, name: string): number => {
+    const b = bodies.find((x) => doc.bodies?.[x.key]?.name === name);
+    assert.ok(b, `missing body named "${name}"`);
+    return 0.5 * (b.mesh.bounds.min[1] + b.mesh.bounds.max[1]);
+  };
+
+  const c0 = centerY(r0.doc, ev0.bodies, 'base');
+  const c0After = centerY(r1.doc, ev1.bodies, 'base');
+  const eps = 1e-4;
+  assert.ok(Math.abs(c0After - c0) < eps, `anchor base shifted by ${c0After - c0}`);
+
+  for (const name of ['left_cap', 'right_cap']) {
+    const before = centerY(r0.doc, ev0.bodies, name);
+    const after = centerY(r1.doc, ev1.bodies, name);
+    const expected = before + (before - c0) * (2.0 - 1.0);
+    assert.ok(
+      Math.abs(after - expected) < eps,
+      `${name} expected centerY=${expected}, got ${after} (before=${before}, c0=${c0})`,
+    );
+  }
+});
+
+test('explode rejects invalid combinations, out-of-range values, missing anchor, invalid axis, and duplicates', () => {
+  const cases: { name: string; src: string; expectRe: RegExp }[] = [
+    {
+      name: 'grid=true with axis=y',
+      src: 'box a size=[10,10,10]\nexplode grid=true axis=y',
+      expectRe: /cannot combine grid=true with axis=/,
+    },
+    {
+      name: 'negative gap',
+      src: 'box a size=[10,10,10]\nexplode grid=true gap=-5',
+      expectRe: /gap must be a finite length >= 0/,
+    },
+    {
+      name: 'factor < 1',
+      src: 'box a size=[10,10,10]\nexplode axis=x factor=0.5',
+      expectRe: /factor must be a finite scalar >= 1\.0/,
+    },
+    {
+      name: 'unknown from anchor',
+      src: 'box a size=[10,10,10]\nexplode axis=z factor=2 from=missing',
+      expectRe: /from="missing" did not match any solid body/,
+    },
+    {
+      name: 'invalid axis',
+      src: 'box a size=[10,10,10]\nexplode axis=w factor=2',
+      expectRe: /Invalid explode axis "w"/,
+    },
+    {
+      name: 'duplicate explode',
+      src: 'box a size=[10,10,10]\nexplode grid=true\nexplode axis=y factor=2',
+      expectRe: /Duplicate explode directive/,
+    },
+    {
+      name: 'unknown key',
+      src: 'box a size=[10,10,10]\nexplode grid=true bogus=1',
+      expectRe: /Unknown option "bogus" on explode/,
     },
   ];
   for (const tc of cases) {
