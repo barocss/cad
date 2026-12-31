@@ -4038,3 +4038,62 @@ cutaway plane=cut_mid keep=positive
     }
   }
 });
+
+test('analyzeBarocadAssemblyClearance excludes non-structural mode=decal bodies from interference and coplanar overlaps (#6341)', () => {
+  // Exact minimal repro from #6341: emboss mode=decal on host top + child placed flush on host.top
+  const textDecalSrc = `
+part base:
+  box b1 size=[40, 30, 10] at=[0, 0, 5]
+  emboss b1 text="A" size=8 depth=0.3 face=top mode=decal
+part cap:
+  box b2 size=[16, 12, 8]
+place cap on base.top flush
+check min_z == 0
+check floating_parts == 0
+`;
+  const textRes = compileBarocad(textDecalSrc);
+  assert.equal(textRes.ok, true, textRes.ok ? '' : textRes.errors.join('; '));
+  if (!textRes.ok) return;
+  const textClr = analyzeBarocadAssemblyClearance(textRes);
+  assert.equal(textClr.hasInterference, false, `unexpected interference: ${JSON.stringify(textClr.overlappingPairs)}`);
+  assert.equal(textClr.overlappingPairs.length, 0);
+  assert.equal(textClr.volumetricInterferenceCount, 0);
+  assert.equal(textClr.coplanarOverlaps?.length ?? 0, 0, `unexpected coplanar overlaps: ${JSON.stringify(textClr.coplanarOverlaps)}`);
+
+  // Scale ticks mode=decal on host top + child placed flush on host.top
+  const ticksDecalSrc = `
+part dial_base:
+  cylinder d1 r=20 h=10 axis=z at=[0, 0, 5]
+  scale_ticks d1 face=planar count=12 major_every=3 r=15 h=3 width=0.5 depth=0.25 side=top mode=decal
+part cap:
+  cylinder c1 r=18 h=6 axis=z at=[0, 0, 3]
+place cap on dial_base.top flush
+check min_z == 0
+check floating_parts == 0
+`;
+  const ticksRes = compileBarocad(ticksDecalSrc);
+  assert.equal(ticksRes.ok, true, ticksRes.ok ? '' : ticksRes.errors.join('; '));
+  if (!ticksRes.ok) return;
+  const ticksClr = analyzeBarocadAssemblyClearance(ticksRes);
+  assert.equal(ticksClr.hasInterference, false, `unexpected scale_ticks interference: ${JSON.stringify(ticksClr.overlappingPairs)}`);
+  assert.equal(ticksClr.overlappingPairs.length, 0);
+  assert.equal(ticksClr.coplanarOverlaps?.length ?? 0, 0, `unexpected scale_ticks coplanar overlaps: ${JSON.stringify(ticksClr.coplanarOverlaps)}`);
+
+  // Real interference between two structural bodies MUST still be caught (even when host has a decal)
+  const realOverlapSrc = `
+part base:
+  box b1 size=[40, 30, 10] at=[0, 0, 5]
+  emboss b1 text="A" size=8 depth=0.3 face=top mode=decal
+part cap:
+  box b2 size=[16, 12, 8] at=[0, 0, 12]
+`;
+  const overlapRes = compileBarocad(realOverlapSrc);
+  assert.equal(overlapRes.ok, true, overlapRes.ok ? '' : overlapRes.errors.join('; '));
+  if (!overlapRes.ok) return;
+  const overlapClr = analyzeBarocadAssemblyClearance(overlapRes);
+  assert.equal(overlapClr.hasInterference, true, 'real structural interference must still be detected');
+  assert.equal(overlapClr.overlappingPairs.length, 1);
+  assert.equal(overlapClr.volumetricInterferenceCount, 1);
+  // Exact overlap: 16 * 12 * (10 - 8) = 384 mm^3
+  assert.ok(Math.abs(overlapClr.overlappingPairs[0].interferenceVolumeMm3 - 384) < 1e-2, `expected 384 mm³, got ${overlapClr.overlappingPairs[0].interferenceVolumeMm3}`);
+});
