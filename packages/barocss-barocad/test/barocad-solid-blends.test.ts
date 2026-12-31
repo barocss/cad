@@ -4373,3 +4373,103 @@ explode radial=true factor=2 from=base
     }
   }
 });
+
+test('explode radial/axis round-trip preserves exact BBox for multi-instance place, mirror, subassembly, and decals (#6396)', () => {
+  // 1. Exact #6396 repro: multi-instance bolts with mirror=yz mirror_keep=false under explode radial=true factor=1.6
+  const mirroredBoltsSrc = `
+part base:
+  box b size=[120, 120, 10] at=[0, 0, 5]
+
+part bolt_m6:
+  cylinder s r=5 h=20 at=[0, 0, 10]
+
+place base as base_1 at=[0, 0, 0]
+place bolt_m6 as bolt_1 at=[-42, -42, 10]
+place bolt_m6 as bolt_2 at=[42, -42, 10]
+place bolt_m6 as bolt_3 at=[-42, 42, 10]
+place bolt_m6 as bolt_4 at=[42, 42, 10] mirror=yz mirror_keep=false
+
+explode radial=true factor=1.6
+`;
+  const rtMirrored = verifyBarocadRoundTripFixedPoint(mirroredBoltsSrc, { maxAabbDiffMm: 1e-3 });
+  assert.equal(rtMirrored.ok, true, `mirrored bolts explode radial failed: ${rtMirrored.errors.join('; ')}`);
+  assert.ok(rtMirrored.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${rtMirrored.maxAabbDiffMm}`);
+  assert.ok(rtMirrored.volRelErr <= 1e-6, `volRelErr=${rtMirrored.volRelErr}`);
+
+  // 2. Multi-instance part (origin-centered) keeps clean part/place grouping on radial explode
+  const cleanInstSrc = `
+part base:
+  box b size=[120, 120, 10] at=[0, 0, 5]
+
+part bolt_m6:
+  cylinder s r=5 h=20
+
+place base as base_1 at=[0, 0, 0]
+place bolt_m6 as bolt_1 at=[-42, -42, 20]
+place bolt_m6 as bolt_2 at=[42, -42, 20]
+place bolt_m6 as bolt_3 at=[-42, 42, 20]
+place bolt_m6 as bolt_4 at=[42, 42, 20] mirror=yz mirror_keep=false
+
+explode radial=true factor=1.6
+`;
+  const cClean = compileBarocad(cleanInstSrc);
+  assert.equal(cClean.ok, true, cClean.ok ? '' : cClean.errors.join('; '));
+  if (cClean.ok) {
+    const decClean = decompileStudioDocToBarocad(cClean.doc);
+    assert.match(decClean, /part bolt_m6:/);
+    assert.match(decClean, /mirror=yz mirror_keep=false/);
+    assert.ok(
+      cClean.instances.every((i) => i.instanceName !== 'bolt_1' || Math.abs(i.at[0] - -67.2) < 1e-3),
+      `expected bolt_1 shifted to x=-67.2, got ${JSON.stringify(cClean.instances)}`,
+    );
+  }
+  const rtClean = verifyBarocadRoundTripFixedPoint(cleanInstSrc, { maxAabbDiffMm: 1e-3 });
+  assert.equal(rtClean.ok, true, `clean inst explode radial failed: ${rtClean.errors.join('; ')}`);
+
+  // 3. Multi-instance part at different Z heights under explode axis=z factor=1.8
+  const diffZSrc = `
+part base:
+  box b size=[100, 100, 10] at=[0, 0, 5]
+part spacer:
+  cylinder s r=8 h=10 at=[0, 0, 5]
+place base as base_1 at=[0, 0, 0]
+place spacer as sp_1 at=[-30, 0, 10]
+place spacer as sp_2 at=[30, 0, 30]
+place spacer as sp_3 at=[0, 30, 50] mirror=xz mirror_keep=false
+explode axis=z factor=1.8
+`;
+  const rtDiffZ = verifyBarocadRoundTripFixedPoint(diffZSrc, { maxAabbDiffMm: 1e-3 });
+  assert.equal(rtDiffZ.ok, true, `diff-Z explode axis=z failed: ${rtDiffZ.errors.join('; ')}`);
+  assert.ok(rtDiffZ.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${rtDiffZ.maxAabbDiffMm}`);
+
+  // 4. Two instances of the same subassembly exploding radially diverge child poses cleanly
+  const subAsmSrc = `
+part flange:
+  box f size=[24, 24, 6] at=[0, 0, 3]
+part pin:
+  cylinder p r=4 h=12 at=[0, 0, 6]
+subassembly pair:
+  place flange as fl at=[0, 0, 0]
+  place pin as pn at=[0, 0, 6]
+place pair as pair_1 at=[-40, 0, 0]
+place pair as pair_2 at=[40, 0, 0]
+explode radial=true factor=1.6
+`;
+  const rtSub = verifyBarocadRoundTripFixedPoint(subAsmSrc, { maxAabbDiffMm: 1e-3 });
+  assert.equal(rtSub.ok, true, `subassembly explode radial failed: ${rtSub.errors.join('; ')}`);
+  assert.ok(rtSub.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${rtSub.maxAabbDiffMm}`);
+
+  // 5. Multi-instance part with attached decal stays glued and round-trips accurately
+  const decalMultiSrc = `
+material ink_white base="#f0f2f5" metalness=0.0 roughness=0.45
+part tag:
+  box body size=[30, 20, 4] at=[0, 0, 2]
+  engrave body text="OK" face=top size=6 depth=0.3 mode=decal material=ink_white at=[0, 0]
+place tag as t1 at=[-40, -20, 0]
+place tag as t2 at=[40, 20, 10]
+explode radial=true factor=1.6
+`;
+  const rtDecal = verifyBarocadRoundTripFixedPoint(decalMultiSrc, { maxAabbDiffMm: 1e-3 });
+  assert.equal(rtDecal.ok, true, `decal multi-instance explode radial failed: ${rtDecal.errors.join('; ')}`);
+  assert.ok(rtDecal.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${rtDecal.maxAabbDiffMm}`);
+});
