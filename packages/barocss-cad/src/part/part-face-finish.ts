@@ -149,6 +149,112 @@ function resolveCylinderFinishFace(
   return { group, g, a, R, t0, t1, L, tol, m, o, points, edges, own, tOf };
 }
 
+interface CylinderBand {
+  readonly group: Brep['faces'];
+  readonly own: Brep['coedges'];
+  readonly boundary: Brep['edges'];
+  readonly t0: number;
+  readonly t1: number;
+  readonly L: number;
+  readonly tol: number;
+  readonly wholeRound: boolean;
+}
+
+function buildCylinderBand(
+  faces: Brep['faces'],
+  brep: Brep,
+  R: number,
+  points: ReadonlyMap<string, Point>,
+  edges: ReadonlyMap<string, Brep['edges'][number]>,
+  tOf: (q: Point) => number,
+): CylinderBand {
+  const loops = new Set(faces.flatMap(fc => fc.loops));
+  const own = brep.coedges.filter(c => loops.has(c.loop));
+  const uses = new Map<string, number>();
+  for (const c of own) incMapCount(uses, c.edge);
+  const ts = own.flatMap(c => edges.get(c.edge)!.vertices.map(v => tOf(points.get(v)!)));
+  const t0 = ts.length ? Math.min(...ts) : 0;
+  const t1 = ts.length ? Math.max(...ts) : 0;
+  const L = t1 - t0;
+  const tol = 1e-7 * Math.max(1, R, L);
+  const boundary = [...uses].filter(([, n]) => n === 1).map(([id]) => edges.get(id)!);
+  const atEnd = (t: number) => Math.abs(t - t0) <= tol ? 0 : Math.abs(t - t1) <= tol ? 1 : -1;
+  const wholeRound = ts.length > 0 && L > tol && boundary.every(e => {
+    const [u, v] = e.vertices.map(id => atEnd(tOf(points.get(id)!)));
+    return u >= 0 && u === v;
+  });
+  return { group: faces, own, boundary, t0, t1, L, tol, wholeRound };
+}
+
+function resolveThreadCylinderBand(
+  name: string,
+  brep: Brep,
+  resolved: ReturnType<typeof resolveCylinderFinishFace>,
+  end: '+' | '-',
+  startOffset: number,
+  want: number | null,
+  pitch: number,
+): CylinderBand {
+  const { group, R, points, edges, tOf } = resolved;
+  // When an explicit subface (e.g. `h.side0#1`) is named, or there is only one face, evaluate it directly.
+  if (name.includes('#') || group.length <= 1) {
+    return buildCylinderBand(group, brep, R, points, edges, tOf);
+  }
+  const loopToFace = new Map<string, number>();
+  for (let i = 0; i < group.length; i++) {
+    for (const lid of group[i].loops) loopToFace.set(lid, i);
+  }
+  const edgeToFaces = new Map<string, number[]>();
+  for (const c of resolved.own) {
+    const fi = loopToFace.get(c.loop);
+    if (fi !== undefined) appendToMapArray(edgeToFaces, c.edge, fi);
+  }
+  const loopsById = indexById(brep.loops);
+  const coedgesById = indexById(brep.coedges);
+  const visited = new Uint8Array(group.length);
+  const components: Brep['faces'][number][][] = [];
+  for (let i = 0; i < group.length; i++) {
+    if (visited[i]) continue;
+    const comp: Brep['faces'][number][] = [];
+    const stack = [i];
+    visited[i] = 1;
+    while (stack.length > 0) {
+      const cur = stack.pop()!;
+      const fc = group[cur];
+      comp.push(fc);
+      for (const lid of fc.loops) {
+        for (const cid of loopsById.get(lid)?.coedges ?? []) {
+          const edge = coedgesById.get(cid)?.edge;
+          if (!edge) continue;
+          for (const nb of edgeToFaces.get(edge) ?? []) {
+            if (!visited[nb]) {
+              visited[nb] = 1;
+              stack.push(nb);
+            }
+          }
+        }
+      }
+    }
+    components.push(comp);
+  }
+  if (components.length <= 1) {
+    return buildCylinderBand(group, brep, R, points, edges, tOf);
+  }
+  const wholeBands = components
+    .map(comp => buildCylinderBand(comp, brep, R, points, edges, tOf))
+    .filter(b => b.wholeRound);
+  if (wholeBands.length === 0) {
+    return buildCylinderBand(group, brep, R, points, edges, tOf);
+  }
+  wholeBands.sort((a, b) => (end === '+' ? b.t1 - a.t1 : a.t0 - b.t0) || (b.L - a.L));
+  const fitting = wholeBands.find(b =>
+    startOffset <= b.L + b.tol
+    && b.L - startOffset >= pitch - b.tol
+    && (want ?? (b.L - startOffset)) <= b.L - startOffset + b.tol,
+  );
+  return fitting ?? wholeBands[0];
+}
+
 function buildFacesByEdgeMap(
   worldBrep: Brep,
   worldLoops: ReadonlyMap<string, Brep['loops'][number]>,
@@ -466,15 +572,15 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const source = target[0].solid;
         rejectFacetedSolid(source, 'a thread on mesh faces is not supported yet', fail);
         const brep = brepOf(target[0], at);
-        const { group, g, a, R, t0, t1, L, tol, m, o, points, edges, own, tOf } = resolveCylinderFinishFace(brep, name, null, '[FACE_THREAD_FACE]', 'threading', fail);
+        const resolved = resolveCylinderFinishFace(brep, name, null, '[FACE_THREAD_FACE]', 'threading', fail);
+        const { g, a, R, m, o, points, tOf } = resolved;
+        const band = resolveThreadCylinderBand(name, brep, resolved, end, startOffset, want, p);
+        const { group, t0, t1, L, tol, boundary } = band;
         const inGroup = new Set(group.map(x => x.id)), loopFace = indexFieldById(brep.loops, 'face');
-        const uses = new Map<string, number>();
-        for (const c of own) incMapCount(uses, c.edge);
         const radial = (q: Point) => dist(sub(q, g.c), scale(a, tOf(q)));
         // Whole round: every edge it does not share with itself (a seam) is a circle in one of its end planes.
-        const boundary = [...uses].filter(([, n]) => n === 1).map(([id]) => edges.get(id)!);
         const atEnd = (t: number) => Math.abs(t - t0) <= tol ? 0 : Math.abs(t - t1) <= tol ? 1 : -1;
-        if (!(L > tol) || boundary.some(e => { const [u, v] = e.vertices.map(id => atEnd(tOf(points.get(id)!))); return u < 0 || u !== v; })) fail('CAPABILITY', `[FACE_THREAD_FACE] ${name} is not a whole round face between two end circles`);
+        if (!band.wholeRound) fail('CAPABILITY', `[FACE_THREAD_FACE] ${name} is not a whole round face between two end circles`);
         if (startOffset > L + tol || L - startOffset < p - tol) {
           fail('PARAMETER', `[THREAD_START_OFFSET] startOffset ${+startOffset.toPrecision(9)} leaves less than one pitch on face length ${+L.toPrecision(9)}`);
         }

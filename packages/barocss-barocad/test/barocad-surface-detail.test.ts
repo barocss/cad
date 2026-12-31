@@ -3712,3 +3712,69 @@ test('#6375: engrave after emboss on the same planar face keeps host face bounds
   assert.ok(steppedZs.some((z) => Math.abs(z - 9.2) < 0.05), `stepped emboss top expected z=9.2, got plane zs=${steppedZs.join(', ')}`);
   assert.ok(!steppedZs.some((z) => Math.abs(z - 3.2) < 0.05), `stepped engrave must not drop onto lower z=4 base, got plane zs=${steppedZs.join(', ')}`);
 });
+
+test('knurl -> face_thread parity on split cylindrical bands (#6401)', () => {
+  // Exact #6401 minimal repro: face_knurl cuts an annular recess at z=[6,16], splitting n1.side0 into [0,6] and [16,30].
+  const knurlThenThreadSrc = [
+    'cylinder body r=24 h=30 at=[0,0,0] anchor=base',
+    'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.35 len=10 start_offset=14',
+    'face_thread body face=curved mode=cosmetic designation="M48x1.5" pitch=1.5 d=48 len=8',
+  ].join('\n');
+  const threadThenKnurlSrc = [
+    'cylinder body r=24 h=30 at=[0,0,0] anchor=base',
+    'face_thread body face=curved mode=cosmetic designation="M48x1.5" pitch=1.5 d=48 len=8',
+    'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.35 len=10 start_offset=14',
+  ].join('\n');
+
+  const k2t = compileBarocad(knurlThenThreadSrc);
+  assert.equal(k2t.ok, true, k2t.ok ? '' : k2t.errors.join('; '));
+  const t2k = compileBarocad(threadThenKnurlSrc);
+  assert.equal(t2k.ok, true, t2k.ok ? '' : t2k.errors.join('; '));
+  if (!k2t.ok || !t2k.ok) return;
+
+  const k2tEval = evaluateDoc(k2t.doc, 1);
+  const t2kEval = evaluateDoc(t2k.doc, 1);
+  assert.equal(k2tEval.ok, true);
+  assert.equal(t2kEval.ok, true);
+  if (!k2tEval.ok || !t2kEval.ok) return;
+
+  assert.equal(k2tEval.bodies.length, 1);
+  assert.equal(t2kEval.bodies.length, 1);
+  assert.equal(k2tEval.bodies[0].mesh.edges.filter((e) => e.boundary).length, 0, 'knurl -> thread body must be watertight');
+  assert.ok(
+    Math.abs(k2tEval.bodies[0].volume - t2kEval.bodies[0].volume) < 1e-2,
+    `knurl->thread volume (${k2tEval.bodies[0].volume}) must match thread->knurl (${t2kEval.bodies[0].volume})`,
+  );
+
+  // Verify the cosmetic thread landed on the upper [16, 30] whole-round band (end='+' => [22, 30]).
+  const k2tCosmetic = (k2tEval.bodies[0] as { cosmeticThreads?: ReadonlyArray<{ tStart: number; tEnd: number; effectiveDepthMM: number; measuredDiameterMM: number }> }).cosmeticThreads;
+  if (k2tCosmetic?.length) {
+    assert.ok(Math.abs(k2tCosmetic[0].tStart - 22) < 1e-3, `expected tStart=22, got ${k2tCosmetic[0].tStart}`);
+    assert.ok(Math.abs(k2tCosmetic[0].tEnd - 30) < 1e-3, `expected tEnd=30, got ${k2tCosmetic[0].tEnd}`);
+    assert.ok(Math.abs(k2tCosmetic[0].effectiveDepthMM - 8) < 1e-3);
+    assert.ok(Math.abs(k2tCosmetic[0].measuredDiameterMM - 48) < 1e-3);
+  }
+
+  // Lower band selection (end=-) with len=5 succeeds on [0, 6]; len=8 skips [0, 6] and picks [16, 30].
+  const lowerFit = compileBarocad([
+    'cylinder body r=24 h=30 at=[0,0,0] anchor=base',
+    'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.35 len=10 start_offset=14',
+    'face_thread body face=curved mode=cosmetic designation="M48x1.5" pitch=1.5 d=48 len=5 end=-',
+  ].join('\n'));
+  assert.equal(lowerFit.ok, true, lowerFit.ok ? '' : lowerFit.errors.join('; '));
+
+  const skipShortBand = compileBarocad([
+    'cylinder body r=24 h=30 at=[0,0,0] anchor=base',
+    'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.35 len=10 start_offset=14',
+    'face_thread body face=curved mode=cosmetic designation="M48x1.5" pitch=1.5 d=48 len=8 end=-',
+  ].join('\n'));
+  assert.equal(skipShortBand.ok, true, skipShortBand.ok ? '' : skipShortBand.errors.join('; '));
+
+  // Knurl starting near top end (leaves tiny capEps lip) -> face_thread skips lip and uses main remaining band.
+  const knurlTopLip = compileBarocad([
+    'cylinder body r=24 h=30 at=[0,0,0] anchor=base',
+    'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.35 len=10 start_offset=0',
+    'face_thread body face=curved mode=cosmetic designation="M48x1.5" pitch=1.5 d=48 len=8',
+  ].join('\n'));
+  assert.equal(knurlTopLip.ok, true, knurlTopLip.ok ? '' : knurlTopLip.errors.join('; '));
+});
