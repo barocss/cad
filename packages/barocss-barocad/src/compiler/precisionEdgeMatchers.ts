@@ -530,7 +530,7 @@ export function getEdgeFaceAtoms(edge: DisplayEdge, mesh: DisplayMesh): readonly
   return null;
 }
 
-/** Parses symmetric (`d=`), asymmetric 2-distance (`d1=` + `d2=`), or distance+angle (`d=` + `angle=`) chamfer profile options. */
+/** Parses symmetric (`d=`), asymmetric 2-distance (`d=`/`d1=` + `d2=`), or distance+angle (`d=` + `angle=`) chamfer profile options. */
 export function parseChamferProfileOptions(
   kv: Readonly<Record<string, string>>,
   env: Readonly<Record<string, number>>,
@@ -539,14 +539,17 @@ export function parseChamferProfileOptions(
   const hasD1 = kv.d1 !== undefined;
   const hasD2 = kv.d2 !== undefined;
   const hasAngle = kv.angle !== undefined;
-  if (hasD && (hasD1 || hasD2)) {
-    throw new Error('chamfer cannot combine d= with d1=/d2= (use d=, d= angle=, or d1= d2=)');
-  }
-  if (hasD1 !== hasD2) {
-    throw new Error('chamfer asymmetric 2-distance requires both d1=<mm> and d2=<mm>');
+  if (hasD && hasD1) {
+    throw new Error('chamfer cannot combine d= with d1= (use d=, d= d2=, d= angle=, or d1= d2=)');
   }
   if (hasAngle && (hasD1 || hasD2)) {
     throw new Error('chamfer cannot combine angle= with d1=/d2= (use d=<mm> angle=<deg>)');
+  }
+  if (hasD1 && !hasD2) {
+    throw new Error('chamfer asymmetric 2-distance requires both d1=<mm> and d2=<mm> (or d=<mm> d2=<mm>)');
+  }
+  if (hasD2 && !hasD && !hasD1) {
+    throw new Error('chamfer asymmetric 2-distance requires d=<mm> and d2=<mm> (or d1=<mm> and d2=<mm>)');
   }
   if (kv.along !== undefined && kv.flip !== undefined) {
     throw new Error('chamfer cannot combine along= with flip=');
@@ -557,6 +560,11 @@ export function parseChamferProfileOptions(
     distance = evalLengthExpr(kv.d1, env, 'chamfer d1');
     distance2 = evalLengthExpr(kv.d2, env, 'chamfer d2');
     if (!Number.isFinite(distance) || distance <= 0) throw new Error('chamfer requires positive d1');
+    if (!Number.isFinite(distance2) || distance2 <= 0) throw new Error('chamfer requires positive d2');
+  } else if (hasD && hasD2) {
+    distance = evalLengthExpr(kv.d ?? kv.distance ?? '', env, 'chamfer d');
+    distance2 = evalLengthExpr(kv.d2, env, 'chamfer d2');
+    if (!Number.isFinite(distance) || distance <= 0) throw new Error('chamfer requires positive d');
     if (!Number.isFinite(distance2) || distance2 <= 0) throw new Error('chamfer requires positive d2');
   } else {
     distance = evalLengthExpr(kv.d ?? kv.distance ?? '', env, 'chamfer d');
