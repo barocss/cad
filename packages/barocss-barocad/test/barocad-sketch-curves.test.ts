@@ -3407,3 +3407,90 @@ test('sweep line+arc with twist/scale reports exact kink join diagnostic and pas
     }
   }
 });
+
+test('GCS closed loop materializes inline before offset, hole_pattern, and corner ops (#6398)', () => {
+  // Exact #6398 minimal repro: 50x30 GCS rectangle + offset d=3 join=round + 3 linear holes r=2.5, extruded depth=8
+  const reproSrc = [
+    'sketch s on xy:',
+    '  pt p0 [-25, -15] fixed=true',
+    '  pt p1 [25, -15]',
+    '  pt p2 [25, 15]',
+    '  pt p3 [-25, 15]',
+    '  seg l0 p0 p1',
+    '  seg l1 p1 p2',
+    '  seg l2 p2 p3',
+    '  seg l3 p3 p0',
+    '  constrain horizontal(l0)',
+    '  constrain horizontal(l2)',
+    '  constrain vertical(l1)',
+    '  constrain vertical(l3)',
+    '  constrain length(l0, 50)',
+    '  constrain length(l1, 30)',
+    '  offset d=3 join=round',
+    '  hole_pattern linear count=3 step=[16, 0] cx=-16 cy=0 circle r=2.5',
+    'extrude plate from s depth=8',
+  ].join('\n');
+  const compiled = compileBarocad(reproSrc);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (compiled.ok) {
+    const ev = evaluateDoc(compiled.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 1);
+      const body = ev.bodies[0];
+      // Exact analytic area: (56*36 - (4 - pi)*3^2) - 3*pi*2.5^2 = 1949.36947163... mm^2
+      const expectedArea = (56 * 36 - (4 - Math.PI) * 9) - 3 * Math.PI * 2.5 * 2.5;
+      const expectedVol = expectedArea * 8;
+      const relErr = Math.abs(body.volume - expectedVol) / expectedVol;
+      assert.ok(relErr < 1e-3, `expected vol ~${expectedVol.toFixed(2)}, got ${body.volume.toFixed(2)} (relErr=${relErr.toExponential(2)})`);
+      assert.ok(Math.abs((body.mesh.bounds.max[0] - body.mesh.bounds.min[0]) - 56) < 0.05);
+      assert.ok(Math.abs((body.mesh.bounds.max[1] - body.mesh.bounds.min[1]) - 36) < 0.05);
+      assert.ok(Math.abs((body.mesh.bounds.max[2] - body.mesh.bounds.min[2]) - 8) < 0.05);
+    }
+  }
+  const rt = verifyBarocadRoundTripFixedPoint(reproSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-4 });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.equal(rt.exactTextFixedPoint, true);
+
+  // GCS loop + Wave2 corner op (`fillet v=0 r=3`) materializes inline as well
+  const filletSrc = [
+    'sketch s on xy:',
+    '  pt p0 [-20, -10] fixed=true',
+    '  pt p1 [20, -10]',
+    '  pt p2 [20, 10]',
+    '  pt p3 [-20, 10]',
+    '  seg l0 p0 p1',
+    '  seg l1 p1 p2',
+    '  seg l2 p2 p3',
+    '  seg l3 p3 p0',
+    '  constrain horizontal(l0)',
+    '  constrain horizontal(l2)',
+    '  constrain vertical(l1)',
+    '  constrain vertical(l3)',
+    '  constrain length(l0, 40)',
+    '  constrain length(l1, 20)',
+    '  fillet v=0 r=3',
+    'extrude plate from s depth=5',
+  ].join('\n');
+  const filletCompiled = compileBarocad(filletSrc);
+  assert.equal(filletCompiled.ok, true, filletCompiled.ok ? '' : filletCompiled.errors.join('; '));
+
+  // Open GCS loop followed by offset must report GCS loop error, NOT "requires an outer sketch profile first"
+  const openGcsSrc = [
+    'sketch s on xy:',
+    '  pt p0 [0, 0] fixed=true',
+    '  pt p1 [20, 0]',
+    '  pt p2 [20, 10]',
+    '  seg l0 p0 p1',
+    '  seg l1 p1 p2',
+    '  offset d=2',
+    'extrude bad from s depth=5',
+  ].join('\n');
+  const openRes = compileBarocad(openGcsSrc);
+  assert.equal(openRes.ok, false);
+  if (!openRes.ok) {
+    const msg = openRes.errors.join('; ');
+    assert.match(msg, /GCS sketch requires at least 3 connected line segments/i);
+    assert.doesNotMatch(msg, /requires an outer sketch profile first/i);
+  }
+});

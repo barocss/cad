@@ -355,74 +355,34 @@ function chainSolvedLines(
   return ring;
 }
 
-export function flushGcsSketch(
+export function materializeGcsSketch(
   activeSketch: Wave1SketchHost | null,
   sketches: Map<string, SketchRecord>,
-  failedSketches: Set<string>,
-  errors: string[],
 ): void {
   if (!activeSketch?.gcsState) return;
   const state = activeSketch.gcsState as SketchWave2GcsState;
   activeSketch.gcsState = undefined;
-  if (failedSketches.has(activeSketch.id)) return;
 
-  try {
-    if (state.points.length === 0) {
-      throw new Error(`GCS sketch "${activeSketch.id}" declared no points`);
-    }
-    const solved = solveGcs2D({
-      points: state.points,
-      lines: state.lines,
-      circles: state.circles,
-      constraints: state.constraints,
-    });
-    if (!solved.converged || solved.status === 'conflicting' || solved.conflictingConstraintIds.length > 0) {
-      const conflicts = solved.conflictingConstraintIds.length > 0
-        ? ` (conflicting: ${solved.conflictingConstraintIds.join(', ')})`
-        : '';
-      throw new Error(`GCS solver failed on sketch "${activeSketch.id}" [status=${solved.status}, maxResidual=${solved.maxResidual.toExponential(2)}]${conflicts}`);
-    }
-    const ptById = new Map(solved.points.map((p) => [p.id, p]));
-    if (state.lines.length === 0 && solved.circles.length === 1) {
-      const c = solved.circles[0];
-      const cp = ptById.get(c.centerPointId)!;
-      if (!Number.isFinite(c.radius) || c.radius <= 0) throw new Error(`GCS circle "${c.id}" solved to non-positive radius`);
-      sketches.set(activeSketch.id, {
-        planeName: activeSketch.planeName,
-        origin: activeSketch.origin,
-        rot: activeSketch.rot,
-        tilt: activeSketch.tilt,
-        plane: activeSketch.plane,
-        ...(activeSketch.planeRef !== undefined ? { planeRef: activeSketch.planeRef } : {}),
-        profileNode: { kind: 'sketch', profile: 'circle', center: [cp.x, cp.y], radius: c.radius, plane: activeSketch.plane },
-      });
-      return;
-    }
-
-    const outerPts = chainSolvedLines(state.lines, ptById);
-    const outerSegs: LoopSegment[] = outerPts.map((start, i) => ({
-      kind: 'line',
-      start,
-      end: outerPts[(i + 1) % outerPts.length],
-    }));
-    const holes: LoopSegment[][] = [];
-    for (const c of solved.circles) {
-      const cp = ptById.get(c.centerPointId)!;
-      if (!Number.isFinite(c.radius) || !(c.radius > 0)) {
-        throw new Error(`GCS circle "${c.id}" solved to non-positive radius`);
-      }
-      if (pointInPolygon2D([cp.x, cp.y], outerPts)) {
-        const holeLoop: LoopSegment[] = [
-          { kind: 'arc', start: [cp.x + c.radius, cp.y], center: [cp.x, cp.y], direction: 'ccw' },
-        ];
-        try {
-          validateHolesAgainstOuterLoop2D(outerSegs, holes, [holeLoop]);
-        } catch (err) {
-          throw new Error(`GCS circle "${c.id}": ${err instanceof Error ? err.message : String(err)}`);
-        }
-        holes.push(holeLoop);
-      }
-    }
+  if (state.points.length === 0) {
+    throw new Error(`GCS sketch "${activeSketch.id}" declared no points`);
+  }
+  const solved = solveGcs2D({
+    points: state.points,
+    lines: state.lines,
+    circles: state.circles,
+    constraints: state.constraints,
+  });
+  if (!solved.converged || solved.status === 'conflicting' || solved.conflictingConstraintIds.length > 0) {
+    const conflicts = solved.conflictingConstraintIds.length > 0
+      ? ` (conflicting: ${solved.conflictingConstraintIds.join(', ')})`
+      : '';
+    throw new Error(`GCS solver failed on sketch "${activeSketch.id}" [status=${solved.status}, maxResidual=${solved.maxResidual.toExponential(2)}]${conflicts}`);
+  }
+  const ptById = new Map(solved.points.map((p) => [p.id, p]));
+  if (state.lines.length === 0 && solved.circles.length === 1) {
+    const c = solved.circles[0];
+    const cp = ptById.get(c.centerPointId)!;
+    if (!Number.isFinite(c.radius) || c.radius <= 0) throw new Error(`GCS circle "${c.id}" solved to non-positive radius`);
     sketches.set(activeSketch.id, {
       planeName: activeSketch.planeName,
       origin: activeSketch.origin,
@@ -430,14 +390,65 @@ export function flushGcsSketch(
       tilt: activeSketch.tilt,
       plane: activeSketch.plane,
       ...(activeSketch.planeRef !== undefined ? { planeRef: activeSketch.planeRef } : {}),
-      profileNode: {
-        kind: 'sketch',
-        profile: 'polygon',
-        points: outerPts,
-        ...(holes.length > 0 ? { holes } : {}),
-        plane: activeSketch.plane,
-      },
+      profileNode: { kind: 'sketch', profile: 'circle', center: [cp.x, cp.y], radius: c.radius, plane: activeSketch.plane },
     });
+    return;
+  }
+
+  const outerPts = chainSolvedLines(state.lines, ptById);
+  const outerSegs: LoopSegment[] = outerPts.map((start, i) => ({
+    kind: 'line',
+    start,
+    end: outerPts[(i + 1) % outerPts.length],
+  }));
+  const holes: LoopSegment[][] = [];
+  for (const c of solved.circles) {
+    const cp = ptById.get(c.centerPointId)!;
+    if (!Number.isFinite(c.radius) || !(c.radius > 0)) {
+      throw new Error(`GCS circle "${c.id}" solved to non-positive radius`);
+    }
+    if (pointInPolygon2D([cp.x, cp.y], outerPts)) {
+      const holeLoop: LoopSegment[] = [
+        { kind: 'arc', start: [cp.x + c.radius, cp.y], center: [cp.x, cp.y], direction: 'ccw' },
+      ];
+      try {
+        validateHolesAgainstOuterLoop2D(outerSegs, holes, [holeLoop]);
+      } catch (err) {
+        throw new Error(`GCS circle "${c.id}": ${err instanceof Error ? err.message : String(err)}`);
+      }
+      holes.push(holeLoop);
+    }
+  }
+  sketches.set(activeSketch.id, {
+    planeName: activeSketch.planeName,
+    origin: activeSketch.origin,
+    rot: activeSketch.rot,
+    tilt: activeSketch.tilt,
+    plane: activeSketch.plane,
+    ...(activeSketch.planeRef !== undefined ? { planeRef: activeSketch.planeRef } : {}),
+    profileNode: {
+      kind: 'sketch',
+      profile: 'polygon',
+      points: outerPts,
+      ...(holes.length > 0 ? { holes } : {}),
+      plane: activeSketch.plane,
+    },
+  });
+}
+
+export function flushGcsSketch(
+  activeSketch: Wave1SketchHost | null,
+  sketches: Map<string, SketchRecord>,
+  failedSketches: Set<string>,
+  errors: string[],
+): void {
+  if (!activeSketch?.gcsState) return;
+  if (failedSketches.has(activeSketch.id)) {
+    activeSketch.gcsState = undefined;
+    return;
+  }
+  try {
+    materializeGcsSketch(activeSketch, sketches);
   } catch (err) {
     failedSketches.add(activeSketch.id);
     errors.push(err instanceof Error ? err.message : String(err));

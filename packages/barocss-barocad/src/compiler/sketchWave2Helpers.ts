@@ -29,6 +29,7 @@ import {
 } from './parseHelpers.js';
 import { buildCrossPartProjectedSketch } from './crossPartProjectHelper.js';
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
+import { materializeGcsSketch } from './sketchWave2Gcs.js';
 import {
   buildHoleLoopFromShape,
   shapeToSketchNode,
@@ -59,6 +60,9 @@ function ensureClosedLoopSketch(
       throw new Error(`Close the curve chain with "close" before applying "${opName}"`);
     }
     flushCurveChainSketch(activeSketch, sketches, failedSketches, errors);
+  }
+  if (activeSketch.gcsState) {
+    materializeGcsSketch(activeSketch, sketches);
   }
   const sk = sketches.get(activeSketch.id);
   if (!sk) {
