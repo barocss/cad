@@ -4781,3 +4781,55 @@ test('variant suppress and override material= work end-to-end with strict valida
     assert.match(mateAliasSuppressed.errors.join('\n'), /Mate references suppressed target "heatsink"/i);
   }
 });
+
+test('decompileStudioDocToBarocad round-trips top-level datum planes/axes and part BOM meta (#6372)', () => {
+  const src = [
+    'datum mid_y plane=xz y=0',
+    'datum mid_x plane=yz x=15.5',
+    'datum hole_ax axis=z at=[10, -5, 0]',
+    'part housing process="CNC 5축 가공" finish_spec="경질 아노다이징 Type III" tol="ISO 2768-m (±0.1)":',
+    '  box h size=[40,30,12] anchor=base',
+    'place housing as h1',
+  ].join('\n');
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+
+  const decInMem = decompileStudioDocToBarocad(res.doc);
+  assert.match(decInMem, /^datum mid_y plane=xz y=0$/m);
+  assert.match(decInMem, /^datum mid_x plane=yz x=15\.5$/m);
+  assert.match(decInMem, /^datum hole_ax axis=z at=\[10, -5, 0\]$/m);
+  assert.match(decInMem, /process="CNC 5축 가공"/);
+  assert.match(decInMem, /finish_spec="경질 아노다이징 Type III"/);
+  assert.match(decInMem, /tol="ISO 2768-m \(±0\.1\)"/);
+  // Must not leak top-level datum declarations inside part bodies
+  assert.equal(/^ {2}datum /m.test(decInMem), false);
+
+  const serialized = JSON.parse(JSON.stringify(res.doc)) as typeof res.doc;
+  const dec = decompileStudioDocToBarocad(serialized);
+  assert.match(dec, /^datum mid_y plane=xz y=0$/m);
+  assert.match(dec, /^datum mid_x plane=yz x=15\.5$/m);
+  assert.match(dec, /^datum hole_ax axis=z at=\[10, -5, 0\]$/m);
+
+  const res2 = compileBarocad(decInMem);
+  assert.equal(res2.ok, true, res2.ok ? '' : res2.errors.join('\n'));
+  if (!res2.ok) return;
+  assert.deepEqual(res2.datums?.mid_y?.plane, 'xz');
+  assert.equal(res2.datums?.mid_y?.kind === 'plane' ? res2.datums.mid_y.offset : NaN, 0);
+  assert.equal(res2.datums?.mid_x?.kind === 'plane' ? res2.datums.mid_x.offset : NaN, 15.5);
+  assert.deepEqual(res2.datums?.hole_ax?.kind === 'axis' ? res2.datums.hole_ax.at : null, [10, -5, 0]);
+
+  // Adversarial: malformed JSON & prototype-key/non-finite entries are ignored safely
+  const poison = JSON.parse(JSON.stringify(res.doc)) as typeof res.doc;
+  if (poison.render?.materials) {
+    poison.render.materials['barocad:datums'] = JSON.stringify([
+      { kind: 'plane', name: '__proto__', plane: 'xy', offset: 0 },
+      { kind: 'axis', name: 'bad_ax', axis: 'z', at: [1, 'NaN', 0] },
+      { kind: 'plane', name: 'valid_p', plane: 'xy', offset: 4 },
+    ]);
+  }
+  const decPoison = decompileStudioDocToBarocad(poison);
+  assert.equal(decPoison.includes('__proto__'), false);
+  assert.equal(decPoison.includes('bad_ax'), false);
+  assert.match(decPoison, /^datum valid_p plane=xy z=4$/m);
+});
