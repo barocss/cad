@@ -238,7 +238,7 @@ function buildExcludedPrefixes(
   }
   if (instances) {
     for (const inst of instances) {
-      if (exact.has(inst.partName)) {
+      if (exact.has(inst.templateName)) {
         instancePrefixes.add(inst.instanceName);
       }
     }
@@ -328,7 +328,6 @@ function pushCutterBoxNode(sliceCtx: SliceEvaluatorContext, box: Aabb3Tuple): nu
       [x1, y1],
       [x0, y1],
     ],
-    closed: true,
     plane: { origin: [0, 0, z0], normal: [0, 0, 1], xAxis: [1, 0, 0] },
   });
   return sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: z1 - z0 });
