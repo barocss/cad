@@ -26,6 +26,7 @@ BaroCAD v10 DSL Grammar:
 ${BAROCAD_DOMAIN_PACKS.render_mate}
 
 [Construction Planes & Sketches]
+datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=
 offset_plane <id> from=<xy|xz|yz|planeId|bId> [face=<sel>] offset=<e> [flip=true]
 plane_along_path <id> {path=<sId>|target=<bId> edge=<name>} {t=0..1|distance=<e>} [from_end=true] [flip=true]
 plane_at_angle <id> {axis=x|y|z|target=<bId> edge=<name>|origin=[...] dir=[...]|path=<sId>} angle=<deg> [ref=...] [flip=true]

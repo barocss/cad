@@ -6663,4 +6663,22 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
       `#6300 flag "${flag}" missing from BAROCAD_SYSTEM_PROMPT`,
     );
   }
+
+  // #6309 datum prompt parity check (syntax verified against compiler/datumBuilder.ts)
+  for (const token of [
+    'datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}',
+    'sketch on',
+    'cutaway plane=',
+    'render: section',
+    'mate axis=',
+  ]) {
+    assert.ok(
+      BAROCAD_CORE_PROMPT.includes(token),
+      `#6309 datum token "${token}" missing from BAROCAD_CORE_PROMPT`,
+    );
+    assert.ok(
+      BAROCAD_SYSTEM_PROMPT.includes(token),
+      `#6309 datum token "${token}" missing from BAROCAD_SYSTEM_PROMPT`,
+    );
+  }
 });
