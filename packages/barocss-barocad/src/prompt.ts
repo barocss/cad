@@ -100,7 +100,7 @@ emboss <targetId> text="<str>" [depth=<mm>] [size=<mm>] [face=top|...|curved] [r
 engrave <targetId> text="<str>" depth=<mm> [size=<mm>] [face=...] [at=[u,v]] [mode=solid|decal] [rot=<deg>] [color=...] [material=...]
   # text: A-Z/0-9, Korean Hangul 가-힣/ㄱ-ㅣ, ° Ø ± × # ( ) [ ] = + - * / . , : % _ ' " < > | ~ ^ @ & ! ? ▶ ⏸ ⏹ ⏮ ⏭ ▲ ▼ ◀ ● ⏻ ∞
 union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
-check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm
+check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm
 
 Mini-Snippets (0 clash):
 #1 Sheet L:
