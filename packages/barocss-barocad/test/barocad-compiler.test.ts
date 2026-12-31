@@ -3015,3 +3015,111 @@ test('#6309: check floating_parts & max_air_gap assembly connectivity queries an
     );
   }
 });
+
+test('check grounded and min_z assembly queries evaluate floor contact and minimum world Z', () => {
+  // 1. Floor-resting box (z = 0..10)
+  const floorRes = compileBarocad([
+    'box base size=[20, 20, 10] anchor=base',
+    'check grounded == true',
+    'check grounded() == true',
+    'check grounded != false',
+    'check grounded == 1',
+    'check min_z == 0',
+    'check min_z >= 0',
+    'check min_z() >= -0.05',
+  ].join('\n'));
+  assert.equal(floorRes.ok, true, floorRes.ok ? '' : floorRes.errors.join('; '));
+  if (floorRes.ok) {
+    assert.equal(floorRes.checks.length, 7);
+    for (const chk of floorRes.checks) {
+      assert.equal(chk.passed, true, `expected PASS for "${chk.expr}" (lhs=${chk.lhs}, rhs=${chk.rhs}, note=${chk.note})`);
+    }
+  }
+
+  // 2. Floating box (z = 2..12)
+  const floatRes = compileBarocad([
+    'box block size=[20, 20, 10] at=[0, 0, 7]',
+    'check grounded == false',
+    'check grounded == true',
+    'check min_z == 2',
+    'check min_z <= 0.25',
+    'check min_z > 1',
+  ].join('\n'));
+  assert.equal(floatRes.ok, true, floatRes.ok ? '' : floatRes.errors.join('; '));
+  if (floatRes.ok) {
+    assert.equal(floatRes.checks.length, 5);
+    assert.equal(floatRes.checks[0].passed, true, floatRes.checks[0].expr);
+    assert.equal(floatRes.checks[1].passed, false, floatRes.checks[1].expr);
+    assert.equal(floatRes.checks[2].passed, true, floatRes.checks[2].expr);
+    assert.equal(floatRes.checks[3].passed, false, floatRes.checks[3].expr);
+    assert.equal(floatRes.checks[4].passed, true, floatRes.checks[4].expr);
+  }
+
+  // 3. Sunken box (z = -5..5)
+  const sunkRes = compileBarocad([
+    'box block size=[20, 20, 10] at=[0, 0, 0]',
+    'check grounded == false',
+    'check min_z >= 0',
+    'check min_z == -5',
+  ].join('\n'));
+  assert.equal(sunkRes.ok, true, sunkRes.ok ? '' : sunkRes.errors.join('; '));
+  if (sunkRes.ok) {
+    assert.equal(sunkRes.checks.length, 3);
+    assert.equal(sunkRes.checks[0].passed, true, sunkRes.checks[0].expr);
+    assert.equal(sunkRes.checks[1].passed, false, sunkRes.checks[1].expr);
+    assert.equal(sunkRes.checks[2].passed, true, sunkRes.checks[2].expr);
+  }
+
+  // 4. Within ±0.25 mm tolerance
+  for (const zCenter of [5.2, 4.8]) {
+    const tolRes = compileBarocad([
+      `box block size=[20, 20, 10] at=[0, 0, ${zCenter}]`,
+      'check grounded == true',
+    ].join('\n'));
+    assert.equal(tolRes.ok, true, tolRes.ok ? '' : tolRes.errors.join('; '));
+    if (tolRes.ok) {
+      assert.equal(tolRes.checks[0].passed, true, `expected grounded PASS at zCenter=${zCenter}`);
+    }
+  }
+
+  // 5. Multi-part assembly: one part on floor (z=0..10), one stacked (z=10..20)
+  const multiRes = compileBarocad([
+    'part p_floor:',
+    '  box b1 size=[40, 40, 10] anchor=base',
+    'part p_top:',
+    '  box b2 size=[20, 20, 10] at=[0, 0, 15]',
+    'place p_floor as f1',
+    'place p_top as t1',
+    'check grounded == true',
+    'check min_z == 0',
+  ].join('\n'));
+  assert.equal(multiRes.ok, true, multiRes.ok ? '' : multiRes.errors.join('; '));
+  if (multiRes.ok) {
+    assert.equal(multiRes.checks.length, 2);
+    assert.equal(multiRes.checks[0].passed, true);
+    assert.equal(multiRes.checks[1].passed, true);
+  }
+
+  // 6. Invalid argument rejection
+  const badGrounded = compileBarocad([
+    'box a size=[10, 10, 10] anchor=base',
+    'check grounded(a) == true',
+  ].join('\n'));
+  assert.equal(badGrounded.ok, false);
+  if (!badGrounded.ok) {
+    assert.match(badGrounded.errors.join('; '), /takes no arguments/i);
+  }
+
+  const badMinZ = compileBarocad([
+    'box a size=[10, 10, 10] anchor=base',
+    'check min_z(a) == 0',
+  ].join('\n'));
+  assert.equal(badMinZ.ok, false);
+  if (!badMinZ.ok) {
+    assert.match(badMinZ.errors.join('; '), /takes no arguments/i);
+  }
+
+  // 7. System prompt documents grounded and min_z
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('grounded'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('min_z'));
+});
