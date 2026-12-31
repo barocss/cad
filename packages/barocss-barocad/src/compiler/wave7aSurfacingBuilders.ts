@@ -1,3 +1,4 @@
+import { assertCommandSpecKeys } from './commandSpec.js';
 import { buildFaceSigMap, splitTargetAndAlias } from './builderSharedHelpers.js';
 import { bodyKey, type Axis, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
@@ -47,7 +48,6 @@ const VALID_DOME_KEYS = new Set(['face', 'h', 'height', 'shape', 'dir', 'inset',
 const VALID_FACE_FILLET_KEYS = new Set(['faces', 'r', 'radius', 'as']);
 const VALID_FULL_ROUND_KEYS = new Set(['face', 'faces', 'along', 'as']);
 const VALID_TRANSFORM_FACE_KEYS = new Set(['face', 'faces', 'mode', 'd', 'distance', 'offset', 'pivot', 'axis', 'angle', 'r', 'radius', 'as']);
-const VALID_THIN_EXTRUDE_KEYS = new Set(['from', 't', 'wall', 'depth', 'height', 'wall_side', 'end_cap', 'extent', 'depth2', 'offset', 'draft', 'draft2', 'at', 'rot', 'color', 'material']);
 const VALID_RAIL_REVOLVE_KEYS = new Set(['profile', 'rail', 'axis', 'origin', 'scale_mode', 'ref_r', 'cap_ends', 'solid', 'at', 'rot', 'color', 'material']);
 const VALID_CYL_WRAP_KEYS = new Set([
   'face', 'u', 'v', 'h', 'height', 'as',
@@ -661,7 +661,7 @@ function emitThinExtrude(
   const sk = sketches.get(skId);
   if (!sk) { if (failedSketches.has(skId)) return; throw new Error(`Unknown sketch "${skId}" in thin_extrude`); }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_THIN_EXTRUDE_KEYS, 'thin_extrude');
+  assertCommandSpecKeys(kv, 'thin_extrude');
   const tRaw = kv.t ?? kv.wall;
   const dRaw = kv.depth ?? kv.height;
   if (tRaw === undefined) throw new Error('thin_extrude requires t=<mm>');

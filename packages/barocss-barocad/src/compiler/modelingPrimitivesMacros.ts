@@ -1,5 +1,6 @@
 import { pushDifference, pushUnion, registerHardwareAnchors as registerMacroAnchors, applyAxisAndTransforms as applyAxisRotAt, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { LoopSegment } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
@@ -23,9 +24,6 @@ const makeKeySet = (fields: readonly string[]): ReadonlySet<string> => new Set([
 
 const VALID_TUBE_KEYS = makeKeySet(['od', 'r_out', 'id', 'r_in', 'h', 'height', 'depth', 'chamfer']);
 const VALID_CLAMP_RING_KEYS = makeKeySet(['id', 'od', 'h', 'height', 'slit', 'ear_len', 'ear_h', 'ear_t', 'bolt_d']);
-const VALID_PANEL_SOCKET_KEYS = makeKeySet([
-  'od', 'body_d', 'bore_d', 'flange_h', 'body_h', 'pin_count', 'pin_ring_d', 'pin_d',
-]);
 
 const q6 = (v: number): number => Number(v.toFixed(6));
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
@@ -429,7 +427,7 @@ function emitPanelSocket(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_PANEL_SOCKET_KEYS, 'panel_socket');
+  assertCommandSpecKeys(kv, 'panel_socket');
 
   const od = reqPosLen(kv, 'od', env, 'panel_socket');
   const rFlange = od / 2;

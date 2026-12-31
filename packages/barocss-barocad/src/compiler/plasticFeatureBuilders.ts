@@ -1,6 +1,7 @@
 import { unprojectEnclosureUVToWorld } from '../sharedHelpers.js';
 import { finalizeModifierBody as finalizePlasticModifier } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import { emitHollowFillStatement } from './hollowFillBuilder.js';
 import {
   assertAllowedKvKeys,
@@ -28,18 +29,6 @@ const DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> =
   right: [0, -1, 0],
 };
 
-const VALID_RIB_KEYS: ReadonlySet<string> = new Set([
-  'from', 'to', 't', 'thickness', 'h', 'height', 'at_z', 'face', 'dir', 'as',
-]);
-const VALID_BOSS_KEYS: ReadonlySet<string> = new Set([
-  'od', 'id', 'h', 'height', 'at', 'face', 'draft', 'ribs', 'hole_depth', 'rib_t', 'rib_h', 'rib_len', 'as',
-]);
-const VALID_SNAP_FIT_KEYS: ReadonlySet<string> = new Set([
-  'at', 'len', 'length', 'w', 'width', 't', 'tip_t', 'hook', 'dir', 'entry', 'retention', 'face', 'as',
-]);
-const VALID_LIP_GROOVE_KEYS: ReadonlySet<string> = new Set([
-  'kind', 'mode', 'h', 'height', 't', 'thickness', 'clearance', 'side', 'face', 'as',
-]);
 const VALID_VENT_KEYS: ReadonlySet<string> = new Set([
   'pattern', 'w', 'width', 'h', 'height', 'count', 'rib_w', 'spar_w', 'slot_w', 'rim', 'depth', 'angle', 'at', 'face', 'as',
 ]);
@@ -272,7 +261,7 @@ export function tryEmitPlasticFeatureStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in rib`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_RIB_KEYS, 'rib');
+    assertCommandSpecKeys(kv, 'rib');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const p1 = parsePoint2Or3(kv.from, env, 'rib from');
     const p2 = parsePoint2Or3(kv.to, env, 'rib to');
@@ -385,7 +374,7 @@ export function tryEmitPlasticFeatureStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in boss`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_BOSS_KEYS, 'boss');
+    assertCommandSpecKeys(kv, 'boss');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     if (kv.od === undefined) throw new Error('boss requires od=<mm>');
     const hRaw = kv.h ?? kv.height;
@@ -463,7 +452,7 @@ export function tryEmitPlasticFeatureStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in snap_fit`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SNAP_FIT_KEYS, 'snap_fit');
+    assertCommandSpecKeys(kv, 'snap_fit');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const parsedAt = parsePoint2Or3(kv.at, env, 'snap_fit at');
     const beamLength = (kv.len ?? kv.length) !== undefined ? evalLengthExpr((kv.len ?? kv.length)!, env, 'snap_fit len') : 8;
@@ -516,7 +505,7 @@ export function tryEmitPlasticFeatureStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in lip_groove`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_LIP_GROOVE_KEYS, 'lip_groove');
+    assertCommandSpecKeys(kv, 'lip_groove');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const modeRaw = (parseQuotedString(kv.kind ?? kv.mode) ?? (kv.kind ?? kv.mode) ?? 'lip').trim().toLowerCase();
     if (modeRaw !== 'lip' && modeRaw !== 'groove') {

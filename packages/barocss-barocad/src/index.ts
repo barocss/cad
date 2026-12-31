@@ -93,6 +93,14 @@ export {
   type ExactInterferenceVolumeStatus,
 } from './assemblyClearance.js';
 export {
+  BAROCAD_COMMAND_SPECS,
+  assertCommandSpecKeys,
+  buildCommandKeySet,
+  getCommandSpec,
+  type CommandSpec,
+  type CommandSpecDomain,
+} from './compiler/commandSpec.js';
+export {
   BAROCAD_MATERIAL_PRESET_FINISHES,
   BAROCAD_MATERIAL_PRESETS,
   getMaterialPresetImpliedFinish,

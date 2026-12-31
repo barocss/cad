@@ -35,6 +35,7 @@ import type {
   BarocadStudyMaterial,
   BarocadStudySpec,
 } from '../types.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import { ANCHOR_REF_RE, resolvePointRefOrVec3, type AnchorLookupScope } from './anchorHelpers.js';
 import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
@@ -309,8 +310,6 @@ export function parseRenderSpec(
   };
 }
 
-const VALID_MATE_KEYS: ReadonlySet<string> = new Set(['axis', 'at', 'limits', 'ratio', 'effort', 'velocity', 'damping']);
-
 export function parseMateSpecs(
   rawMateLines: readonly ScopedMateLine[],
   partsList: readonly string[],
@@ -354,7 +353,7 @@ export function parseMateSpecs(
         throw new Error(`mate "${id}" cannot connect part "${partA}" to itself`);
       }
       const kv = parseKvArgs(rest);
-      assertAllowedKvKeys(kv, VALID_MATE_KEYS, 'mate');
+      assertCommandSpecKeys(kv, 'mate');
       let axis: 'x' | 'y' | 'z' | undefined;
       if (kv.axis !== undefined) {
         const a = kv.axis.replace(/^["']|["']$/g, '').trim().toLowerCase();

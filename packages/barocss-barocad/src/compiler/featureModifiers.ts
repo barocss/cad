@@ -38,16 +38,15 @@ import {
   warnIfHoleMissedStock,
   warnIfSubtractMissedStock,
 } from './versionAndParamOrder.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   SHELL_OPEN_DIRS,
   VALID_CHAMFER_KEYS,
   VALID_CIRCULAR_PATTERN_KEYS,
   VALID_DRAFT_KEYS,
   VALID_FILLET_KEYS,
-  VALID_HOLE_KEYS,
   VALID_LINEAR_PATTERN_KEYS,
   VALID_MIRROR_KEYS,
-  VALID_SHELL_KEYS,
   VALID_TRANSFORM_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
@@ -327,7 +326,7 @@ export function tryEmitBodyModifierStatement(
     const [, targetId, rest] = shellMatch;
     const target = requireActiveBody(localBodies, targetId, 'shell');
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHELL_KEYS, 'shell');
+    assertCommandSpecKeys(kv, 'shell');
     const thickness = evalLengthExpr(kv.t ?? kv.thickness ?? '', env, 'shell thickness');
     if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('shell requires positive t');
     if (kv.open !== undefined && /^\[\s*\]$/.test(kv.open.trim())) {
@@ -468,7 +467,7 @@ export function tryEmitBodyModifierStatement(
     const [, targetId, rest] = holeMatch;
     const target = requireActiveBody(localBodies, targetId, 'hole');
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_HOLE_KEYS, 'hole');
+    assertCommandSpecKeys(kv, 'hole');
     const d = kv.d ?? kv.diameter
       ? evalLengthExpr((kv.d ?? kv.diameter)!, env, 'hole d')
       : kv.r ?? kv.radius

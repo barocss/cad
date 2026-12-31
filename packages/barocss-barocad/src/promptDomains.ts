@@ -67,7 +67,7 @@ export const BAROCAD_DOMAIN_PACKS: Record<BarocadPromptDomain, string> = {
   enclosure: `[Plastics, Enclosures & Joinery]
 shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
 hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>]
-hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]
+hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [side=min|max] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]
 rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]
 boss <targetId> od=<e> [id=<e> hole_depth=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [draft=<deg>]
   [ribs=<n> rib_t=<e> rib_h=<e> rib_len=<e>] [as <id>]
@@ -90,7 +90,7 @@ tab_and_slot <aId> <bId> [edge=front|back|left|right|top|bottom|<key>] [face=fro
 living_hinge <targetId> len=<e> w=<e> slit_w=<e> pitch=<e> bridge=<e> [pattern=staggered|straight|lattice] [face=...] [as <id>]
 crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n>] [face=...] [as <id>]`,
 
-  hardware: `[Powertrain, Bearings, Hardware & Piping]
+  hardware: `[Powertrain, Bearings, Hardware & Piping] (common: [axis=x|y|z] [at=...] [rot=...] [anchor=...] [color=...] [material=...])
 gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>]
 rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>]
 internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [profile_shift=<x> helix_angle=<deg> hand=left|right]
@@ -184,7 +184,7 @@ sheet_path_flange <id> {from=<sId>|path=[[x,y],...]} t=<e> r=<e> [width=<e>] [le
 
   surface_subd: `[Surfaces & Sub-D]
 thin_extrude <id> from <sId> t=<e> depth=<e> [wall_side=one-side|other-side|symmetric] [end_cap=miter|round|square]
-  [extent=blind|symmetric|two-sided depth2=<e>] [draft=<deg> draft2=<deg>]
+  [extent=blind|symmetric|two-sided depth2=<e>] [offset=<e>] [draft=<deg> draft2=<deg>] [at=...] [rot=...] [color=...] [material=...]
 surface_extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>]
 surface_revolve <id> from <sketchId> [axis=x|y|z] [angle=<deg>]
 surface_loft <id> from [<s1>,<s2>,...] [smooth=true] [closed=true]
