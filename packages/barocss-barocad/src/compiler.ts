@@ -474,12 +474,14 @@ function compileBarocadInternal(
     return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
   }
 
+  let explodeBodyShifts: ReadonlyMap<string, readonly [number, number, number]> | undefined;
   if (explodeDirective) {
     const explodeOut = applyExplodeDirective(explodeDirective, doc, evalRes, emittedBodies, errors, renderSpec);
     if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
     if (explodeOut.changed) {
       doc = explodeOut.doc;
       renderSpec = explodeOut.renderSpec;
+      explodeBodyShifts = explodeOut.bodyShifts;
       evalRes = evaluateBarocadDocCached(doc);
       if (!evalRes.ok || evalRes.bodies.length === 0) {
         const evalErr = !evalRes.ok ? formatKernelEvalError(evalRes.error) : 'Explode evaluated to 0 solid bodies';
@@ -529,9 +531,32 @@ function compileBarocadInternal(
 
   const finalParts = partsList.length > 0 ? partsList : [...emittedBodies.keys()];
   const emittedKeys = [...emittedBodies.keys()];
+  let hasNonUniformExplodeInstance = false;
   const instances: BarocadInstanceSpec[] = rawInstances.map((inst) => {
     const prefix = `${inst.instanceName}.`;
     const bodyIds = emittedKeys.filter((k) => k === inst.instanceName || k.startsWith(prefix));
+    if (explodeBodyShifts && bodyIds.length > 0) {
+      const s0 = explodeBodyShifts.get(bodyIds[0]);
+      if (
+        s0 &&
+        bodyIds.every((id) => {
+          const s = explodeBodyShifts.get(id);
+          return (
+            s !== undefined &&
+            Math.abs(s[0] - s0[0]) <= 1e-9 &&
+            Math.abs(s[1] - s0[1]) <= 1e-9 &&
+            Math.abs(s[2] - s0[2]) <= 1e-9
+          );
+        })
+      ) {
+        return {
+          ...inst,
+          at: [inst.at[0] + s0[0], inst.at[1] + s0[1], inst.at[2] + s0[2]],
+          bodyIds,
+        };
+      }
+      hasNonUniformExplodeInstance = true;
+    }
     return { ...inst, bodyIds };
   });
   const hasStructuredPlace =
@@ -539,7 +564,9 @@ function compileBarocadInternal(
     partitioned.subassemblyOrder.some((s) =>
       s.entries.some((e) => e.kind === 'place' && Boolean(e.mirror || e.pattern)),
     );
-  registerCompiledInstances(doc, instances, hasStructuredPlace);
+  if (!hasNonUniformExplodeInstance) {
+    registerCompiledInstances(doc, instances, hasStructuredPlace);
+  }
   const letVars: Record<string, number> = {};
   for (const [k, v] of Object.entries(topEnv)) {
     if (!Object.hasOwn(paramEnv, k) && Number.isFinite(v)) letVars[k] = v;

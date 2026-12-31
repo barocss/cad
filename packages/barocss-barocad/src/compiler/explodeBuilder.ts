@@ -497,7 +497,12 @@ export function applyExplodeDirective(
   emittedBodies: Map<string, BodyRecord>,
   errors: string[],
   renderSpec?: BarocadRenderSpec,
-): { changed: boolean; doc: StudioDoc; renderSpec?: BarocadRenderSpec } {
+): {
+  changed: boolean;
+  doc: StudioDoc;
+  renderSpec?: BarocadRenderSpec;
+  bodyShifts?: ReadonlyMap<string, readonly [number, number, number]>;
+} {
   if (!evalRes.ok) return { changed: false, doc, renderSpec };
   const { targets, hostTargets, decalToHostKey } = collectExplodeTargets(
     doc,
@@ -559,8 +564,14 @@ export function applyExplodeDirective(
     nextRenderSpec = { ...renderSpec, bodyAppearances: nextAppearances };
   }
 
+  const bodyShifts = new Map<string, readonly [number, number, number]>();
   for (const [id, rec] of emittedBodies) {
     const recSide: Side = rec.side ?? 'solid';
+    const preKey = bodyKey({ node: rec.nodeIdx, side: recSide }, doc.nodes);
+    const shift = shifts.get(preKey);
+    if (shift) {
+      bodyShifts.set(id, [shift[0], shift[1], shift[2]]);
+    }
     const moved = movedByNodeSide.get(`${rec.nodeIdx}:${recSide}`);
     const nextDecalTargetNodeIdx =
       rec.decalTargetNodeIdx !== undefined
@@ -576,5 +587,5 @@ export function applyExplodeDirective(
     }
   }
 
-  return { changed: true, doc: finalDoc, renderSpec: nextRenderSpec };
+  return { changed: true, doc: finalDoc, renderSpec: nextRenderSpec, bodyShifts };
 }
