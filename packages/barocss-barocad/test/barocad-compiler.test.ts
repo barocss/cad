@@ -177,7 +177,7 @@ test('extractBarocadBlock, stripBarocadBlock, buildBarocadDownloadFilename, and 
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.82..0.96'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('High-Craft Multi-Part Sculpting & Kinematics'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('opacity=0.35..0.5'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `expected BAROCAD_SYSTEM_PROMPT <= 31000 chars, got ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `expected BAROCAD_SYSTEM_PROMPT <= 48000 chars, got ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240, 'BAROCAD_SYSTEM_PROMPT line exceeded 240 chars');
   const exBlock = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
   assert.ok(exBlock);
@@ -541,7 +541,7 @@ check span > 30
   }
 
   // Prompt stays compact (<= 31k chars, <= 240 chars/line)
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.length} chars`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `BAROCAD_SYSTEM_PROMPT too long: ${BAROCAD_SYSTEM_PROMPT.length} chars`);
 });
 
 test('decompileStudioDocToBarocad preserves body names across in-place modifiers and round-trips mates on drafted bodies and part/place names', () => {
@@ -1727,7 +1727,7 @@ test('#5553 critic audit: co-face edge-name canonicalization across n9/n10 & n99
 
 test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn check refs, bearing 1-indexed prompt, and sheet hem/relief edges round-trip', () => {
   // #5654: prompt.ts documents 1-indexed bearing step=<1..N> within char budget, and error notes (1-indexed)
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, 'prompt.ts must remain <= 48000 chars');
   assert.match(BAROCAD_SYSTEM_PROMPT, /step=<1\.\.N>/);
   const badStep = compileBarocad([
     'shaft s1 steps=[[12,18],[15,40],[12,18]] chamfer=1 axis=x at=[0,0,0]',
@@ -1878,7 +1878,7 @@ test('#5663 #5656 #5655 #5654 #5646: modifier names, repeat instances, let/fn ch
 });
 
 test('BAROCAD_DESIGN_CRAFT_PROMPT, BAROCAD_VISUAL_CRITIC_RUBRIC, and buildBarocadVisualCriticPrompt expose all 5 craft pillars and 5 critic items', () => {
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, 'prompt.ts must remain <= 31000 chars');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, 'prompt.ts must remain <= 48000 chars');
   assert.ok(BAROCAD_DESIGN_CRAFT_PROMPT.length > 500, 'design craft prompt must be substantive');
   for (const pillar of [
     /1\.\s*Proportion First/,

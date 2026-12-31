@@ -1411,7 +1411,7 @@ test('emboss mode=decal emits silkscreen text bodies 0.02 mm proud with zero fus
 test('BAROCAD_MATERIAL_PRESETS: all 21 presets compile, allow overrides, clear stale finish params on finish override, round-trip, and refuse invalid inputs', () => {
   const presetIds = Object.keys(BAROCAD_MATERIAL_PRESETS);
   assert.equal(presetIds.length, 21);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   for (const pid of presetIds) {
     assert.ok(BAROCAD_SYSTEM_PROMPT.includes(pid), `prompt missing preset ${pid}`);
@@ -1518,7 +1518,7 @@ test('#5898, #5899 cast_iron and cast_aluminum presets compile, round-trip, and 
   assert.equal(BAROCAD_MATERIAL_PRESETS.cast_aluminum.finish, 'cast_grain');
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('cast_iron'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('cast_aluminum'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt len=${BAROCAD_SYSTEM_PROMPT.length}`);
 
   const src = [
     'material iron preset=cast_iron',

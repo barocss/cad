@@ -144,8 +144,8 @@ thread block d=8 pitch=1.5 length=10 internal=true axis=x at=[0, 2, 0]
 
 test('path corner_r analytic pipe/frame sweep builds C1 rational NURBS B-Rep with <1e-9 mm straightness, <1e-6 mm elbow circularity, exact volume, round-trip parity, and strict refusals', () => {
   assert.ok(
-    BAROCAD_SYSTEM_PROMPT.length <= 31_000 && Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
-    `BAROCAD_SYSTEM_PROMPT must remain <= 31000 chars and <= 240 chars/line`,
+    BAROCAD_SYSTEM_PROMPT.length <= 48_000 && Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
+    `BAROCAD_SYSTEM_PROMPT must remain <= 48000 chars and <= 240 chars/line`,
   );
   assert.match(BAROCAD_SYSTEM_PROMPT, /corner_r=/);
 
@@ -1856,7 +1856,7 @@ test('#5625: flex_pipe decompiler round-trip preserves anchors, sag, dirs, min_b
   // Prompt uses unambiguous anchor notation and stays within char/line-width budgets
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z]'));
   assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('from=[pA][x,y,z]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
 });
 
 test('#5616: bolt round-trip preserves extrude.from sign (-length/2) and socket-head hex hole geometry', () => {

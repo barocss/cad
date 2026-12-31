@@ -103,7 +103,16 @@ export {
   lowerBarocadMatesToRobotSettings,
   type BarocadRobotAssembly,
 } from './compiler/robotMateLowering.js';
-export { BAROCAD_SYSTEM_PROMPT } from './prompt.js';
+export {
+  BAROCAD_CORE_PROMPT,
+  BAROCAD_DOMAIN_EXAMPLES,
+  BAROCAD_DOMAIN_PACKS,
+  BAROCAD_PROMPT_DOMAINS,
+  BAROCAD_SYSTEM_PROMPT,
+  buildBarocadPrompt,
+  type BarocadPromptDomain,
+  type BarocadPromptOptions,
+} from './prompt.js';
 export {
   BAROCAD_DESIGN_CRAFT_PROMPT,
   BAROCAD_VISUAL_CRITIC_RUBRIC,

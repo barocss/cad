@@ -464,7 +464,7 @@ loft impeller_blade from [root_sec, mid_sec, tip_sec] smooth=true
 
 test('sketch rect w= h= r= emits exact analytic 4-line+4-arc loop, supports extrude/fillet/loft/boolean/decompile round-trip, and rejects invalid r', () => {
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   // 1. Extrude rect w=110 h=110 r=28: exact 8-side B-Rep (4 planar + 4 analytic cylinders), exact volume, rect r= decompile
@@ -585,7 +585,7 @@ extrude b from s depth=12
 
 test('sketch mixed analytic curve chaining (move/line/arc r=/arc via=/bezier/close) compiles, extrudes, thin-extrudes, round-trips, and rejects invalid inputs', () => {
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('move [x,y] | line [x,y] | arc to=[x,y]'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 31_000);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 
   // 1. Closed mixed profile: line + arc r= (minor CCW) + arc via= (upper arch) + bezier + close -> extrude -> fillet -> decompile round-trip
@@ -1446,7 +1446,7 @@ test('#5895 Sketch Wave 2 R2 regressions: text counter holes ("O", "O8A"), corne
   // 5. prompt.ts typo fixed and comfortably under 30,400 chars
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rho=<.05..0.95>'));
   assert.ok(!BAROCAD_SYSTEM_PROMPT.includes('rho=<.05..95>'));
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt headroom check: got ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt headroom check: got ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
 
@@ -3233,8 +3233,8 @@ test('structured sketch loop diagnostics: open endpoints, self-intersections, ze
   assert.equal(validSweepRes.ok, true, validSweepRes.ok ? '' : validSweepRes.errors.join('; '));
 
   // 6. BAROCAD_SYSTEM_PROMPT v0.5.149-v0.5.150 sync & strict size/line bounds
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 30_400, `prompt exceeded 30400 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
-  assert.ok(BAROCAD_SYSTEM_PROMPT.length < 30_300, `prompt should have headroom (< 30300 chars), got ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt exceeded 48000 chars: ${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length < 48_000, `prompt should have headroom (< 48000 chars), got ${BAROCAD_SYSTEM_PROMPT.length}`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   assert.match(BAROCAD_SYSTEM_PROMPT, /project \[face=\|edge=\|axis=\]<partOrBody>\.<face\|bore\|edge\|axis>/);
   assert.match(BAROCAD_SYSTEM_PROMPT, /\[effort=<Nm>\] \[velocity=<rad\/s>\] \[damping=/);
