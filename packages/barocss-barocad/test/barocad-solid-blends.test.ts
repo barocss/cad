@@ -3435,3 +3435,32 @@ place socket_head as b1 at=[25, -15, 40] rot=[30, 45, 60]
   assert.equal(fpBolt.ok, true, fpBolt.errors.join('; '));
   assert.equal(fpBolt.exactTextFixedPoint, true);
 });
+
+test('compiles hollow axis-touching revolve glass bulb into valid 2-shell solid with round-trip fixed point (#6290)', () => {
+  const src = `
+part glass_bulb:
+  sketch gb_sk on xz:
+    polygon [[0, 0], [26, 0], [31, 26], [4, 73], [31, 120], [26, 146], [0, 146], [0, 144.5], [24, 144.5], [29, 120], [2.4, 73], [29, 26], [24, 1.5], [0, 1.5]]
+  revolve gb_body from gb_sk axis=z angle=360
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  assert.equal(ev.bodies.length, 1);
+  const expectedVol = 42783.42350574514;
+  assert.ok(Math.abs(ev.bodies[0].volume - expectedVol) < 1e-5, `expected ${expectedVol}, got ${ev.bodies[0].volume}`);
+  const breps = partBreps(res.doc);
+  assert.ok(breps.length >= 1);
+  for (const pb of breps) {
+    const chk = checkBrep(pb.brep, { strict: true });
+    assert.equal(chk.valid, true, chk.issues.join('; '));
+    assert.equal(pb.brep.shells.length, 2);
+  }
+  const rt = verifyBarocadRoundTripFixedPoint(src);
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.equal(rt.exactTextFixedPoint, true);
+});
