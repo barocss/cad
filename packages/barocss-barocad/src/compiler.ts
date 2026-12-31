@@ -50,6 +50,7 @@ import {
   datumsMapToRecord,
   extractDatumLines,
   parseDatumDeclarations,
+  registerCompiledDatums,
   rewriteCutawayDatumRefs,
   rewriteMateAxisDatumRefs,
   rewriteMirrorDatumRefs,
@@ -575,6 +576,7 @@ function compileBarocadInternal(
   }
   registerCompiledLetVars(doc, letVars);
   registerCompiledSpecVersion(doc, partitioned.specVersion);
+  registerCompiledDatums(doc, datums);
   return {
     ok: true,
     ...(partitioned.specVersion ? { specVersion: partitioned.specVersion } : {}),

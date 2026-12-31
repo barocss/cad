@@ -244,6 +244,85 @@ export function datumsMapToRecord(datums: ReadonlyMap<string, BarocadDatumSpec>)
   return out;
 }
 
+const DATUMS_MATERIAL_KEY = 'barocad:datums';
+
+/**
+ * Persists validated top-level `datum` declarations on `doc.render.materials['barocad:datums']`
+ * so they survive JSON serialization and decompile round-trips (#6372).
+ */
+export function registerCompiledDatums(
+  doc: { render?: { version: number; appearances: Record<string, unknown>; defaultAppearance: unknown; environment: unknown; lights: unknown[]; camera: unknown; materials?: Record<string, string>; scene: string; sceneScale: number; animation: unknown } },
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+): void {
+  if (datums.size === 0) return;
+  const render = doc.render ?? (doc.render = {
+    version: 1,
+    appearances: {},
+    defaultAppearance: { color: '#94a3b8', metallic: 0.15, roughness: 0.45, opacity: 1 },
+    environment: {
+      top: '#1e293b',
+      bottom: '#0f172a',
+      ambient: 0.4,
+      exposure: 1,
+      toneMapping: 'aces',
+      occlusion: true,
+      ground: true,
+      grid: false,
+      edges: false,
+    },
+    lights: [],
+    camera: null,
+    materials: { 'barocad:syntheticRender': 'true' },
+    scene: 'studio',
+    sceneScale: 1,
+    animation: { duration: 1, tracks: {}, turntable: false },
+  });
+  render.materials = {
+    ...(render.materials ?? {}),
+    [DATUMS_MATERIAL_KEY]: JSON.stringify(Array.from(datums.values())),
+  };
+}
+
+/**
+ * Re-emits persisted top-level `datum` declarations during decompilation (#6372).
+ */
+export function emitDecompiledDatums(
+  doc: { readonly render?: { readonly materials?: Readonly<Record<string, string>> } },
+  lines: string[],
+): void {
+  const raw = doc.render?.materials?.[DATUMS_MATERIAL_KEY];
+  if (typeof raw !== 'string' || !raw) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return;
+  const emitted: string[] = [];
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<BarocadDatumSpec>;
+    if (typeof rec.name !== 'string' || !DATUM_NAME_RE.test(rec.name) || RESERVED_DATUM_NAMES.has(rec.name)) continue;
+    if (rec.kind === 'plane') {
+      if (rec.plane !== 'xy' && rec.plane !== 'xz' && rec.plane !== 'yz') continue;
+      const offset = typeof rec.offset === 'number' && Number.isFinite(rec.offset) ? datumNormZero(rec.offset) : 0;
+      const offsetKey = PLANE_OFFSET_KEY[rec.plane];
+      emitted.push(`datum ${rec.name} plane=${rec.plane} ${offsetKey}=${datumFmtNum(offset)}`);
+    } else if (rec.kind === 'axis') {
+      if (rec.axis !== 'x' && rec.axis !== 'y' && rec.axis !== 'z') continue;
+      if (!Array.isArray(rec.at) || rec.at.length !== 3 || !rec.at.every((v) => typeof v === 'number' && Number.isFinite(v))) {
+        continue;
+      }
+      emitted.push(`datum ${rec.name} axis=${rec.axis} at=[${datumFmtNum(rec.at[0])}, ${datumFmtNum(rec.at[1])}, ${datumFmtNum(rec.at[2])}]`);
+    }
+  }
+  if (emitted.length > 0) {
+    lines.push(...emitted);
+    lines.push('');
+  }
+}
+
 function addOriginToSketchAt(restRaw: string, origin: readonly [number, number, number]): string {
   const hasColon = /:\s*$/.test(restRaw);
   const body = restRaw.replace(/:\s*$/, '');

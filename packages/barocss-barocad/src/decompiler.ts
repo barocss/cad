@@ -1,4 +1,5 @@
 import { type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { emitDecompiledDatums } from './compiler/datumBuilder.js';
 import { tryDecompileMixedCurveSweepPath } from './decompiler/sketchChainEmitter.js';
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
@@ -130,6 +131,7 @@ export function decompileStudioDocToBarocad(
 
   emitDecompiledSpecVersionHeader(doc, lines, options?.specVersion);
   const params = emitDecompiledParams(doc, lines);
+  if (!options?._forcedMaterialByKey) emitDecompiledDatums(doc, lines);
   const materialByKey = options?._forcedMaterialByKey
     ? new Map(options._forcedMaterialByKey)
     : emitDecompiledMaterialsAndRender(doc, lines);
