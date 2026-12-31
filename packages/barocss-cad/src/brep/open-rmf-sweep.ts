@@ -663,7 +663,8 @@ export function openRmfSweep(id: string, path: Curve, outer: readonly ProfileSeg
     checkInitialFold(velocity, accelerationForFold, foldPoints, initial, tolerance, refuse);
     const clearance = certifyRationalRail(path.controlPoints, path.weights, rail.knots, section.radius * maxSectionScale + tolerance, interior, railDegree, law !== undefined);
     if (clearance === 'discontinuous')
-      return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.');
+      return refuse('GEOMETRY', '[OPEN_SWEEP_RAIL] The rational rail must have the same velocity on both sides of its join.'
+        + describeRationalJoinDiscontinuity(path.controlPoints, path.weights, rail.knots, interior, railDegree));
     if (clearance !== 'clear')
       return refuse('GEOMETRY', '[OPEN_SWEEP_CLEARANCE] The rational rail cannot certify curvature clearance and separated sections.');
     const sampled = sampleRationalRail(path, rail.knots, stationIntervals, tolerance);
@@ -778,4 +779,48 @@ function buildSweepSections(id: string, fit: Fit, knots: readonly number[], buil
     const tracks = mapFour(i => ({ ...carriers[i][index], id: name + '_track' + i }));
     return build(name, { tracks, knots: tracks[0].knots, report: fit.report });
   });
+}
+
+function describeRationalJoinDiscontinuity(
+  poles: readonly Point[],
+  weights: readonly number[],
+  railKnots: readonly number[],
+  authoredInterior: readonly number[],
+  degree: number,
+): string {
+  const fmt = (value: number) => (Math.abs(value) < 1e-9 ? '0' : Number(value.toFixed(2)).toString());
+  const candidates: Array<{ pole: number; left: number; right: number }> = [];
+  if (degree === 3 && railKnots.length === 3 && poles.length === 7) {
+    candidates.push({ pole: 3, left: railKnots[1] - railKnots[0], right: railKnots[2] - railKnots[1] });
+  } else {
+    for (let i = 1; i + 1 < railKnots.length; i++) {
+      const join = railKnots[i], last = authoredInterior.lastIndexOf(join);
+      if (last < degree - 1 || authoredInterior[last - (degree - 1)] !== join) continue;
+      candidates.push({ pole: last + 1, left: join - railKnots[i - 1], right: railKnots[i + 1] - join });
+    }
+  }
+  for (const { pole, left, right } of candidates) {
+    if (pole < 1 || pole + 1 >= poles.length || !(left > 0) || !(right > 0)) continue;
+    const wPrev = weights[pole - 1], wNext = weights[pole + 1];
+    if (!(wPrev > 0) || !(wNext > 0)) continue;
+    const vLeft = scale(sub(poles[pole], poles[pole - 1]), wPrev * right);
+    const vRight = scale(sub(poles[pole + 1], poles[pole]), wNext * left);
+    const nLeft = len(vLeft), nRight = len(vRight);
+    const ref = Math.max(nLeft, nRight);
+    if (!(ref > 0) || !Number.isFinite(ref)) continue;
+    if (len(sub(vLeft, vRight)) <= ref * 1e-10) continue;
+    const p = poles[pole];
+    const at = `[${fmt(p[0])}, ${fmt(p[1])}, ${fmt(p[2])}]`;
+    if (nLeft > 0 && nRight > 0) {
+      const cosA = Math.max(-1, Math.min(1, dot(vLeft, vRight) / (nLeft * nRight)));
+      const angleDeg = Math.acos(cosA) * 180 / Math.PI;
+      if (angleDeg > 0.01) {
+        return ` Join at ${at} has a ${angleDeg.toFixed(2)}° tangent kink (use a tangent arc via=, smooth=true, or remove twist/scale).`;
+      }
+      const ratio = nRight / nLeft;
+      return ` Join at ${at} has matching tangent direction but unequal parametric speed (ratio ${ratio.toFixed(3)}).`;
+    }
+    return ` Join at ${at} has a zero-length tangent on one side.`;
+  }
+  return '';
 }
