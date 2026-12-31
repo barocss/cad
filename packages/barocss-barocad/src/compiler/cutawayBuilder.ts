@@ -349,7 +349,7 @@ export function applyCutawayDirectives(
     for (const [key, rec] of emittedBodies) {
       if (rec.consumed) continue;
       totalActiveCount++;
-      if (isBodyExcluded(key, matchers)) continue;
+      if (isBodyExcluded(key, matchers) || (rec.decalOf !== undefined && isBodyExcluded(rec.decalOf, matchers))) continue;
       const sliced = sliceCtx.evaluateTargetSlice(rec.nodeIdx, rec.side ?? 'solid');
       if (!sliced.ok) continue;
       const aabb = computeAabbFromSliceBody(sliced.body);
@@ -404,7 +404,17 @@ export function applyCutawayDirectives(
               parent: { node: rec.nodeIdx, side },
               tool: { node: cutterNodeIdx, side: 'solid' },
             });
-        emittedBodies.set(key, { ...rec, nodeIdx: diffIdx, side: 'solid', loftMeta: undefined });
+        emittedBodies.set(key, {
+          ...rec,
+          nodeIdx: diffIdx,
+          side: 'solid',
+          loftMeta: undefined,
+          // Cutaway alters the decal geometry via boolean subtraction; clear
+          // high-level decal re-emission metadata so decompile preserves the
+          // clipped B-Rep instead of regenerating un-cut ticks/text (#6363).
+          decalScaleTicks: undefined,
+          decalText: undefined,
+        });
       }
     }
 
