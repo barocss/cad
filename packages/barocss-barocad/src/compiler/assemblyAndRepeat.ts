@@ -8,7 +8,8 @@ import {
 } from './parseHelpers.js';
 import {
   composeReflectedAffine, composeScopeProjectFrame, expandPlaceStatement, parsePlaceLine,
-  reflectEulerXYZ, reflectVec3, resolveChildProjectFrame, type MirrorPlane,
+  reflectEulerXYZ, reflectVec3, resolveChildProjectFrame, resolvePlaceOnAt, type MirrorPlane,
+  type PlaceOnResolutionHooks,
 } from './placeTransforms.js';
 import { resolveRepeatPoints3D } from './patternSpreadHelper.js';
 import type {
@@ -474,7 +475,7 @@ interface RawRepeatSeed {
   readonly indices: readonly number[];
 }
 
-export interface AssemblyInstantiateHooks {
+export interface AssemblyInstantiateHooks extends PlaceOnResolutionHooks {
   readonly anchorsOut?: Map<string, BarocadAnchorSpec>;
   readonly ignoreMissingMaterials?: boolean;
   readonly validateSubassemblyAnchors?: boolean;
@@ -837,13 +838,14 @@ export function instantiateAssemblyAndRepeats(
       }
       const unaliasedSeen = new Map<string, number>();
       const subUsedIds = new Set<string>();
+      const subPlacedTargets = new Map<string, string>();
       const nextStack = [...callStack, targetName];
 
       const subFrame: SubPlaceAnchorFrame = { prefix: instancePrefix, rot: composedSub.rot, at: composedSub.at, ...(composedSub.mirror ? { mirror: composedSub.mirror } : {}) };
       for (const entry of subTpl.entries) {
         if (entry.kind === 'place') {
-          const plAt = resolvePlaceAt(entry.atRaw, subFrame);
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
+          const plAt = resolvePlaceOnAt(entry, resolvePlaceAt(entry.atRaw, subFrame), plRot, env, subPlacedTargets, hooks, instancePrefix, composedSub.at);
           const subEntry = !entry.alias && !entry.pattern && !entry.mirror && (unaliasedTotals.get(entry.partName) ?? 1) === 1
             ? { ...entry, alias: entry.partName }
             : entry;
@@ -852,7 +854,10 @@ export function instantiateAssemblyAndRepeats(
             const childAffine = composeReflectedAffine(composedSub.rot, composedSub.at, composedSub.mirror, ep.rot, ep.at, ep.mirror);
             const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
             const childLook = mergeAppearance(plLook, inheritedLook);
-            instantiateTarget(ep.partName, `${instancePrefix}.${ep.instanceId}`, childAffine.rot, childAffine.at, childLook, nextStack, ep.lineNo, true, childAffine.mirror, resolveChildProjectFrame(composedSubProj, composedSub, ep));
+            const childPrefix = `${instancePrefix}.${ep.instanceId}`;
+            instantiateTarget(ep.partName, childPrefix, childAffine.rot, childAffine.at, childLook, nextStack, ep.lineNo, true, childAffine.mirror, resolveChildProjectFrame(composedSubProj, composedSub, ep));
+            subPlacedTargets.set(ep.instanceId, childPrefix);
+            subPlacedTargets.set(ep.partName, childPrefix);
           }
         } else {
           const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, unaliasedSeen, subUsedIds, subFrame);
@@ -903,16 +908,19 @@ export function instantiateAssemblyAndRepeats(
 
     const placeCounts = new Map<string, number>();
     const topUsedIds = new Set<string>(partsList);
+    const topPlacedTargets = new Map<string, string>();
     for (const entry of placementEntries) {
       if (entry.kind === 'place') {
         try {
-          const plAt = resolvePlaceAt(entry.atRaw);
           const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
+          const plAt = resolvePlaceOnAt(entry, resolvePlaceAt(entry.atRaw), plRot, env, topPlacedTargets, hooks);
           const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, instanceCap);
           for (const ep of expanded) {
             try {
               const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
               instantiateTarget(ep.partName, ep.instanceId, ep.rot, ep.at, plLook, [], ep.lineNo, true, ep.mirror, ep.projectBase);
+              topPlacedTargets.set(ep.instanceId, ep.instanceId);
+              topPlacedTargets.set(ep.partName, ep.instanceId);
             } catch (err) {
               if (err instanceof AssemblyBudgetError) throw err;
               pushUniqueError(`Line ${ep.lineNo}: ${err instanceof Error ? err.message : String(err)}`);

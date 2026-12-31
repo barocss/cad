@@ -430,12 +430,20 @@ export interface PlacePatternSpec {
   readonly kv: Record<string, string>;
 }
 
+export interface PlaceOnSpec {
+  readonly targetRef: string;
+  readonly face: BarocadFaceDirection;
+}
+
 export interface PlaceStatement {
   readonly lineNo: number;
   readonly partName: string;
   readonly alias?: string;
   readonly atRaw?: string;
   readonly rotRaw?: string;
+  readonly on?: PlaceOnSpec;
+  readonly gapRaw?: string;
+  readonly flush?: boolean;
   readonly color?: string;
   readonly materialName?: string;
   readonly mirror?: 'xy' | 'xz' | 'yz';

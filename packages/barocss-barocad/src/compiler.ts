@@ -5,6 +5,7 @@ import {
   instantiateAssemblyAndRepeats,
   partitionBarocadSourceLines,
 } from './compiler/assemblyAndRepeat.js';
+import { measureEmittedTargetAabb } from './compiler/placeTransforms.js';
 import { anchorsMapToRecord } from './compiler/anchorHelpers.js';
 import { precomputePlacedAnchors } from './compiler/anchorPrecompute.js';
 import { createSliceEvaluatorContext, evaluateBarocadDocCached } from './compiler/sliceEvalCache.js';
@@ -225,6 +226,79 @@ function compileBarocadInternal(
   // Parse `render:` block after params are evaluated.
   const initialRenderSpec = parseRenderSpec(partitioned.renderLines, topEnv, warnings, errors);
 
+  // Measure a template's exact rotated AABB in a scratch emitter so `place ... on <target>.<face>`
+  // emits only the final seated translate node into the real document (clean round-trip & zero extra nodes).
+  const measureTemplateRotatedAabb = (
+    targetName: string,
+    rot: readonly [number, number, number],
+    mirror?: 'xy' | 'xz' | 'yz',
+  ) => {
+    const scratchNodes: ModelNode[] = [];
+    const scratchBodies = new Map<string, BodyRecord>();
+    const scratchSliceCtx = createSliceEvaluatorContext(
+      scratchNodes, paramEnv, [], materialsMap,
+      new Map(), new Map(), new Map(), new Map(), new Map(), [],
+    );
+    const scratchState: GeometryEmitterState = {
+      topEnv,
+      paramEnv,
+      declaredTopVars: new Set(declaredTopVars),
+      topEdgeSets: new Map(topEdgeSets),
+      params: [],
+      checks: [],
+      deferredAssemblyChecks: [],
+      materialsMap,
+      materialLineByName,
+      materialsList: [],
+      emittedBodies: scratchBodies,
+      pendingGearsByExtrudeIdx: new Map(),
+      pendingRacksByExtrudeIdx: new Map(),
+      bearingRowsMap: new Map(),
+      driveRowsMap: new Map(),
+      oringRowsMap: new Map(),
+      ringRowsMap: new Map(),
+      connectorRowsMap: new Map(),
+      flexPipesList: [],
+      anchorsMap: new Map(anchorsMap),
+      calloutsList: [],
+      errors: [],
+      sliceCtx: scratchSliceCtx,
+      importSession,
+      hoistedParamLines,
+    };
+    const scratchPart = partitioned.partTemplates.get(targetName);
+    const scratchSub = partitioned.subassemblyTemplates.get(targetName);
+    if (!scratchPart && !scratchSub) return null;
+    const scratchPartitioned = {
+      ...partitioned,
+      partOrder: [],
+      subassemblyOrder: [],
+      rawMateLines: [],
+      placementEntries: [
+        {
+          kind: 'place' as const,
+          lineNo: 0,
+          partName: targetName,
+          alias: '__seat_probe__',
+          rotRaw: `[${rot[0]}, ${rot[1]}, ${rot[2]}]`,
+          ...(mirror ? { mirror, mirrorKeep: false } : {}),
+        },
+      ],
+    };
+    instantiateAssemblyAndRepeats(
+      scratchPartitioned,
+      topEnv,
+      materialsMap,
+      [],
+      [],
+      (lines, scope) => emitGeometryLines(lines, scope, scratchState),
+      undefined,
+      maxTotalInstances,
+      { anchorsOut: scratchState.anchorsMap, ignoreMissingMaterials: true },
+    );
+    return measureEmittedTargetAabb(scratchBodies, scratchSliceCtx, '__seat_probe__');
+  };
+
   // Instantiate unplaced parts/subassemblies and unroll top-level `place` & `repeat` blocks.
   instantiateAssemblyAndRepeats(
     partitioned,
@@ -235,7 +309,12 @@ function compileBarocadInternal(
     (lines, scope) => emitGeometryLines(lines, scope, emitterState),
     rawInstances,
     maxTotalInstances,
-    { anchorsOut: anchorsMap, validateSubassemblyAnchors: true },
+    {
+      anchorsOut: anchorsMap,
+      validateSubassemblyAnchors: true,
+      measureTargetWorldAabb: (prefix) => measureEmittedTargetAabb(emittedBodies, sliceCtx, prefix),
+      measureTemplateRotatedAabb,
+    },
   );
 
   // Solve unified spanning-tree tooth phase alignment across all meshing gears & racks.
