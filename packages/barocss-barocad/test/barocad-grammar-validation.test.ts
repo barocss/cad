@@ -5993,3 +5993,81 @@ test('#6285: Invalid identifier and pure syntax errors in boolean/loft/place/anc
     assert.match(diag.remediation?.hint ?? '', hintRe, `msg="${msg}" hint="${diag.remediation?.hint}"`);
   }
 });
+
+test('#6291: revolve axis-touch and B-Rep topology errors classify as geometry_refused/invalid_params with actionable remediation (never syntax_error or reduce_50)', () => {
+  // 1. Exact failing messages reported in #6291
+  const axisTouchDiag = classifyBarocadError(
+    'Line 53: revolve "pil_1.pl_body": B-rep: revolve: the profile touches the axis between its vertices',
+  );
+  assert.equal(axisTouchDiag.kind, 'geometry_refused', JSON.stringify(axisTouchDiag));
+  assert.equal(axisTouchDiag.remediation?.action, 'adjust_value');
+  assert.equal(axisTouchDiag.line, 53);
+  assert.match(axisTouchDiag.remediation?.hint ?? '', /corner_r|r\s*>=\s*0\.01/i);
+  assert.doesNotMatch(axisTouchDiag.remediation?.hint ?? '', /50%|check syntax/i);
+
+  const eulerDiag = classifyBarocadError(
+    'Stage 1 strict checkBrep [b56]: topology: body n1_body fails Euler–Poincaré (V 48, E 92, F 48, L 48, S 1)',
+  );
+  assert.equal(eulerDiag.kind, 'geometry_refused', JSON.stringify(eulerDiag));
+  assert.equal(eulerDiag.remediation?.action, 'adjust_value');
+  assert.match(eulerDiag.remediation?.hint ?? '', /Euler[–-]Poincar[ée]|non-manifold|r=0/i);
+  assert.doesNotMatch(eulerDiag.remediation?.hint ?? '', /50%|check syntax/i);
+
+  const disconnectedDiag = classifyBarocadError(
+    'Stage 1 strict checkBrep [b56]: topology: shell n1_body/s is not connected (2 components)',
+  );
+  assert.equal(disconnectedDiag.kind, 'geometry_refused', JSON.stringify(disconnectedDiag));
+  assert.equal(disconnectedDiag.remediation?.action, 'adjust_value');
+  assert.match(disconnectedDiag.remediation?.hint ?? '', /disconnected|separate bodies|subtract/i);
+  assert.doesNotMatch(disconnectedDiag.remediation?.hint ?? '', /50%|reduce/i);
+
+  // 2. End-to-end compileBarocad repro: polygon touching axis r=0 with corner_r=0.5
+  const e2eSrc = [
+    'sketch prof on xz:',
+    '  polygon [[0, 0], [6, 0], [6, 40], [0, 40]] corner_r=0.5',
+    'revolve body from prof axis=y angle=360',
+  ].join('\n');
+  const e2eRes = compileBarocad(e2eSrc);
+  assert.equal(e2eRes.ok, false, 'expected revolve axis-touch refusal for corner_r on r=0 vertices');
+  if (!e2eRes.ok) {
+    assert.equal(e2eRes.diagnostic?.kind, 'geometry_refused', JSON.stringify(e2eRes.diagnostic));
+    assert.equal(e2eRes.diagnostic?.remediation?.action, 'adjust_value');
+    assert.match(e2eRes.diagnostic?.remediation?.hint ?? '', /corner_r|axis|r\s*>=\s*0\.01/i);
+    assert.doesNotMatch(e2eRes.diagnostic?.remediation?.hint ?? '', /50%/i);
+  }
+
+  // 3. Nearby revolve: geometry refusals & domain errors
+  for (const [msg, expectedKind, hintRe] of [
+    ['B-rep: revolve: the profile crosses the axis', 'geometry_refused', /radial coordinates >= 0/i],
+    ['B-rep: revolve: the profile lies on the axis', 'geometry_refused', /non-zero volume/i],
+    ['B-rep: revolve: the profile meets the axis at a single vertex between two walls (the solid would pinch to a point there)', 'geometry_refused', /pinching|flat axial edge/i],
+    ['B-rep: revolve: the arc direction cannot be determined from its endpoint rays', 'geometry_refused', /arc direction/i],
+    ['B-rep: revolve: a profile needs at least two segments', 'geometry_refused', /two segments/i],
+    ['B-rep: revolve: the angle must be in (0, 360] degrees', 'invalid_params', /angle/i],
+    ['B-rep: revolve: startAngle must be in (-360, 360) degrees', 'invalid_params', /startAngle/i],
+    ['B-rep: revolve: the axis needs a direction', 'invalid_params', /axis/i],
+  ] as const) {
+    const diag = classifyBarocadError(msg);
+    assert.equal(diag.kind, expectedKind, `msg="${msg}" -> ${JSON.stringify(diag)}`);
+    assert.equal(diag.remediation?.action, 'adjust_value', `msg="${msg}" -> ${JSON.stringify(diag)}`);
+    assert.match(diag.remediation?.hint ?? '', hintRe, `msg="${msg}" -> ${JSON.stringify(diag)}`);
+  }
+
+  // 4. Nearby topology: kernel errors (including ASCII hyphen Euler-Poincare variant)
+  for (const msg of [
+    'Stage 1 strict checkBrep [b1]: topology: body b1 fails Euler-Poincare (V 8, E 12, F 5, L 5, S 1)',
+    'Stage 1 strict checkBrep [b1]: topology: vertex v1 is not manifold (2 of 4 incoming coedges in one cycle)',
+    'Stage 1 strict checkBrep [b1]: topology: vertex v1 in general body does not partition into closed face discs (2 of 4 incoming coedges closed)',
+    'Stage 1 strict checkBrep [b1]: topology: edge e1 has 3 uses in a closed shell (needs 2)',
+    'Stage 1 strict checkBrep [b1]: topology: edge e2 is unused',
+    'Stage 1 strict checkBrep [b1]: topology: coedge c1 and its twin c2 are not opposite uses of one edge',
+    'Stage 1 strict checkBrep [b1]: topology: B-rep has no faces (empty result)',
+    'Stage 1 strict checkBrep [b1]: topology: face f1 needs exactly one outer loop',
+    'Stage 1 strict checkBrep [b1]: topology: loop l1 is empty',
+  ]) {
+    const diag = classifyBarocadError(msg);
+    assert.equal(diag.kind, 'geometry_refused', `msg="${msg}" -> ${JSON.stringify(diag)}`);
+    assert.equal(diag.remediation?.action, 'adjust_value', `msg="${msg}" -> ${JSON.stringify(diag)}`);
+    assert.doesNotMatch(diag.remediation?.hint ?? '', /50%|check syntax/i, `msg="${msg}"`);
+  }
+});

@@ -373,8 +373,44 @@ export function matchSpecificGeometryRefusal(
           : 'Target a body with an outward cylindrical face or specify explicit r=<mm> and compatible sketch dimensions.',
     );
   }
+  if (/\brevolve:\s*the profile touches the axis between its vertices\b/i.test(msg)) {
+    return geomRefused(
+      'Remove corner_r on axis vertices at r=0 or keep curved profile edges strictly at r >= 0.01 mm from the revolve axis (terminate straight segments cleanly on the axis).',
+    );
+  }
   if (/\brevolve:\s*the profile crosses the axis\b|\bcross(?:es)? the (?:spin )?axis\b/i.test(msg)) {
     return geomRefused('Keep all profile radial coordinates >= 0 so the sketch does not cross the revolve axis.');
+  }
+  if (/\brevolve:\s*the profile lies on the axis\b/i.test(msg)) {
+    return geomRefused('Move profile geometry away from the revolve axis (r > 0) so the revolved region encloses a non-zero volume.');
+  }
+  if (/\brevolve:\s*the profile meets the axis at a single vertex\b/i.test(msg)) {
+    return geomRefused('Avoid pinching the revolve profile to a single point on the axis; add a flat axial edge along r=0 or offset the vertex strictly to r >= 0.01 mm.');
+  }
+  if (/\brevolve:\s*the arc direction cannot be determined\b/i.test(msg)) {
+    return geomRefused('Adjust the arc segment endpoints or center so the arc direction is unambiguous relative to the revolve axis.');
+  }
+  if (/\brevolve:\s*a profile needs at least two segments\b/i.test(msg)) {
+    return geomRefused('Provide a closed revolve profile with at least two segments (or a single full-circle arc).');
+  }
+  if (/\brevolve:\s*(?:the angle must be|startAngle must be|the axis needs a direction)\b/i.test(msg)) {
+    const param = /\bstartAngle\b/i.test(msg) ? 'startAngle' : /\baxis\b/i.test(msg) ? 'axis' : 'angle';
+    return invalidParam('Use angle in (0, 360] deg, startAngle in (-360, 360) deg, and a non-zero revolve axis direction.', param);
+  }
+  if (/\btopology:\s*body\b.*\bfails Euler[–-]Poincar[ée](?![a-z])/i.test(msg)) {
+    return geomRefused(
+      'Solid failed Euler–Poincaré manifold topology validation (likely a non-manifold junction, disconnected shell, or hollow/filleted profile pinching or touching axis r=0). Check profile axis clearance, remove corner_r on axis vertices, or split complex booleans/hollow profiles into separate solid operations.',
+    );
+  }
+  if (/\btopology:\s*shell\b.*\bis not connected\b/i.test(msg)) {
+    return geomRefused(
+      'Solid shell is disconnected (multiple components). Split disconnected geometry into separate bodies, or model hollow interiors by revolving/extruding the outer solid and subtracting an inner cavity instead of splitting the shell.',
+    );
+  }
+  if (/\btopology:\s*(?:vertex\b.*\b(?:is not manifold|does not partition into closed face discs)|edge\b.*\b(?:has\s+(?:unbalanced\s+)?\d+\s+uses|is unused)|coedge\b.*\bnot opposite uses|face\b.*\bneeds exactly one outer loop|loop\b.*\b(?:is empty|next\/prev|does not end where)|B-rep has no faces|lineage:)/i.test(msg)) {
+    return geomRefused(
+      'Kernel B-Rep topology check failed (non-manifold edge/vertex, open boundary, or empty/degenerate solid). Eliminate zero-thickness tangencies, overlapping coplanar cuts, or axis-pinched revolve profiles, and rebuild with clean solid primitives/booleans.',
+    );
   }
   if (/\bOffset face:\s*the parent must be\b/i.test(msg)) {
     return geomRefused('Apply offset_face to a supported solid parent (box, drafted extrusion, straight polygon extrusion, through-hole plate, split/shell/boolean derived solid, or a previous offset_face).');
