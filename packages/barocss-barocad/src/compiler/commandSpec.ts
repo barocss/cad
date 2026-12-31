@@ -44,7 +44,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   boss: {
     name: 'boss',
     domain: 'enclosure',
-    keys: ['od', 'id', 'h', 'at', 'face', 'draft', 'ribs', 'hole_depth', 'rib_t', 'rib_h', 'rib_len', 'as'],
+    keys: ['od', 'id', 'h', 'at', 'face', 'style', 'draft', 'ribs', 'hole_depth', 'rib_t', 'rib_h', 'rib_len', 'as'],
     required: ['od', 'h'],
     aliases: { height: 'h' },
     example: 'box b size=[60,40,20]\nshell b t=2 open=top\nboss b od=8 id=3.2 h=10 at=[0,0] face=floor',

@@ -3514,3 +3514,107 @@ scale_ticks ring face=planar side=top at=[15, 0] r=18 h=4 count=11 major_every=5
   const expectedAvoid = Math.hypot(-15 - 14 * Math.SQRT1_2, -14 * Math.SQRT1_2);
   assert.ok(Math.abs(dAvoid - expectedAvoid) < 1e-9, `expected exact distance ${expectedAvoid}, got ${dAvoid}`);
 });
+
+test('#6307: boss style=corner integrates wall-bridged corner bosses across all 4 quadrants with exact volume delta, zero exterior protrusion, and strict refusals', () => {
+  const od = 8;
+  const r = od / 2;
+  const id = 3.2;
+  const h = 16;
+  const t = 2.5;
+  const dU = (100 / 2 - t) - 42; // 5.5 mm to inner X wall
+  const dV = (60 / 2 - t) - 22;  // 5.5 mm to inner Y wall
+  // Exact 2D area delta between Disk(r) U RectU U RectV and Disk(r) when dU >= r and dV >= r:
+  const expectedDeltaArea = 2 * r * (dU + dV) - r * r - 0.75 * Math.PI * r * r;
+  const expectedDeltaVol = expectedDeltaArea * h;
+
+  const quadrants: readonly [number, number][] = [
+    [42, 22],
+    [-42, 22],
+    [-42, -22],
+    [42, -22],
+  ];
+
+  for (const [qx, qy] of quadrants) {
+    const cylSrc = [
+      'box housing size=[100, 60, 30]',
+      `shell housing t=${t} open=top`,
+      `boss housing od=${od} id=${id} h=${h} at=[${qx}, ${qy}] face=floor`,
+    ].join('\n');
+    const cornerSrc = [
+      'box housing size=[100, 60, 30]',
+      `shell housing t=${t} open=top`,
+      `boss housing od=${od} id=${id} h=${h} at=[${qx}, ${qy}] face=floor style=corner`,
+    ].join('\n');
+
+    const cylRes = compileBarocad(cylSrc);
+    const cornerRes = compileBarocad(cornerSrc);
+    assert.equal(cylRes.ok, true, cylRes.ok ? '' : cylRes.errors.join('; '));
+    assert.equal(cornerRes.ok, true, cornerRes.ok ? '' : cornerRes.errors.join('; '));
+    if (!cylRes.ok || !cornerRes.ok) continue;
+
+    for (const { key, brep } of partBreps(cornerRes.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `strict checkBrep failed for quadrant [${qx},${qy}] ${key}: ${rep.issues.join('; ')}`);
+    }
+
+    const cylEv = evaluateDoc(cylRes.doc, 1);
+    const cornerEv = evaluateDoc(cornerRes.doc, 1);
+    assert.equal(cylEv.ok, true);
+    assert.equal(cornerEv.ok, true);
+    if (!cylEv.ok || !cornerEv.ok) continue;
+
+    const cylVol = cylEv.bodies[0].volume!;
+    const cornerVol = cornerEv.bodies[0].volume!;
+    const actualDeltaVol = cornerVol - cylVol;
+    assert.ok(
+      actualDeltaVol > expectedDeltaVol * 0.99 && actualDeltaVol < expectedDeltaVol * 1.01,
+      `quadrant [${qx},${qy}] corner boss deltaVol=${actualDeltaVol.toFixed(3)} mm³ vs exact=${expectedDeltaVol.toFixed(3)} mm³`,
+    );
+
+    const b = cornerEv.bodies[0].mesh.bounds;
+    assert.ok(Math.abs(b.min[0] - -50) < 1e-3 && Math.abs(b.max[0] - 50) < 1e-3, `X bounds protrusion at [${qx},${qy}]: [${b.min[0]}, ${b.max[0]}]`);
+    assert.ok(Math.abs(b.min[1] - -30) < 1e-3 && Math.abs(b.max[1] - 30) < 1e-3, `Y bounds protrusion at [${qx},${qy}]: [${b.min[1]}, ${b.max[1]}]`);
+    assert.ok(Math.abs(b.min[2] - -15) < 1e-3 && Math.abs(b.max[2] - 15) < 1e-3, `Z bounds protrusion at [${qx},${qy}]: [${b.min[2]}, ${b.max[2]}]`);
+  }
+
+  // Round-trip fixed point on corner boss + ribs=2 variant
+  const cornerWithRibsSrc = [
+    'box housing size=[100, 60, 30]',
+    'shell housing t=2.5 open=top',
+    'boss housing od=8 id=3.2 h=16 at=[42, 22] face=floor style=corner ribs=2',
+  ].join('\n');
+  const ribsRes = compileBarocad(cornerWithRibsSrc);
+  assert.equal(ribsRes.ok, true, ribsRes.ok ? '' : ribsRes.errors.join('; '));
+  if (ribsRes.ok) {
+    for (const { key, brep } of partBreps(ribsRes.doc)) {
+      const rep = checkBrep(brep, { strict: true });
+      assert.equal(rep.valid, true, `strict checkBrep failed on corner boss ribs=2 ${key}: ${rep.issues.join('; ')}`);
+    }
+    const ev = evaluateDoc(ribsRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const b = ev.bodies[0].mesh.bounds;
+      assert.ok(Math.abs(b.max[0] - 50) < 1e-3 && Math.abs(b.max[1] - 30) < 1e-3 && Math.abs(b.max[2] - 15) < 1e-3);
+    }
+  }
+
+  const fp = verifyBarocadRoundTripFixedPoint([
+    'box housing size=[100, 60, 30]',
+    'shell housing t=2.5 open=top',
+    'boss housing od=8 id=3.2 h=16 at=[42, 22] face=floor style=corner',
+  ].join('\n'), { strictBrep: true, maxVolumeRelErr: 1e-6 });
+  assert.equal(fp.ok, true, `corner boss round-trip failed: ${fp.errors.join('; ')}`);
+
+  // Strict refusals
+  const badStyle = compileBarocad('box b size=[100, 60, 30]\nshell b t=2.5 open=top\nboss b od=8 id=3.2 h=16 at=[42, 22] face=floor style=hex');
+  assert.equal(badStyle.ok, false);
+  if (!badStyle.ok) assert.match(badStyle.errors.join(' '), /Invalid boss style "hex" \(expected cylinder \| corner\)/i);
+
+  const badDraft = compileBarocad('box b size=[100, 60, 30]\nshell b t=2.5 open=top\nboss b od=8 id=3.2 h=16 at=[42, 22] face=floor style=corner draft=2');
+  assert.equal(badDraft.ok, false);
+  if (!badDraft.ok) assert.match(badDraft.errors.join(' '), /does not currently support draft/i);
+
+  const outOfBounds = compileBarocad('box b size=[100, 60, 30]\nshell b t=2.5 open=top\nboss b od=8 id=3.2 h=16 at=[99, 99] face=floor style=corner');
+  assert.equal(outOfBounds.ok, false);
+  if (!outOfBounds.ok) assert.match(outOfBounds.errors.join(' '), /outside host face bounds/i);
+});

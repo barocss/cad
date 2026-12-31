@@ -1,5 +1,5 @@
 import { unprojectEnclosureUVToWorld } from '../sharedHelpers.js';
-import { finalizeModifierBody as finalizePlasticModifier } from './builderSharedHelpers.js';
+import { finalizeModifierBody as finalizePlasticModifier, pushDifference, pushUnion } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { emitHollowFillStatement } from './hollowFillBuilder.js';
@@ -215,6 +215,213 @@ function projectWorldToEnclosureUV(
   return [dot3(world, uAxis), dot3(world, vAxis)];
 }
 
+function computeEnclosureFaceBasis(normal: readonly [number, number, number]): {
+  uAxis: [number, number, number];
+  vAxis: [number, number, number];
+  vSign: 1 | -1;
+} {
+  const ax = Math.abs(normal[0]);
+  const ay = Math.abs(normal[1]);
+  const az = Math.abs(normal[2]);
+  let uAxis: [number, number, number];
+  let vAxis: [number, number, number];
+  if (az >= 1 - 1e-6) {
+    uAxis = [1, 0, 0];
+    vAxis = [0, 1, 0];
+  } else if (ax >= 1 - 1e-6) {
+    uAxis = [0, 1, 0];
+    vAxis = [0, 0, 1];
+  } else if (ay >= 1 - 1e-6) {
+    uAxis = [1, 0, 0];
+    vAxis = [0, 0, 1];
+  } else {
+    const h = Math.hypot(normal[0], normal[1]);
+    uAxis = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
+    vAxis = normalize3(cross3(normal, uAxis));
+  }
+  const basisY = cross3(normal, uAxis);
+  const vSign: 1 | -1 = dot3(vAxis, basisY) >= 0 ? 1 : -1;
+  return { uAxis, vAxis, vSign };
+}
+
+function computeFaceAndBodyUVBounds(
+  body: SliceBody,
+  face: ResolvedPlanarFace,
+): {
+  minU: number; maxU: number;
+  minV: number; maxV: number;
+  bodyMinU: number; bodyMaxU: number;
+  bodyMinV: number; bodyMaxV: number;
+  bodyMinN: number; bodyMaxN: number;
+} {
+  const pos = body.mesh.positions;
+  const fids = body.mesh.faceOfVertex;
+  const baseName = face.name.split('#')[0];
+  const matchedFaces = new Set<number>();
+  for (let i = 0; i < body.mesh.faces.length; i++) {
+    const f = body.mesh.faces[i];
+    if (f.kind === 'plane' && f.name && (f.name === face.name || f.name.split('#')[0] === baseName)) {
+      if (!f.normal || dot3(f.normal, face.normal) > 1 - 1e-6) {
+        matchedFaces.add(i);
+      }
+    }
+  }
+  let minU = Infinity; let maxU = -Infinity;
+  let minV = Infinity; let maxV = -Infinity;
+  let bodyMinU = Infinity; let bodyMaxU = -Infinity;
+  let bodyMinV = Infinity; let bodyMaxV = -Infinity;
+  let bodyMinN = Infinity; let bodyMaxN = -Infinity;
+  const vertCount = Math.floor(pos.length / 3);
+  for (let v = 0; v < vertCount; v++) {
+    const wp: [number, number, number] = [pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2]];
+    const [u, vv] = projectWorldToEnclosureUV(wp, face.normal);
+    const pn = dot3(wp, face.normal);
+    if (u < bodyMinU) bodyMinU = u; if (u > bodyMaxU) bodyMaxU = u;
+    if (vv < bodyMinV) bodyMinV = vv; if (vv > bodyMaxV) bodyMaxV = vv;
+    if (pn < bodyMinN) bodyMinN = pn; if (pn > bodyMaxN) bodyMaxN = pn;
+    if (matchedFaces.has(fids[v])) {
+      if (u < minU) minU = u; if (u > maxU) maxU = u;
+      if (vv < minV) minV = vv; if (vv > maxV) maxV = vv;
+    }
+  }
+  return { minU, maxU, minV, maxV, bodyMinU, bodyMaxU, bodyMinV, bodyMaxV, bodyMinN, bodyMaxN };
+}
+
+function ensureCCW2D(pts: [number, number][]): [number, number][] {
+  let area2 = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const [x0, y0] = pts[i];
+    const [x1, y1] = pts[(i + 1) % pts.length];
+    area2 += x0 * y1 - x1 * y0;
+  }
+  return area2 < 0 ? [...pts].reverse() : pts;
+}
+
+function emitCornerBossBridgesAndBore(
+  ctx: SliceEvaluatorContext,
+  bossIdx: number,
+  body: SliceBody,
+  face: ResolvedPlanarFace,
+  uv: readonly [number, number],
+  outerRadius: number,
+  height: number,
+  holeD: number,
+  holeDepth: number | undefined,
+): number {
+  const [bx, by] = uv;
+  const bounds = computeFaceAndBodyUVBounds(body, face);
+  if (
+    !Number.isFinite(bounds.minU) || !Number.isFinite(bounds.maxU) ||
+    !Number.isFinite(bounds.minV) || !Number.isFinite(bounds.maxV)
+  ) {
+    throw new Error(`boss style=corner could not determine host face bounds on "${face.name}"`);
+  }
+  if (
+    bx < bounds.minU - 1e-3 || bx > bounds.maxU + 1e-3 ||
+    by < bounds.minV - 1e-3 || by > bounds.maxV + 1e-3
+  ) {
+    throw new Error(`boss style=corner at=[${bx}, ${by}] lies outside host face bounds`);
+  }
+
+  const wallU = (bx - bounds.minU) <= (bounds.maxU - bx) ? bounds.minU : bounds.maxU;
+  const dirU: 1 | -1 = wallU === bounds.minU ? -1 : 1;
+  const wallV = (by - bounds.minV) <= (bounds.maxV - by) ? bounds.minV : bounds.maxV;
+  const dirV: 1 | -1 = wallV === bounds.minV ? -1 : 1;
+
+  const wallGapU = dirU > 0 ? bounds.bodyMaxU - wallU : wallU - bounds.bodyMinU;
+  const wallGapV = dirV > 0 ? bounds.bodyMaxV - wallV : wallV - bounds.bodyMinV;
+  const overlapU = wallGapU > 1e-3 ? Math.min(0.25, wallGapU * 0.25) : 0;
+  const overlapV = wallGapV > 1e-3 ? Math.min(0.25, wallGapV * 0.25) : 0;
+  const endU = wallU + dirU * overlapU;
+  const endV = wallV + dirV * overlapV;
+  const endDu = dirU * (endU - bx);
+  const endDv = dirV * (endV - by);
+
+  const n = face.normal;
+  const faceN = dot3(face.centroid, n);
+  const floorThickness = faceN - bounds.bodyMinN;
+  const embed = floorThickness > 1e-3 ? Math.min(0.25, floorThickness * 0.25) : 0;
+  const baseN = faceN - embed;
+  const totalH = height + embed;
+  const { uAxis, vSign } = computeEnclosureFaceBasis(n);
+  const bridgePlane = {
+    origin: [n[0] * baseN, n[1] * baseN, n[2] * baseN] as [number, number, number],
+    normal: [n[0], n[1], n[2]] as [number, number, number],
+    xAxis: [uAxis[0], uAxis[1], uAxis[2]] as [number, number, number],
+  };
+
+  const toSk = (u: number, v: number): [number, number] => [u, v * vSign];
+  const pushExtrudedPoly = (ptsUV: [number, number][]): number => {
+    const skIdx = ctx.pushNode({
+      kind: 'sketch',
+      profile: 'polygon',
+      points: ensureCCW2D(ptsUV.map(([u, v]) => toSk(u, v))),
+      plane: bridgePlane,
+    });
+    return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
+  };
+
+  let currentIdx = bossIdx;
+  if (endDu > outerRadius + 1e-4 && endDv > outerRadius + 1e-4) {
+    // Single self-overlap-free L-shaped corner bridge uniting both wall webs cleanly.
+    const lPolyUV: [number, number][] = [
+      [bx - dirU * outerRadius, by],
+      [bx - dirU * outerRadius, endV],
+      [bx + dirU * outerRadius, endV],
+      [bx + dirU * outerRadius, by + dirV * outerRadius],
+      [endU, by + dirV * outerRadius],
+      [endU, by - dirV * outerRadius],
+      [bx, by - dirV * outerRadius],
+      [bx, by],
+    ];
+    const bridgeIdx = pushExtrudedPoly(lPolyUV);
+    currentIdx = pushUnion(ctx, currentIdx, bridgeIdx);
+  } else {
+    if (endDu > 1e-4) {
+      const uMin = Math.min(bx, endU);
+      const uMax = Math.max(bx, endU);
+      const bridgeUIdx = pushExtrudedPoly([
+        [uMin, by - outerRadius],
+        [uMax, by - outerRadius],
+        [uMax, by + outerRadius],
+        [uMin, by + outerRadius],
+      ]);
+      currentIdx = pushUnion(ctx, currentIdx, bridgeUIdx);
+    }
+    if (endDv > 1e-4) {
+      const vMin = Math.min(by, endV);
+      const vMax = Math.max(by, endV);
+      const bridgeVIdx = pushExtrudedPoly([
+        [bx - outerRadius, vMin],
+        [bx + outerRadius, vMin],
+        [bx + outerRadius, vMax],
+        [bx - outerRadius, vMax],
+      ]);
+      currentIdx = pushUnion(ctx, currentIdx, bridgeVIdx);
+    }
+  }
+
+  if (holeD > 0) {
+    const boreDepth = holeDepth !== undefined ? holeDepth : height;
+    const boreStartN = faceN + height - boreDepth;
+    const boreSkIdx = ctx.pushNode({
+      kind: 'sketch',
+      profile: 'circle',
+      center: toSk(bx, by),
+      radius: holeD / 2,
+      plane: {
+        origin: [n[0] * boreStartN, n[1] * boreStartN, n[2] * boreStartN],
+        normal: [n[0], n[1], n[2]],
+        xAxis: [uAxis[0], uAxis[1], uAxis[2]],
+      },
+    });
+    const boreIdx = ctx.pushNode({ kind: 'extrude', sketch: boreSkIdx, height: boreDepth + 0.05 });
+    currentIdx = pushDifference(ctx, currentIdx, boreIdx);
+  }
+
+  return currentIdx;
+}
+
 function orientedRibAabb(
   from: readonly [number, number, number],
   to: readonly [number, number, number],
@@ -376,6 +583,10 @@ export function tryEmitPlasticFeatureStatement(
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'boss');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
+    const styleRaw = (parseQuotedString(kv.style) ?? kv.style ?? 'cylinder').trim().toLowerCase();
+    if (styleRaw !== 'cylinder' && styleRaw !== 'corner') {
+      throw new Error(`Invalid boss style "${styleRaw}" (expected cylinder | corner)`);
+    }
     if (kv.od === undefined) throw new Error('boss requires od=<mm>');
     const hRaw = kv.h ?? kv.height;
     if (hRaw === undefined) throw new Error('boss requires h=<mm>');
@@ -393,6 +604,9 @@ export function tryEmitPlasticFeatureStatement(
     const draft = kv.draft !== undefined ? evalAngleExpr(kv.draft, env, 'boss draft') : 0;
     if (!Number.isFinite(draft) || draft < 0 || draft >= 30) {
       throw new Error('boss draft must be in [0, 30) degrees');
+    }
+    if (styleRaw === 'corner' && draft > 0) {
+      throw new Error('boss style=corner does not currently support draft > 0');
     }
     const ribsRaw = kv.ribs !== undefined ? evalScalarExpr(kv.ribs, env, 'boss ribs') : 0;
     const ribCount = Math.round(ribsRaw);
@@ -443,7 +657,10 @@ export function tryEmitPlasticFeatureStatement(
       ...(ribCount > 0 && ribLength !== undefined ? { ribLength } : {}),
     };
     const bossIdx = ctx.pushNode(bossNode);
-    finalizePlasticModifier(localBodies, targetId, aliasId, target, bossIdx);
+    const finalIdx = styleRaw === 'corner'
+      ? emitCornerBossBridgesAndBore(ctx, bossIdx, slice.body, face, uv, od / 2, h, holeD, holeDepth)
+      : bossIdx;
+    finalizePlasticModifier(localBodies, targetId, aliasId, target, finalIdx);
     return true;
   }
 
