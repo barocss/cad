@@ -3326,3 +3326,103 @@ test('variant <name>: supports multi-configuration param overrides, derived let,
     assert.match(missingVarOnPlain.errors[0], /Unknown variant "compact" \(available: none declared\)/);
   }
 });
+
+test('#6309 item 6: part manufacturing & BOM metadata (process, finish_spec, tol) propagates to placed instances without geometry side effects', () => {
+  const withMetaSrc = [
+    'material mat_alu base="#d8dce0" metalness=0.8 roughness=0.25',
+    'part front_faceplate material=mat_alu process=cnc finish_spec="clear anodize" tol="±0.1":',
+    '  box plate size=[40, 20, 4]',
+    'part plain_spacer:',
+    '  box spacer size=[10, 10, 5]',
+    'place front_faceplate as fp_left at=[0, 0, 0]',
+    'place front_faceplate as fp_right at=[60, 0, 0]',
+    'place plain_spacer as sp_1 at=[30, 0, 0]',
+  ].join('\n');
+
+  const noMetaSrc = [
+    'material mat_alu base="#d8dce0" metalness=0.8 roughness=0.25',
+    'part front_faceplate material=mat_alu:',
+    '  box plate size=[40, 20, 4]',
+    'part plain_spacer:',
+    '  box spacer size=[10, 10, 5]',
+    'place front_faceplate as fp_left at=[0, 0, 0]',
+    'place front_faceplate as fp_right at=[60, 0, 0]',
+    'place plain_spacer as sp_1 at=[30, 0, 0]',
+  ].join('\n');
+
+  const res = compileBarocad(withMetaSrc);
+  const baseRes = compileBarocad(noMetaSrc);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  assert.equal(baseRes.ok, true, baseRes.ok ? '' : baseRes.errors.join('; '));
+  if (!res.ok || !baseRes.ok) return;
+
+  assert.equal(res.instances.length, 3);
+  const left = res.instances.find((i) => i.instanceName === 'fp_left');
+  const right = res.instances.find((i) => i.instanceName === 'fp_right');
+  const spacer = res.instances.find((i) => i.instanceName === 'sp_1');
+  assert.ok(left && right && spacer);
+
+  assert.equal(left.process, 'cnc');
+  assert.equal(left.finishSpec, 'clear anodize');
+  assert.equal(left.tol, '±0.1');
+
+  assert.equal(right.process, 'cnc');
+  assert.equal(right.finishSpec, 'clear anodize');
+  assert.equal(right.tol, '±0.1');
+
+  // Part without metadata omits optional fields
+  assert.equal(spacer.process, undefined);
+  assert.equal(spacer.finishSpec, undefined);
+  assert.equal(spacer.tol, undefined);
+  assert.equal(Object.hasOwn(spacer, 'process'), false);
+  assert.equal(Object.hasOwn(spacer, 'finishSpec'), false);
+  assert.equal(Object.hasOwn(spacer, 'tol'), false);
+
+  // Zero geometry / volume side effect
+  assert.ok(res.evalResult?.ok && baseRes.evalResult?.ok);
+  const volWith = res.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  const volWithout = baseRes.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  assert.equal(res.evalResult.bodies.length, baseRes.evalResult.bodies.length);
+  assert.ok(Math.abs(volWith - volWithout) < 1e-9, `expected identical volume (${volWith} vs ${volWithout})`);
+  assert.ok(Math.abs(volWith - (40 * 20 * 4 * 2 + 10 * 10 * 5)) < 1e-6);
+
+  // Quoted process with spaces, single-quoted tol, repeat & subassembly inheritance
+  const nestedSrc = [
+    'part pin process="3d print" finish_spec="bead blast" tol=\'+0.05/-0.02\':',
+    '  cylinder c r=3 h=10',
+    'subassembly cluster:',
+    '  place pin as p_a at=[0, 0, 0]',
+    '  place pin as p_b at=[12, 0, 0]',
+    'repeat 2 linear step=[0, 20, 0]:',
+    '  place cluster as c',
+  ].join('\n');
+  const nestedRes = compileBarocad(nestedSrc);
+  assert.equal(nestedRes.ok, true, nestedRes.ok ? '' : nestedRes.errors.join('; '));
+  if (nestedRes.ok) {
+    const pinInstances = nestedRes.instances.filter((i) => i.templateName === 'pin');
+    assert.equal(pinInstances.length, 4);
+    for (const inst of pinInstances) {
+      assert.equal(inst.process, '3d print');
+      assert.equal(inst.finishSpec, 'bead blast');
+      assert.equal(inst.tol, '+0.05/-0.02');
+    }
+  }
+
+  // Reject empty/whitespace values and stray/unknown tokens
+  for (const [label, badHeader, errRe] of [
+    ['empty process', 'part p process="":', /Invalid "process" value/],
+    ['whitespace finish_spec', 'part p finish_spec="   ":', /Invalid "finish_spec" value/],
+    ['empty tol', 'part p tol="":', /Invalid "tol" value/],
+    ['whitespace tol', 'part p tol=" ":', /Invalid "tol" value/],
+    ['stray token', 'part p process=cnc stray:', /Unexpected token "stray"/],
+    ['quoted stray token', 'part p process="cnc" stray:', /Unexpected token "stray"/],
+    ['unknown option', 'part p unknown_meta=abc:', /Unknown option "unknown_meta" on part/],
+    ['metadata on subassembly', 'subassembly s process=cnc:', /Unknown option "process" on subassembly/],
+  ] as const) {
+    const bad = compileBarocad(`${badHeader}\n  box b size=[10, 10, 10]`);
+    assert.equal(bad.ok, false, `expected failure for ${label}`);
+    if (!bad.ok) {
+      assert.match(bad.errors[0], errRe, `unexpected error for ${label}: ${bad.errors[0]}`);
+    }
+  }
+});

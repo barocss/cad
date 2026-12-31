@@ -419,6 +419,9 @@ export interface PartTemplate {
   readonly lineNo: number;
   readonly color?: string;
   readonly materialName?: string;
+  readonly process?: string;
+  readonly finishSpec?: string;
+  readonly tol?: string;
   readonly atRaw?: string;
   readonly rotRaw?: string;
   readonly bodyLines: SourceLine[];
