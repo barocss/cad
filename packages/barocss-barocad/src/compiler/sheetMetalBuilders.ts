@@ -1,10 +1,10 @@
 import { finalizeModifierBody as finalizeSheetModifier, splitTargetAndAsAlias } from './builderSharedHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import { faceCentroidOfMesh as faceCentroid } from '../sharedHelpers.js';
 import { edgeStructuralKey as stripEdgeNodePrefixSorted } from './edgeKeyMatching.js';
 import { partBreps } from '@barocss/cad-model/engine';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import {
-  assertAllowedKvKeys,
   cross3,
   dot3,
   evalAngleExpr,
@@ -27,25 +27,6 @@ import {
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
 export { rankSheetCornerEdgeCandidates } from './sheetEdgeFrame.js';
-
-const VALID_SHEET_KEYS: ReadonlySet<string> = new Set([
-  't', 'thickness', 'r', 'bend_r', 'k', 'reverse', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SHEET_CONVERT_KEYS: ReadonlySet<string> = new Set([
-  't', 'thickness', 'r', 'bend_r', 'k', 'face', 'as',
-]);
-const VALID_FLANGE_KEYS: ReadonlySet<string> = new Set([
-  'edge', 'len', 'length', 'angle', 'r', 'bend_r', 'dir', 'position', 'measure', 'corner', 'gap', 'as',
-]);
-const VALID_HEM_KEYS: ReadonlySet<string> = new Set([
-  'edge', 'len', 'length', 'type', 'gap', 'r', 'radius', 'angle', 'dir', 'as',
-]);
-const VALID_LOUVER_KEYS: ReadonlySet<string> = new Set([
-  'w', 'width', 'h', 'height', 'depth', 'count', 'spacing', 'at', 'face', 'dir', 'angle', 'as',
-]);
-const VALID_CORNER_RELIEF_KEYS: ReadonlySet<string> = new Set([
-  'type', 'shape', 'r', 'w', 'h', 'size', 'edge', 'as',
-]);
 
 function parseOptionalAsId(
   kv: Record<string, string>,
@@ -353,7 +334,7 @@ export function tryEmitSheetMetalStatement(
       throw new Error(`sheet "${id}" requires a closed sketch "${skName}"`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_KEYS, 'sheet');
+    assertCommandSpecKeys(kv, 'sheet');
     const tRaw = kv.t ?? kv.thickness;
     if (tRaw === undefined) throw new Error('sheet requires thickness t=<mm>');
     const thickness = evalLengthExpr(tRaw, env, 'sheet t');
@@ -390,7 +371,7 @@ export function tryEmitSheetMetalStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in sheet_convert`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_CONVERT_KEYS, 'sheet_convert');
+    assertCommandSpecKeys(kv, 'sheet_convert');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const tRaw = kv.t ?? kv.thickness;
     const thickness = tRaw !== undefined ? evalLengthExpr(tRaw, env, 'sheet_convert t') : undefined;
@@ -424,7 +405,7 @@ export function tryEmitSheetMetalStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in flange`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FLANGE_KEYS, 'flange');
+    assertCommandSpecKeys(kv, 'flange');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const lenRaw = kv.len ?? kv.length;
     if (lenRaw === undefined) throw new Error('flange requires len=<mm>');
@@ -491,7 +472,7 @@ export function tryEmitSheetMetalStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in hem`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_HEM_KEYS, 'hem');
+    assertCommandSpecKeys(kv, 'hem');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const hemTypeRaw = (parseQuotedString(kv.type) ?? kv.type ?? 'open').trim().toLowerCase();
     if (hemTypeRaw !== 'closed' && hemTypeRaw !== 'open' && hemTypeRaw !== 'teardrop' && hemTypeRaw !== 'rolled') {
@@ -535,7 +516,7 @@ export function tryEmitSheetMetalStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in louver`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_LOUVER_KEYS, 'louver');
+    assertCommandSpecKeys(kv, 'louver');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const wRaw = kv.w ?? kv.width;
     const hRaw = kv.h ?? kv.height;
@@ -600,7 +581,7 @@ export function tryEmitSheetMetalStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in corner_relief`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CORNER_RELIEF_KEYS, 'corner_relief');
+    assertCommandSpecKeys(kv, 'corner_relief');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const shapeRaw = (parseQuotedString(kv.type ?? kv.shape) ?? (kv.type ?? kv.shape) ?? 'circular').trim().toLowerCase();
     let shape: 'round' | 'square' | 'obround' | 'tear';

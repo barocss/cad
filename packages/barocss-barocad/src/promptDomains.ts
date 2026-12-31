@@ -46,7 +46,7 @@ let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
 variant <name>:
   param <name> = <expr>  # inherits base param range/meta; only param overrides allowed
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [finish=<id>]
-part <name> [material=<m>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
+part <name> [material=<m>] [process="<str>"] [finish_spec="<str>"] [tol="<str>"] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
 place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush=true]] [coaxial=<host>.<bore|axis>]
   [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]] [material=<m>]
@@ -169,14 +169,14 @@ frame_splice <id> on <frameId> len=<e> w=<e> t=<e> bolt_d=<e> [member=<idx>] [bo
 weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<id>} leg=<e> [inner=true]
 
 [Sheet Metal] (front=+X, back=-X, left=+Y, right=-Y)
-sheet <id> from <sketchId> t=<e> [r=<e>] [k=0.5]
+sheet <id> from <sketchId> t=<e> [r=<e>] [k=0.5] [reverse=true]
 sheet_convert <targetId> [t=<e>] r=<e> [k=0.5] [face=top] [as <id>]
 flange <targetId> edge=front|back|left|right|top|<key> len=<e> [angle=90] [r=<e>] [dir=up|down]
-  [position=inside|outside|bend-outside] [corner=butt|partial|full|miter] [gap=<e>] [as <id>]
+  [position=inside|outside|bend-outside] [measure=outer|inner|tangent] [corner=butt|partial|full|miter] [gap=<e>] [as <id>]
 hem <targetId> edge=<e> [type=closed|open|teardrop|rolled] [len=<e>] [gap=<e>] [r=<e>] [angle=<deg>] [dir=up|down] [as <id>]
 corner_relief <targetId> [type=circular|rectangular|obround|tear] [r=<e>|size=<e>] [edge=...] [as <id>]
 sheet_jog <targetId> edge=<e> offset=<e> [len=<e> angle=<deg> r=<e> dir=up|down] [as <id>]
-louver <targetId> w=<e> h=<e> [depth=<e>] [count=<n>] [at=[x,y[,z]]] [face=top] [dir=up|down] [as <id>]
+louver <targetId> w=<e> h=<e> [depth=<e>] [count=<n>] [spacing=<e>] [at=[x,y[,z]]] [face=top] [dir=up|down] [as <id>]
 sheet_dimple <targetId> [shape=round|rectangle|hex] [size=<e> depth=<e> hole_d=<e>] [at=[u,v]] [face=...] [as <id>]  # at=[u,v] face coords
 sheet_bead <targetId> {from=<sId>|path=[...]} [w=<e> depth=<e> draft=<deg> fillet_r=<e>] [face=...] [as <id>]
 sheet_gusset <targetId> [w=<e> leg1=<e> leg2=<e> count=<n> stamped=true|false] [face=...] [as <id>]
@@ -259,7 +259,7 @@ tour [<name>]:
   step "<title>": camera <view|az= el=> [zoom=] | section <x|y|z> offset=<e>|none | isolate <id|[...]|none> | callout "<t>" at=<pt> [side=] | param <k>=<v> | caption "<t>" | duration=<s|3>
 
 [Assembly, Placement, Mates & Studies]
-part <name> [color=...] [material=<m>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
+part <name> [color=...] [material=<m>] [process="<str>"] [finish_spec="<str>"] [tol="<str>"] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
 subassembly <name> [color=...] [material=<m>] [at=...] [rot=...]:
   place <tpl> [as <id>] [at=...] [rot=...] [material=<m>] | repeat ... | mate ...
