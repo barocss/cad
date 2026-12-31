@@ -4160,3 +4160,112 @@ check floating_parts == 1
     assert.equal(singleHoverRes.checks[0].passed, true, JSON.stringify(singleHoverRes.checks[0]));
   }
 });
+
+test('cutaway quadrant round-trip preserves clipped decal geometry, topology, and excluded host decals (#6363)', () => {
+  const cases: readonly { name: string; src: string; expectedBodies: number; maxVolRelErr: number }[] = [
+    {
+      name: 'scale_ticks_curved_cutaway',
+      src: [
+        'box dial_base size=[60, 60, 10] at=[0, 0, 0]',
+        'cylinder dial_ring r=25 h=12 at=[0, 0, 10]',
+        'scale_ticks dial_ring count=12 r=25 face=curved',
+        'box opt_barrel size=[10, 10, 40] at=[50, 50, 0]',
+        'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+      ].join('\n'),
+      expectedBodies: 4,
+      maxVolRelErr: 1e-6,
+    },
+    {
+      name: 'scale_ticks_planar_cutaway',
+      src: [
+        'cylinder dial r=25 h=10 axis=z at=[0, 0, 0]',
+        'scale_ticks dial face=planar side=top r=20 count=12 major_every=3',
+        'box opt_barrel size=[10, 10, 40] at=[50, 50, 0]',
+        'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+      ].join('\n'),
+      expectedBodies: 3,
+      maxVolRelErr: 1e-6,
+    },
+    {
+      name: 'scale_ticks_labels_cutaway',
+      src: [
+        'cylinder dial r=25 h=10 axis=z at=[0, 0, 0]',
+        'scale_ticks dial face=curved count=12 major_every=3 labels=deg label_every=3',
+        'box opt_barrel size=[10, 10, 40] at=[50, 50, 0]',
+        'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+      ].join('\n'),
+      expectedBodies: 3,
+      maxVolRelErr: 1e-6,
+    },
+    {
+      name: 'text_decal_top_cutaway',
+      src: [
+        'box plate size=[60, 60, 10] at=[0, 0, 0]',
+        'emboss plate text="BAROCAD" depth=0.5 size=8 face=top mode=decal',
+        'box opt_barrel size=[10, 10, 40] at=[50, 50, 0]',
+        'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+      ].join('\n'),
+      expectedBodies: 3,
+      maxVolRelErr: 1e-5,
+    },
+    {
+      name: 'text_decal_curved_cutaway',
+      src: [
+        'cylinder barrel r=25 h=30 axis=z at=[0, 0, 0]',
+        'emboss barrel text="12345" depth=0.3 size=6 face=curved mode=decal',
+        'box opt_barrel size=[10, 10, 40] at=[50, 50, 0]',
+        'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+      ].join('\n'),
+      expectedBodies: 3,
+      maxVolRelErr: 1e-5,
+    },
+    {
+      name: 'revolve_pattern_subtract_cutaway',
+      src: [
+        'sketch fl_sk on xz:',
+        '  polygon [[10, 0], [30, 0], [30, 8], [18, 8], [18, 25], [10, 25]]',
+        'revolve flange from fl_sk axis=z angle=360',
+        'fillet flange r=1.5 edges=all',
+        'cylinder pin r=3 h=30 at=[24, 0, -2]',
+        'pattern pins from pin circular count=6 axis=z angle=360',
+        'subtract flange pins as flange_drilled',
+        'transform flange_drilled rot=[90, 0, 0] at=[0, 0, 30]',
+        'box opt_barrel size=[10, 10, 10] at=[30, -30, 0]',
+        'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+      ].join('\n'),
+      expectedBodies: 2,
+      maxVolRelErr: 1e-6,
+    },
+  ];
+
+  for (const tc of cases) {
+    const rep = verifyBarocadScript(tc.src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(rep.ok, true, `${tc.name}: verify failed: ${rep.errors.join('; ')}`);
+    assert.equal(rep.bodyCount, tc.expectedBodies, `${tc.name}: bodyCount mismatch`);
+    assert.ok(
+      rep.roundTripVolRelErr !== null && rep.roundTripVolRelErr <= tc.maxVolRelErr,
+      `${tc.name}: expected roundTripVolRelErr <= ${tc.maxVolRelErr}, got ${rep.roundTripVolRelErr}`,
+    );
+  }
+
+  // Excluded host decals must stay intact (not sliced by cutaway) and preserve high-level emission.
+  const exclSrc = [
+    'cylinder opt_barrel r=25 h=12 axis=z at=[0, 0, 10]',
+    'scale_ticks opt_barrel count=12 r=25 face=curved',
+    'box other size=[60, 60, 10] at=[0, 0, -5]',
+    'cutaway quadrant=[+x, -y] offset=[0, 0] exclude=[opt_barrel]',
+  ].join('\n');
+  const exclCompiled = compileBarocad(exclSrc);
+  assert.equal(exclCompiled.ok, true, exclCompiled.ok ? '' : exclCompiled.errors.join('; '));
+  if (exclCompiled.ok) {
+    const exclDsl = decompileStudioDocToBarocad(exclCompiled.doc);
+    assert.match(exclDsl, /^scale_ticks opt_barrel /m, `expected excluded host scale_ticks preserved:\n${exclDsl}`);
+    const exclRep = verifyBarocadScript(exclSrc, { strictBrep: true, checkRoundTrip: true, compiled: exclCompiled });
+    assert.equal(exclRep.ok, true, `excluded_host_decal: verify failed: ${exclRep.errors.join('; ')}`);
+    assert.equal(exclRep.bodyCount, 3);
+    assert.ok(
+      exclRep.roundTripVolRelErr !== null && exclRep.roundTripVolRelErr <= 1e-6,
+      `excluded_host_decal: expected roundTripVolRelErr <= 1e-6, got ${exclRep.roundTripVolRelErr}`,
+    );
+  }
+});
