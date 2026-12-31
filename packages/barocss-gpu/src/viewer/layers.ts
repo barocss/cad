@@ -14,7 +14,7 @@ const MATERIALS_FILES = new Set<string>([
   'shaders/material-layer.ts',
 ]);
 
-const PHOTOREAL_RE = /^(?:atrous-denoiser|path-trace[^/]*|studio-env|product-ground|transmissive-layers|viewer-post|viewer-env)\.ts$|^shaders\/(?:path-trace|product-studio|bloom|depth-of-field|gtao|env)\.ts$/;
+const PHOTOREAL_RE = /^(?:atrous-denoiser|path-trace[^/]*|studio-env|product-ground|transmissive-layers|viewer-post|viewer-env)\.ts$|^shaders\/(?:path-trace|bloom|depth-of-field|gtao|env)\.ts$/;
 
 const EXTRAS_RE = /^(?:webxr-spatial|digital-twin|bim-floating-origin|hiz-occlusion-culling|class-a-surface)\.ts$/;
 
@@ -39,6 +39,4 @@ export function classifyViewerModule(relativePath: string): ViewerLayer {
   return 'core';
 }
 
-export const VIEWER_LAYER_BASELINE_CORE_TO_PHOTOREAL: readonly string[] = Object.freeze([
-  'shaders/surface.ts -> shaders/product-studio.ts',
-]);
+export const VIEWER_LAYER_BASELINE_CORE_TO_PHOTOREAL: readonly string[] = Object.freeze([]);
