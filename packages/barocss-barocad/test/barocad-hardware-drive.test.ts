@@ -4198,3 +4198,47 @@ test('#6385: thread and face_thread resolve standard specs (ISO M6x1, UNC 1/4-20
   assert.equal(badFt.ok, false);
   assert.match(badFt.errors.join(' '), /Invalid face_thread spec "FAKE 1\/2"/i);
 });
+
+test('#6399: shaft -> keyway -> bearing preserves shaft metadata with B3-2a/B3-2b order parity', () => {
+  const b32a = [
+    'part kw_train process=cnc finish_spec="black oxide" tol="±0.02":',
+    '  shaft s1 steps=[[14,10],[10,30]] axis=z at=[0,0,0]',
+    '  bearing b1 code="6000" shaft=s1 step=2 against=start',
+    '  keyway s1 w=4 depth=2.0',
+    'place kw_train as kt',
+  ].join('\n');
+
+  const b32b = [
+    'part kw_train process=cnc finish_spec="black oxide" tol="±0.02":',
+    '  shaft s1 steps=[[14,10],[10,30]] axis=z at=[0,0,0]',
+    '  keyway s1 w=4 depth=2.0',
+    '  bearing b1 code="6000" shaft=s1 step=2 against=start',
+    'place kw_train as kt',
+  ].join('\n');
+
+  const resA = compileBarocad(b32a);
+  assert.equal(resA.ok, true, resA.ok ? '' : resA.errors.join('; '));
+  if (!resA.ok) return;
+  assert.equal(resA.kernelErrors.length, 0, resA.kernelErrors.join('; '));
+
+  const resB = compileBarocad(b32b);
+  assert.equal(resB.ok, true, resB.ok ? '' : resB.errors.join('; '));
+  if (!resB.ok) return;
+  assert.equal(resB.kernelErrors.length, 0, resB.kernelErrors.join('; '));
+
+  const evalA = evaluateDoc(resA.doc, 1);
+  const evalB = evaluateDoc(resB.doc, 1);
+  assert.equal(evalA.ok, true);
+  assert.equal(evalB.ok, true);
+  if (!evalA.ok || !evalB.ok) return;
+
+  assert.equal(evalB.bodies.length, evalA.bodies.length, 'B3-2a and B3-2b must produce the same body count');
+  const sumVol = (bodies: typeof evalA.bodies) => bodies.reduce((acc, b) => acc + (b.volume ?? 0), 0);
+  const volA = sumVol(evalA.bodies);
+  const volB = sumVol(evalB.bodies);
+  assert.ok(volA > 0 && volB > 0, `expected positive volumes, got A=${volA}, B=${volB}`);
+  assert.ok(
+    Math.abs(volB - volA) / volA < 1e-6,
+    `expected B3-2a/B3-2b total volume parity, got A=${volA}, B=${volB}`,
+  );
+});
