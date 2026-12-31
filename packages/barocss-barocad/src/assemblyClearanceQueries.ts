@@ -112,10 +112,38 @@ export interface AssemblyConnectivityMetrics {
   readonly maxAirGapMm: number;
 }
 
+function computeBodyMinZ(body: PreparedAssemblyBodyRef): number | undefined {
+  // Prefer exact tessellated world mesh vertex Z bounds over conservative B-Rep
+  // control-point AABBs (rational NURBS fillet corners & revolved cylinders overshoot
+  // the true surface by ~0.4–0.5 * r, causing false min_z / grounded failures).
+  if (body.mesh && body.mesh.positions.length >= 3) {
+    let localMin = Infinity;
+    for (let i = 2; i < body.mesh.positions.length; i += 3) {
+      const z = body.mesh.positions[i];
+      if (Number.isFinite(z) && z < localMin) localMin = z;
+    }
+    if (Number.isFinite(localMin)) return localMin;
+  }
+  const aabbMinZ = body.aabb?.minZ;
+  return aabbMinZ !== undefined && Number.isFinite(aabbMinZ) ? aabbMinZ : undefined;
+}
+
+function isBodyGrounded(body: PreparedAssemblyBodyRef): { valid: boolean; grounded: boolean } {
+  const minZ = computeBodyMinZ(body);
+  if (minZ === undefined) return { valid: false, grounded: false };
+  return { valid: true, grounded: Math.abs(minZ) <= GROUNDED_Z_TOL_MM };
+}
+
 /**
  * Computes connected-component floating part count and Prim MST max air gap (mm)
  * across all prepared assembly bodies using a contact threshold (default `0.25 mm`,
  * matching `measureJoints`'s `air_gap` threshold).
+ *
+ * A connected component is grounded (NOT floating) if it contains at least one
+ * body resting on `z = 0` (`|minZ| <= GROUNDED_Z_TOL_MM`). Multiple independent
+ * grounded assemblies therefore report `floatingParts = 0`. Components with no
+ * grounded body are counted as floating; if the entire assembly hovers (no
+ * grounded body at all), all bodies are counted as floating.
  */
 function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
   bodies: readonly TBody[],
@@ -123,8 +151,12 @@ function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
   contactTolMm = DEFAULT_CONTACT_TOL_MM,
 ): AssemblyConnectivityMetrics {
   const n = bodies.length;
-  if (n <= 1) {
+  if (n === 0) {
     return { floatingParts: 0, maxAirGapMm: 0 };
+  }
+  if (n === 1) {
+    const g = isBodyGrounded(bodies[0]);
+    return { floatingParts: g.valid && !g.grounded ? 1 : 0, maxAirGapMm: 0 };
   }
 
   const dist: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(Infinity));
@@ -156,14 +188,21 @@ function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
   // Connected components via BFS on contact graph (edge iff surface distance <= contactTolMm)
   const visited = new Uint8Array(n);
   let largestComponentSize = 0;
+  let groundedBodyCount = 0;
+  let anyComponentGrounded = false;
+  let anyValidZ = false;
   for (let start = 0; start < n; start++) {
     if (visited[start]) continue;
     visited[start] = 1;
     let size = 0;
+    let compGrounded = false;
     const queue: number[] = [start];
     for (let qi = 0; qi < queue.length; qi++) {
       const u = queue[qi];
       size++;
+      const g = isBodyGrounded(bodies[u]);
+      if (g.valid) anyValidZ = true;
+      if (g.grounded) compGrounded = true;
       for (const v of adj[u]) {
         if (!visited[v]) {
           visited[v] = 1;
@@ -172,8 +211,16 @@ function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
       }
     }
     if (size > largestComponentSize) largestComponentSize = size;
+    if (compGrounded) {
+      anyComponentGrounded = true;
+      groundedBodyCount += size;
+    }
   }
-  const floatingParts = Math.max(0, n - largestComponentSize);
+  const floatingParts = !anyValidZ
+    ? Math.max(0, n - largestComponentSize)
+    : anyComponentGrounded
+      ? Math.max(0, n - groundedBodyCount)
+      : n;
 
   // Prim's MST max edge weight: 0 when all parts are flush-connected, exact gap between
   // disconnected clusters or single floating parts (no false positives on 3-tier stacks).
@@ -335,21 +382,7 @@ function computeAssemblyMinZ<TBody extends PreparedAssemblyBodyRef>(
   }
   let minZ = Infinity;
   for (const body of bodies) {
-    let bodyMinZ: number | undefined;
-    // Prefer exact tessellated world mesh vertex Z bounds over conservative B-Rep
-    // control-point AABBs (rational NURBS fillet corners & revolved cylinders overshoot
-    // the true surface by ~0.4–0.5 * r, causing false min_z / grounded failures).
-    if (body.mesh && body.mesh.positions.length >= 3) {
-      let localMin = Infinity;
-      for (let i = 2; i < body.mesh.positions.length; i += 3) {
-        const z = body.mesh.positions[i];
-        if (Number.isFinite(z) && z < localMin) localMin = z;
-      }
-      if (Number.isFinite(localMin)) bodyMinZ = localMin;
-    }
-    if (bodyMinZ === undefined) {
-      bodyMinZ = body.aabb?.minZ;
-    }
+    const bodyMinZ = computeBodyMinZ(body);
     if (bodyMinZ === undefined || !Number.isFinite(bodyMinZ)) {
       throw new Error(`min_z/grounded: body "${body.id}" has no valid world Z bound`);
     }
