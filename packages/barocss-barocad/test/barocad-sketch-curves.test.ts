@@ -3363,3 +3363,47 @@ test('cross-part project R2 regressions: 3D-rotated sibling cardinal faces (30/2
   assert.equal(patCopyRt.exactTextFixedPoint, true);
   assert.ok(patCopyRt.volRelErr < 1e-6, `patCopyRt.volRelErr=${patCopyRt.volRelErr}`);
 });
+
+test('sweep line+arc with twist/scale reports exact kink join diagnostic and passes when G1-tangent (#6373)', () => {
+  const kinkedSrc = [
+    'sketch prof on xz at=[0,0,0]:',
+    '  rect w=6 h=3',
+    'sketch path on xy at=[0,0,0]:',
+    '  move [0,0]',
+    '  line [0,18]',
+    '  arc to=[16,30] via=[6,30]',
+    'sweep arm_l profile=prof path=path twist=45 scale=0.8',
+  ].join('\n');
+  const kinked = compileBarocad(kinkedSrc);
+  assert.equal(kinked.ok, false);
+  if (!kinked.ok) {
+    const joined = kinked.errors.join('; ');
+    assert.match(joined, /\[OPEN_SWEEP_RAIL\]/);
+    assert.match(joined, /same velocity on both sides of its join/);
+    assert.match(joined, /\[0, 18, 0\]/);
+    assert.match(joined, /10\.30° tangent kink/);
+    assert.equal(kinked.diagnostic?.kind, 'geometry_refused');
+    assert.match(kinked.diagnostic?.remediation?.hint ?? '', /via=/i);
+    assert.match(kinked.diagnostic?.remediation?.hint ?? '', /smooth=true/i);
+  }
+
+  const tangentSrc = [
+    'sketch prof on xz at=[0,0,0]:',
+    '  rect w=6 h=3',
+    'sketch path on xy at=[0,0,0]:',
+    '  move [0,0]',
+    '  line [0,18]',
+    '  arc to=[16,30] via=[5,28]',
+    'sweep arm_l profile=prof path=path twist=45 scale=0.8',
+  ].join('\n');
+  const tangent = compileBarocad(tangentSrc);
+  assert.equal(tangent.ok, true, tangent.ok ? '' : tangent.errors.join('; '));
+  if (tangent.ok) {
+    const ev = evaluateDoc(tangent.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 1);
+      assert.ok(ev.bodies[0].volume > 0, `expected positive volume, got ${ev.bodies[0].volume}`);
+    }
+  }
+});

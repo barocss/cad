@@ -469,6 +469,9 @@ export function matchSpecificGeometryRefusal(
       'path',
     );
   }
+  if (/\[OPEN_SWEEP_RAIL\].*tangent kink/i.test(msg)) {
+    return geomRefused('The sweep rail has a non-tangent join, which is unsupported with twist=/scale=. Adjust the arc via= point (or bezier handle) so tangents match at the join, set smooth=true on a polyline path, or remove twist=/scale=.');
+  }
   if (/\[(?:OPEN_SWEEP_(?:RAIL|CLEARANCE|PROFILE|BREP)|SWEEP_(?:SECTION_LAW|SELF_INTERSECTS|GUIDE|FRENET|BINORMAL|FIXED_FRAME)|APPROX_TOLERANCE_NOT_MET)\]/i.test(msg)) {
     return geomRefused('Ensure the sweep rail is C1-continuous with bend radius greater than the scaled profile radius, or adjust arc/bezier control points, scale=, or twist=.');
   }
