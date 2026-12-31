@@ -113,6 +113,8 @@ export interface GeometryEmitterState {
   readonly paramEnv: Record<string, number>;
   readonly declaredTopVars: Set<string>;
   readonly topEdgeSets?: Map<string, EdgeSetBinding>;
+  readonly topSketches?: Map<string, SketchRecord>;
+  readonly topFailedSketches?: Set<string>;
   readonly params: BarocadParam[];
   readonly checks: BarocadCheckResult[];
   readonly deferredAssemblyChecks?: DeferredAssemblyCheckSpec[];
@@ -189,9 +191,11 @@ export function emitGeometryLines(
   const declaredVars: Set<string> = scope.isPartScope ? new Set(state.declaredTopVars) : state.declaredTopVars;
   const topEdgeSets = state.topEdgeSets ?? new Map<string, EdgeSetBinding>();
   const edgeSetBindings: Map<string, EdgeSetBinding> = scope.isPartScope ? new Map(topEdgeSets) : topEdgeSets;
-  const sketches = new Map<string, SketchRecord>();
+  const topSketches = state.topSketches ?? new Map<string, SketchRecord>();
+  const sketches: Map<string, SketchRecord> = scope.isPartScope ? new Map(topSketches) : topSketches;
+  const topFailedSketches = state.topFailedSketches ?? new Set<string>();
+  const failedSketches: Set<string> = scope.isPartScope ? new Set(topFailedSketches) : topFailedSketches;
   const planes = new Map<string, PlaneRecord>();
-  const failedSketches = new Set<string>();
   const localBodies = new Map<string, BodyRecord>();
   const localAnchors = new Map<string, BarocadAnchorSpec>();
   const anchorScope: GeometryScopeSpec = {
@@ -448,6 +452,7 @@ export function emitGeometryLines(
       const sketchMatch = text.match(/^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
       if (sketchMatch) {
         const [, id, planeRaw, restRaw] = sketchMatch;
+        if (scope.isPartScope) { sketches.delete(id); failedSketches.delete(id); }
         const lowerPlane = planeRaw.toLowerCase();
         const fallbackPlane: 'xy' | 'xz' | 'yz' = lowerPlane === 'xz' || lowerPlane === 'yz' ? lowerPlane : 'xy';
         try {
