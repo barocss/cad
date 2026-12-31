@@ -15,6 +15,11 @@ import {
   splitTopLevelCommas,
 } from './parseHelpers.js';
 import type { BarocadFaceDirection } from '../types.js';
+import {
+  parsePlaceCoaxialOpt,
+  resolvePlaceCoaxialAt,
+  type PlaceCoaxialResolutionHooks,
+} from './placeCoaxialHelper.js';
 import type { BodyRecord, GeometryScopeSpec, Mat3, PlaceOnSpec, PlacePatternSpec, PlaceStatement, ScopeTransformFrame, SliceBody, SliceEvaluatorContext } from './types.js';
 import { VALID_FACE_DIRECTIONS } from './types.js';
 
@@ -36,6 +41,7 @@ const VALID_PLACE_KEYS: ReadonlySet<string> = new Set([
   'pattern',
   'gap',
   'flush',
+  'coaxial',
 ]);
 
 /**
@@ -262,6 +268,7 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
 
   const { mirror, mirrorKeep } = parsePlaceMirrorOptions(kv);
   const pattern = parsePlacePatternOpt(kv.pattern);
+  const coaxial = parsePlaceCoaxialOpt(kv.coaxial);
   return {
     lineNo,
     partName,
@@ -269,6 +276,7 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
     atRaw: kv.at,
     rotRaw: kv.rot,
     ...(onSpec ? { on: onSpec } : {}),
+    ...(coaxial ? { coaxial } : {}),
     ...(kv.gap !== undefined ? { gapRaw: kv.gap } : {}),
     ...(flush !== undefined ? { flush } : {}),
     color: parseColor(kv.color),
@@ -820,7 +828,7 @@ export function computePlaceOnPosition(
   }
 }
 
-export interface PlaceOnResolutionHooks {
+export interface PlaceOnResolutionHooks extends PlaceCoaxialResolutionHooks {
   readonly measureTargetWorldAabb?: (prefix: string) => Aabb3Tuple | null;
   readonly measureTemplateRotatedAabb?: (
     partName: string,
@@ -830,8 +838,8 @@ export interface PlaceOnResolutionHooks {
 }
 
 /**
- * Resolves `place ... on <target>.<face> [gap=<mm>] [flush=true]` to an exact `[tx, ty, tz]` pose.
- * Returns `baseAt` unchanged when `pl.on` is absent or when measurement hooks are unavailable
+ * Resolves `place ... [on <target>.<face>] [coaxial=<host>.<ref>] [gap=<mm>] [flush=true]` to an exact `[tx, ty, tz]` pose.
+ * Returns `baseAt` unchanged when neither `pl.on` nor `pl.coaxial` is set or when measurement hooks are unavailable
  * (e.g. during anchor precomputation).
  */
 export function resolvePlaceOnAt(
@@ -844,39 +852,41 @@ export function resolvePlaceOnAt(
   scopePrefix?: string,
   scopeOffset?: readonly [number, number, number],
 ): [number, number, number] {
-  if (!pl.on) return baseAt;
-  if (!hooks?.measureTargetWorldAabb || !hooks?.measureTemplateRotatedAabb) return baseAt;
-  const gap = pl.gapRaw !== undefined ? evalScalarExpr(pl.gapRaw, env, 'place gap') : 0;
-  if (!Number.isFinite(gap)) {
-    throw new Error(`place gap must be a finite number (mm), got "${pl.gapRaw}" (${gap})`);
+  let seatedAt = baseAt;
+  if (pl.on && hooks?.measureTargetWorldAabb && hooks?.measureTemplateRotatedAabb) {
+    const gap = pl.gapRaw !== undefined ? evalScalarExpr(pl.gapRaw, env, 'place gap') : 0;
+    if (!Number.isFinite(gap)) {
+      throw new Error(`place gap must be a finite number (mm), got "${pl.gapRaw}" (${gap})`);
+    }
+    const scopedKey = scopePrefix ? `${scopePrefix}.${pl.on.targetRef}` : pl.on.targetRef;
+    const resolvedPrefix = placedTargets.get(pl.on.targetRef) ?? scopedKey;
+    let targetAabb = hooks.measureTargetWorldAabb(resolvedPrefix);
+    if (!targetAabb && !placedTargets.has(pl.on.targetRef)) {
+      // Allow seating on a top-level flat body (e.g. `box housing ...`) even without `place housing`
+      targetAabb = scopePrefix ? hooks.measureTargetWorldAabb(pl.on.targetRef) : null;
+    }
+    if (!targetAabb) {
+      throw new Error(
+        `place ${pl.partName} on "${pl.on.targetRef}.${pl.on.face}": target part/instance "${pl.on.targetRef}" has not been placed yet`,
+      );
+    }
+    const tplAabb = hooks.measureTemplateRotatedAabb(pl.partName, plRot, pl.mirror);
+    if (!tplAabb) {
+      throw new Error(
+        `place ${pl.partName} on "${pl.on.targetRef}.${pl.on.face}": could not evaluate bounding box for "${pl.partName}"`,
+      );
+    }
+    const ox = scopeOffset?.[0] ?? 0;
+    const oy = scopeOffset?.[1] ?? 0;
+    const oz = scopeOffset?.[2] ?? 0;
+    const localTarget: Aabb3Tuple = ox !== 0 || oy !== 0 || oz !== 0
+      ? {
+          min: [targetAabb.min[0] - ox, targetAabb.min[1] - oy, targetAabb.min[2] - oz],
+          max: [targetAabb.max[0] - ox, targetAabb.max[1] - oy, targetAabb.max[2] - oz],
+        }
+      : targetAabb;
+    const explicitAt = pl.atRaw !== undefined ? baseAt : undefined;
+    seatedAt = computePlaceOnPosition(localTarget, tplAabb, pl.on.face, gap, explicitAt);
   }
-  const scopedKey = scopePrefix ? `${scopePrefix}.${pl.on.targetRef}` : pl.on.targetRef;
-  const resolvedPrefix = placedTargets.get(pl.on.targetRef) ?? scopedKey;
-  let targetAabb = hooks.measureTargetWorldAabb(resolvedPrefix);
-  if (!targetAabb && !placedTargets.has(pl.on.targetRef)) {
-    // Allow seating on a top-level flat body (e.g. `box housing ...`) even without `place housing`
-    targetAabb = scopePrefix ? hooks.measureTargetWorldAabb(pl.on.targetRef) : null;
-  }
-  if (!targetAabb) {
-    throw new Error(
-      `place ${pl.partName} on "${pl.on.targetRef}.${pl.on.face}": target part/instance "${pl.on.targetRef}" has not been placed yet`,
-    );
-  }
-  const tplAabb = hooks.measureTemplateRotatedAabb(pl.partName, plRot, pl.mirror);
-  if (!tplAabb) {
-    throw new Error(
-      `place ${pl.partName} on "${pl.on.targetRef}.${pl.on.face}": could not evaluate bounding box for "${pl.partName}"`,
-    );
-  }
-  const ox = scopeOffset?.[0] ?? 0;
-  const oy = scopeOffset?.[1] ?? 0;
-  const oz = scopeOffset?.[2] ?? 0;
-  const localTarget: Aabb3Tuple = ox !== 0 || oy !== 0 || oz !== 0
-    ? {
-        min: [targetAabb.min[0] - ox, targetAabb.min[1] - oy, targetAabb.min[2] - oz],
-        max: [targetAabb.max[0] - ox, targetAabb.max[1] - oy, targetAabb.max[2] - oz],
-      }
-    : targetAabb;
-  const explicitAt = pl.atRaw !== undefined ? baseAt : undefined;
-  return computePlaceOnPosition(localTarget, tplAabb, pl.on.face, gap, explicitAt);
+  return resolvePlaceCoaxialAt(pl, seatedAt, plRot, placedTargets, hooks, scopePrefix, scopeOffset);
 }

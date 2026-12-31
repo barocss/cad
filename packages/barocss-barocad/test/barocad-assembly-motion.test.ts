@@ -3504,3 +3504,165 @@ test('explode rejects invalid combinations, out-of-range values, missing anchor,
     }
   }
 });
+
+test('place coaxial=<host>.axis aligns knob to off-center shaft with exact on gap and standalone collar', () => {
+  const src = `
+part block:
+  box b size=[80, 60, 12]
+part d_shaft:
+  cylinder s r=4 h=40
+part brass_knob:
+  cylinder k r=10 h=8
+part collar:
+  cylinder c r=7 h=6
+
+place block as block at=[0, 0, 0]
+place d_shaft as shaft at=[25, -18, 0]
+place brass_knob as knob coaxial=shaft.axis on block.top gap=0.2
+place collar as col coaxial=shaft.axis
+place collar coaxial=shaft.axis at=[0, 0, 30] as top_col
+place brass_knob coaxial=shaft.axis on block.top flush=true as flush_knob
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+
+  const boundsOf = (prefix: string) => {
+    const matches = ev.bodies.filter((b) => res.doc.bodies?.[b.key]?.name?.startsWith(`${prefix}.`) || res.doc.bodies?.[b.key]?.name === prefix);
+    assert.ok(matches.length >= 1, `expected body for ${prefix}`);
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (const b of matches) {
+      for (let a = 0; a < 3; a++) {
+        min[a] = Math.min(min[a], b.mesh.bounds.min[a]);
+        max[a] = Math.max(max[a], b.mesh.bounds.max[a]);
+      }
+    }
+    return {
+      min,
+      max,
+      center: [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), 0.5 * (min[2] + max[2])] as [number, number, number],
+      bodies: matches,
+    };
+  };
+
+  const eps = 1e-4;
+  const blk = boundsOf('block');
+  const knob = boundsOf('knob');
+  assert.ok(Math.abs(knob.center[0] - 25) < eps, `knob cx expected 25, got ${knob.center[0]}`);
+  assert.ok(Math.abs(knob.center[1] - -18) < eps, `knob cy expected -18, got ${knob.center[1]}`);
+  assert.ok(Math.abs((knob.min[2] - blk.max[2]) - 0.2) < eps, `knob gap expected 0.2, got ${knob.min[2] - blk.max[2]}`);
+
+  const shaft = boundsOf('shaft');
+  const col = boundsOf('col');
+  assert.ok(Math.abs(col.center[0] - 25) < eps, `col cx expected 25, got ${col.center[0]}`);
+  assert.ok(Math.abs(col.center[1] - -18) < eps, `col cy expected -18, got ${col.center[1]}`);
+  assert.ok(Math.abs(col.center[2] - shaft.center[2]) < eps, `col cz expected shaft cz ${shaft.center[2]}, got ${col.center[2]}`);
+
+  const topCol = boundsOf('top_col');
+  assert.ok(Math.abs(topCol.center[0] - 25) < eps, `top_col cx expected 25, got ${topCol.center[0]}`);
+  assert.ok(Math.abs(topCol.center[1] - -18) < eps, `top_col cy expected -18, got ${topCol.center[1]}`);
+  assert.ok(Math.abs(topCol.center[2] - 30) < eps, `top_col centerZ expected 30, got ${topCol.center[2]}`);
+
+  const flushKnob = boundsOf('flush_knob');
+  assert.ok(Math.abs(flushKnob.center[0] - 25) < eps);
+  assert.ok(Math.abs(flushKnob.center[1] - -18) < eps);
+  assert.ok(Math.abs(flushKnob.min[2] - blk.max[2]) < eps);
+});
+
+test('place coaxial=<host>.bore snaps pin to exact off-center cylindrical bore axis', () => {
+  const src = `
+part plate:
+  box p size=[60, 50, 10]
+  hole p d=10 at=[12, -8, 0] through=true
+part pin:
+  cylinder c r=4.8 h=18
+
+place plate as plate at=[0, 0, 0]
+place pin as pin coaxial=plate.bore on plate.top
+place pin as pin1 coaxial=plate.bore_1 on plate.top gap=0.5
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.equal(res.kernelErrors.length, 0);
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+
+  const boundsOf = (prefix: string) => {
+    const matches = ev.bodies.filter((b) => res.doc.bodies?.[b.key]?.name?.startsWith(`${prefix}.`) || res.doc.bodies?.[b.key]?.name === prefix);
+    assert.ok(matches.length >= 1, `expected body for ${prefix}`);
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (const b of matches) {
+      for (let a = 0; a < 3; a++) {
+        min[a] = Math.min(min[a], b.mesh.bounds.min[a]);
+        max[a] = Math.max(max[a], b.mesh.bounds.max[a]);
+      }
+    }
+    return {
+      min,
+      max,
+      center: [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), 0.5 * (min[2] + max[2])] as [number, number, number],
+    };
+  };
+
+  const eps = 1e-4;
+  const plate = boundsOf('plate');
+  const pin = boundsOf('pin');
+  assert.ok(Math.abs(pin.center[0] - 12) < eps, `pin cx expected 12, got ${pin.center[0]}`);
+  assert.ok(Math.abs(pin.center[1] - -8) < eps, `pin cy expected -8, got ${pin.center[1]}`);
+  assert.ok(Math.abs(pin.min[2] - plate.max[2]) < eps, `pin minZ expected ${plate.max[2]}, got ${pin.min[2]}`);
+
+  const pin1 = boundsOf('pin1');
+  assert.ok(Math.abs(pin1.center[0] - 12) < eps, `pin1 cx expected 12, got ${pin1.center[0]}`);
+  assert.ok(Math.abs(pin1.center[1] - -8) < eps, `pin1 cy expected -8, got ${pin1.center[1]}`);
+  assert.ok(Math.abs((pin1.min[2] - plate.max[2]) - 0.5) < eps, `pin1 gap expected 0.5, got ${pin1.min[2] - plate.max[2]}`);
+});
+
+test('place coaxial= rejects missing host, missing dot, invalid syntax, and unknown bore ref', () => {
+  const cases: { name: string; src: string; expectRe: RegExp }[] = [
+    {
+      name: 'missing host',
+      src: 'part p:\n  cylinder c r=4 h=10\nplace p coaxial=missing.axis',
+      expectRe: /target host "missing" has not been placed yet/,
+    },
+    {
+      name: 'missing dot',
+      src: 'part p:\n  cylinder c r=4 h=10\nplace p\nplace p coaxial=no_dot',
+      expectRe: /Invalid place coaxial target "no_dot"/,
+    },
+    {
+      name: 'extra dot',
+      src: 'part p:\n  cylinder c r=4 h=10\nplace p\nplace p coaxial=a.b.c',
+      expectRe: /Invalid place coaxial target "a\.b\.c"/,
+    },
+    {
+      name: 'nonexistent bore on plate',
+      src: 'part plate:\n  box b size=[40,40,10]\n  hole b d=8 at=[10,0,0] through=true\npart pin:\n  cylinder c r=3 h=10\nplace plate\nplace pin coaxial=plate.nonexistent_bore',
+      expectRe: /cylindrical reference "nonexistent_bore" not found/,
+    },
+    {
+      name: 'bore on box with no cylinders',
+      src: 'part blk:\n  box b size=[20,20,10]\npart pin:\n  cylinder c r=3 h=10\nplace blk\nplace pin coaxial=blk.bore',
+      expectRe: /host has no cylindrical faces/,
+    },
+    {
+      name: 'bore_2 when only 1 bore exists',
+      src: 'part plate:\n  box b size=[40,40,10]\n  hole b d=8 at=[10,0,0] through=true\npart pin:\n  cylinder c r=3 h=10\nplace plate\nplace pin coaxial=plate.bore_2',
+      expectRe: /found 1 candidate bore axis/,
+    },
+  ];
+  for (const tc of cases) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for ${tc.name}`);
+    if (!r.ok) {
+      assert.match(r.errors.join('; '), tc.expectRe, `unexpected error for ${tc.name}: ${r.errors.join('; ')}`);
+    }
+  }
+});

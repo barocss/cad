@@ -435,6 +435,11 @@ export interface PlaceOnSpec {
   readonly face: BarocadFaceDirection;
 }
 
+export interface PlaceCoaxialSpec {
+  readonly hostRef: string;
+  readonly ref: string;
+}
+
 export interface PlaceStatement {
   readonly lineNo: number;
   readonly partName: string;
@@ -442,6 +447,7 @@ export interface PlaceStatement {
   readonly atRaw?: string;
   readonly rotRaw?: string;
   readonly on?: PlaceOnSpec;
+  readonly coaxial?: PlaceCoaxialSpec;
   readonly gapRaw?: string;
   readonly flush?: boolean;
   readonly color?: string;
