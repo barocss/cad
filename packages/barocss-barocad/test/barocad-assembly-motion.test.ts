@@ -8,6 +8,7 @@ import { exportUsd } from '@barocss/cad-model/robot/usd';
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { partBrepsBarocadDocCached } from '../src/compiler/sliceEvalCache.ts';
 import { measureEmittedTargetAabb } from '../src/compiler/placeTransforms.ts';
+import { applyVariantOverrides, extractVariantBlocks } from '../src/compiler/variantBuilder.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
@@ -4433,4 +4434,180 @@ test('mirror across declared plane datums supports xy/xz/yz offsets, variant ove
   if (!nonFiniteErr.ok) {
     assert.match(nonFiniteErr.errors.join('\n'), /finite|NaN|Unknown|offset/i);
   }
+});
+
+test('variant suppress and override material= work end-to-end with strict validation (#6383)', () => {
+  const src = [
+    'material alu_raw base="#cbd5e1" metalness=0.85 roughness=0.25',
+    'material abs_black base="#18181b" metalness=0.05 roughness=0.55',
+    'material titanium_satin base="#9ca3af" metalness=0.9 roughness=0.3',
+    'param H = 24',
+    'box housing size=[40, 30, H] material=alu_raw',
+    'box heatsink size=[20, 20, 6] at=[0, 0, H/2 + 3] material=alu_raw',
+    'box badge size=[10, 4, 1] at=[0, 15, 0] material=alu_raw',
+    'variant lite:',
+    '  param H = 20',
+    '  suppress heatsink, badge',
+    '  override housing material=abs_black',
+    'variant pro:',
+    '  param H = 28',
+    '  override housing material=titanium_satin',
+  ].join('\n');
+
+  // Default variant is unaffected: all 3 bodies present with H=24 and alu_raw
+  const baseRes = compileBarocad(src);
+  assert.equal(baseRes.ok, true, baseRes.ok ? '' : baseRes.errors.join('; '));
+  if (baseRes.ok) {
+    assert.deepEqual(baseRes.variants, ['lite', 'pro']);
+    assert.equal(baseRes.evaluatedBodyCount, 3);
+    const ev = evaluateDoc(baseRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const housing = ev.bodies.find((b) => baseRes.doc.bodies?.[b.key]?.name === 'housing');
+      assert.ok(housing);
+      const height = housing.mesh.bounds.max[2] - housing.mesh.bounds.min[2];
+      assert.ok(Math.abs(height - 24) < 1e-4, `expected base H=24, got ${height}`);
+      assert.equal(baseRes.render?.bodyAppearances?.[housing.key]?.color, '#cbd5e1');
+    }
+  }
+
+  // variant lite: H=20, heatsink & badge suppressed (1 body left), housing overridden to abs_black
+  const liteRes = compileBarocad(src, undefined, { variant: 'lite' });
+  assert.equal(liteRes.ok, true, liteRes.ok ? '' : liteRes.errors.join('; '));
+  if (liteRes.ok) {
+    assert.equal(liteRes.evaluatedBodyCount, 1);
+    const ev = evaluateDoc(liteRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const housing = ev.bodies[0];
+      assert.equal(liteRes.doc.bodies?.[housing.key]?.name, 'housing');
+      const height = housing.mesh.bounds.max[2] - housing.mesh.bounds.min[2];
+      assert.ok(Math.abs(height - 20) < 1e-4, `expected lite H=20, got ${height}`);
+      assert.equal(liteRes.render?.bodyAppearances?.[housing.key]?.color, '#18181b');
+    }
+  }
+
+  // variant pro: H=28, all 3 bodies kept, housing overridden to titanium_satin
+  const proRes = compileBarocad(src, undefined, { variant: 'pro' });
+  assert.equal(proRes.ok, true, proRes.ok ? '' : proRes.errors.join('; '));
+  if (proRes.ok) {
+    assert.equal(proRes.evaluatedBodyCount, 3);
+    const ev = evaluateDoc(proRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const housing = ev.bodies.find((b) => proRes.doc.bodies?.[b.key]?.name === 'housing');
+      assert.ok(housing);
+      const height = housing.mesh.bounds.max[2] - housing.mesh.bounds.min[2];
+      assert.ok(Math.abs(height - 28) < 1e-4, `expected pro H=28, got ${height}`);
+      assert.equal(proRes.render?.bodyAppearances?.[housing.key]?.color, '#9ca3af');
+    }
+  }
+
+  // Validation / refusal cases
+  const emptySuppress = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress',
+  ].join('\n'));
+  assert.equal(emptySuppress.ok, false);
+  if (!emptySuppress.ok) assert.match(emptySuppress.errors[0], /Empty suppress list/i);
+
+  const badSuppressIdent = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress 123bad',
+  ].join('\n'));
+  assert.equal(badSuppressIdent.ok, false);
+  if (!badSuppressIdent.ok) assert.match(badSuppressIdent.errors[0], /Invalid suppress target/i);
+
+  const dupSuppress = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress housing, housing',
+  ].join('\n'));
+  assert.equal(dupSuppress.ok, false);
+  if (!dupSuppress.ok) assert.match(dupSuppress.errors[0], /Duplicate suppress target/i);
+
+  const unknownSuppress = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress ghost',
+  ].join('\n'), undefined, { variant: 'v' });
+  assert.equal(unknownSuppress.ok, false);
+  if (!unknownSuppress.ok) assert.match(unknownSuppress.errors[0], /suppresses unknown target "ghost"/i);
+
+  const badOverrideKey = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  override housing color="#fff"',
+  ].join('\n'));
+  assert.equal(badOverrideKey.ok, false);
+  if (!badOverrideKey.ok) assert.match(badOverrideKey.errors[0], /Unsupported override key "color"/i);
+
+  const badOverrideSyntax = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  override housing',
+  ].join('\n'));
+  assert.equal(badOverrideSyntax.ok, false);
+  if (!badOverrideSyntax.ok) assert.match(badOverrideSyntax.errors[0], /Invalid override/i);
+
+  const unknownOverride = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  override ghost material=abs_black',
+  ].join('\n'), undefined, { variant: 'v' });
+  assert.equal(unknownOverride.ok, false);
+  if (!unknownOverride.ok) assert.match(unknownOverride.errors[0], /overrides unknown target "ghost"/i);
+
+  const conflictSuppressOverride = compileBarocad([
+    'material abs_black base="#18181b"',
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress housing',
+    '  override housing material=abs_black',
+  ].join('\n'), undefined, { variant: 'v' });
+  assert.equal(conflictSuppressOverride.ok, false);
+  if (!conflictSuppressOverride.ok) assert.match(conflictSuppressOverride.errors[0], /cannot override material on suppressed target "housing"/i);
+
+  // Prototype-key safety on suppress / override targets
+  for (const protoKey of ['__proto__', 'constructor', 'toString']) {
+    const protoRes = compileBarocad([
+      'box housing size=[10, 10, 10]',
+      'variant v:',
+      `  suppress ${protoKey}`,
+    ].join('\n'), undefined, { variant: 'v' });
+    assert.equal(protoRes.ok, false);
+    if (!protoRes.ok) {
+      assert.match(protoRes.errors[0], new RegExp(`suppresses unknown target "${protoKey}"`));
+    }
+  }
+
+  // Unit check: line-level suppress & override on `part <id>:` headers and `place ... as <alias>` statements
+  const errs: string[] = [];
+  const extracted = extractVariantBlocks([
+    { lineNo: 1, indent: 0, text: 'part housing material=alu_raw:' },
+    { lineNo: 2, indent: 2, text: 'box h size=[10, 10, 10]' },
+    { lineNo: 3, indent: 0, text: 'part heatsink:' },
+    { lineNo: 4, indent: 2, text: 'box f size=[4, 4, 4]' },
+    { lineNo: 5, indent: 0, text: 'place heatsink as hs_top at=[0, 0, 10]' },
+    { lineNo: 6, indent: 0, text: 'place housing as case_main at=[0, 0, 0]' },
+    { lineNo: 7, indent: 0, text: 'variant lite:' },
+    { lineNo: 8, indent: 2, text: 'suppress hs_top' },
+    { lineNo: 9, indent: 2, text: 'override housing material=abs_black' },
+    { lineNo: 10, indent: 2, text: 'override case_main material=titanium_satin' },
+  ], errs);
+  assert.deepEqual(errs, []);
+  const applied = applyVariantOverrides(
+    extracted.remainingLines,
+    extracted.variants,
+    extracted.variantNames,
+    'lite',
+    errs,
+  );
+  assert.deepEqual(errs, []);
+  assert.equal(applied.some((l) => l.text.includes('hs_top')), false);
+  assert.equal(applied[0].text, 'part housing material=abs_black:');
+  const caseLine = applied.find((l) => l.text.includes('case_main'));
+  assert.equal(caseLine?.text, 'place housing as case_main at=[0, 0, 0] material=titanium_satin');
 });
