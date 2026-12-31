@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { evaluateDoc } from '@barocss/cad-model/engine';
+import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
@@ -6070,4 +6070,123 @@ test('#6291: revolve axis-touch and B-Rep topology errors classify as geometry_r
     assert.equal(diag.remediation?.action, 'adjust_value', `msg="${msg}" -> ${JSON.stringify(diag)}`);
     assert.doesNotMatch(diag.remediation?.hint ?? '', /50%|check syntax/i, `msg="${msg}"`);
   }
+});
+
+test('hole cs_d= / cs_angle= compiles, matches closed-form volume, round-trips, refuses invalid combos, and is documented in prompt', () => {
+  const plateW = 40;
+  const plateD = 40;
+  const plateH = 10;
+  const boxVol = plateW * plateD * plateH;
+
+  const expectedHoleVolume = (d: number, csD: number, csAngleDeg: number, holeDepth: number): number => {
+    const r = d / 2;
+    const R = csD / 2;
+    const cskH = (R - r) / Math.tan((csAngleDeg * Math.PI) / 360);
+    const frustumVol = (Math.PI / 3) * cskH * (R * R + R * r + r * r);
+    const cylVol = Math.PI * r * r * (holeDepth - cskH);
+    return frustumVol + cylVol;
+  };
+
+  for (const [label, src, d, csD, csAngle, holeDepth] of [
+    [
+      'through 90deg',
+      `box plate size=[${plateW},${plateD},${plateH}] at=[0,0,${plateH / 2}]\nhole plate d=4 through=true at=[0,0,0] cs_d=8 cs_angle=90`,
+      4,
+      8,
+      90,
+      plateH,
+    ],
+    [
+      'through custom 82deg',
+      `box plate size=[${plateW},${plateD},${plateH}] at=[0,0,${plateH / 2}]\nhole plate d=4 through=true at=[0,0,0] cs_d=8 cs_angle=82`,
+      4,
+      8,
+      82,
+      plateH,
+    ],
+    [
+      'blind depth=6 82deg',
+      `box plate size=[${plateW},${plateD},${plateH}] at=[0,0,${plateH / 2}]\nhole plate d=4 depth=6 at=[0,0,0] cs_d=8 cs_angle=82`,
+      4,
+      8,
+      82,
+      6,
+    ],
+  ] as const) {
+    const compiled = compileBarocad(src);
+    assert.equal(compiled.ok, true, `${label}: compile failed: ${compiled.ok ? '' : compiled.errors.join('; ')}`);
+    assert.ok(compiled.ok);
+    assert.equal(compiled.kernelErrors.length, 0, `${label}: kernelErrors: ${compiled.kernelErrors.join('; ')}`);
+    assert.ok(compiled.doc, `${label}: missing doc`);
+
+    const breps = partBreps(compiled.doc);
+    assert.equal(breps.length, 1, `${label}: expected 1 body`);
+    const chk = checkBrep(breps[0].brep, { strict: true });
+    assert.equal(chk.valid, true, `${label}: strict checkBrep failed: ${JSON.stringify(chk.issues)}`);
+
+    const rt = verifyBarocadRoundTripFixedPoint(src);
+    assert.equal(rt.ok, true, `${label}: round-trip failed: ${JSON.stringify(rt)}`);
+
+    const expectedVol = boxVol - expectedHoleVolume(d, csD, csAngle, holeDepth);
+    const volErr = Math.abs(rt.totalVolumeMm3 - expectedVol);
+    assert.ok(
+      volErr / expectedVol < 0.005,
+      `${label}: volume ${rt.totalVolumeMm3.toFixed(3)} mm³ vs closed-form ${expectedVol.toFixed(3)} mm³ (err=${volErr.toFixed(3)} mm³)`,
+    );
+  }
+
+  for (const [label, src, errRe] of [
+    [
+      'cb_d + cs_d combined',
+      'box plate size=[40,40,10]\nhole plate d=4 through=true at=[0,0,0] cb_d=7 cb_depth=2 cs_d=8',
+      /cannot be combined/i,
+    ],
+    [
+      'cs_d <= d (equal)',
+      'box plate size=[40,40,10]\nhole plate d=4 through=true at=[0,0,0] cs_d=4',
+      /must be greater than hole d/i,
+    ],
+    [
+      'cs_d <= d (smaller)',
+      'box plate size=[40,40,10]\nhole plate d=4 through=true at=[0,0,0] cs_d=3',
+      /must be greater than hole d/i,
+    ],
+    [
+      'depth <= cskDepth',
+      'box plate size=[40,40,10]\nhole plate d=4 depth=1.5 at=[0,0,0] cs_d=8 cs_angle=90',
+      /must be greater than 90 deg countersink depth/i,
+    ],
+    [
+      'cs_angle = 0',
+      'box plate size=[40,40,10]\nhole plate d=4 through=true at=[0,0,0] cs_d=8 cs_angle=0',
+      /between 0 and 180 degrees/i,
+    ],
+    [
+      'cs_angle = 180',
+      'box plate size=[40,40,10]\nhole plate d=4 through=true at=[0,0,0] cs_d=8 cs_angle=180',
+      /between 0 and 180 degrees/i,
+    ],
+    [
+      'cs_angle without cs_d',
+      'box plate size=[40,40,10]\nhole plate d=4 through=true at=[0,0,0] cs_angle=82',
+      /requires positive countersink_d/i,
+    ],
+  ] as const) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, false, `${label}: expected refusal`);
+    if (!res.ok) {
+      assert.match(res.errors.join('\n'), errRe, `${label}: unexpected error: ${res.errors.join('; ')}`);
+    }
+  }
+
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[cs_d=<e> [cs_angle=90]]'), 'prompt missing hole countersink syntax');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Hollow case -> shell t= open= + lip_groove + boss + rib + hole'), 'prompt missing hollow case matrix rule');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Grille/baffle -> hole_pattern/sheet_perforate'), 'prompt missing grille matrix rule');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Std hardware -> control_knob/toggle_switch/rubber_foot/panel_socket/bearing/shaft/bolt/nut'), 'prompt missing std hardware matrix rule');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Section view -> render: section <x|y|z> offset=<mm> outline="#hex"'), 'prompt missing section view matrix rule');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('`on xz` normal is `-Y`'), 'prompt missing xz normal pitfall');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('Full-round rect: use `slot`, not `rect r=min(w,h)/2`'), 'prompt missing slot pitfall');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('metalness=0.50..0.60 roughness=0.28..0.32'), 'prompt missing satin aluminum pitfall');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length < 30_300, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} >= 30300`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240, 'prompt line exceeded 240 chars');
 });
