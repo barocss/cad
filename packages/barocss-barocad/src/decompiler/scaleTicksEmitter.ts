@@ -58,6 +58,21 @@ export interface DecompiledScaleTicksContext {
 
 const SCALE_TICKS_PREFIX = 'barocad:scaleTicks:';
 const TEXT_DECAL_PREFIX = 'barocad:textDecal:';
+const DECAL_HOST_PREFIX = 'barocad:decal:';
+
+function resolveDecalTargetNodeIdx(
+  matMeta: Readonly<Record<string, string>>,
+  decalKey: string,
+  parsedTargetKey: string | undefined,
+  keyToNodeIdx: ReadonlyMap<string, number>,
+): number | undefined {
+  const mappedHostKey = matMeta[`${DECAL_HOST_PREFIX}${decalKey}`];
+  if (typeof mappedHostKey === 'string') {
+    const mappedIdx = keyToNodeIdx.get(mappedHostKey);
+    if (mappedIdx !== undefined) return mappedIdx;
+  }
+  return parsedTargetKey ? keyToNodeIdx.get(parsedTargetKey) : undefined;
+}
 
 function collectExclusiveUpstream(nodes: readonly ModelNode[], rootIdx: number, refCounts: readonly number[]): Set<number> {
   const out = new Set<number>();
@@ -171,7 +186,7 @@ export function prepareDecompiledScaleTicks(
       if (k.startsWith(TEXT_DECAL_PREFIX) && typeof raw === 'string') {
         const decalKey = k.slice(TEXT_DECAL_PREFIX.length);
         const decalIdx = keyToNodeIdx.get(decalKey);
-        if (decalIdx === undefined) continue;
+        if (decalIdx === undefined || nodes[decalIdx]?.suppressed) continue;
         try {
           const parsed = JSON.parse(raw) as Record<string, unknown>;
           if (parsed.arcR === undefined && parsed.face !== 'curved' && hasRotateTransform(nodes, decalIdx)) continue;
@@ -207,7 +222,7 @@ export function prepareDecompiledScaleTicks(
           const rot = rotRaw !== undefined && Number.isFinite(rotRaw) ? rotRaw : undefined;
           const op = parsed.op === 'engrave' ? 'engrave' : undefined;
           textDecalEntries.push({
-            targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
+            targetNodeIdx: resolveDecalTargetNodeIdx(matMeta, decalKey, targetKey, keyToNodeIdx),
             ...(op ? { op } : {}),
             text,
             depth,
@@ -231,7 +246,7 @@ export function prepareDecompiledScaleTicks(
       if (!k.startsWith(SCALE_TICKS_PREFIX) || typeof raw !== 'string') continue;
       const decalKey = k.slice(SCALE_TICKS_PREFIX.length);
       const decalIdx = keyToNodeIdx.get(decalKey);
-      if (decalIdx === undefined) continue;
+      if (decalIdx === undefined || nodes[decalIdx]?.suppressed) continue;
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         const count = Number(parsed.count);
@@ -295,7 +310,7 @@ export function prepareDecompiledScaleTicks(
         const labelRRaw = hasAnyLabels && parsed.labelR !== undefined ? Number(parsed.labelR) : undefined;
         const labelR = labelRRaw !== undefined && Number.isFinite(labelRRaw) && labelRRaw > 0 ? labelRRaw : undefined;
         decalEntries.push({
-          targetNodeIdx: targetKey ? keyToNodeIdx.get(targetKey) : undefined,
+          targetNodeIdx: resolveDecalTargetNodeIdx(matMeta, decalKey, targetKey, keyToNodeIdx),
           ...(face ? { face } : {}),
           ...(side ? { side } : {}),
           ...(at ? { at } : {}),

@@ -173,7 +173,7 @@ export function decompileStudioDocToBarocad(
   for (let i = 0; i < nodes.length; i++) {
     if (folded.has(i)) continue;
     const node = nodes[i];
-    if (!node || node.kind === 'sketch') continue;
+    if (!node || node.kind === 'sketch' || node.suppressed) continue;
 
     if (tryDecompileMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx) }, lines)) {
       continue;
