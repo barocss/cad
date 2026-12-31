@@ -3123,3 +3123,206 @@ test('check grounded and min_z assembly queries evaluate floor contact and minim
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('grounded'));
   assert.ok(BAROCAD_SYSTEM_PROMPT.includes('min_z'));
 });
+
+test('variant <name>: supports multi-configuration param overrides, derived let, and strict B-Rep (#6309)', () => {
+  const src = [
+    'param outer_w = 120 [60..300]',
+    'param wall_t = 2.5 [1.0..10.0]',
+    'let inner_w = outer_w - wall_t * 2',
+    '',
+    'variant compact:',
+    '  param outer_w = 80',
+    '  param wall_t = 2.0',
+    '',
+    'variant studio:',
+    '  param outer_w = 240',
+    '',
+    'box housing size=[outer_w, 60, 30]',
+    'check inner_w > 0',
+  ].join('\n');
+
+  const verifyVariant = (
+    variant: string | undefined,
+    expectedW: number,
+    expectedWall: number,
+    expectedInnerW: number,
+  ) => {
+    const res = compileBarocad(src, undefined, variant !== undefined ? { variant } : undefined);
+    assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+    if (!res.ok) return;
+    assert.deepEqual(res.variants, ['compact', 'studio']);
+    assert.equal(res.params.find((p) => p.name === 'outer_w')?.value, expectedW);
+    assert.equal(res.params.find((p) => p.name === 'wall_t')?.value, expectedWall);
+    assert.equal(res.params.find((p) => p.name === 'outer_w')?.min, 60);
+    assert.equal(res.params.find((p) => p.name === 'outer_w')?.max, 300);
+    assert.equal(res.checks.length, 1);
+    assert.equal(res.checks[0].passed, true);
+    assert.equal(res.checks[0].lhs, expectedInnerW);
+
+    const evalRes = evaluateDoc(res.doc, 1);
+    assert.equal(evalRes.ok, true);
+    if (!evalRes.ok) return;
+    assert.equal(evalRes.bodies.length, 1);
+    const housing = evalRes.bodies[0];
+    const expectedVol = expectedW * 60 * 30;
+    assert.ok(
+      Math.abs((housing.volume ?? 0) - expectedVol) < 1e-3,
+      `variant=${variant ?? 'base'}: expected volume ${expectedVol}, got ${housing.volume}`,
+    );
+
+    const strictErrors: string[] = [];
+    runStrictKernelBrepCheck(`variant=${variant ?? 'base'}`, res.doc, evalRes.bodies, strictErrors);
+    assert.deepEqual(strictErrors, [], `strict checkBrep failed for variant=${variant ?? 'base'}: ${strictErrors.join('; ')}`);
+  };
+
+  verifyVariant(undefined, 120, 2.5, 115);
+  verifyVariant('compact', 80, 2.0, 76);
+  verifyVariant('studio', 240, 2.5, 235);
+
+  // Derived let expression directly reflected in geometry dimensions
+  const derivedSrc = [
+    'param base_w = 100',
+    'let half_w = base_w / 2',
+    'variant wide:',
+    '  param base_w = 200',
+    'box slab size=[half_w, 20, 10]',
+  ].join('\n');
+  const baseDerived = compileBarocad(derivedSrc);
+  const wideDerived = compileBarocad(derivedSrc, undefined, { variant: 'wide' });
+  assert.equal(baseDerived.ok, true);
+  assert.equal(wideDerived.ok, true);
+  if (baseDerived.ok && wideDerived.ok) {
+    const baseEv = evaluateDoc(baseDerived.doc, 1);
+    const wideEv = evaluateDoc(wideDerived.doc, 1);
+    assert.equal(baseEv.ok, true);
+    assert.equal(wideEv.ok, true);
+    if (baseEv.ok && wideEv.ok) {
+      assert.ok(Math.abs((baseEv.bodies[0].volume ?? 0) - 50 * 20 * 10) < 1e-3);
+      assert.ok(Math.abs((wideEv.bodies[0].volume ?? 0) - 100 * 20 * 10) < 1e-3);
+    }
+  }
+
+  // Empty variant is a valid no-op configuration
+  const emptyVarRes = compileBarocad([
+    'param w = 40',
+    'variant default:',
+    'box b size=[w, 10, 10]',
+  ].join('\n'), undefined, { variant: 'default' });
+  assert.equal(emptyVarRes.ok, true, emptyVarRes.ok ? '' : emptyVarRes.errors.join('; '));
+
+  // Refusal: unknown variant lists available names
+  const unknownVar = compileBarocad(src, undefined, { variant: 'xl' });
+  assert.equal(unknownVar.ok, false);
+  if (!unknownVar.ok) {
+    assert.match(unknownVar.errors[0], /Unknown variant "xl"/);
+    assert.match(unknownVar.errors[0], /compact, studio/);
+  }
+
+  // Refusal: prototype keys (__proto__, constructor) are never matched
+  for (const protoKey of ['__proto__', 'constructor', 'toString']) {
+    const protoRes = compileBarocad(src, undefined, { variant: protoKey });
+    assert.equal(protoRes.ok, false);
+    if (!protoRes.ok) {
+      assert.match(protoRes.errors[0], new RegExp(`Unknown variant "${protoKey}"`));
+    }
+  }
+
+  // Refusal: override referencing an undeclared base param
+  const unknownParamRes = compileBarocad([
+    'param outer_w = 120',
+    'variant bad:',
+    '  param missing_p = 42',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'), undefined, { variant: 'bad' });
+  assert.equal(unknownParamRes.ok, false);
+  if (!unknownParamRes.ok) {
+    assert.match(unknownParamRes.errors[0], /Variant "bad" overrides unknown param "missing_p"/);
+  }
+
+  // Refusal: duplicate variant name (fails even when no variant option is passed)
+  const dupVarRes = compileBarocad([
+    'param outer_w = 120',
+    'variant compact:',
+    '  param outer_w = 80',
+    'variant compact:',
+    '  param outer_w = 90',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'));
+  assert.equal(dupVarRes.ok, false);
+  if (!dupVarRes.ok) {
+    assert.match(dupVarRes.errors[0], /Duplicate variant "compact"/);
+  }
+
+  // Refusal: invalid variant name
+  const badNameRes = compileBarocad([
+    'param outer_w = 120',
+    'variant 123bad:',
+    '  param outer_w = 80',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'));
+  assert.equal(badNameRes.ok, false);
+  if (!badNameRes.ok) {
+    assert.match(badNameRes.errors[0], /Invalid variant name "123bad"/);
+  }
+
+  // Refusal: non-param statement inside variant block (fails even without variant option)
+  const nonParamRes = compileBarocad([
+    'param outer_w = 120',
+    'variant compact:',
+    '  box rogue size=[10, 10, 10]',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'));
+  assert.equal(nonParamRes.ok, false);
+  if (!nonParamRes.ok) {
+    assert.match(nonParamRes.errors[0], /only param overrides are allowed/);
+  }
+
+  // Refusal: variant value violating base param [min..max] bounds
+  const outOfRangeRes = compileBarocad([
+    'param outer_w = 120 [60..200]',
+    'variant huge:',
+    '  param outer_w = 350',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'), undefined, { variant: 'huge' });
+  assert.equal(outOfRangeRes.ok, false);
+  if (!outOfRangeRes.ok) {
+    assert.match(outOfRangeRes.errors[0], /outside declared range \[60\.\.200\]/);
+  }
+
+  // Refusal: duplicate param override in the same variant block
+  const dupOverrideRes = compileBarocad([
+    'param outer_w = 120',
+    'variant compact:',
+    '  param outer_w = 80',
+    '  param outer_w = 70',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'));
+  assert.equal(dupOverrideRes.ok, false);
+  if (!dupOverrideRes.ok) {
+    assert.match(dupOverrideRes.errors[0], /Duplicate param override "outer_w" in variant "compact"/);
+  }
+
+  // Refusal: variant override attempting to redefine range/metadata constraints
+  const redefineRangeRes = compileBarocad([
+    'param outer_w = 120 [60..200]',
+    'variant custom:',
+    '  param outer_w = 80 [10..500]',
+    'box b size=[outer_w, 10, 10]',
+  ].join('\n'));
+  assert.equal(redefineRangeRes.ok, false);
+  if (!redefineRangeRes.ok) {
+    assert.match(redefineRangeRes.errors[0], /cannot redefine range or metadata constraints/);
+  }
+
+  // Backwards compatibility: script with no variants has variants === undefined
+  const noVarRes = compileBarocad('box b size=[10, 10, 10]');
+  assert.equal(noVarRes.ok, true);
+  if (noVarRes.ok) {
+    assert.equal(noVarRes.variants, undefined);
+  }
+  const missingVarOnPlain = compileBarocad('box b size=[10, 10, 10]', undefined, { variant: 'compact' });
+  assert.equal(missingVarOnPlain.ok, false);
+  if (!missingVarOnPlain.ok) {
+    assert.match(missingVarOnPlain.errors[0], /Unknown variant "compact" \(available: none declared\)/);
+  }
+});

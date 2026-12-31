@@ -46,6 +46,7 @@ import {
   parseCutawayDirectives,
 } from './compiler/cutawayBuilder.js';
 import { applyExplodeDirective, extractExplodeLines, parseExplodeDirective } from './compiler/explodeBuilder.js';
+import { applyVariantOverrides, extractVariantBlocks } from './compiler/variantBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
 import {
   DEFAULT_MAX_IMPORT_DEPTH,
@@ -125,7 +126,7 @@ function compileBarocadInternal(
       || subPartitioned.subassemblyOrder.length > 0
       || subPartitioned.placementEntries.length > 0;
     if (!hasAnyNonComment) return { nodes: [], bodies: [] };
-    const subRes = compileBarocadInternal(subSrc, subPath, { ...options, sourcePath: subPath }, childSession);
+    const subRes = compileBarocadInternal(subSrc, subPath, { ...options, sourcePath: subPath, variant: undefined }, childSession);
     if (!subRes.ok) {
       if (subRes.errors.length === 1 && subRes.errors[0] === 'BaroCAD script produced no 3D geometry nodes.') {
         return { nodes: [], bodies: [] };
@@ -223,7 +224,20 @@ function compileBarocadInternal(
   detectSubassemblyCycles(partitioned.subassemblyTemplates, partitioned.subassemblyOrder, errors);
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   const { cutawayLines, remainingLines: topLevelLinesWithoutCutaway } = extractCutawayLines(partitioned.topLevelLines);
-  const { explodeLines, remainingLines: topLevelLines } = extractExplodeLines(topLevelLinesWithoutCutaway);
+  const { explodeLines, remainingLines: topLevelLinesWithoutExplode } = extractExplodeLines(topLevelLinesWithoutCutaway);
+  const {
+    variants: variantBlocks,
+    variantNames,
+    remainingLines: topLevelLinesBeforeVariant,
+  } = extractVariantBlocks(topLevelLinesWithoutExplode, errors);
+  const topLevelLines = applyVariantOverrides(
+    topLevelLinesBeforeVariant,
+    variantBlocks,
+    variantNames,
+    options?.variant,
+    errors,
+  );
+  if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   const hoistedParamLines = hoistAndEvaluateTopLevelParams(topLevelLines, emitterState);
   emitterState.hoistedParamLines = hoistedParamLines;
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
@@ -490,6 +504,7 @@ function compileBarocadInternal(
     ...(partitioned.specVersion ? { specVersion: partitioned.specVersion } : {}),
     doc,
     params,
+    ...(variantNames.length > 0 ? { variants: variantNames } : {}),
     parts: finalParts,
     instances,
     ...(anchorsMap.size > 0 ? { anchors: anchorsMapToRecord(anchorsMap) } : {}),
