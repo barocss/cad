@@ -43,10 +43,15 @@ export const BAROCAD_CORE_PROMPT = `${BAROCAD_CORE_HEADER}
 Core DSL Quick Reference:
 param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
 let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
+variant <name>:
+  param <name> = <expr>  # inherits base param range/meta; only param overrides allowed
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [finish=<id>]
 part <name> [material=<m>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
-place <tpl> [as <id>] [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]] [material=<m>]
+place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush=true]] [coaxial=<host>.<bore|axis>]
+  [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]] [material=<m>]
+cutaway {plane=x|y|z [offset=<e>] [keep=positive|negative] | quadrant=[±a,±b] [offset=[o1,o2]]} [exclude=[id,...]]
+explode {grid=true [z_ground=true|false] [gap=<e>] | axis=<x|y|z> [factor=<n>] [from=<id>]}
 repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]: # place
 repeat <count> linear step=[dx,dy,dz]: # place
 mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
@@ -69,8 +74,8 @@ shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <
 hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>]
 hole <targetId> d=<e> [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [side=min|max] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]
 rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]
-boss <targetId> od=<e> [id=<e> hole_depth=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [draft=<deg>]
-  [ribs=<n> rib_t=<e> rib_h=<e> rib_len=<e>] [as <id>]
+boss <targetId> od=<e> [id=<e> hole_depth=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [style=cylinder|corner] [draft=<deg>]
+  [ribs=<n> rib_t=<e> rib_h=<e> rib_len=<e>] [as <id>]  # style=corner bridges corner walls (draft=0 only)
 snap_fit <targetId> at=[x,y[,z]] [len=<e>] [w=<e>] [t=<e> tip_t=<e>] [hook=<e>] [dir=<deg>]
   [entry=<deg> retention=<deg>] [face=...] [as <id>]
 lip_groove <targetId> [kind=lip|groove] h=<e> t=<e> [clearance=<e>] [side=inner|outer] [face=top] [as <id>]
@@ -233,6 +238,8 @@ curve_feature_pattern <targetId> path=<sId> spacing=<e> [count=<n>] [source=...]
   render_mate: `[Parameters, Materials & Render]
 param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
 let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
+variant <name>:
+  param <name> = <expr>  # inherits base param range/meta; only param overrides allowed
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [clearcoat_roughness=0.02..1] [emissive="#hex"] [emissive_strength=0..20]
   presets: titanium_satin stainless_brushed aluminum_champagne aluminum_anodized_black gunmetal_satin chrome_mirror brass_turned brass_knurl copper_turned wire_mesh_steel cast_iron cast_aluminum
     walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted
@@ -255,8 +262,11 @@ part <name> [color=...] [material=<m>] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
 subassembly <name> [color=...] [material=<m>] [at=...] [rot=...]:
   place <tpl> [as <id>] [at=...] [rot=...] [material=<m>] | repeat ... | mate ...
-place <tpl> [as <id>] [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]  # mirror reflects seed at/rot even if mirror_keep=false (pass pre-mirror coords)
+place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush=true]] [coaxial=<host>.<bore|bore_<n>|shaft|axis|<face>>]
+  [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]]  # mirror reflects seed at/rot even if mirror_keep=false (pass pre-mirror coords)
   [pattern=linear(count=<n>,step=[dx,dy,dz])|circular(count=<n>,axis=x|y|z,span=360,start=0,center=[cx,cy,cz])] [material=<m>]
+cutaway {plane=x|y|z [offset=<e>] [keep=positive|negative] | quadrant=[±a,±b] [offset=[o1,o2]]} [exclude=[id,...]]  # plane=x|y|z only (not xy|xz|yz); keep= invalid with quadrant
+explode {grid=true [z_ground=true|false] [gap=<e>] | axis=<x|y|z> [factor=<n>] [from=<id>]}  # top-level; defaults: gap=15 z_ground=true factor=1.5 (>=1)
 repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]: # place
 repeat <count> linear step=[dx,dy,dz]: # place <tpl> [as <b>] -> <b>_1..<n>
 mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]] [effort=<Nm>] [velocity=<rad/s>] [damping=<Nm·s/rad>]
