@@ -148,6 +148,13 @@ export function matchSpecificGeometryRefusal(
   // #5940 & sketch loop diagnostics: open-curve extrude/revolve/loft, self-intersection, zero-area loops, hole containment, and spline+mirror.
   if (/\bCannot (?:extrude|revolve|loft) open path sketch\b/i.test(msg)) {
     const coordHint = msg.match(/open endpoints at\s+(\([^)]+\)\s+and\s+\([^)]+\)\s+mm(?:\s*\(gap\s+[0-9.]+\s+mm)?)/i)?.[1];
+    if (/\buse polygon \[\[\.\.\.\]\]/i.test(msg)) {
+      return geomRefused(
+        coordHint
+          ? `Close the path between ${coordHint}) by using polygon [[...]] (or repeat the first point at the end of path [[...]]), or use sweep / thin_extrude for open paths.`
+          : 'Use polygon [[...]] (or repeat the first point at the end of path [[...]]) to form a closed loop, or use sweep / thin_extrude for open paths.',
+      );
+    }
     return geomRefused(
       coordHint
         ? `Close the sketch between ${coordHint}) by adding "close" (or close=chord|x-axis|y-axis), or use sweep / thin_extrude for open paths.`
@@ -444,7 +451,11 @@ export function matchSpecificGeometryRefusal(
       : 'Simplify the sketch loop to between 1 and 64 analytic curve segments.');
   }
   if (/\b(?:extrude requires a closed sketch loop|Cannot (?:extrude|revolve|loft) open path sketch)\b/i.test(msg)) {
-    return geomRefused('Add close at the end of the sketch curve chain for extrude/revolve/loft, or use thin_extrude / sweep / surface_revolve for open paths.');
+    return geomRefused(
+      /\buse polygon \[\[\.\.\.\]\]/i.test(msg)
+        ? 'Use polygon [[...]] (or repeat the first point at the end of path [[...]]) to close the loop for extrude/revolve/loft, or use thin_extrude / sweep / surface_revolve for open paths.'
+        : 'Add close at the end of the sketch curve chain for extrude/revolve/loft, or use thin_extrude / sweep / surface_revolve for open paths.',
+    );
   }
   if (/\ba section with curves other than lines and arcs\b/i.test(msg)) {
     return geomRefused('Shell this curved revolved profile with an open face (e.g. open=top) or replace non-circular curves with tangent lines/arcs.');

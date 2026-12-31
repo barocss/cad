@@ -1,10 +1,12 @@
 import type { LoopSegment, SketchNode } from '@barocss/cad-model/doc';
 import { evaluateCurve } from '@barocss/cad-model/sketch';
+import { buildRoundedPolygonFromPoints } from './sketchBuilders.js';
 import type { SketchRecord } from './types.js';
 
 type Pt2 = readonly [number, number];
 
 const AREA_DEGENERATE_EPS = 1e-6;
+const PATH_CLOSE_GAP_EPS = 1e-6;
 const CROSS_T_EPS = 1e-4;
 const CROSS_DET_EPS = 1e-12;
 const CURVE_SAMPLE_STEPS = 16;
@@ -203,6 +205,44 @@ function extractOpenEndpoints2D(sk: SketchRecord): { readonly start: Pt2; readon
 }
 
 /**
+ * If `sk` is a non-smooth `path [[...]]` sketch whose start and end points coincide within
+ * `1e-6` mm (in both 2D and 3D when `pathPoints3D` is present), return a closed `SketchRecord`
+ * suitable for `revolve`. Returns `null` for genuinely open paths, splines, smooth paths, and
+ * curve paths.
+ *
+ * Degenerate closed paths (e.g. `[[0,0],[5,0],[0,0]]`, leaving fewer than 3 vertices) are still
+ * returned as closed polygon sketches so `validateClosedSketchProfileForSolidOp` reports the
+ * zero-area degenerate diagnostic instead of a misleading open-path error.
+ */
+export function resolveClosedPathSketchForRevolve(sk: SketchRecord): SketchRecord | null {
+  if (!sk.isPath || sk.splinePoints || sk.pathSmooth) return null;
+  const node = sk.profileNode;
+  if (node.profile !== 'polygon' || node.points.length < 2) return null;
+  const p0 = node.points[0];
+  const pLast = node.points[node.points.length - 1];
+  const gap2D = Math.hypot(Number(pLast[0]) - Number(p0[0]), Number(pLast[1]) - Number(p0[1]));
+  if (!Number.isFinite(gap2D) || gap2D > PATH_CLOSE_GAP_EPS) return null;
+  if (sk.pathPoints3D && sk.pathPoints3D.length >= 2) {
+    const q0 = sk.pathPoints3D[0];
+    const qLast = sk.pathPoints3D[sk.pathPoints3D.length - 1];
+    const gap3D = Math.hypot(qLast[0] - q0[0], qLast[1] - q0[1], qLast[2] - q0[2]);
+    if (!Number.isFinite(gap3D) || gap3D > PATH_CLOSE_GAP_EPS) return null;
+  }
+  const closedPts: [number, number][] = node.points
+    .slice(0, -1)
+    .map((p) => [Number(p[0]), Number(p[1])]);
+  const closedProfile =
+    sk.pathCornerR !== undefined && closedPts.length >= 3
+      ? buildRoundedPolygonFromPoints(closedPts, sk.pathCornerR, sk.plane)
+      : { kind: 'sketch' as const, profile: 'polygon' as const, points: closedPts, plane: sk.plane };
+  return {
+    ...sk,
+    isPath: false,
+    profileNode: closedProfile,
+  };
+}
+
+/**
  * Formats a coordinate-rich refusal message when an open-path sketch is passed to an operation
  * requiring a closed profile (`extrude`, `revolve`, `loft`). Preserves the canonical
  * `Cannot <op> open path sketch "<id>"` prefix for backward-compatible diagnostic matching.
@@ -220,11 +260,15 @@ export function formatOpenSketchProfileError(
     endpoints.end[0] - endpoints.start[0],
     endpoints.end[1] - endpoints.start[1],
   );
+  const isPathPolygon = sk.profileNode.profile === 'polygon' && sk.isPath === true;
+  const closeHint = isPathPolygon
+    ? 'use polygon [[...]] (or repeat the first point at the end of path [[...]] to close the loop), or use sweep / thin_extrude for open paths'
+    : 'add "close" or connect endpoints to form a closed loop, or use sweep / thin_extrude for open paths';
   return (
     `Cannot ${opName} open path sketch "${sketchId}": open endpoints at ` +
     `(${fmtCoord(endpoints.start[0])}, ${fmtCoord(endpoints.start[1])}) and ` +
     `(${fmtCoord(endpoints.end[0])}, ${fmtCoord(endpoints.end[1])}) mm ` +
-    `(gap ${gapMm.toFixed(3)} mm; add "close" or connect endpoints to form a closed loop, or use sweep / thin_extrude for open paths)`
+    `(gap ${gapMm.toFixed(3)} mm; ${closeHint})`
   );
 }
 

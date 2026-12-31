@@ -75,7 +75,7 @@ import {
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
 import { applyGcsSketchCommand, flushGcsSketch, isGcsSketchCommand } from './sketchWave2Gcs.js';
 import { flushPendingRegionChain, tryHandleWave2SketchStatement } from './sketchWave2Helpers.js';
-import { formatOpenSketchProfileError, validateClosedSketchProfileForSolidOp } from './sketchLoopDiagnostics.js';
+import { formatOpenSketchProfileError, resolveClosedPathSketchForRevolve, validateClosedSketchProfileForSolidOp } from './sketchLoopDiagnostics.js';
 import {
   buildEllipseSketchRecord,
   buildRectSketchRecord,
@@ -550,14 +550,15 @@ export function emitGeometryLines(
           if (failedSketches.has(sketchId)) continue;
           throw new Error(`Unknown sketch "${sketchId}"`);
         }
-        if (sk.isPath && !sk.splinePoints) throw new Error(formatOpenSketchProfileError('revolve', sketchId, sk));
-        if (!sk.isPath) validateClosedSketchProfileForSolidOp(sketchId, sk, 'revolve');
-        const axis = resolveRevolveAxisForSketch(kv.axis, sk);
-        if (sk.splinePoints && splinePointsCrossRevolveAxis(sk.splinePoints, axis)) {
+        const effSk = sk.isPath && !sk.splinePoints ? (resolveClosedPathSketchForRevolve(sk) ?? sk) : sk;
+        if (effSk.isPath && !effSk.splinePoints) throw new Error(formatOpenSketchProfileError('revolve', sketchId, effSk));
+        if (!effSk.isPath) validateClosedSketchProfileForSolidOp(sketchId, effSk, 'revolve');
+        const axis = resolveRevolveAxisForSketch(kv.axis, effSk);
+        if (effSk.splinePoints && splinePointsCrossRevolveAxis(effSk.splinePoints, axis)) {
           throw new Error('B-rep: revolve: the profile crosses the axis');
         }
-        const revProfile = sk.splinePoints ? buildAxisAwareRevolveSplineProfile(sk.splinePoints, !sk.isPath, axis, sk.plane) : null;
-        const skIdx = revProfile ? pushSketchNodeForRef(sliceCtx, { ...sk, profileNode: revProfile }) : pushSketchNodeForRef(sliceCtx, sk);
+        const revProfile = effSk.splinePoints ? buildAxisAwareRevolveSplineProfile(effSk.splinePoints, !effSk.isPath, axis, effSk.plane) : null;
+        const skIdx = revProfile ? pushSketchNodeForRef(sliceCtx, { ...effSk, profileNode: revProfile }) : pushSketchNodeForRef(sliceCtx, effSk);
         const revIdx = sliceCtx.pushNode({ kind: 'revolve', sketch: skIdx, axis, angle });
         const finalIdx = applySketchOpTransform(sliceCtx, 'revolve', id, revIdx, kv, sk.origin, env, anchorScope);
         const look = sliceCtx.resolveAppearance(kv, scope);
