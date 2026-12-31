@@ -61,7 +61,7 @@ box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y
 sphere <id> r=<e> | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
 fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [edges=...]
 union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
-check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3`;
+check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm`;
 
 export const BAROCAD_DOMAIN_PACKS: Record<BarocadPromptDomain, string> = {
   enclosure: `[Plastics, Enclosures & Joinery]

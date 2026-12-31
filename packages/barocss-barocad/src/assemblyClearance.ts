@@ -198,7 +198,7 @@ function isBodyTransmissive(
 const DEFAULT_TIGHT_CLEARANCE_MM = 0.5;
 const DEFAULT_TOUCH_TOL_MM = 1e-3;
 const DEFAULT_INTERFERENCE_VOL_TOL_MM3 = 1e-4;
-const ASM_QUERY_RE = /\b(?:clearance|interference|min_wall)\s*\(/i;
+const ASM_QUERY_RE = /\b(?:(?:clearance|interference|min_wall)\s*\(|(?:floating_parts|max_air_gap)(?:\s*\(\s*\))?\b)/i;
 
 export function containsAssemblyQuery(raw: string): boolean {
   return ASM_QUERY_RE.test(raw);

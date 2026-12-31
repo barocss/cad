@@ -50,14 +50,115 @@ export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const VOLUME_DIM = 'compound:3:0' as const;
+const DEFAULT_CONTACT_TOL_MM = 0.25;
+
+type AssemblyQueryFn = 'clearance' | 'interference' | 'min_wall' | 'floating_parts' | 'max_air_gap';
 
 interface ParsedAssemblyQuery {
-  readonly fn: 'clearance' | 'interference' | 'min_wall';
+  readonly fn: AssemblyQueryFn;
   readonly argA: string;
   readonly argB?: string;
   readonly placeholder: string;
   readonly start: number;
   readonly end: number;
+}
+
+export interface AssemblyConnectivityMetrics {
+  readonly floatingParts: number;
+  readonly maxAirGapMm: number;
+}
+
+/**
+ * Computes connected-component floating part count and Prim MST max air gap (mm)
+ * across all prepared assembly bodies using a contact threshold (default `0.25 mm`,
+ * matching `measureJoints`'s `air_gap` threshold).
+ */
+function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
+  bodies: readonly TBody[],
+  measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
+  contactTolMm = DEFAULT_CONTACT_TOL_MM,
+): AssemblyConnectivityMetrics {
+  const n = bodies.length;
+  if (n <= 1) {
+    return { floatingParts: 0, maxAirGapMm: 0 };
+  }
+
+  const dist: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(Infinity));
+  for (let i = 0; i < n; i++) {
+    dist[i][i] = 0;
+  }
+
+  const adj: number[][] = Array.from({ length: n }, () => []);
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const m = measurePairCached(bodies[i], bodies[j]);
+      if (!m) continue;
+      const d = m.interfering ? 0 : m.minClearanceMm;
+      if (!Number.isFinite(d)) {
+        throw new Error(
+          `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
+        );
+      }
+      const clamped = Math.max(0, d);
+      dist[i][j] = clamped;
+      dist[j][i] = clamped;
+      if (clamped <= contactTolMm) {
+        adj[i].push(j);
+        adj[j].push(i);
+      }
+    }
+  }
+
+  // Connected components via BFS on contact graph (edge iff surface distance <= contactTolMm)
+  const visited = new Uint8Array(n);
+  let largestComponentSize = 0;
+  for (let start = 0; start < n; start++) {
+    if (visited[start]) continue;
+    visited[start] = 1;
+    let size = 0;
+    const queue: number[] = [start];
+    for (let qi = 0; qi < queue.length; qi++) {
+      const u = queue[qi];
+      size++;
+      for (const v of adj[u]) {
+        if (!visited[v]) {
+          visited[v] = 1;
+          queue.push(v);
+        }
+      }
+    }
+    if (size > largestComponentSize) largestComponentSize = size;
+  }
+  const floatingParts = Math.max(0, n - largestComponentSize);
+
+  // Prim's MST max edge weight: 0 when all parts are flush-connected, exact gap between
+  // disconnected clusters or single floating parts (no false positives on 3-tier stacks).
+  const inMst = new Uint8Array(n);
+  const minEdge = new Float64Array(n).fill(Infinity);
+  minEdge[0] = 0;
+  let maxAirGapMm = 0;
+  for (let step = 0; step < n; step++) {
+    let u = -1;
+    let best = Infinity;
+    for (let i = 0; i < n; i++) {
+      if (!inMst[i] && minEdge[i] < best) {
+        best = minEdge[i];
+        u = i;
+      }
+    }
+    if (u < 0) {
+      throw new Error('Disconnected or unmeasurable body pair encountered during max_air_gap check');
+    }
+    inMst[u] = 1;
+    if (best > maxAirGapMm) maxAirGapMm = best;
+    for (let v = 0; v < n; v++) {
+      if (!inMst[v] && dist[u][v] < minEdge[v]) {
+        minEdge[v] = dist[u][v];
+      }
+    }
+  }
+
+  return { floatingParts, maxAirGapMm };
 }
 
 function rewriteAssemblyQueries(
@@ -71,7 +172,39 @@ function rewriteAssemblyQueries(
     const ch = raw[i];
     const isWordStart = (i === 0 || !/[A-Za-z0-9_.]/.test(raw[i - 1])) && /[A-Za-z]/.test(ch);
     if (isWordStart) {
-      const m = raw.slice(i).match(/^(clearance|interference|min_wall)\s*\(/i);
+      const slice = raw.slice(i);
+      const mNoArg = slice.match(/^(floating_parts|max_air_gap)(?![A-Za-z0-9_.])/i);
+      if (mNoArg) {
+        const fn = mNoArg[1].toLowerCase() as 'floating_parts' | 'max_air_gap';
+        let end = i + mNoArg[0].length;
+        const afterWs = raw.slice(end).match(/^\s*\(/);
+        if (afterWs) {
+          const openIdx = end + afterWs[0].length - 1;
+          let depth = 1;
+          let closeIdx = -1;
+          for (let k = openIdx + 1; k < raw.length; k++) {
+            if (raw[k] === '(') depth++;
+            else if (raw[k] === ')') {
+              depth--;
+              if (depth === 0) { closeIdx = k; break; }
+            }
+          }
+          if (closeIdx < 0) {
+            throw new Error(`Unterminated ${fn}(...) call in check expression "${raw}"`);
+          }
+          const inside = raw.slice(openIdx + 1, closeIdx).trim();
+          if (inside.length > 0) {
+            throw new Error(`${fn}() takes no arguments (got "${inside}")`);
+          }
+          end = closeIdx + 1;
+        }
+        const placeholder = `__barocad_asm_q_${nextIdx.value++}`;
+        queries.push({ fn, argA: '', placeholder, start: i, end });
+        out += placeholder;
+        i = end;
+        continue;
+      }
+      const m = slice.match(/^(clearance|interference|min_wall)\s*\(/i);
       if (m) {
         const fn = m[1].toLowerCase() as 'clearance' | 'interference' | 'min_wall';
         const openIdx = i + m[0].length - 1;
@@ -129,7 +262,12 @@ function qualifyExprWithResolvedQueries(
   for (let i = 0; i < queries.length; i++) {
     const q = queries[i];
     const [rA, rB] = resolvedArgs[i];
-    out += raw.slice(cursor, q.start) + (q.fn === 'min_wall' ? `min_wall(${rA})` : `${q.fn}(${rA}, ${rB})`);
+    const formatted = q.fn === 'floating_parts' || q.fn === 'max_air_gap'
+      ? raw.slice(q.start, q.end)
+      : q.fn === 'min_wall'
+        ? `min_wall(${rA})`
+        : `${q.fn}(${rA}, ${rB})`;
+    out += raw.slice(cursor, q.start) + formatted;
     cursor = q.end;
   }
   out += raw.slice(cursor);
@@ -247,13 +385,20 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
 
   const pairCache = new Map<string, AssemblyQueryPairMeasurement>();
   const minWallCache = new Map<string, MinWallMeasurement>();
-  const measureCached = (a: TBody, b: TBody) => {
+  let connectivityCache: AssemblyConnectivityMetrics | null = null;
+  const measureCached = (a: TBody, b: TBody): AssemblyQueryPairMeasurement | null => {
     const key = deps.pairKey(a.key, b.key);
     const hit = pairCache.get(key);
     if (hit) return hit;
-    const measured = deps.measurePair(a, b, deps.touchTolMm, deps.interferenceVolTolMm3)!;
-    pairCache.set(key, measured);
+    const measured = deps.measurePair(a, b, deps.touchTolMm, deps.interferenceVolTolMm3);
+    if (measured) pairCache.set(key, measured);
     return measured;
+  };
+  const getConnectivityCached = (): AssemblyConnectivityMetrics => {
+    if (!connectivityCache) {
+      connectivityCache = computeAssemblyConnectivity(preparedList, measureCached, DEFAULT_CONTACT_TOL_MM);
+    }
+    return connectivityCache;
   };
   const measureMinWallCached = (body: TBody): MinWallMeasurement => {
     const hit = minWallCache.get(body.key);
@@ -283,6 +428,19 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
       for (let qi = 0; qi < allQueries.length; qi++) {
         const q = allQueries[qi];
         const isLhs = qi < lhsRw.queries.length;
+        if (q.fn === 'floating_parts' || q.fn === 'max_air_gap') {
+          if (isLhs) lhsResolvedArgs.push(['']);
+          else rhsResolvedArgs.push(['']);
+          const conn = getConnectivityCached();
+          if (q.fn === 'floating_parts') {
+            evalEnv[q.placeholder] = conn.floatingParts;
+            syms.varDims.set(q.placeholder, 'scalar');
+          } else {
+            evalEnv[q.placeholder] = conn.maxAirGapMm;
+            syms.varDims.set(q.placeholder, 'length');
+          }
+          continue;
+        }
         if (q.fn === 'min_wall') {
           const resA = resolveGroupBodies(q.argA, dc.scopePrefix, emittedBodies, doc, preparedByKey, 'min_wall', q.argA);
           if (isLhs) lhsResolvedArgs.push([resA.resolvedName]);
@@ -318,7 +476,8 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
         const pairMeasurements: AssemblyQueryPairMeasurement[] = [];
         for (const ba of resA.bodies) {
           for (const bb of resB.bodies) {
-            pairMeasurements.push(measureCached(ba, bb));
+            const measured = measureCached(ba, bb);
+            if (measured) pairMeasurements.push(measured);
           }
         }
         const deferredCollision =

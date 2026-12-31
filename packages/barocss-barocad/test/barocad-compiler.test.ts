@@ -2911,3 +2911,107 @@ test('#6237 coaxial/coplanar cylinder union + subtract round-trips to 1 watertig
     assert.ok(rt.volRelErr <= 1e-12, `${c.name} RT volRelErr=${rt.volRelErr}`);
   }
 });
+
+test('#6309: check floating_parts & max_air_gap assembly connectivity queries and prompt docs', () => {
+  // 1. Prompt documents min_wall, floating_parts, and max_air_gap
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('min_wall'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('floating_parts'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('max_air_gap'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} > 48000`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240, 'prompt line exceeded 240 chars');
+
+  // 2. Single-body assembly: floating_parts == 0, max_air_gap == 0
+  const singleRes = compileBarocad([
+    'box solo size=[20, 20, 10] at=[0, 0, 5]',
+    'check floating_parts == 0',
+    'check floating_parts() == 0',
+    'check max_air_gap == 0',
+    'check max_air_gap() == 0',
+  ].join('\n'));
+  assert.equal(singleRes.ok, true, singleRes.ok ? '' : singleRes.errors.join('; '));
+  if (singleRes.ok) {
+    assert.equal(singleRes.checks.length, 4);
+    assert.ok(singleRes.checks.every((c) => c.passed), JSON.stringify(singleRes.checks));
+  }
+
+  // 3. 2 touching stacked boxes (gap = 0): floating_parts == 0, max_air_gap <= 0.05
+  const stack2Res = compileBarocad([
+    'box base size=[30, 30, 10] at=[0, 0, 5]',
+    'box top size=[20, 20, 10] at=[0, 0, 15]',
+    'check floating_parts == 0',
+    'check floating_parts() == 0',
+    'check max_air_gap <= 0.05',
+    'check max_air_gap() <= 0.05 mm',
+  ].join('\n'));
+  assert.equal(stack2Res.ok, true, stack2Res.ok ? '' : stack2Res.errors.join('; '));
+  if (stack2Res.ok) {
+    assert.equal(stack2Res.checks.length, 4);
+    assert.ok(stack2Res.checks.every((c) => c.passed), JSON.stringify(stack2Res.checks));
+  }
+
+  // 4. 3-tier stacked touching boxes (base -> mid -> cap): non-adjacent base & cap must NOT be flagged
+  const stack3Res = compileBarocad([
+    'box base size=[40, 40, 10] at=[0, 0, 5]',
+    'box mid size=[30, 30, 10] at=[0, 0, 15]',
+    'box cap size=[20, 20, 10] at=[0, 0, 25]',
+    'check floating_parts == 0',
+    'check max_air_gap <= 0.05',
+  ].join('\n'));
+  assert.equal(stack3Res.ok, true, stack3Res.ok ? '' : stack3Res.errors.join('; '));
+  if (stack3Res.ok) {
+    assert.equal(stack3Res.checks.length, 2);
+    assert.ok(stack3Res.checks.every((c) => c.passed), JSON.stringify(stack3Res.checks));
+  }
+
+  // 5. 1 base + 1 floating box (gap = 2.0 mm): PASS & FAIL diagnostics
+  const floatRes = compileBarocad([
+    'box base size=[30, 30, 10] at=[0, 0, 5]',
+    'box floater size=[20, 20, 10] at=[0, 0, 17]',
+    'check floating_parts == 1',
+    'check floating_parts == 0',
+    'check max_air_gap >= 1.99',
+    'check max_air_gap <= 0.25',
+  ].join('\n'));
+  assert.equal(floatRes.ok, true, floatRes.ok ? '' : floatRes.errors.join('; '));
+  if (floatRes.ok) {
+    assert.equal(floatRes.checks.length, 4);
+    assert.equal(floatRes.checks[0].passed, true, JSON.stringify(floatRes.checks[0]));
+    assert.equal(floatRes.checks[1].passed, false, JSON.stringify(floatRes.checks[1]));
+    assert.equal(floatRes.checks[2].passed, true, JSON.stringify(floatRes.checks[2]));
+    assert.equal(floatRes.checks[3].passed, false, JSON.stringify(floatRes.checks[3]));
+    assert.ok(Math.abs(floatRes.checks[2].lhs - 2.0) < 0.05, `expected ~2.0 mm gap, got ${floatRes.checks[2].lhs}`);
+    assert.ok(
+      floatRes.warningDiagnostics?.some((d) => d.kind === 'check_failed'),
+      'expected check_failed warning diagnostics',
+    );
+  }
+
+  // 6. Two disjoint touching clusters (A1-A2 touching, B1-B2 touching, gap = 5.0 mm): MST reports 5.0 mm
+  const clusterRes = compileBarocad([
+    'box a1 size=[10, 10, 10] at=[0, 0, 5]',
+    'box a2 size=[10, 10, 10] at=[10, 0, 5]',
+    'box b1 size=[10, 10, 10] at=[25, 0, 5]',
+    'box b2 size=[10, 10, 10] at=[35, 0, 5]',
+    'check floating_parts == 2',
+    'check max_air_gap >= 4.99',
+    'check max_air_gap <= 5.01',
+  ].join('\n'));
+  assert.equal(clusterRes.ok, true, clusterRes.ok ? '' : clusterRes.errors.join('; '));
+  if (clusterRes.ok) {
+    assert.equal(clusterRes.checks.length, 3);
+    assert.ok(clusterRes.checks.every((c) => c.passed), JSON.stringify(clusterRes.checks));
+  }
+
+  // 7. Reject unexpected argument to floating_parts(...)
+  const badArgRes = compileBarocad([
+    'box a size=[10, 10, 10]',
+    'check floating_parts(a) == 0',
+  ].join('\n'));
+  assert.equal(badArgRes.ok, false, 'expected floating_parts(a) to fail compilation');
+  if (!badArgRes.ok) {
+    assert.ok(
+      badArgRes.errors.some((e) => /takes no arguments/i.test(e)),
+      `expected "takes no arguments" error, got: ${JSON.stringify(badArgRes.errors)}`,
+    );
+  }
+});
