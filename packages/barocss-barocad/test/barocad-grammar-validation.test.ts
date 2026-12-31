@@ -6397,6 +6397,38 @@ test('#6299 #6300 3-tier modular prompt architecture, runnable domain examples, 
     const re = new RegExp(`\\b${flag}\\b`);
     assert.ok(re.test(BAROCAD_SYSTEM_PROMPT), `BAROCAD_SYSTEM_PROMPT missing verified kv flag "${flag}"`);
   }
+
+  // 5. v0.5.153 DSL features parity check (#6326, #6322, #6321)
+  const renderMatePrompt = buildBarocadPrompt({ domains: ['render_mate'] });
+  for (const token of [
+    'on <target>.<face>',
+    'flush=true',
+    'coaxial=<host>.',
+    'cutaway {plane=x|y|z',
+    'quadrant=[±a,±b]',
+    'exclude=[id,...]',
+    'explode {grid=true',
+    'z_ground=true|false',
+    'axis=<x|y|z>',
+    'factor=<n>',
+    'from=<id>',
+    'variant <name>:',
+  ]) {
+    assert.ok(BAROCAD_SYSTEM_PROMPT.includes(token), `BAROCAD_SYSTEM_PROMPT missing v0.5.153 token "${token}"`);
+    assert.ok(renderMatePrompt.includes(token), `render_mate prompt missing v0.5.153 token "${token}"`);
+  }
+  assert.ok(BAROCAD_CORE_PROMPT.includes('on <target>.<face>'), 'BAROCAD_CORE_PROMPT missing place on syntax');
+  assert.ok(BAROCAD_CORE_PROMPT.includes('coaxial=<host>.'), 'BAROCAD_CORE_PROMPT missing place coaxial syntax');
+  assert.ok(BAROCAD_CORE_PROMPT.includes('cutaway {plane=x|y|z'), 'BAROCAD_CORE_PROMPT missing cutaway syntax');
+  assert.ok(BAROCAD_CORE_PROMPT.includes('explode {grid=true'), 'BAROCAD_CORE_PROMPT missing explode syntax');
+  assert.ok(BAROCAD_CORE_PROMPT.includes('variant <name>:'), 'BAROCAD_CORE_PROMPT missing variant syntax');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('style=cylinder|corner'), 'BAROCAD_SYSTEM_PROMPT missing boss style=corner');
+  assert.ok(encPrompt.includes('style=cylinder|corner'), 'enclosure prompt missing boss style=corner');
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `BAROCAD_SYSTEM_PROMPT exceeded 48000 chars (got ${BAROCAD_SYSTEM_PROMPT.length})`);
+  assert.ok(
+    Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240,
+    'BAROCAD_SYSTEM_PROMPT line exceeded 240 chars',
+  );
 });
 
 test('#6301 planeFor, axisPlane, and revolvePlaneForAxis bases are right-handed and match documented normals', () => {
