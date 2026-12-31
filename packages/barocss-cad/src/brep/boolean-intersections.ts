@@ -1730,30 +1730,12 @@ export function cutPair(fa: GFace, fb: GFace, tol: number, span: number, touchin
     }
     // An edge of a general face lying on the other surface (a seam in a cutting plane) is part of the
     // intersection as it is: a cut of the other face; the march then skips seeds on it.
-    // Also handle a planar face edge lying on a NURBS face (e.g. flat-to-curved SubD seam, #6400),
-    // and deduplicate identical cuts per target face using endpoints and interior samples.
     const along: Curve3[] = [];
-    const alongA: Curve3[] = [], alongB: Curve3[] = [];
-    for (const [f, g] of [[fa, fb], [fb, fa]] as const) if (f.surf.kind === 'nurbs' || g.surf.kind === 'nurbs') for (const ring of regionRings(f.region)) for (const seg of ring) {
+    for (const [f, g] of [[fa, fb], [fb, fa]] as const) if (f.surf.kind === 'nurbs') for (const ring of regionRings(f.region)) for (const seg of ring) {
       const rawK = curve3Of(f, seg, tol);
       if (fastEndpointSurelyOff(g, pointOf(rawK, 0), 3 * tol) || fastEndpointSurelyOff(g, pointOf(rawK, 1), 3 * tol)) continue;
       const k = exactly(rawK, tol);
-      if (AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) {
-        const targetAlong = g === fa ? alongA : alongB;
-        const p0 = startOf(k), p1 = endOf(k);
-        const dup = targetAlong.some(existing => {
-          const e0 = startOf(existing), e1 = endOf(existing);
-          const fwd = dist(p0, e0) <= tol && dist(p1, e1) <= tol;
-          const rev = dist(p0, e1) <= tol && dist(p1, e0) <= tol;
-          if (!fwd && !rev) return false;
-          if (fwd && INNER_QUARTERS.every(u => dist(pointOf(k, u), pointOf(existing, u)) <= tol)) return true;
-          if (rev && INNER_QUARTERS.every(u => dist(pointOf(k, u), pointOf(existing, 1 - u)) <= tol)) return true;
-          return false;
-        });
-        if (dup) continue;
-        if (INNER_QUARTERS.every(u => locateInRegion(to2(g, pointOf(k, u)), g.region, curveSnapTol) === 'boundary')) continue;
-        g.cuts.push(curve2(g, k, tol)); targetAlong.push(k); along.push(k);
-      }
+      if (AT_FIFTHS.every(u => offSurface(g, pointOf(k, u), tol) <= tol)) { g.cuts.push(curve2(g, k, tol)); along.push(k); }
     }
     const alongWithin = (x: P3, r: number) => along.some(k => onCurve(k, x, r) !== null || dist(x, startOf(k)) <= r || dist(x, endOf(k)) <= r);
     const onAlong = (x: P3) => alongWithin(x, curveSnapTol);
