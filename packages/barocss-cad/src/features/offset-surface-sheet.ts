@@ -23,6 +23,7 @@ import {
   type BrepBodyInput, type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
 import { isOffsetSurfaceError, offsetSurface, type OffsetSurfaceKind } from '../blend/offset-surface.js';
+import { tryThickenExtrudedSheetExact } from './thicken-extruded-exact.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { incMapCount } from '../core/kernel-ssot-utils.js';
 
@@ -615,7 +616,7 @@ export function thickenSheetExact(req: {
   };
   const loBrep = runOffset('lo', lo), hiBrep = loBrep ? runOffset('hi', hi) : null;
   if (!loBrep || !hiBrep || [loBrep, hiBrep].some(b => b.faces.length !== src.faces.length || b.edges.length !== src.edges.length || b.vertices.length !== src.vertices.length)) {
-    return tryThickenRevolvedLinesExact(src, lo, hi, id, tol);
+    return tryThickenExtrudedSheetExact(src, lo, hi, id, tol) ?? tryThickenRevolvedLinesExact(src, lo, hi, id, tol);
   }
 
   const srcMaps = brepMaps(src), loMaps = brepMaps(loBrep), hiMaps = brepMaps(hiBrep);

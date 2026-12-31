@@ -4473,3 +4473,66 @@ explode radial=true factor=1.6
   assert.equal(rtDecal.ok, true, `decal multi-instance explode radial failed: ${rtDecal.errors.join('; ')}`);
   assert.ok(rtDecal.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${rtDecal.maxAabbDiffMm}`);
 });
+
+test('surface_extrude(line+arc) thicken produces exact analytic solid and fillets top edges without RADIUS_EXCEEDS_FACE (#6389)', () => {
+  // Exact #6389 repro: line + non-tangent arc (~5 deg C0 kink) thickened both sides, then filleted on top.
+  const makeThickenedSrc = (plane: string, side: 'normal' | 'reverse' | 'both') => `
+sketch sk on ${plane}:
+  move [0,0]
+  line [30,0]
+  arc to=[45,15] via=[41,4]
+surface_extrude se from sk depth=20
+thicken se t=3 dir=${side} as solid_wall
+`;
+
+  const vols: Record<string, number> = {};
+  for (const side of ['normal', 'reverse', 'both'] as const) {
+    const res = compileBarocad(makeThickenedSrc('xy', side));
+    assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+    if (!res.ok) return;
+    assert.equal(res.kernelErrors.length, 0);
+    const breps = partBreps(res.doc);
+    assert.equal(breps.length, 1);
+    const b = breps[0].brep;
+    assert.equal(checkBrep(b, { strict: true }).valid, true);
+    assert.equal(b.faces.length, 8, `side=${side}: expected 8 exact faces (6 planes + 2 cylinders), got ${b.faces.length}`);
+    assert.equal(b.faces.filter((f) => /\.facet\d+$/.test(f.name ?? '')).length, 0, 'must not fall back to faceted mesh thickening');
+    const planes = b.faces.filter((f) => f.analytic?.kind === 'plane').length;
+    const cylinders = b.faces.filter((f) => f.analytic?.kind === 'cylinder').length;
+    assert.equal(planes, 6);
+    assert.equal(cylinders, 2);
+    const ev = evaluateDoc(res.doc, 1);
+    assert.equal(ev.ok, true);
+    if (!ev.ok) return;
+    vols[side] = ev.bodies[0].volume;
+  }
+  assert.ok(
+    Math.abs(vols.both - 0.5 * (vols.normal + vols.reverse)) < 0.05,
+    `expected vol(both)=${vols.both} to match midpoint of normal=${vols.normal} and reverse=${vols.reverse}`,
+  );
+
+  // Off-XY plane (xz) produces identical exact volume and analytic topology.
+  const xzRes = compileBarocad(makeThickenedSrc('xz', 'both'));
+  assert.equal(xzRes.ok, true, xzRes.ok ? '' : xzRes.errors.join('; '));
+  if (!xzRes.ok) return;
+  const xzEval = evaluateDoc(xzRes.doc, 1);
+  assert.equal(xzEval.ok, true);
+  if (!xzEval.ok) return;
+  assert.ok(Math.abs(xzEval.bodies[0].volume - vols.both) < 0.1, `xz vol=${xzEval.bodies[0].volume} vs xy vol=${vols.both}`);
+
+  // Fillet r=0.8 on top edges: must not emit RADIUS_EXCEEDS_FACE from tiny faceted strips.
+  const filletSrc = `${makeThickenedSrc('xy', 'both')}\nfillet solid_wall r=0.8 edges=top\n`;
+  const filletRes = compileBarocad(filletSrc);
+  assert.equal(filletRes.ok, true, filletRes.ok ? '' : filletRes.errors.join('; '));
+  if (!filletRes.ok) return;
+  assert.equal(filletRes.kernelErrors.length, 0);
+  const filletWarnings = filletRes.warnings.join('\n');
+  assert.equal(/RADIUS_EXCEEDS_FACE/.test(filletWarnings), false, `unexpected RADIUS_EXCEEDS_FACE warning: ${filletWarnings}`);
+  assert.equal(/\(1\/24 edges/.test(filletWarnings), false, `must not regress to 1/24 faceted edges: ${filletWarnings}`);
+  assert.ok(
+    filletWarnings.length === 0 || /\(4\/6 edges/.test(filletWarnings),
+    `expected full fillet or 4/6 exact-edge parity, got: ${filletWarnings}`,
+  );
+  const filletBrep = partBreps(filletRes.doc)[0].brep;
+  assert.equal(checkBrep(filletBrep, { strict: true }).valid, true);
+});
