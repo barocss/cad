@@ -10,6 +10,13 @@ import {
   composeReflectedAffine,
   type MirrorPlane,
 } from '../compiler/placeTransforms.js';
+import {
+  PART_META_MATERIAL_PREFIX,
+  formatPartMetaAttrs,
+  hasPartManufacturingMeta,
+  pickPartManufacturingMeta,
+  type PartManufacturingMeta,
+} from '../compiler/partMetaHelpers.js';
 import type { BarocadInstanceSpec, BarocadFlexPipeSpec } from '../types.js';
 import { formatDecompiledPlacements } from './placePatternDetect.js';
 import { fmtNum } from './transformFolding.js';
@@ -17,10 +24,26 @@ import { fmtNum } from './transformFolding.js';
 const instancesByDoc = new WeakMap<StudioDoc, readonly BarocadInstanceSpec[]>();
 const structuredPlaceDocs = new WeakSet<StudioDoc>();
 
+function readPartMetaFromDoc(doc: StudioDoc, templateName: string): PartManufacturingMeta | undefined {
+  const raw = doc.render?.materials?.[`${PART_META_MATERIAL_PREFIX}${templateName}`];
+  if (typeof raw !== 'string' || !raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const process = typeof parsed.process === 'string' && parsed.process ? parsed.process : undefined;
+    const finishSpec = typeof parsed.finishSpec === 'string' && parsed.finishSpec ? parsed.finishSpec : undefined;
+    const tol = typeof parsed.tol === 'string' && parsed.tol ? parsed.tol : undefined;
+    return pickPartManufacturingMeta({ process, finishSpec, tol });
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Records compiled `part`/`subassembly` placement instances against their `StudioDoc`
  * so `decompileStudioDocToBarocad(compiled.doc)` can reconstruct `part`, `subassembly`,
  * and `place` hierarchy losslessly without adding fields to the serialized `StudioDoc` schema (#5656).
+ * Also persists BOM manufacturing metadata (`process`, `finishSpec`, `tol`) in
+ * `doc.render.materials['barocad:partMeta:<templateName>']` so it survives JSON serialization (#6361).
  */
 export function registerCompiledInstances(
   doc: StudioDoc,
@@ -30,6 +53,41 @@ export function registerCompiledInstances(
   if (instances.length > 0) {
     instancesByDoc.set(doc, instances);
     if (hasStructuredPlace) structuredPlaceDocs.add(doc);
+    let metaEntries: Record<string, string> | undefined;
+    for (const inst of instances) {
+      const meta = pickPartManufacturingMeta(inst);
+      if (!meta) continue;
+      if (!metaEntries) metaEntries = {};
+      metaEntries[`${PART_META_MATERIAL_PREFIX}${inst.templateName}`] = JSON.stringify(meta);
+    }
+    if (metaEntries) {
+      const render = doc.render ?? (doc.render = {
+        version: 1,
+        appearances: {},
+        defaultAppearance: { color: '#94a3b8', metallic: 0.15, roughness: 0.45, opacity: 1 },
+        environment: {
+          top: '#1e293b',
+          bottom: '#0f172a',
+          ambient: 0.4,
+          exposure: 1,
+          toneMapping: 'aces',
+          occlusion: true,
+          ground: true,
+          grid: false,
+          edges: false,
+        },
+        lights: [],
+        camera: null,
+        materials: { 'barocad:syntheticRender': 'true' },
+        scene: 'studio',
+        sceneScale: 1,
+        animation: { duration: 1, tracks: {}, turntable: false },
+      });
+      render.materials = {
+        ...(render.materials ?? {}),
+        ...metaEntries,
+      };
+    }
   }
 }
 
@@ -714,17 +772,23 @@ export function tryDecompileInstancesSection(
   }
   const hasMirroredInst = instances.some((x) => x.mirrored !== undefined);
   const hasStructuredPlace = structuredPlaceDocs.has(doc);
-  if (subTemplates.size === 0 && !hasMirroredInst && !hasStructuredPlace) return null;
+  const hasPartBomMeta = instances.some((x) => hasPartManufacturingMeta(x) || hasPartManufacturingMeta(readPartMetaFromDoc(doc, x.templateName)));
+  if (subTemplates.size === 0 && !hasMirroredInst && !hasStructuredPlace && !hasPartBomMeta) return null;
 
   const partBodyLines = new Map<string, string[]>();
   const partBodyCount = new Map<string, number>();
   const partAppearanceSig = new Map<string, string>();
+  const partMetaByTemplate = new Map<string, PartManufacturingMeta>();
   const claimedNodes = new Set<number>();
 
   for (const inst of instances) {
     const kids = directChildren.get(inst.instanceName);
     if (kids && kids.length > 0) {
       continue;
+    }
+    const instMeta = pickPartManufacturingMeta(inst) ?? readPartMetaFromDoc(doc, inst.templateName);
+    if (instMeta && !partMetaByTemplate.has(inst.templateName)) {
+      partMetaByTemplate.set(inst.templateName, instMeta);
     }
     const forcedMaterials = new Map<string, string>();
     for (const bid of inst.bodyIds) {
@@ -769,7 +833,8 @@ export function tryDecompileInstancesSection(
 
   const out: string[] = [];
   for (const [tpl, bodyLines] of partBodyLines) {
-    out.push(`part ${tpl}:`);
+    const metaSuffix = formatPartMetaAttrs(partMetaByTemplate.get(tpl));
+    out.push(`part ${tpl}${metaSuffix}:`);
     out.push(...bodyLines);
     out.push('');
   }
