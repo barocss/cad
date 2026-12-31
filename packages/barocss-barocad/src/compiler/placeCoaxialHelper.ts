@@ -124,6 +124,65 @@ function dedupeCylinderAxes(candidates: readonly CylinderAxisCandidate[]): Cylin
   return unique;
 }
 
+function collectCylinderAxisCandidates(
+  hostRecords: readonly BodyRecord[],
+  sliceCtx: SliceEvaluatorContext,
+): CylinderAxisCandidate[] {
+  const candidates: CylinderAxisCandidate[] = [];
+  for (const rec of hostRecords) {
+    if (rec.decalOf) continue;
+    const brep = sliceCtx.getTargetBrep?.(rec.nodeIdx, rec.side ?? 'solid');
+    if (!brep) continue;
+    for (const f of brep.faces) {
+      if (f.analytic?.kind !== 'cylinder') continue;
+      const axis = coaxialNorm3(f.analytic.axis);
+      if (!axis || !(f.analytic.radius > 1e-6)) continue;
+      const o = f.analytic.origin;
+      if (!Number.isFinite(o[0]) || !Number.isFinite(o[1]) || !Number.isFinite(o[2])) continue;
+      candidates.push({
+        name: f.name ?? '',
+        origin: [o[0], o[1], o[2]],
+        axis,
+        radius: f.analytic.radius,
+        outward: f.analytic.outward,
+      });
+    }
+  }
+  return candidates;
+}
+
+/**
+ * Infers the sole or dominant analytic cylinder axis from a host body's cylindrical faces.
+ * Returns `null` when the host has no usable analytic cylinders.
+ */
+function inferDominantCylinderAxis(
+  candidates: readonly CylinderAxisCandidate[],
+): [number, number, number] | null {
+  const unique = dedupeCylinderAxes(candidates);
+  if (unique.length === 0) return null;
+  if (unique.length === 1) return unique[0].axis;
+
+  // Group parallel axes (ignoring sign flip) and select the dominant direction
+  // by preferring outward cylinders, then largest max radius, then highest count.
+  const groups: { axis: [number, number, number]; hasOutward: boolean; maxRadius: number; count: number }[] = [];
+  for (const c of unique) {
+    const g = groups.find((grp) => Math.abs(coaxialDot3(grp.axis, c.axis)) >= 1 - 1e-4);
+    if (g) {
+      if (c.outward === 1) g.hasOutward = true;
+      if (c.radius > g.maxRadius) g.maxRadius = c.radius;
+      g.count += 1;
+    } else {
+      groups.push({ axis: c.axis, hasOutward: c.outward === 1, maxRadius: c.radius, count: 1 });
+    }
+  }
+  groups.sort((a, b) => {
+    if (a.hasOutward !== b.hasOutward) return a.hasOutward ? -1 : 1;
+    if (Math.abs(a.maxRadius - b.maxRadius) > 1e-6) return b.maxRadius - a.maxRadius;
+    return b.count - a.count;
+  });
+  return groups[0].axis;
+}
+
 /**
  * Measures the world-space coaxial axis of an emitted host body/assembly for `coaxial=<host>.<ref>`.
  */
@@ -132,7 +191,7 @@ export function measureEmittedCoaxialAxis(
   sliceCtx: SliceEvaluatorContext,
   prefix: string,
   ref: string,
-  preferredAxis: 'x' | 'y' | 'z' = 'z',
+  preferredAxis?: 'x' | 'y' | 'z',
   measureHostAabb?: (targetPrefix: string) => CoaxialAabb3Tuple | null,
 ): CoaxialAxisResult {
   const childPrefix = `${prefix}.`;
@@ -160,6 +219,9 @@ export function measureEmittedCoaxialAxis(
         message: `could not evaluate bounding box centerline for "${prefix}.axis"`,
       };
     }
+    const inferredAxis = preferredAxis
+      ? coaxialAxisUnitVec(preferredAxis)
+      : (inferDominantCylinderAxis(collectCylinderAxisCandidates(hostRecords, sliceCtx)) ?? coaxialAxisUnitVec('z'));
     return {
       ok: true,
       info: {
@@ -168,30 +230,12 @@ export function measureEmittedCoaxialAxis(
           0.5 * (box.min[1] + box.max[1]),
           0.5 * (box.min[2] + box.max[2]),
         ],
-        axis: coaxialAxisUnitVec(preferredAxis),
+        axis: inferredAxis,
       },
     };
   }
 
-  const candidates: CylinderAxisCandidate[] = [];
-  for (const rec of hostRecords) {
-    const brep = sliceCtx.getTargetBrep?.(rec.nodeIdx, rec.side ?? 'solid');
-    if (!brep) continue;
-    for (const f of brep.faces) {
-      if (f.analytic?.kind !== 'cylinder') continue;
-      const axis = coaxialNorm3(f.analytic.axis);
-      if (!axis || !(f.analytic.radius > 1e-6)) continue;
-      const o = f.analytic.origin;
-      if (!Number.isFinite(o[0]) || !Number.isFinite(o[1]) || !Number.isFinite(o[2])) continue;
-      candidates.push({
-        name: f.name ?? '',
-        origin: [o[0], o[1], o[2]],
-        axis,
-        radius: f.analytic.radius,
-        outward: f.analytic.outward,
-      });
-    }
-  }
+  const candidates = collectCylinderAxisCandidates(hostRecords, sliceCtx);
 
   if (candidates.length === 0) {
     return {
@@ -339,7 +383,7 @@ export function resolvePlaceCoaxialAt(
   if (!pl.coaxial) return baseAt;
   if (!hooks?.measureTargetCoaxialAxis || !hooks?.measureTemplateRotatedAabb) return baseAt;
 
-  const preferredAxis = pl.on ? faceDirectionToAxis(pl.on.face) : 'z';
+  const preferredAxis = pl.on ? faceDirectionToAxis(pl.on.face) : undefined;
   const scopedKey = scopePrefix ? `${scopePrefix}.${pl.coaxial.hostRef}` : pl.coaxial.hostRef;
   const resolvedPrefix = placedTargets.get(pl.coaxial.hostRef) ?? scopedKey;
   let axisRes = hooks.measureTargetCoaxialAxis(resolvedPrefix, pl.coaxial.ref, preferredAxis);

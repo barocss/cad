@@ -162,6 +162,50 @@ function findTopLevelOnClauses(raw: string): { start: number; end: number; targe
   return hits;
 }
 
+function stripStandaloneFlushFlag(raw: string): { rest: string; found: boolean } {
+  let quote: '"' | "'" | null = null;
+  let paren = 0, bracket = 0, brace = 0;
+  let lastNonWs = '';
+  const hits: { start: number; end: number }[] = [];
+  const len = raw.length;
+  for (let i = 0; i < len; i++) {
+    const ch = raw[i];
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < len) { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; lastNonWs = ch; continue; }
+    if (ch === '(') { paren++; lastNonWs = ch; continue; }
+    if (ch === ')') { if (paren > 0) paren--; lastNonWs = ch; continue; }
+    if (ch === '[') { bracket++; lastNonWs = ch; continue; }
+    if (ch === ']') { if (bracket > 0) bracket--; lastNonWs = ch; continue; }
+    if (ch === '{') { brace++; lastNonWs = ch; continue; }
+    if (ch === '}') { if (brace > 0) brace--; lastNonWs = ch; continue; }
+    if (/\s/.test(ch)) continue;
+    if (paren === 0 && bracket === 0 && brace === 0 && lastNonWs !== '=' && (i === 0 || /\s/.test(raw[i - 1]))) {
+      const slice = raw.slice(i, i + 5);
+      if (slice.toLowerCase() === 'flush' && (i + 5 === len || /\s/.test(raw[i + 5]))) {
+        let j = i + 5;
+        while (j < len && /\s/.test(raw[j])) j++;
+        if (raw[j] !== '=') {
+          hits.push({ start: i, end: i + 5 });
+          lastNonWs = raw[i + 4];
+          i += 4;
+          continue;
+        }
+      }
+    }
+    lastNonWs = ch;
+  }
+  if (hits.length === 0) return { rest: raw, found: false };
+  if (hits.length > 1) {
+    throw new Error('Duplicate "flush" flag in place (specify flush at most once)');
+  }
+  const h = hits[0];
+  return { rest: `${raw.slice(0, h.start).trim()} ${raw.slice(h.end).trim()}`.trim(), found: true };
+}
+
 function parsePlaceOnTarget(targetToken: string): PlaceOnSpec {
   if (!targetToken) {
     throw new Error('Missing target after "on" in place (expected on <target>.<face>)');
@@ -244,11 +288,26 @@ export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | n
     }
   }
 
+  let bareFlush = false;
+  if (kvSource) {
+    const stripped = stripStandaloneFlushFlag(kvSource);
+    bareFlush = stripped.found;
+    kvSource = stripped.rest;
+  }
+
   const kv = kvSource ? parseKvArgs(kvSource) : {};
   assertAllowedKvKeys(kv, VALID_PLACE_KEYS, 'place');
 
   let flush: boolean | undefined;
-  if (kv.flush !== undefined) {
+  if (bareFlush && kv.flush !== undefined) {
+    throw new Error('Duplicate "flush" option in place (use either flush or flush=true, not both)');
+  }
+  if (bareFlush) {
+    if (!onSpec) {
+      throw new Error('place flush= requires on <target>.<face>');
+    }
+    flush = true;
+  } else if (kv.flush !== undefined) {
     if (!onSpec) {
       throw new Error('place flush= requires on <target>.<face>');
     }
@@ -765,19 +824,31 @@ export function computeAabbFromSliceBody(body: SliceBody): Aabb3Tuple | null {
 }
 
 /**
- * Computes the union world-space AABB of all emitted bodies matching `prefix`
- * (either exact key `prefix` or child key `${prefix}.*`).
+ * Computes the union world-space AABB of all structural emitted bodies matching `prefix`
+ * (either exact key `prefix` or child key `${prefix}.*`), excluding non-structural decal
+ * helper bodies (`decalOf` / `decalTargetNodeIdx`). Falls back to decal bodies only when
+ * no structural body matches `prefix`.
  */
 export function measureEmittedTargetAabb(
   emittedBodies: ReadonlyMap<string, BodyRecord>,
   sliceCtx: SliceEvaluatorContext,
   prefix: string,
 ): Aabb3Tuple | null {
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
   const childPrefix = `${prefix}.`;
+  const structural: BodyRecord[] = [];
+  const decals: BodyRecord[] = [];
   for (const [key, rec] of emittedBodies) {
     if (key !== prefix && !key.startsWith(childPrefix)) continue;
+    if (rec.decalOf || rec.decalTargetNodeIdx !== undefined) {
+      decals.push(rec);
+    } else {
+      structural.push(rec);
+    }
+  }
+  const pool = structural.length > 0 ? structural : decals;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const rec of pool) {
     const sliced = sliceCtx.evaluateTargetSlice(rec.nodeIdx, rec.side ?? 'solid');
     if (!sliced.ok) continue;
     const box = computeAabbFromSliceBody(sliced.body);
