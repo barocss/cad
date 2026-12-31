@@ -481,6 +481,53 @@ interface ExtremalPlanarFaceInfo {
   readonly faces: readonly PlanarFaceLoops2D[];
 }
 
+function findPreviousTextHostCoord(
+  nodes: readonly ModelNode[],
+  nodeIdx: number,
+  faceRaw: BarocadFaceDirection,
+): number | null {
+  let cur = nodeIdx;
+  const seen = new Set<number>();
+  while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
+    seen.add(cur);
+    const node = nodes[cur];
+    if (node.kind === 'union' && (node.made?.command === 'emboss' || node.made?.command === 'engrave')) {
+      const coord = node.made.values.hostCoord;
+      if (node.made.values.face === faceRaw && typeof coord === 'number' && Number.isFinite(coord)) {
+        return coord;
+      }
+      cur = node.left.node;
+      continue;
+    }
+    if (node.kind === 'difference' && (node.made?.command === 'emboss' || node.made?.command === 'engrave')) {
+      const coord = node.made.values.hostCoord;
+      if (node.made.values.face === faceRaw && typeof coord === 'number' && Number.isFinite(coord)) {
+        return coord;
+      }
+      cur = node.parent.node;
+      continue;
+    }
+    break;
+  }
+  return null;
+}
+
+function applyHostFaceCoordToBounds(
+  bounds: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] },
+  faceRaw: BarocadFaceDirection,
+  hostCoord: number,
+): { min: [number, number, number]; max: [number, number, number] } {
+  const min: [number, number, number] = [bounds.min[0], bounds.min[1], bounds.min[2]];
+  const max: [number, number, number] = [bounds.max[0], bounds.max[1], bounds.max[2]];
+  if (faceRaw === 'top') max[2] = hostCoord;
+  else if (faceRaw === 'bottom') min[2] = hostCoord;
+  else if (faceRaw === 'front') max[0] = hostCoord;
+  else if (faceRaw === 'back') min[0] = hostCoord;
+  else if (faceRaw === 'left') max[1] = hostCoord;
+  else if (faceRaw === 'right') min[1] = hostCoord;
+  return { min, max };
+}
+
 /**
  * Inspects the evaluated B-Rep for actual planar face(s) at the requested `faceRaw`
  * extremum so rounded/curved/filleted non-box hosts validate text against the true flat
@@ -801,16 +848,20 @@ export function tryEmitThreadOrTextModifier(
       throw new Error(`${op} text "${label}" produced no drawable strokes`);
     }
     const fastAabb = tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx);
-    let bounds: { readonly min: [number, number, number]; readonly max: [number, number, number] };
+    let rawBounds: { readonly min: [number, number, number]; readonly max: [number, number, number] };
     if (fastAabb) {
-      bounds = { min: fastAabb.min, max: fastAabb.max };
+      rawBounds = { min: fastAabb.min, max: fastAabb.max };
     } else {
       const slice = ctx.evaluateTargetSlice(target.nodeIdx);
       if (!slice.ok) {
         throw new Error(`Could not evaluate "${targetId}" for ${op} face placement: ${slice.errorMessage}`);
       }
-      bounds = slice.body.mesh.bounds;
+      rawBounds = slice.body.mesh.bounds;
     }
+    const prevHostCoord = findPreviousTextHostCoord(ctx.nodes, target.nodeIdx, faceRaw);
+    const bounds = prevHostCoord !== null
+      ? applyHostFaceCoordToBounds(rawBounds, faceRaw, prevHostCoord)
+      : rawBounds;
     const faceW =
       faceRaw === 'front' || faceRaw === 'back'
         ? bounds.max[1] - bounds.min[1]
@@ -939,16 +990,21 @@ export function tryEmitThreadOrTextModifier(
       });
       return true;
     }
+    const isMaxFace = faceRaw === 'top' || faceRaw === 'front' || faceRaw === 'left';
+    const hostCoord = isMaxFace ? bounds.max[normalAxisIdx] : bounds.min[normalAxisIdx];
+    const made = { command: op, values: { face: faceRaw, hostCoord } };
     const nextIdx = op === 'emboss'
       ? ctx.pushNode({
           kind: 'union',
           left: { node: target.nodeIdx, side: 'solid' },
           right: { node: combinedStrokeToolIdx, side: 'solid' },
+          made,
         })
       : ctx.pushNode({
           kind: 'difference',
           parent: { node: target.nodeIdx, side: 'solid' },
           tool: { node: combinedStrokeToolIdx, side: 'solid' },
+          made,
         });
     localBodies.set(targetId, { ...target, nodeIdx: nextIdx, loftMeta: undefined });
     return true;

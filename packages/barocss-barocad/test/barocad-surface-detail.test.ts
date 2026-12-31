@@ -3618,3 +3618,97 @@ test('#6307: boss style=corner integrates wall-bridged corner bosses across all 
   assert.equal(outOfBounds.ok, false);
   if (!outOfBounds.ok) assert.match(outOfBounds.errors.join(' '), /outside host face bounds/i);
 });
+
+test('#6375: engrave after emboss on the same planar face keeps host face bounds/Z (0 overflow warnings) and preserves stepped-plate top', () => {
+  const collectUpwardPlaneZs = (doc: Parameters<typeof partBreps>[0]): number[] => {
+    const zs = new Set<number>();
+    for (const { brep } of partBreps(doc)) {
+      for (const face of brep.faces) {
+        const a = face.analytic;
+        if (!a || a.kind !== 'plane') continue;
+        const len = Math.hypot(a.normal[0], a.normal[1], a.normal[2]) || 1;
+        if (a.normal[2] / len >= 0.99) {
+          zs.add(Math.round(a.origin[2] * 1000) / 1000);
+        }
+      }
+    }
+    return [...zs].sort((a, b) => a - b);
+  };
+
+  // Repro 1 (M06 matrix): 60x40x8 box, emboss "A" depth=1.0 then engrave "B" depth=0.6 on top
+  const m06Src = [
+    'part panel:',
+    '  box p size=[60,40,8] anchor=base',
+    '  emboss p text="A" depth=1.0 size=8 face=top at=[-15,0] mode=solid',
+    '  engrave p text="B" depth=0.6 size=8 face=top at=[15,0] mode=solid',
+  ].join('\n');
+  const m06 = compileBarocad(m06Src);
+  assert.equal(m06.ok, true, m06.ok ? '' : m06.errors.join('; '));
+  if (!m06.ok) return;
+  assert.equal(m06.warnings.length, 0, `M06 must emit 0 warnings, got: ${m06.warnings.join(' | ')}`);
+  const m06Ev = evaluateDoc(m06.doc, 1);
+  assert.equal(m06Ev.ok, true);
+  if (!m06Ev.ok) return;
+  assert.equal(m06Ev.bodies.length, 1);
+  assert.ok(Math.abs(m06Ev.bodies[0].mesh.bounds.max[2] - 9.0) < 0.05, `M06 maxZ expected 9.0, got ${m06Ev.bodies[0].mesh.bounds.max[2]}`);
+  const m06Zs = collectUpwardPlaneZs(m06.doc);
+  assert.ok(m06Zs.some((z) => Math.abs(z - 7.4) < 0.05), `M06 engrave floor expected z=7.4, got plane zs=${m06Zs.join(', ')}`);
+  assert.ok(m06Zs.some((z) => Math.abs(z - 8.0) < 0.05), `M06 host top face expected z=8.0, got plane zs=${m06Zs.join(', ')}`);
+  assert.ok(m06Zs.some((z) => Math.abs(z - 9.0) < 0.05), `M06 emboss top expected z=9.0, got plane zs=${m06Zs.join(', ')}`);
+
+  // Repro 2 (Round 6 S5): 60x30x6 plaque, emboss "HI" depth=1.2 then engrave "LO" depth=0.8 on top
+  const s5Src = [
+    'box plaque size=[60,30,6] anchor=base',
+    'emboss plaque text="HI" depth=1.2 size=10 face=top at=[-12,0] mode=solid',
+    'engrave plaque text="LO" depth=0.8 size=10 face=top at=[12,0] mode=solid',
+  ].join('\n');
+  const s5 = compileBarocad(s5Src);
+  assert.equal(s5.ok, true, s5.ok ? '' : s5.errors.join('; '));
+  if (!s5.ok) return;
+  assert.equal(s5.warnings.length, 0, `S5 must emit 0 warnings, got: ${s5.warnings.join(' | ')}`);
+  const s5Ev = evaluateDoc(s5.doc, 1);
+  assert.equal(s5Ev.ok, true);
+  if (!s5Ev.ok) return;
+  assert.equal(s5Ev.bodies.length, 1);
+  assert.ok(Math.abs(s5Ev.bodies[0].mesh.bounds.max[2] - 7.2) < 0.05, `S5 maxZ expected 7.2, got ${s5Ev.bodies[0].mesh.bounds.max[2]}`);
+  const s5Zs = collectUpwardPlaneZs(s5.doc);
+  assert.ok(s5Zs.some((z) => Math.abs(z - 5.2) < 0.05), `S5 engrave floor expected z=5.2, got plane zs=${s5Zs.join(', ')}`);
+  assert.ok(s5Zs.some((z) => Math.abs(z - 6.0) < 0.05), `S5 host top face expected z=6.0, got plane zs=${s5Zs.join(', ')}`);
+  assert.ok(s5Zs.some((z) => Math.abs(z - 7.2) < 0.05), `S5 emboss top expected z=7.2, got plane zs=${s5Zs.join(', ')}`);
+
+  // Consecutive emboss + emboss on top: second emboss must stay anchored to z=6.0 (maxZ=7.2), not float to z=8.4
+  const doubleEmboss = compileBarocad([
+    'box plaque size=[60,30,6] anchor=base',
+    'emboss plaque text="HI" depth=1.2 size=10 face=top at=[-12,0] mode=solid',
+    'emboss plaque text="LO" depth=1.2 size=10 face=top at=[12,0] mode=solid',
+  ].join('\n'));
+  assert.equal(doubleEmboss.ok, true, doubleEmboss.ok ? '' : doubleEmboss.errors.join('; '));
+  if (!doubleEmboss.ok) return;
+  assert.equal(doubleEmboss.warnings.length, 0, `double emboss warnings: ${doubleEmboss.warnings.join(' | ')}`);
+  const doubleEmbossEv = evaluateDoc(doubleEmboss.doc, 1);
+  assert.equal(doubleEmbossEv.ok, true);
+  if (doubleEmbossEv.ok) {
+    assert.ok(
+      Math.abs(doubleEmbossEv.bodies[0].mesh.bounds.max[2] - 7.2) < 0.05,
+      `double emboss maxZ must stay at 7.2, got ${doubleEmbossEv.bodies[0].mesh.bounds.max[2]}`,
+    );
+  }
+
+  // Stepped plate (larger lower base at z=4, smaller upper step at z=8): emboss + engrave must stay on z=8, not drop to z=4 or float to z=9.2
+  const steppedSrc = [
+    'box base size=[60,40,4] anchor=base',
+    'box step size=[30,30,4] anchor=base at=[0,0,4]',
+    'union base step',
+    'emboss base text="A" depth=1.2 size=8 face=top at=[-8,0] mode=solid',
+    'engrave base text="B" depth=0.8 size=8 face=top at=[8,0] mode=solid',
+  ].join('\n');
+  const stepped = compileBarocad(steppedSrc);
+  assert.equal(stepped.ok, true, stepped.ok ? '' : stepped.errors.join('; '));
+  if (!stepped.ok) return;
+  assert.equal(stepped.warnings.length, 0, `stepped plate must emit 0 warnings, got: ${stepped.warnings.join(' | ')}`);
+  const steppedZs = collectUpwardPlaneZs(stepped.doc);
+  assert.ok(steppedZs.some((z) => Math.abs(z - 7.2) < 0.05), `stepped engrave floor expected z=7.2, got plane zs=${steppedZs.join(', ')}`);
+  assert.ok(steppedZs.some((z) => Math.abs(z - 8.0) < 0.05), `stepped host top expected z=8.0, got plane zs=${steppedZs.join(', ')}`);
+  assert.ok(steppedZs.some((z) => Math.abs(z - 9.2) < 0.05), `stepped emboss top expected z=9.2, got plane zs=${steppedZs.join(', ')}`);
+  assert.ok(!steppedZs.some((z) => Math.abs(z - 3.2) < 0.05), `stepped engrave must not drop onto lower z=4 base, got plane zs=${steppedZs.join(', ')}`);
+});
