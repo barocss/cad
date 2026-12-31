@@ -1,3 +1,12 @@
+## 0.5.155 (2026-12-31)
+
+- **BaroCAD `v0.5.154` QA bug fixes (`#6338`–`#6348`)**:
+  - Compute `computeAssemblyMinZ` from exact tessellated `mesh.positions` before raw NURBS control-point AABB bounds, fixing `-0.506*r` filleted `box` and `-1.906 mm` rotated cylinder `min_z` / `grounded` checks (`#6351`).
+  - Keep surface decals (`decalOf` / `decalTargetNodeIdx` / `barocad:decal:*`) attached to their host parts during `explode` (`#6351`).
+  - Skip `node.suppressed` during `decompile` and `transformFolding`, and resolve remapped `barocad:decal:<key>` in `scaleTicksEmitter.ts` so `cutaway` culls and `explode` decals match on round-trip (`#6352`).
+  - Exclude non-structural surface decals from volumetric `interference` and `coplanar_overlap` (Z-fighting) warnings in `assemblyClearance.ts` (`#6350`).
+  - Document `material` `brush_dir=u|v`, `mapping=triplanar|radial|axis`, and bare `flush` shorthand in the 3-tier prompts (`#6349`).
+
 ## 0.5.154 (2026-12-31)
 
 - **BaroCAD QA bug fixes (`#6320`–`#6327`)**:
