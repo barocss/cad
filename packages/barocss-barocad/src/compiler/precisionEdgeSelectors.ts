@@ -33,6 +33,11 @@ import {
 } from './precisionEdgeMatchers.js';
 import { formatFaceNotFoundHint } from './semanticRefHelpers.js';
 import {
+  evaluateEdgeWhereSelector,
+  parseEdgeWhereSelector,
+  type EdgeWherePredicate,
+} from './selectorDsl.js';
+import {
   VALID_EDGE_FILTERS,
   type BarocadEdgeFilter,
   type BodyRecord,
@@ -54,6 +59,7 @@ export type EdgeSelectorAtom =
   | { readonly kind: 'pair'; readonly a: string; readonly b: string; readonly fnName: 'pair' | 'between' }
   | { readonly kind: 'pocket_rim'; readonly featureId: string }
   | { readonly kind: 'horizontal'; readonly target?: string }
+  | { readonly kind: 'where'; readonly predicates: readonly EdgeWherePredicate[]; readonly raw: string }
   | { readonly kind: 'explicit'; readonly keys: readonly string[] }
   | { readonly kind: 'ref'; readonly name: string };
 
@@ -143,8 +149,11 @@ function parseSingleSelectorAtom(
       }
       return { kind: 'horizontal', target: (parseQuotedString(args[0]) ?? args[0]).trim() };
     }
+    if (call.fn === 'where') {
+      return { kind: 'where', predicates: parseEdgeWhereSelector(call.inner, trimmed), raw: trimmed };
+    }
     throw new Error(
-      `Invalid edges selector "${trimmed}" (expected near(...) | pair(a, b) | between(a, b) | pocket_rim(id) | horizontal([target]) | filter)`,
+      `Invalid edges selector "${trimmed}" (expected where(...) | near(...) | pair(a, b) | between(a, b) | pocket_rim(id) | horizontal([target]) | filter)`,
     );
   }
 
@@ -269,7 +278,7 @@ export function tryEmitEdgeSetLetDeclaration(
 
 function isSimplePrecisionSyntax(raw: string, edgeSetBindings: ReadonlyMap<string, EdgeSetBinding>): boolean {
   const t = raw.trim();
-  if (/^(?:edges|near|pair|between|pocket_rim|horizontal)\s*\(/i.test(t)) return true;
+  if (/^(?:edges|near|pair|between|pocket_rim|horizontal|where)\s*\(/i.test(t)) return true;
   if (t.startsWith('(')) return true;
   if (edgeSetBindings.has(t)) return true;
   if (/[+-]/.test(t) && !t.startsWith('[')) {
@@ -308,6 +317,9 @@ function evaluateEdgeSetAtom(
   const locTag = `Col ${colNo} (${lineNo}:${colNo})`;
 
   if (atom.kind === 'filter') return filterTargetEdges(body.mesh, atom.filter);
+  if (atom.kind === 'where') {
+    return evaluateEdgeWhereSelector(body.mesh, atom.predicates, atom.raw, op, targetId, locTag);
+  }
   if (atom.kind === 'explicit') {
     const out: string[] = [];
     const allMeshNames = body.mesh.edges.flatMap((e) => e.names ?? []);
