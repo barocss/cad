@@ -4003,3 +4003,42 @@ sweep strap profile=prof path=route
     assert.match(exactBoundary.errors.join(' '), /corner_r \(2 mm\) must exceed profile radius \(2\.00 mm\)/);
   }
 });
+
+test('#6297: hex_fitting with 3 transverse cylinder subtracts across non-orthogonal rot=[0,0,ang] preserves exact DisplayEdge topology on round-trip', () => {
+  for (const ang of [0, 7, 15, 23, 30, 45]) {
+    const src = [
+      `hex_fitting body af=34.33 h=19.80 bore=15.60 chamfer=true rot=[0, 0, ${ang}] at=[0, 0, 13.55]`,
+      `cylinder vport_1 r=3.40 h=42 at=[0, 0, 23.45] rot=[0, 90, ${ang}]`,
+      `cylinder vport_2 r=3.40 h=42 at=[0, 0, 23.45] rot=[0, 90, ${ang + 60}]`,
+      `cylinder vport_3 r=3.40 h=42 at=[0, 0, 23.45] rot=[0, 90, ${ang + 120}]`,
+      'subtract body vport_1',
+      'subtract body vport_2',
+      'subtract body vport_3',
+    ].join('\n');
+    const c1 = compileBarocad(src);
+    assert.equal(c1.ok, true, `rot=${ang} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    const dec1 = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dec1);
+    assert.equal(c2.ok, true, `rot=${ang} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (!c2.ok) continue;
+    const b1 = c1.evalResult!.bodies[0];
+    const b2 = c2.evalResult!.bodies[0];
+    assert.equal(b1.mesh.faces.length, 17, `rot=${ang} stage1 faces`);
+    assert.equal(b2.mesh.faces.length, 17, `rot=${ang} stage2 faces`);
+    assert.equal(b1.mesh.edges.length, 46, `rot=${ang} stage1 edges (6 split hex corners unmerged)`);
+    assert.equal(b2.mesh.edges.length, 46, `rot=${ang} stage2 edges`);
+    for (const e of b1.mesh.edges) {
+      if (e.straight && typeof e.nativeLength === 'number') {
+        const chord = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]);
+        assert.ok(
+          Math.abs(chord - e.nativeLength) < 1e-6,
+          `rot=${ang} edge ${e.index} chord=${chord} != nativeLength=${e.nativeLength}`,
+        );
+      }
+    }
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true });
+    assert.equal(fp.ok, true, `rot=${ang} round-trip failed: ${fp.errors.join('; ')}`);
+    assert.ok(fp.volRelErr < 1e-7, `rot=${ang} volRelErr=${fp.volRelErr}`);
+  }
+});
