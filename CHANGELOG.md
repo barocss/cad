@@ -4,6 +4,13 @@ All notable changes to the `@barocss/*` CAD SDK family and workspace are documen
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as detailed in [`VERSIONING.md`](VERSIONING.md).
 
+## [0.5.152] - 2026-12-31
+
+### Fixed (`@barocss/cad`, `@barocss/barocad`)
+- **Hollow Axis-Touching `revolve` Multi-Shell Partitioning (#6294, closes #6290)**: Partitioned disconnected full-`360°` revolved wall chains into outer (`s`) + cavity (`hole*`) shells ranked by signed Pappus volume, passing strict Euler–Poincaré validation and STEP `BREP_WITH_VOIDS` round-trip.
+- **Exact Analytical Normals on Revolved Circular Conical Bevels (#6295, closes #6289)**: Added `isCircularRuledCone()` in `brep-tessellate.ts` to emit exact `Su × Sv` normals across degree-2 rational ruled cones, eliminating the `y = 0` meridian shading seam (`maxSplit: 0.10745 -> 0.00000`, `|ΔLuma|: 11.96 -> 1.23`).
+- **Exact Partial-Arc Bounds & Bore Clearance for Planar `scale_ticks at=[u,v]` (#6288, closes #6283)**: Replaced 360° full-circle clamping on partial arcs (`start`/`span`) with exact closed-form trig extrema, quadratic disk roots, inner-tick radius bounds, and annular-sector bore clearance.
+- **`place` Trailing `as <alias>` & Syntax/Boolean/Topology Diagnostics (#6287, #6293, closes #6284, #6285, #6291)**: Supported trailing `as <alias>` on `place` statements, prevented syntax errors (`Invalid identifier`) and malformed booleans from misclassifying as `geometry_refused (reduce_50)` or numeric `invalid_params`, and classified `revolve` axis-contact / `Euler–Poincaré` / disconnected-shell topology errors as `geometry_refused` with actionable remediation hints.
 ## [0.5.151] - 2026-12-31
 
 ### Added (`@barocss/barocad`, `@barocss/cad-cli`)
