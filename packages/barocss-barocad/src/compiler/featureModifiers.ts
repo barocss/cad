@@ -33,8 +33,9 @@ import {
   tryEmitThreadOrTextModifier,
 } from './threadAndTextModifiers.js';
 import {
-  parseHoleAtAndCenter,
+  parseHoleAtList,
   parseHoleCountersinkOptions,
+  resolveHoleDiameter,
   warnIfHoleMissedStock,
   warnIfSubtractMissedStock,
 } from './versionAndParamOrder.js';
@@ -483,18 +484,13 @@ export function tryEmitBodyModifierStatement(
     const target = requireActiveBody(localBodies, targetId, 'hole');
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'hole');
-    const d = kv.d ?? kv.diameter
-      ? evalLengthExpr((kv.d ?? kv.diameter)!, env, 'hole d')
-      : kv.r ?? kv.radius
-        ? evalLengthExpr((kv.r ?? kv.radius)!, env, 'hole r') * 2
-        : NaN;
-    if (!Number.isFinite(d) || d <= 0) throw new Error('hole requires positive d');
+    const d = resolveHoleDiameter(kv, env);
     const radius = d / 2;
     const axisRaw = (kv.axis?.toLowerCase() ?? 'z') as 'x' | 'y' | 'z';
     if (axisRaw !== 'x' && axisRaw !== 'y' && axisRaw !== 'z') {
       throw new Error(`Invalid hole axis "${kv.axis}" (expected x | y | z)`);
     }
-    const { at, center } = parseHoleAtAndCenter(kv.at, axisRaw, env);
+    const locations = parseHoleAtList(kv.at, axisRaw, env);
     const explicitThrough = parseStrictBoolOption(kv.through, 'through', 'hole');
     const depth = kv.depth !== undefined ? evalLengthExpr(kv.depth, env, 'hole depth') : undefined;
     if (explicitThrough === true && depth !== undefined) {
@@ -527,82 +523,86 @@ export function tryEmitBodyModifierStatement(
       }
       side = sRaw;
     }
-    const holeNode: ModelNode = {
-      kind: 'hole',
-      parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
-      center,
-      radius,
-      axis: axisRaw,
-      ...(side ? { side } : {}),
-      ...(through ? { to: 'through' } : { depth }),
-      ...(cbD !== undefined && cbDepth !== undefined ? { counterbore: { diameter: cbD, depth: cbDepth } } : {}),
-      ...(cs.countersink !== undefined ? { countersink: cs.countersink } : {}),
-      ...(cs.countersinkAngle !== undefined ? { countersinkAngle: cs.countersinkAngle } : {}),
-    };
-
-    const fastAabb = (!target.side || target.side === 'solid') ? tryComputeAnalyticTargetBounds(ctx.nodes, target.nodeIdx) : null;
-    const outerR = Math.max(radius, cbD !== undefined ? cbD / 2 : 0, cs.countersink !== undefined ? cs.countersink / 2 : 0);
-    const seatDepth = cbDepth ?? cs.cskDepth;
-    if (cs.countersink === undefined && isGuaranteedSafeInteriorBoxHole(fastAabb, axisRaw, center, outerR, through, depth, seatDepth)) {
-      localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined });
-      return true;
-    }
-
-    const tryHoleRes = ctx.tryExtraNodeSlice(holeNode);
-    if (tryHoleRes.ok) {
-      localBodies.set(targetId, { ...target, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined });
-    } else {
-      const slice = ctx.evaluateTargetSlice(target.nodeIdx, target.side);
-      const bounds = slice.ok ? slice.body.mesh.bounds : undefined;
-      const axisIdx = axisRaw === 'x' ? 0 : axisRaw === 'y' ? 1 : 2;
-      const minBound = bounds ? bounds.min[axisIdx] : at[axisIdx] - 50;
-      const maxBound = bounds ? bounds.max[axisIdx] : at[axisIdx] + 50;
-      const span = Math.max(1, maxBound - minBound);
-      const margin = 2;
-      const startCoord = through
-        ? minBound - margin
-        : side === 'min'
-          ? minBound - margin
-          : maxBound - (depth ?? span);
-      const cylHeight = through ? span + margin * 2 : (depth ?? span) + margin;
-      const cylOrigin: [number, number, number] = axisRaw === 'x'
-        ? [startCoord, at[1], at[2]]
-        : axisRaw === 'y'
-          ? [at[0], startCoord, at[2]]
-          : [at[0], at[1], startCoord];
-      const skIdx = ctx.pushNode({
-        kind: 'sketch',
-        profile: 'circle',
-        center: [0, 0],
+    let curTarget = target;
+    for (const { at, center } of locations) {
+      const holeNode: ModelNode = {
+        kind: 'hole',
+        parent: { node: curTarget.nodeIdx, side: curTarget.side ?? 'solid' },
+        center,
         radius,
-        plane: axisPlane(axisRaw, cylOrigin),
-      });
-      const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: cylHeight });
-      let curIdx = ctx.pushRobustDifferenceNode(target.nodeIdx, extIdx, `${targetId}_hole`);
-      warnIfHoleMissedStock(ctx, lineNo, colNo, target.nodeIdx, target.side, targetId, extIdx, curIdx);
-      if (cbD !== undefined && cbDepth !== undefined) {
-        const cbStart = side === 'min' ? minBound - margin : maxBound - cbDepth;
-        const cbOrigin: [number, number, number] = axisRaw === 'x'
-          ? [cbStart, at[1], at[2]]
+        axis: axisRaw,
+        ...(side ? { side } : {}),
+        ...(through ? { to: 'through' } : { depth }),
+        ...(cbD !== undefined && cbDepth !== undefined ? { counterbore: { diameter: cbD, depth: cbDepth } } : {}),
+        ...(cs.countersink !== undefined ? { countersink: cs.countersink } : {}),
+        ...(cs.countersinkAngle !== undefined ? { countersinkAngle: cs.countersinkAngle } : {}),
+      };
+
+      const fastAabb = (!curTarget.side || curTarget.side === 'solid') ? tryComputeAnalyticTargetBounds(ctx.nodes, curTarget.nodeIdx) : null;
+      const outerR = Math.max(radius, cbD !== undefined ? cbD / 2 : 0, cs.countersink !== undefined ? cs.countersink / 2 : 0);
+      const seatDepth = cbDepth ?? cs.cskDepth;
+      if (cs.countersink === undefined && isGuaranteedSafeInteriorBoxHole(fastAabb, axisRaw, center, outerR, through, depth, seatDepth)) {
+        curTarget = { ...curTarget, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined };
+        continue;
+      }
+
+      const tryHoleRes = ctx.tryExtraNodeSlice(holeNode);
+      if (tryHoleRes.ok) {
+        curTarget = { ...curTarget, nodeIdx: ctx.pushNode(holeNode), side: 'solid', loftMeta: undefined };
+      } else {
+        const slice = ctx.evaluateTargetSlice(curTarget.nodeIdx, curTarget.side);
+        const bounds = slice.ok ? slice.body.mesh.bounds : undefined;
+        const axisIdx = axisRaw === 'x' ? 0 : axisRaw === 'y' ? 1 : 2;
+        const minBound = bounds ? bounds.min[axisIdx] : at[axisIdx] - 50;
+        const maxBound = bounds ? bounds.max[axisIdx] : at[axisIdx] + 50;
+        const span = Math.max(1, maxBound - minBound);
+        const margin = 2;
+        const startCoord = through
+          ? minBound - margin
+          : side === 'min'
+            ? minBound - margin
+            : maxBound - (depth ?? span);
+        const cylHeight = through ? span + margin * 2 : (depth ?? span) + margin;
+        const cylOrigin: [number, number, number] = axisRaw === 'x'
+          ? [startCoord, at[1], at[2]]
           : axisRaw === 'y'
-            ? [at[0], cbStart, at[2]]
-            : [at[0], at[1], cbStart];
-        const cbSkIdx = ctx.pushNode({
+            ? [at[0], startCoord, at[2]]
+            : [at[0], at[1], startCoord];
+        const skIdx = ctx.pushNode({
           kind: 'sketch',
           profile: 'circle',
           center: [0, 0],
-          radius: cbD / 2,
-          plane: axisPlane(axisRaw, cbOrigin),
+          radius,
+          plane: axisPlane(axisRaw, cylOrigin),
         });
-        const cbExtIdx = ctx.pushNode({ kind: 'extrude', sketch: cbSkIdx, height: cbDepth + margin });
-        curIdx = ctx.pushNode({
-          kind: 'difference',
-          parent: { node: curIdx, side: 'solid' },
-          tool: { node: cbExtIdx, side: 'solid' },
-        });
+        const extIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: cylHeight });
+        let curIdx = ctx.pushRobustDifferenceNode(curTarget.nodeIdx, extIdx, `${targetId}_hole`);
+        warnIfHoleMissedStock(ctx, lineNo, colNo, curTarget.nodeIdx, curTarget.side, targetId, extIdx, curIdx);
+        if (cbD !== undefined && cbDepth !== undefined) {
+          const cbStart = side === 'min' ? minBound - margin : maxBound - cbDepth;
+          const cbOrigin: [number, number, number] = axisRaw === 'x'
+            ? [cbStart, at[1], at[2]]
+            : axisRaw === 'y'
+              ? [at[0], cbStart, at[2]]
+              : [at[0], at[1], cbStart];
+          const cbSkIdx = ctx.pushNode({
+            kind: 'sketch',
+            profile: 'circle',
+            center: [0, 0],
+            radius: cbD / 2,
+            plane: axisPlane(axisRaw, cbOrigin),
+          });
+          const cbExtIdx = ctx.pushNode({ kind: 'extrude', sketch: cbSkIdx, height: cbDepth + margin });
+          curIdx = ctx.pushNode({
+            kind: 'difference',
+            parent: { node: curIdx, side: 'solid' },
+            tool: { node: cbExtIdx, side: 'solid' },
+          });
+        }
+        curTarget = { ...curTarget, nodeIdx: curIdx, loftMeta: undefined };
       }
-      localBodies.set(targetId, { ...target, nodeIdx: curIdx, loftMeta: undefined });
     }
+    localBodies.set(targetId, curTarget);
     return true;
   }
 

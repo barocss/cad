@@ -413,6 +413,65 @@ export function formatCutMissWarning(
   );
 }
 
+export const ISO_METRIC_TAP_DRILL_MM: Readonly<Record<string, number>> = {
+  M2: 1.6,
+  'M2.5': 2.05,
+  M3: 2.5,
+  M4: 3.3,
+  M5: 4.2,
+  M6: 5.0,
+  M8: 6.8,
+  M10: 8.5,
+  M12: 10.2,
+  M16: 14.0,
+  M20: 17.5,
+};
+
+const ISO_METRIC_THREAD_LIST = Object.keys(ISO_METRIC_TAP_DRILL_MM).join(', ');
+
+/**
+ * Resolves `hole` diameter from `d`/`diameter`/`r`/`radius` and/or ISO coarse metric `thread="M<n>"`.
+ * Auto-resolves standard tap-drill diameter when `d=` is omitted; rejects unknown threads or `d=` mismatches.
+ */
+export function resolveHoleDiameter(
+  kv: Readonly<Record<string, string>>,
+  env: Readonly<Record<string, number>>,
+): number {
+  const explicitRaw = kv.d ?? kv.diameter;
+  const radiusRaw = kv.r ?? kv.radius;
+  const hasExplicit = explicitRaw !== undefined || radiusRaw !== undefined;
+  const explicitD = explicitRaw !== undefined
+    ? evalLengthExpr(explicitRaw, env, 'hole d')
+    : radiusRaw !== undefined
+      ? evalLengthExpr(radiusRaw, env, 'hole r') * 2
+      : NaN;
+
+  if (kv.thread === undefined) {
+    if (!Number.isFinite(explicitD) || explicitD <= 0) throw new Error('hole requires positive d');
+    return explicitD;
+  }
+
+  const normalized = kv.thread.replace(/^(["'])(.*)\1$/, '$2').trim().toUpperCase();
+  const tapDrill = Object.prototype.hasOwnProperty.call(ISO_METRIC_TAP_DRILL_MM, normalized)
+    ? ISO_METRIC_TAP_DRILL_MM[normalized]
+    : undefined;
+  if (tapDrill === undefined) {
+    throw new Error(
+      `Unknown hole thread "${kv.thread}" (supported ISO coarse metric threads: ${ISO_METRIC_THREAD_LIST})`,
+    );
+  }
+  if (!hasExplicit) return tapDrill;
+  if (!Number.isFinite(explicitD) || explicitD <= 0) {
+    throw new Error('hole requires positive d');
+  }
+  if (Math.abs(explicitD - tapDrill) > 0.05) {
+    throw new Error(
+      `hole thread="${normalized}" expects tap-drill diameter d=${tapDrill} mm, but got d=${explicitD} mm`,
+    );
+  }
+  return explicitD;
+}
+
 /**
  * Parses `hole at=` accepting either 2D `[u, v]` (in the plane perpendicular to `axis`)
  * or 3D `[x, y, z]`, returning both the 3D `at` and 2D `center` coordinates (#6080).
@@ -433,6 +492,40 @@ export function parseHoleAtAndCenter(
   const at = parseVec3(atRaw, env, [0, 0, 0], 'length', 'hole at');
   const center: [number, number] = axis === 'x' ? [at[1], at[2]] : axis === 'y' ? [at[0], at[2]] : [at[0], at[1]];
   return { at, center };
+}
+
+/**
+ * Parses `hole at=` accepting either a single coordinate (`[u, v]` / `[x, y, z]`)
+ * or a non-empty list of coordinates (`[[x1, y1, z1], [x2, y2, z2], ...]`).
+ */
+export function parseHoleAtList(
+  atRaw: string | undefined,
+  axis: 'x' | 'y' | 'z',
+  env: Readonly<Record<string, number>>,
+): ReadonlyArray<{ readonly at: [number, number, number]; readonly center: [number, number] }> {
+  if (atRaw === undefined) return [parseHoleAtAndCenter(undefined, axis, env)];
+  const trimmed = atRaw.trim();
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    return [parseHoleAtAndCenter(trimmed, axis, env)];
+  }
+  const inner = trimmed.slice(1, -1).trim();
+  if (!inner) {
+    throw new Error('hole at=[] must not be empty');
+  }
+  const parts = splitTopLevelCommas(inner);
+  if (!parts.some((p) => p.trim().startsWith('['))) {
+    return [parseHoleAtAndCenter(trimmed, axis, env)];
+  }
+  if (/,\s*$/.test(inner)) {
+    throw new Error(`Invalid trailing comma in hole at=${trimmed}`);
+  }
+  return parts.map((part, idx) => {
+    const ptTrim = part.trim();
+    if (!ptTrim || !ptTrim.startsWith('[') || !ptTrim.endsWith(']')) {
+      throw new Error(`Invalid hole at[${idx}] coordinate "${ptTrim}" (expected [x,y,z] or [u,v])`);
+    }
+    return parseHoleAtAndCenter(ptTrim, axis, env);
+  });
 }
 
 export interface ParsedHoleCountersink {

@@ -3781,3 +3781,139 @@ test('#6361 unplaced and placed part BOM metadata (process/finish_spec/tol) surv
   assert.equal(m2.instances[0].process, 'CNC "5-axis"');
   assert.equal(m2.instances[0].tol, 'ISO 2768-f');
 });
+
+test('hole thread="M<n>" resolves ISO coarse metric tap-drill diameters and rejects unknown or mismatched d= (#6370)', () => {
+  const plateVol = 60 * 60 * 10;
+  const tapDrills: ReadonlyArray<[string, number]> = [
+    ['M2', 1.6],
+    ['M2.5', 2.05],
+    ['M3', 2.5],
+    ['M4', 3.3],
+    ['M5', 4.2],
+    ['M6', 5.0],
+    ['M8', 6.8],
+    ['M10', 8.5],
+    ['M12', 10.2],
+    ['M16', 14.0],
+    ['M20', 17.5],
+  ];
+
+  for (const [spec, tapD] of tapDrills) {
+    const res = compileBarocad([
+      'box b size=[60, 60, 10]',
+      `hole b thread="${spec}" through=true at=[0, 0, 0] axis=z`,
+    ].join('\n'));
+    assert.equal(res.ok, true, `${spec} failed: ${res.ok ? '' : [...res.errors, ...res.kernelErrors].join('; ')}`);
+    if (!res.ok) continue;
+    const expectedVol = plateVol - Math.PI * (tapD / 2) ** 2 * 10;
+    const actualVol = res.evalResult.bodies[0].volume ?? 0;
+    assert.ok(
+      Math.abs(actualVol - expectedVol) < 0.5,
+      `${spec} (d=${tapD}): expected vol ${expectedVol.toFixed(3)}, got ${actualVol.toFixed(3)}`,
+    );
+    const holeNode = res.doc.nodes.find((n) => n.kind === 'hole');
+    assert.ok(holeNode && holeNode.kind === 'hole', `${spec}: expected hole node`);
+    assert.ok(Math.abs(Number(holeNode.radius) - tapD / 2) < 1e-6, `${spec}: expected radius ${tapD / 2}, got ${holeNode.radius}`);
+  }
+
+  // Case-insensitive & unquoted thread spec plus explicit matching d=
+  const m4Match = compileBarocad([
+    'box b size=[40, 40, 10]',
+    'hole b thread="m4" d=3.3 through=true at=[0, 0, 0]',
+  ].join('\n'));
+  assert.equal(m4Match.ok, true, m4Match.ok ? '' : [...m4Match.errors, ...m4Match.kernelErrors].join('; '));
+  if (m4Match.ok) {
+    const expectedM4 = 40 * 40 * 10 - Math.PI * (3.3 / 2) ** 2 * 10;
+    assert.ok(Math.abs((m4Match.evalResult.bodies[0].volume ?? 0) - expectedM4) < 0.5);
+    const decompiled = decompileStudioDocToBarocad(m4Match.doc);
+    assert.ok(decompiled.includes('d=3.3'), `decompiled should emit resolved d=3.3:\n${decompiled}`);
+    const recompiled = compileBarocad(decompiled);
+    assert.equal(recompiled.ok, true, recompiled.ok ? '' : [...recompiled.errors, ...recompiled.kernelErrors].join('; '));
+    if (recompiled.ok) {
+      assert.ok(Math.abs((recompiled.evalResult.bodies[0].volume ?? 0) - expectedM4) < 0.5);
+    }
+  }
+
+  // Unknown thread specs rejected clearly
+  for (const badThread of ['"M7"', '"M99"', '"UNC1/4"', '""']) {
+    const res = compileBarocad([
+      'box b size=[40, 40, 10]',
+      `hole b thread=${badThread} through=true at=[0, 0, 0]`,
+    ].join('\n'));
+    assert.equal(res.ok, false, `expected failure for thread=${badThread}`);
+    assert.match(res.errors.join(' '), /Unknown hole thread/i);
+  }
+
+  // Mismatched explicit d= rejected clearly
+  for (const badD of ['4', '6', '2.5']) {
+    const res = compileBarocad([
+      'box b size=[40, 40, 10]',
+      `hole b thread="M4" d=${badD} through=true at=[0, 0, 0]`,
+    ].join('\n'));
+    assert.equal(res.ok, false, `expected mismatch failure for thread="M4" d=${badD}`);
+    assert.match(res.errors.join(' '), /expects tap-drill diameter d=3\.3/i);
+  }
+});
+
+test('hole at=[[x1,y1,z1],[x2,y2,z2],...] cuts all holes, rejects empty/malformed lists, and round-trips via decompile (#6370)', () => {
+  const plateVol = 80 * 40 * 10;
+  const singleHoleVol = Math.PI * (3.3 / 2) ** 2 * 10;
+
+  // Multi-coordinate 3D list combined with thread="M4"
+  const multiRes = compileBarocad([
+    'box b size=[80, 40, 10]',
+    'hole b thread="M4" through=true at=[[-25, -10, 0], [0, 0, 0], [25, 10, 0]] axis=z',
+  ].join('\n'));
+  assert.equal(multiRes.ok, true, multiRes.ok ? '' : [...multiRes.errors, ...multiRes.kernelErrors].join('; '));
+  if (!multiRes.ok) return;
+  const expectedMultiVol = plateVol - 3 * singleHoleVol;
+  const actualMultiVol = multiRes.evalResult.bodies[0].volume ?? 0;
+  assert.ok(
+    Math.abs(actualMultiVol - expectedMultiVol) < 1.0,
+    `expected multi-hole vol ${expectedMultiVol.toFixed(3)}, got ${actualMultiVol.toFixed(3)}`,
+  );
+  const holeNodes = multiRes.doc.nodes.filter((n) => n.kind === 'hole');
+  assert.equal(holeNodes.length, 3, `expected 3 hole nodes, got ${holeNodes.length}`);
+
+  // Decompile -> recompile round-trip preserves all 3 holes & exact volume
+  const dsl = decompileStudioDocToBarocad(multiRes.doc);
+  const reRes = compileBarocad(dsl);
+  assert.equal(reRes.ok, true, reRes.ok ? '' : [...reRes.errors, ...reRes.kernelErrors].join('; '));
+  if (!reRes.ok) return;
+  const reVol = reRes.evalResult.bodies[0].volume ?? 0;
+  assert.ok(Math.abs(reVol - actualMultiVol) < 1e-2, `round-trip volume drift: ${actualMultiVol} vs ${reVol}`);
+  assert.equal(reRes.doc.nodes.filter((n) => n.kind === 'hole').length, 3);
+
+  // Single-element nested list and plain single [x,y,z] remain identical
+  const singleNested = compileBarocad([
+    'box b size=[40, 40, 10]',
+    'hole b d=5 through=true at=[[10, 5, 0]] axis=z',
+  ].join('\n'));
+  assert.equal(singleNested.ok, true, singleNested.ok ? '' : [...singleNested.errors, ...singleNested.kernelErrors].join('; '));
+  const singlePlain = compileBarocad([
+    'box b size=[40, 40, 10]',
+    'hole b d=5 through=true at=[10, 5, 0] axis=z',
+  ].join('\n'));
+  assert.equal(singlePlain.ok, true, singlePlain.ok ? '' : [...singlePlain.errors, ...singlePlain.kernelErrors].join('; '));
+  if (singleNested.ok && singlePlain.ok) {
+    assert.ok(
+      Math.abs((singleNested.evalResult.bodies[0].volume ?? 0) - (singlePlain.evalResult.bodies[0].volume ?? 0)) < 1e-3,
+    );
+  }
+
+  // Empty and malformed at= lists rejected clearly
+  const badAtCases = [
+    'at=[]',
+    'at=[[10, 0, 0],]',
+    'at=[[10, 0, 0], foo]',
+    'at=[[10, 0, 0], , [-10, 0, 0]]',
+    'at=[[10]]',
+  ];
+  for (const badAt of badAtCases) {
+    const res = compileBarocad([
+      'box b size=[60, 40, 10]',
+      `hole b d=4 through=true ${badAt} axis=z`,
+    ].join('\n'));
+    assert.equal(res.ok, false, `expected failure for ${badAt}`);
+  }
+});

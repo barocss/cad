@@ -23,7 +23,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   hole: {
     name: 'hole',
     domain: 'enclosure',
-    keys: ['d', 'axis', 'at', 'through', 'depth', 'cb_d', 'cb_depth', 'cs_d', 'cs_angle', 'side'],
+    keys: ['d', 'thread', 'axis', 'at', 'through', 'depth', 'cb_d', 'cb_depth', 'cs_d', 'cs_angle', 'side'],
     aliases: {
       diameter: 'd',
       r: 'd',

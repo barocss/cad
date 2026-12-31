@@ -168,6 +168,7 @@ export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
   'diameter',
   'r',
   'radius',
+  'thread',
   'axis',
   'at',
   'through',
