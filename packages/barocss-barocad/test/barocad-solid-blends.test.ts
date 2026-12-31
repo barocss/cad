@@ -4215,3 +4215,161 @@ test('extrude draft= and rib draft= closed-form volumes, draft=0 parity, round-t
     }
   }
 });
+
+test('explode radial=true scales 3D vectors from center or from= anchor, grounds by default, moves attached decals, and validates options (#6386)', () => {
+  const boundsOf = (doc: ReturnType<typeof compileBarocad> extends { doc: infer D } ? D : never, nameSubstr: string) => {
+    const evalRes = evaluateDoc(doc, 1);
+    assert.equal(evalRes.ok, true);
+    if (!evalRes.ok) throw new Error('eval failed');
+    const b = evalRes.bodies.find((entry) => (doc.bodies?.[entry.key]?.name ?? '').includes(nameSubstr));
+    assert.ok(b, `missing body matching "${nameSubstr}"`);
+    const pos = b.mesh.positions;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let i = 0; i + 2 < pos.length; i += 3) {
+      if (pos[i] < minX) minX = pos[i];
+      if (pos[i] > maxX) maxX = pos[i];
+      if (pos[i + 1] < minY) minY = pos[i + 1];
+      if (pos[i + 1] > maxY) maxY = pos[i + 1];
+      if (pos[i + 2] < minZ) minZ = pos[i + 2];
+      if (pos[i + 2] > maxZ) maxZ = pos[i + 2];
+    }
+    return {
+      key: b.key,
+      minX, minY, minZ,
+      maxX, maxY, maxZ,
+      cx: 0.5 * (minX + maxX),
+      cy: 0.5 * (minY + maxY),
+      cz: 0.5 * (minZ + maxZ),
+    };
+  };
+
+  // 1. Radial ring distance scaling around assembly center (default factor=1.5 and explicit factor=2.0)
+  const ringBase = `
+part arm:
+  box b size=[10, 10, 10] anchor=base
+place arm as p_px at=[20, 0, 0]
+place arm as p_nx at=[-20, 0, 0]
+place arm as p_py at=[0, 20, 0]
+place arm as p_ny at=[0, -20, 0]
+`;
+  const ringDefault = compileBarocad(`${ringBase}\nexplode radial=true\n`);
+  assert.equal(ringDefault.ok, true, ringDefault.ok ? '' : ringDefault.errors.join('; '));
+  if (ringDefault.ok) {
+    assert.equal(ringDefault.kernelErrors.length, 0);
+    // factor=1.5 -> center (0,0,5) -> [20,0,5] moves by (20-0)*0.5 = +10 -> cx=30
+    assert.ok(Math.abs(boundsOf(ringDefault.doc, 'p_px.').cx - 30) < 1e-3);
+    assert.ok(Math.abs(boundsOf(ringDefault.doc, 'p_nx.').cx - -30) < 1e-3);
+    assert.ok(Math.abs(boundsOf(ringDefault.doc, 'p_py.').cy - 30) < 1e-3);
+    assert.ok(Math.abs(boundsOf(ringDefault.doc, 'p_ny.').cy - -30) < 1e-3);
+    assert.ok(Math.abs(boundsOf(ringDefault.doc, 'p_px.').minZ - 0) < 1e-4);
+  }
+
+  const ringFactor2 = compileBarocad(`${ringBase}\nexplode radial=true factor=2\n`);
+  assert.equal(ringFactor2.ok, true, ringFactor2.ok ? '' : ringFactor2.errors.join('; '));
+  if (ringFactor2.ok) {
+    assert.ok(Math.abs(boundsOf(ringFactor2.doc, 'p_px.').cx - 40) < 1e-3);
+    assert.ok(Math.abs(boundsOf(ringFactor2.doc, 'p_ny.').cy - -40) < 1e-3);
+  }
+
+  // 2. from= anchor stays fixed when it is the lowest part
+  const anchorRes = compileBarocad(`
+part hub:
+  box h size=[10, 10, 10] anchor=base
+part sat:
+  box s size=[10, 10, 10] anchor=base
+place hub as h0 at=[0, 0, 0]
+place sat as s1 at=[20, 0, 10]
+place sat as s2 at=[0, 20, 20]
+explode radial=true factor=2 from=h0
+check min_z >= 0
+check grounded == true
+`);
+  assert.equal(anchorRes.ok, true, anchorRes.ok ? '' : anchorRes.errors.join('; '));
+  if (anchorRes.ok) {
+    assert.equal(anchorRes.checks[0].passed, true);
+    assert.equal(anchorRes.checks[1].passed, true);
+    const h0 = boundsOf(anchorRes.doc, 'h0.');
+    const s1 = boundsOf(anchorRes.doc, 's1.');
+    const s2 = boundsOf(anchorRes.doc, 's2.');
+    // h0 center (0,0,5) stays fixed at (0,0,5)
+    assert.ok(Math.abs(h0.cx - 0) < 1e-3 && Math.abs(h0.cy - 0) < 1e-3 && Math.abs(h0.cz - 5) < 1e-3);
+    // s1 center (20,0,15) -> delta=(20,0,10) -> (40,0,25)
+    assert.ok(Math.abs(s1.cx - 40) < 1e-3 && Math.abs(s1.cy - 0) < 1e-3 && Math.abs(s1.cz - 25) < 1e-3);
+    // s2 center (0,20,25) -> delta=(0,20,20) -> (0,40,45)
+    assert.ok(Math.abs(s2.cx - 0) < 1e-3 && Math.abs(s2.cy - 40) < 1e-3 && Math.abs(s2.cz - 45) < 1e-3);
+  }
+
+  // 3. z_ground=true (default) vs z_ground=false when an upper anchor pushes lower part below z=0
+  const levelBase = `
+part base_p:
+  box b size=[20, 20, 10] anchor=base
+part top_p:
+  box t size=[10, 10, 10] anchor=base
+place base_p as b0 at=[0, 0, 0]
+place top_p as t0 at=[10, 0, 20]
+`;
+  const zGrounded = compileBarocad(`${levelBase}\nexplode radial=true factor=2 from=t0\ncheck min_z >= 0\ncheck grounded == true\n`);
+  assert.equal(zGrounded.ok, true, zGrounded.ok ? '' : zGrounded.errors.join('; '));
+  if (zGrounded.ok) {
+    assert.equal(zGrounded.checks[0].passed, true);
+    assert.equal(zGrounded.checks[1].passed, true);
+    const b0 = boundsOf(zGrounded.doc, 'b0.');
+    const t0 = boundsOf(zGrounded.doc, 't0.');
+    // Raw delta for b0 is (0-10, 0-0, 5-25) = (-10, 0, -20) -> minZ=-20 -> zLift=+20
+    assert.ok(Math.abs(b0.minZ - 0) < 1e-3, `expected b0 minZ=0, got ${b0.minZ}`);
+    assert.ok(Math.abs(b0.cx - -10) < 1e-3, `expected b0 cx=-10, got ${b0.cx}`);
+    assert.ok(Math.abs(t0.minZ - 40) < 1e-3, `expected t0 minZ=40, got ${t0.minZ}`);
+  }
+
+  const zRaw = compileBarocad(`${levelBase}\nexplode radial=true factor=2 from=t0 z_ground=false\n`);
+  assert.equal(zRaw.ok, true, zRaw.ok ? '' : zRaw.errors.join('; '));
+  if (zRaw.ok) {
+    const b0 = boundsOf(zRaw.doc, 'b0.');
+    const t0 = boundsOf(zRaw.doc, 't0.');
+    assert.ok(Math.abs(b0.minZ - -20) < 1e-3, `expected raw b0 minZ=-20, got ${b0.minZ}`);
+    assert.ok(Math.abs(t0.minZ - 20) < 1e-3, `expected raw t0 minZ=20, got ${t0.minZ}`);
+  }
+
+  // 4. Attached decal stays glued to its radially exploded host
+  const decalRes = compileBarocad(`
+material ink_white base="#f0f2f5" metalness=0.0 roughness=0.45
+part base_plate:
+  box base_body size=[60, 50, 8] at=[0, 0, 4]
+part lid_plate:
+  box lid_body size=[48, 40, 4] at=[0, 0, 2]
+  engrave lid_body text="RAD" face=top size=9 depth=0.3 mode=decal material=ink_white at=[0, 0]
+place base_plate as base
+place lid_plate as lid at=[30, 0, 8]
+explode radial=true factor=2 from=base
+`);
+  assert.equal(decalRes.ok, true, decalRes.ok ? '' : decalRes.errors.join('; '));
+  if (decalRes.ok) {
+    const base = boundsOf(decalRes.doc, 'base.base_body');
+    const lid = boundsOf(decalRes.doc, 'lid.lid_body');
+    const decal = boundsOf(decalRes.doc, '__text_decal_lid_body');
+    assert.ok(Math.abs(base.cx - 0) < 1e-3);
+    assert.ok(Math.abs(lid.cx - 60) < 1e-3, `expected lid cx=60, got ${lid.cx}`);
+    assert.ok(decal.minX >= lid.minX - 1e-3 && decal.maxX <= lid.maxX + 1e-3, `decal X outside lid`);
+    assert.ok(decal.minY >= lid.minY - 1e-3 && decal.maxY <= lid.maxY + 1e-3, `decal Y outside lid`);
+    assert.ok(decal.minZ >= lid.maxZ - 0.1 && decal.minZ <= lid.maxZ + 0.5, `decal Z ${decal.minZ} not on lid top ${lid.maxZ}`);
+    assert.equal(decalRes.doc.render?.materials?.[`barocad:decal:${decal.key}`], lid.key);
+  }
+
+  // 5. Validation refusals
+  for (const [badSrc, pattern] of [
+    ['box a size=[10,10,10]\nexplode radial=true grid=true', /cannot combine radial=true with grid=true or axis=/i],
+    ['box a size=[10,10,10]\nexplode radial=true axis=x', /cannot combine radial=true with grid=true or axis=/i],
+    ['box a size=[10,10,10]\nexplode radial=true gap=10', /does not accept gap=/i],
+    ['box a size=[10,10,10]\nexplode radial=true factor=0.5', /finite scalar >= 1\.0/i],
+    ['box a size=[10,10,10]\nexplode radial=true from=missing', /did not match any solid body/i],
+    ['box a size=[10,10,10]\nexplode radial=true from=""', /non-empty part or instance id/i],
+    ['box a size=[10,10,10]\nexplode radial=false', /requires either grid=true, radial=true, or axis=/i],
+  ] as const) {
+    const bad = compileBarocad(badSrc);
+    assert.equal(bad.ok, false, `expected failure for: ${badSrc}`);
+    if (!bad.ok) {
+      assert.match(bad.errors[0]!, pattern, `unexpected error for "${badSrc}": ${bad.errors[0]}`);
+    }
+  }
+});
