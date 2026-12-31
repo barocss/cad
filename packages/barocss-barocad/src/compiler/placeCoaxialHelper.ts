@@ -1,7 +1,10 @@
 import type { BarocadFaceDirection } from '../types.js';
-import type { Aabb3Tuple } from './placeTransforms.js';
-import { computeAabbFromSliceBody } from './placeTransforms.js';
 import type { BodyRecord, PlaceCoaxialSpec, PlaceStatement, SliceEvaluatorContext } from './types.js';
+
+export interface CoaxialAabb3Tuple {
+  readonly min: readonly [number, number, number];
+  readonly max: readonly [number, number, number];
+}
 
 const COAXIAL_HOST_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const COAXIAL_REF_RE = /^[A-Za-z_][A-Za-z0-9_#-]*$/;
@@ -28,7 +31,7 @@ export interface PlaceCoaxialResolutionHooks {
     partName: string,
     rot: readonly [number, number, number],
     mirror?: 'xy' | 'xz' | 'yz',
-  ) => Aabb3Tuple | null;
+  ) => CoaxialAabb3Tuple | null;
 }
 
 export function faceDirectionToAxis(face: BarocadFaceDirection): 'x' | 'y' | 'z' {
@@ -130,6 +133,7 @@ export function measureEmittedCoaxialAxis(
   prefix: string,
   ref: string,
   preferredAxis: 'x' | 'y' | 'z' = 'z',
+  measureHostAabb?: (targetPrefix: string) => CoaxialAabb3Tuple | null,
 ): CoaxialAxisResult {
   const childPrefix = `${prefix}.`;
   const hostRecords: BodyRecord[] = [];
@@ -148,21 +152,8 @@ export function measureEmittedCoaxialAxis(
 
   const lower = ref.toLowerCase();
   if (lower === 'axis') {
-    let minX = Infinity, minY = Infinity, minZ = Infinity;
-    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-    for (const rec of hostRecords) {
-      const sliced = sliceCtx.evaluateTargetSlice(rec.nodeIdx, rec.side ?? 'solid');
-      if (!sliced.ok) continue;
-      const box = computeAabbFromSliceBody(sliced.body);
-      if (!box) continue;
-      if (box.min[0] < minX) minX = box.min[0];
-      if (box.min[1] < minY) minY = box.min[1];
-      if (box.min[2] < minZ) minZ = box.min[2];
-      if (box.max[0] > maxX) maxX = box.max[0];
-      if (box.max[1] > maxY) maxY = box.max[1];
-      if (box.max[2] > maxZ) maxZ = box.max[2];
-    }
-    if (!Number.isFinite(minX)) {
+    const box = measureHostAabb?.(prefix) ?? null;
+    if (!box) {
       return {
         ok: false,
         reason: 'missing_ref',
@@ -172,7 +163,11 @@ export function measureEmittedCoaxialAxis(
     return {
       ok: true,
       info: {
-        origin: [0.5 * (minX + maxX), 0.5 * (minY + maxY), 0.5 * (minZ + maxZ)],
+        origin: [
+          0.5 * (box.min[0] + box.max[0]),
+          0.5 * (box.min[1] + box.max[1]),
+          0.5 * (box.min[2] + box.max[2]),
+        ],
         axis: coaxialAxisUnitVec(preferredAxis),
       },
     };
@@ -277,7 +272,7 @@ export function measureEmittedCoaxialAxis(
  */
 export function alignPoseToCoaxialAxis(
   baseAt: readonly [number, number, number],
-  tpl: Aabb3Tuple,
+  tpl: CoaxialAabb3Tuple,
   hostAxis: CoaxialAxisInfo,
   preserveAxial: boolean,
 ): [number, number, number] {

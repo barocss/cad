@@ -323,7 +323,14 @@ function compileBarocadInternal(
       validateSubassemblyAnchors: true,
       measureTargetWorldAabb: (prefix) => measureEmittedTargetAabb(emittedBodies, sliceCtx, prefix),
       measureTargetCoaxialAxis: (prefix, ref, preferredAxis) =>
-        measureEmittedCoaxialAxis(emittedBodies, sliceCtx, prefix, ref, preferredAxis),
+        measureEmittedCoaxialAxis(
+          emittedBodies,
+          sliceCtx,
+          prefix,
+          ref,
+          preferredAxis,
+          (targetPrefix) => measureEmittedTargetAabb(emittedBodies, sliceCtx, targetPrefix),
+        ),
       measureTemplateRotatedAabb,
     },
   );
