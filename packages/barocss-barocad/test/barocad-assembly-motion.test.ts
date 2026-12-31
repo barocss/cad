@@ -8,6 +8,7 @@ import { exportUsd } from '@barocss/cad-model/robot/usd';
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { partBrepsBarocadDocCached } from '../src/compiler/sliceEvalCache.ts';
 import { measureEmittedTargetAabb } from '../src/compiler/placeTransforms.ts';
+import { applyVariantOverrides, extractVariantBlocks } from '../src/compiler/variantBuilder.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
@@ -4432,5 +4433,351 @@ test('mirror across declared plane datums supports xy/xz/yz offsets, variant ove
   assert.equal(nonFiniteErr.ok, false);
   if (!nonFiniteErr.ok) {
     assert.match(nonFiniteErr.errors.join('\n'), /finite|NaN|Unknown|offset/i);
+  }
+});
+
+test('variant suppress and override material= work end-to-end with strict validation (#6383)', () => {
+  const src = [
+    'material alu_raw base="#cbd5e1" metalness=0.85 roughness=0.25',
+    'material abs_black base="#18181b" metalness=0.05 roughness=0.55',
+    'material titanium_satin base="#9ca3af" metalness=0.9 roughness=0.3',
+    'param H = 24',
+    'box housing size=[40, 30, H] material=alu_raw',
+    'box heatsink size=[20, 20, 6] at=[0, 0, H/2 + 3] material=alu_raw',
+    'box badge size=[10, 4, 1] at=[0, 15, 0] material=alu_raw',
+    'variant lite:',
+    '  param H = 20',
+    '  suppress heatsink, badge',
+    '  override housing material=abs_black',
+    'variant pro:',
+    '  param H = 28',
+    '  override housing material=titanium_satin',
+  ].join('\n');
+
+  // Default variant is unaffected: all 3 bodies present with H=24 and alu_raw
+  const baseRes = compileBarocad(src);
+  assert.equal(baseRes.ok, true, baseRes.ok ? '' : baseRes.errors.join('; '));
+  if (baseRes.ok) {
+    assert.deepEqual(baseRes.variants, ['lite', 'pro']);
+    assert.equal(baseRes.evaluatedBodyCount, 3);
+    const ev = evaluateDoc(baseRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const housing = ev.bodies.find((b) => baseRes.doc.bodies?.[b.key]?.name === 'housing');
+      assert.ok(housing);
+      const height = housing.mesh.bounds.max[2] - housing.mesh.bounds.min[2];
+      assert.ok(Math.abs(height - 24) < 1e-4, `expected base H=24, got ${height}`);
+      assert.equal(baseRes.render?.bodyAppearances?.[housing.key]?.color, '#cbd5e1');
+    }
+  }
+
+  // variant lite: H=20, heatsink & badge suppressed (1 body left), housing overridden to abs_black
+  const liteRes = compileBarocad(src, undefined, { variant: 'lite' });
+  assert.equal(liteRes.ok, true, liteRes.ok ? '' : liteRes.errors.join('; '));
+  if (liteRes.ok) {
+    assert.equal(liteRes.evaluatedBodyCount, 1);
+    const ev = evaluateDoc(liteRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const housing = ev.bodies[0];
+      assert.equal(liteRes.doc.bodies?.[housing.key]?.name, 'housing');
+      const height = housing.mesh.bounds.max[2] - housing.mesh.bounds.min[2];
+      assert.ok(Math.abs(height - 20) < 1e-4, `expected lite H=20, got ${height}`);
+      assert.equal(liteRes.render?.bodyAppearances?.[housing.key]?.color, '#18181b');
+    }
+  }
+
+  // variant pro: H=28, all 3 bodies kept, housing overridden to titanium_satin
+  const proRes = compileBarocad(src, undefined, { variant: 'pro' });
+  assert.equal(proRes.ok, true, proRes.ok ? '' : proRes.errors.join('; '));
+  if (proRes.ok) {
+    assert.equal(proRes.evaluatedBodyCount, 3);
+    const ev = evaluateDoc(proRes.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const housing = ev.bodies.find((b) => proRes.doc.bodies?.[b.key]?.name === 'housing');
+      assert.ok(housing);
+      const height = housing.mesh.bounds.max[2] - housing.mesh.bounds.min[2];
+      assert.ok(Math.abs(height - 28) < 1e-4, `expected pro H=28, got ${height}`);
+      assert.equal(proRes.render?.bodyAppearances?.[housing.key]?.color, '#9ca3af');
+    }
+  }
+
+  // Validation / refusal cases
+  const emptySuppress = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress',
+  ].join('\n'));
+  assert.equal(emptySuppress.ok, false);
+  if (!emptySuppress.ok) assert.match(emptySuppress.errors[0], /Empty suppress list/i);
+
+  const badSuppressIdent = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress 123bad',
+  ].join('\n'));
+  assert.equal(badSuppressIdent.ok, false);
+  if (!badSuppressIdent.ok) assert.match(badSuppressIdent.errors[0], /Invalid suppress target/i);
+
+  const dupSuppress = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress housing, housing',
+  ].join('\n'));
+  assert.equal(dupSuppress.ok, false);
+  if (!dupSuppress.ok) assert.match(dupSuppress.errors[0], /Duplicate suppress target/i);
+
+  const unknownSuppress = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress ghost',
+  ].join('\n'), undefined, { variant: 'v' });
+  assert.equal(unknownSuppress.ok, false);
+  if (!unknownSuppress.ok) assert.match(unknownSuppress.errors[0], /suppresses unknown target "ghost"/i);
+
+  const badOverrideKey = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  override housing color="#fff"',
+  ].join('\n'));
+  assert.equal(badOverrideKey.ok, false);
+  if (!badOverrideKey.ok) assert.match(badOverrideKey.errors[0], /Unsupported override key "color"/i);
+
+  const badOverrideSyntax = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  override housing',
+  ].join('\n'));
+  assert.equal(badOverrideSyntax.ok, false);
+  if (!badOverrideSyntax.ok) assert.match(badOverrideSyntax.errors[0], /Invalid override/i);
+
+  const unknownOverride = compileBarocad([
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  override ghost material=abs_black',
+  ].join('\n'), undefined, { variant: 'v' });
+  assert.equal(unknownOverride.ok, false);
+  if (!unknownOverride.ok) assert.match(unknownOverride.errors[0], /overrides unknown target "ghost"/i);
+
+  const conflictSuppressOverride = compileBarocad([
+    'material abs_black base="#18181b"',
+    'box housing size=[10, 10, 10]',
+    'variant v:',
+    '  suppress housing',
+    '  override housing material=abs_black',
+  ].join('\n'), undefined, { variant: 'v' });
+  assert.equal(conflictSuppressOverride.ok, false);
+  if (!conflictSuppressOverride.ok) assert.match(conflictSuppressOverride.errors[0], /cannot override material on suppressed target "housing"/i);
+
+  // Prototype-key safety on suppress / override targets
+  for (const protoKey of ['__proto__', 'constructor', 'toString']) {
+    const protoRes = compileBarocad([
+      'box housing size=[10, 10, 10]',
+      'variant v:',
+      `  suppress ${protoKey}`,
+    ].join('\n'), undefined, { variant: 'v' });
+    assert.equal(protoRes.ok, false);
+    if (!protoRes.ok) {
+      assert.match(protoRes.errors[0], new RegExp(`suppresses unknown target "${protoKey}"`));
+    }
+  }
+
+  // Unit check: line-level suppress & override on `part <id>:` headers and `place ... as <alias>` statements
+  const errs: string[] = [];
+  const extracted = extractVariantBlocks([
+    { lineNo: 1, indent: 0, text: 'part housing material=alu_raw:' },
+    { lineNo: 2, indent: 2, text: 'box h size=[10, 10, 10]' },
+    { lineNo: 3, indent: 0, text: 'part heatsink:' },
+    { lineNo: 4, indent: 2, text: 'box f size=[4, 4, 4]' },
+    { lineNo: 5, indent: 0, text: 'place heatsink as hs_top at=[0, 0, 10]' },
+    { lineNo: 6, indent: 0, text: 'place housing as case_main at=[0, 0, 0]' },
+    { lineNo: 7, indent: 0, text: 'variant lite:' },
+    { lineNo: 8, indent: 2, text: 'suppress hs_top' },
+    { lineNo: 9, indent: 2, text: 'override housing material=abs_black' },
+    { lineNo: 10, indent: 2, text: 'override case_main material=titanium_satin' },
+  ], errs);
+  assert.deepEqual(errs, []);
+  const applied = applyVariantOverrides(
+    extracted.remainingLines,
+    extracted.variants,
+    extracted.variantNames,
+    'lite',
+    errs,
+  );
+  assert.deepEqual(errs, []);
+  assert.equal(applied.some((l) => l.text.includes('hs_top')), false);
+  assert.equal(applied[0].text, 'part housing material=abs_black:');
+  const caseLine = applied.find((l) => l.text.includes('case_main'));
+  assert.equal(caseLine?.text, 'place housing as case_main at=[0, 0, 0] material=titanium_satin');
+
+  // End-to-end compileBarocad with part + place + suppress + override material= (#6383 exact syntax)
+  const asmSrc = [
+    'material alu_raw base="#cbd5e1" metalness=0.85 roughness=0.25',
+    'material abs_black base="#18181b" metalness=0.05 roughness=0.55',
+    'material titanium_satin base="#9ca3af" metalness=0.9 roughness=0.3',
+    'param H = 24',
+    'part housing material=alu_raw:',
+    '  box body size=[40, 30, H]',
+    'part heatsink material=alu_raw:',
+    '  box fin size=[20, 20, 6] at=[0, 0, H/2 + 3]',
+    'part badge material=alu_raw:',
+    '  box plate size=[10, 4, 1] at=[0, 15, 0]',
+    'place housing',
+    'place heatsink',
+    'place badge',
+    'variant lite:',
+    '  param H = 20',
+    '  suppress heatsink, badge',
+    '  override housing material=abs_black',
+    'variant pro:',
+    '  param H = 28',
+    '  override housing material=titanium_satin',
+  ].join('\n');
+
+  const asmBase = compileBarocad(asmSrc);
+  assert.equal(asmBase.ok, true, asmBase.ok ? '' : asmBase.errors.join('; '));
+  if (asmBase.ok) {
+    assert.equal(asmBase.evaluatedBodyCount, 3);
+    assert.deepEqual(asmBase.variants, ['lite', 'pro']);
+  }
+
+  const asmLite = compileBarocad(asmSrc, undefined, { variant: 'lite' });
+  assert.equal(asmLite.ok, true, asmLite.ok ? '' : asmLite.errors.join('; '));
+  if (asmLite.ok) {
+    assert.equal(asmLite.evaluatedBodyCount, 1);
+    const ev = evaluateDoc(asmLite.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const h = ev.bodies[0];
+      assert.ok(Math.abs(h.mesh.bounds.max[2] - h.mesh.bounds.min[2] - 20) < 1e-4);
+      assert.equal(asmLite.render?.bodyAppearances?.[h.key]?.color, '#18181b');
+    }
+  }
+
+  const asmPro = compileBarocad(asmSrc, undefined, { variant: 'pro' });
+  assert.equal(asmPro.ok, true, asmPro.ok ? '' : asmPro.errors.join('; '));
+  if (asmPro.ok) {
+    assert.equal(asmPro.evaluatedBodyCount, 3);
+    const ev = evaluateDoc(asmPro.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const h = ev.bodies.find((b) => asmPro.doc.bodies?.[b.key]?.name?.includes('housing'));
+      assert.ok(h);
+      assert.ok(Math.abs(h.mesh.bounds.max[2] - h.mesh.bounds.min[2] - 28) < 1e-4);
+      assert.equal(asmPro.render?.bodyAppearances?.[h.key]?.color, '#9ca3af');
+    }
+  }
+
+  // Mate referencing a suppressed part is rejected with a clear diagnostic
+  const mateSuppressed = compileBarocad([
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'part heatsink:',
+    '  box f size=[10, 10, 4] at=[0, 0, 7]',
+    'place housing',
+    'place heatsink',
+    'mate m1 fastened housing heatsink',
+    'variant lite:',
+    '  suppress heatsink',
+  ].join('\n'), undefined, { variant: 'lite' });
+  assert.equal(mateSuppressed.ok, false);
+  if (!mateSuppressed.ok) {
+    assert.match(mateSuppressed.errors.join('\n'), /Mate references suppressed target "heatsink"/i);
+  }
+
+  // Unknown material in override reuses existing material validation
+  const badMatOverride = compileBarocad([
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'place housing',
+    'variant lite:',
+    '  override housing material=unobtanium',
+  ].join('\n'), undefined, { variant: 'lite' });
+  assert.equal(badMatOverride.ok, false);
+  if (!badMatOverride.ok) {
+    assert.match(badMatOverride.errors.join('\n'), /Unknown material "unobtanium"/i);
+  }
+
+  // CE4b regression: suppressing a subassembly must not materialize its orphaned child part template at origin
+  const subSuppressSrc = [
+    'material alu base="#cbd5e1" metalness=0.85 roughness=0.25',
+    'part leg material=alu:',
+    '  box l size=[4, 4, 20]',
+    'part top material=alu:',
+    '  box t size=[40, 40, 4] at=[0, 0, 12]',
+    'subassembly stand:',
+    '  place leg as l1 at=[-10, -10, 0]',
+    '  place leg as l2 at=[10, 10, 0]',
+    'place top',
+    'place stand as s1',
+    'variant headless:',
+    '  suppress stand',
+  ].join('\n');
+  const subBase = compileBarocad(subSuppressSrc);
+  assert.equal(subBase.ok, true, subBase.ok ? '' : subBase.errors.join('; '));
+  if (subBase.ok) assert.equal(subBase.evaluatedBodyCount, 3);
+  const subHeadless = compileBarocad(subSuppressSrc, undefined, { variant: 'headless' });
+  assert.equal(subHeadless.ok, true, subHeadless.ok ? '' : subHeadless.errors.join('; '));
+  if (subHeadless.ok) {
+    assert.equal(subHeadless.evaluatedBodyCount, 1);
+    const names = Object.values(subHeadless.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['top_1.t']);
+  }
+
+  // CE4g regression: suppressing the sole alias of a part must not materialize its unplaced template at origin
+  const soleAliasSrc = [
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'part heatsink:',
+    '  box f size=[10, 10, 4] at=[0, 0, 7]',
+    'place housing as h1',
+    'place heatsink as hs_top',
+    'variant lite:',
+    '  suppress hs_top',
+  ].join('\n');
+  const soleBase = compileBarocad(soleAliasSrc);
+  assert.equal(soleBase.ok, true, soleBase.ok ? '' : soleBase.errors.join('; '));
+  if (soleBase.ok) assert.equal(soleBase.evaluatedBodyCount, 2);
+  const soleLite = compileBarocad(soleAliasSrc, undefined, { variant: 'lite' });
+  assert.equal(soleLite.ok, true, soleLite.ok ? '' : soleLite.errors.join('; '));
+  if (soleLite.ok) {
+    assert.equal(soleLite.evaluatedBodyCount, 1);
+    const names = Object.values(soleLite.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['h1.b']);
+  }
+
+  // Guard: genuinely unplaced standalone part templates (zero refs BEFORE suppression) are preserved
+  const standaloneKept = compileBarocad([
+    'part standalone:',
+    '  box s size=[6, 6, 6] at=[30, 0, 0]',
+    'part temp:',
+    '  box t size=[10, 10, 10]',
+    'place temp as t1',
+    'variant only_standalone:',
+    '  suppress t1',
+  ].join('\n'), undefined, { variant: 'only_standalone' });
+  assert.equal(standaloneKept.ok, true, standaloneKept.ok ? '' : standaloneKept.errors.join('; '));
+  if (standaloneKept.ok) {
+    assert.equal(standaloneKept.evaluatedBodyCount, 1);
+    const names = Object.values(standaloneKept.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['standalone.s']);
+  }
+
+  // CE2b regression: mate referencing alias of a suppressed template reports suppressed target diagnostic
+  const mateAliasSuppressed = compileBarocad([
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'part heatsink:',
+    '  box f size=[10, 10, 4] at=[0, 0, 7]',
+    'place housing as h1',
+    'place heatsink as hs1',
+    'mate m1 fastened h1 hs1',
+    'variant lite:',
+    '  suppress heatsink',
+  ].join('\n'), undefined, { variant: 'lite' });
+  assert.equal(mateAliasSuppressed.ok, false);
+  if (!mateAliasSuppressed.ok) {
+    assert.match(mateAliasSuppressed.errors.join('\n'), /Mate references suppressed target "heatsink"/i);
   }
 });
