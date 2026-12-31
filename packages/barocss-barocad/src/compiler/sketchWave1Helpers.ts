@@ -17,6 +17,7 @@ import {
 } from './parseHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import { applyCurveChainCommand, flushCurveChainSketch } from './sketchCurveChain.js';
+import { materializeGcsSketch } from './sketchWave2Gcs.js';
 import { angleInArcSweep, evalNurbs2D } from './sketchLoopValidation2d.js';
 import {
   buildHoleLoopFromShape,
@@ -116,6 +117,9 @@ function ensureClosedOuterSketch(
       throw new Error(`Close the curve chain with "close" (or "mirror") before applying "${opName}"`);
     }
     flushCurveChainSketch(activeSketch, sketches, failedSketches, errors);
+  }
+  if (activeSketch.gcsState) {
+    materializeGcsSketch(activeSketch, sketches);
   }
   const sk = sketches.get(activeSketch.id);
   if (!sk) {
