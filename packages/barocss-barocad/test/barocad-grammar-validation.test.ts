@@ -6190,3 +6190,111 @@ test('hole cs_d= / cs_angle= compiles, matches closed-form volume, round-trips, 
   assert.ok(BAROCAD_SYSTEM_PROMPT.length < 30_300, `prompt length ${BAROCAD_SYSTEM_PROMPT.length} >= 30300`);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240, 'prompt line exceeded 240 chars');
 });
+
+test('#6292: revolve accepts closed path [[...]] (gap <= 1e-6 mm), rejects degenerate/open paths, and gives accurate remediation hints', () => {
+  // 1. Exact #6292 minimal repro (gap = 0.000 mm): cylinder (r=56, h=12) + frustum (r1=56, r2=48, h=12)
+  const exactReproSrc = [
+    'sketch base_sk on xz:',
+    '  path [[0.0, 0.0], [56.0, 0.0], [56.0, 12.0], [48.0, 24.0], [0.0, 24.0], [0.0, 0.0]]',
+    'revolve base_walnut from base_sk axis=z angle=360',
+  ].join('\n');
+  const exactRes = compileBarocad(exactReproSrc);
+  assert.equal(exactRes.ok, true, exactRes.ok ? '' : exactRes.errors.join('; '));
+  if (!exactRes.ok) return;
+  assert.equal(exactRes.kernelErrors.length, 0);
+  const expectedVol = Math.PI * 56 * 56 * 12 + ((Math.PI * 12) / 3) * (56 * 56 + 56 * 48 + 48 * 48);
+  const evalExact = evaluateDoc(exactRes.doc, 1);
+  assert.equal(evalExact.ok, true);
+  if (!evalExact.ok) return;
+  assert.equal(evalExact.bodies.length, 1);
+  const relErrExact = Math.abs(evalExact.bodies[0].volume - expectedVol) / expectedVol;
+  assert.ok(relErrExact < 1e-4, `expected volume ${expectedVol.toFixed(2)}, got ${evalExact.bodies[0].volume.toFixed(2)} (relErr=${relErrExact.toExponential(2)})`);
+  const brepsExact = partBreps(exactRes.doc);
+  assert.equal(brepsExact.length, 1);
+  const chkExact = checkBrep(brepsExact[0].brep, { strict: true });
+  assert.equal(chkExact.valid, true, `strict checkBrep failed: ${JSON.stringify(chkExact.issues)}`);
+  const rtExact = verifyBarocadRoundTripFixedPoint(exactReproSrc);
+  assert.equal(rtExact.ok, true, `round-trip failed: ${rtExact.errors.join('; ')}`);
+
+  // 2. Closed path (offset from axis r >= 10) with corner_r=2 also revolves cleanly and passes strict checkBrep + round-trip
+  const roundedSrc = [
+    'sketch base_sk on xz:',
+    '  path [[10.0, 0.0], [56.0, 0.0], [56.0, 12.0], [48.0, 24.0], [10.0, 24.0], [10.0, 0.0]] corner_r=2',
+    'revolve base_walnut from base_sk axis=z angle=360',
+  ].join('\n');
+  const roundedRes = compileBarocad(roundedSrc);
+  assert.equal(roundedRes.ok, true, roundedRes.ok ? '' : roundedRes.errors.join('; '));
+  if (roundedRes.ok) {
+    assert.equal(roundedRes.kernelErrors.length, 0);
+    const brepsRounded = partBreps(roundedRes.doc);
+    assert.equal(brepsRounded.length, 1);
+    const chkRounded = checkBrep(brepsRounded[0].brep, { strict: true });
+    assert.equal(chkRounded.valid, true, `rounded strict checkBrep failed: ${JSON.stringify(chkRounded.issues)}`);
+    const rtRounded = verifyBarocadRoundTripFixedPoint(roundedSrc);
+    assert.equal(rtRounded.ok, true, `rounded round-trip failed: ${rtRounded.errors.join('; ')}`);
+  }
+
+  // 3. Near-closed path within tolerance (gap = 5e-7 mm <= 1e-6 mm) succeeds
+  const nearClosedSrc = [
+    'sketch base_sk on xz:',
+    '  path [[0.0, 0.0], [56.0, 0.0], [56.0, 12.0], [48.0, 24.0], [0.0, 24.0], [0.0, 0.0000005]]',
+    'revolve base_walnut from base_sk axis=z angle=360',
+  ].join('\n');
+  const nearRes = compileBarocad(nearClosedSrc);
+  assert.equal(nearRes.ok, true, nearRes.ok ? '' : nearRes.errors.join('; '));
+  if (nearRes.ok) {
+    const evalNear = evaluateDoc(nearRes.doc, 1);
+    assert.equal(evalNear.ok, true);
+    if (evalNear.ok) {
+      const relErrNear = Math.abs(evalNear.bodies[0].volume - expectedVol) / expectedVol;
+      assert.ok(relErrNear < 1e-4, `near-closed volume relErr=${relErrNear.toExponential(2)}`);
+    }
+  }
+
+  // 4. Genuinely open path (gap = 10 mm) is refused with polygon hint (and NEVER impossible "add \"close\"")
+  const openPathSrc = [
+    'sketch open_sk on xz:',
+    '  path [[0.0, 0.0], [56.0, 0.0], [56.0, 12.0], [0.0, 10.0]]',
+    'revolve bad_body from open_sk axis=z angle=360',
+  ].join('\n');
+  const openPathRes = compileBarocad(openPathSrc);
+  assert.equal(openPathRes.ok, false);
+  if (!openPathRes.ok) {
+    assert.match(openPathRes.errors[0], /Cannot revolve open path sketch "open_sk"/);
+    assert.match(openPathRes.errors[0], /gap 10\.000 mm/);
+    assert.match(openPathRes.errors[0], /polygon \[\[\.\.\.\]\]/);
+    assert.doesNotMatch(openPathRes.errors[0], /add "close"/i);
+    assert.equal(openPathRes.diagnostic?.kind, 'geometry_refused');
+    assert.match(openPathRes.diagnostic?.remediation?.hint ?? '', /polygon \[\[\.\.\.\]\]/);
+    assert.doesNotMatch(openPathRes.diagnostic?.remediation?.hint ?? '', /add(?:ing)? "close"/i);
+  }
+
+  // 5. Genuinely open curve-chain (move ... line ...) still hints adding "close"
+  const openChainSrc = [
+    'sketch chain_sk on xz:',
+    '  move [0, 0]',
+    '  line [20, 0]',
+    '  line [20, 10]',
+    'revolve bad_chain from chain_sk axis=z angle=360',
+  ].join('\n');
+  const openChainRes = compileBarocad(openChainSrc);
+  assert.equal(openChainRes.ok, false);
+  if (!openChainRes.ok) {
+    assert.match(openChainRes.errors[0], /Cannot revolve open path sketch "chain_sk"/);
+    assert.match(openChainRes.errors[0], /add "close"/);
+    assert.match(openChainRes.diagnostic?.remediation?.hint ?? '', /adding "close"/);
+  }
+
+  // 6. Degenerate 2-point closed path [[0,0],[5,0],[0,0]] is cleanly refused as zero-area degenerate
+  const degenSrc = [
+    'sketch degen_sk on xz:',
+    '  path [[0, 0], [5, 0], [0, 0]]',
+    'revolve bad_degen from degen_sk axis=z angle=360',
+  ].join('\n');
+  const degenRes = compileBarocad(degenSrc);
+  assert.equal(degenRes.ok, false);
+  if (!degenRes.ok) {
+    assert.match(degenRes.errors[0], /zero-area degenerate/i);
+    assert.equal(degenRes.diagnostic?.kind, 'geometry_refused');
+  }
+});
