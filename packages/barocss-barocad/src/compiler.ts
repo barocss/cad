@@ -59,6 +59,7 @@ import {
 import { applyExplodeDirective, extractExplodeLines, parseExplodeDirective } from './compiler/explodeBuilder.js';
 import { applyVariantOverrides, extractVariantBlocks } from './compiler/variantBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
+import { desugarWithBlocks } from './compiler/withBlockHelper.js';
 import {
   DEFAULT_MAX_IMPORT_DEPTH,
   DEFAULT_MAX_IMPORT_READS,
@@ -203,7 +204,7 @@ function compileBarocadInternal(
   const sliceCtx = createSliceEvaluatorContext(nodes, paramEnv, warnings, materialsMap, bearingRowsMap, driveRowsMap, oringRowsMap, ringRowsMap, connectorRowsMap, skippedBlends);
 
   // Pass 1: Partition top-level statements, render/study blocks, parts, subassemblies, repeats, mates, and places.
-  const partitioned = partitionBarocadSourceLines(source, errors);
+  const partitioned = partitionBarocadSourceLines(desugarWithBlocks(source, errors), errors);
 
   const emitterState: GeometryEmitterState = {
     topEnv,

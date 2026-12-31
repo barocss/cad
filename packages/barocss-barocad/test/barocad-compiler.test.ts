@@ -4004,3 +4004,143 @@ test('part blocks inherit top-level sketch declarations read-only with local sha
     `expected failed shadow to stay suppressed rather than unknown, got: ${badShadow.errors.join('; ')}`,
   );
 });
+
+test('with <targetId>: context block desugars identically to flat syntax and preserves diagnostics (#6381)', () => {
+  // 1. Exact #6381 enclosure block inside `part enc:` matches flat syntax body count & volume
+  const flatPart = compileBarocad([
+    'part enc:',
+    '  box b size=[80,60,28] anchor=base',
+    '  fillet b r=2 edges=vertical',
+    '  shell b t=3 open=top',
+    '  lip_groove b h=2.5 t=1.5 kind=lip',
+    '  boss b od=8 id=3.2 h=23 at=[37,27] face=floor style=corner',
+    '  hole b d=12 through=true at=[0,0,0] axis=z',
+    'place enc as e1 at=[0,0,0]',
+  ].join('\n'));
+  const withPart = compileBarocad([
+    'part enc:',
+    '  box b size=[80,60,28] anchor=base',
+    '  with b:',
+    '    fillet r=2 edges=vertical',
+    '    shell t=3 open=top',
+    '    lip_groove h=2.5 t=1.5 kind=lip',
+    '    boss od=8 id=3.2 h=23 at=[37,27] face=floor style=corner',
+    '    hole d=12 through=true at=[0,0,0] axis=z',
+    'place enc as e1 at=[0,0,0]',
+  ].join('\n'));
+  assert.equal(flatPart.ok, true, flatPart.ok ? '' : [...flatPart.errors, ...flatPart.kernelErrors].join('; '));
+  assert.equal(withPart.ok, true, withPart.ok ? '' : [...withPart.errors, ...withPart.kernelErrors].join('; '));
+  if (flatPart.ok && withPart.ok) {
+    assert.equal(withPart.evalResult.bodies.length, flatPart.evalResult.bodies.length);
+    const flatVol = flatPart.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    const withVol = withPart.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(withVol - flatVol) < 1e-6, `expected identical volume ${flatVol}, got ${withVol}`);
+  }
+
+  // 2. Top-level `with b:` matches flat syntax and leaves an explicit targetId untouched
+  const flatTop = compileBarocad([
+    'box b size=[40,30,20] anchor=base',
+    'fillet b r=2 edges=vertical',
+    'hole b d=6 through=true at=[0,0,0] axis=z',
+    'box c size=[10,10,10] at=[60,0,0] anchor=base',
+    'chamfer c d=1 edges=top',
+  ].join('\n'));
+  const withTop = compileBarocad([
+    'box b size=[40,30,20] anchor=base',
+    'box c size=[10,10,10] at=[60,0,0] anchor=base',
+    'with b: # top-level context',
+    '  fillet r=2 edges=vertical',
+    '  hole d=6 through=true at=[0,0,0] axis=z',
+    '  chamfer c d=1 edges=top',
+  ].join('\n'));
+  assert.equal(flatTop.ok, true, flatTop.ok ? '' : [...flatTop.errors, ...flatTop.kernelErrors].join('; '));
+  assert.equal(withTop.ok, true, withTop.ok ? '' : [...withTop.errors, ...withTop.kernelErrors].join('; '));
+  if (flatTop.ok && withTop.ok) {
+    assert.equal(withTop.evalResult.bodies.length, flatTop.evalResult.bodies.length);
+    const flatVols = flatTop.evalResult.bodies.map((b) => b.volume ?? 0).sort((a, b) => a - b);
+    const withVols = withTop.evalResult.bodies.map((b) => b.volume ?? 0).sort((a, b) => a - b);
+    for (let i = 0; i < flatVols.length; i++) {
+      assert.ok(Math.abs(withVols[i] - flatVols[i]) < 1e-6, `body[${i}] expected ${flatVols[i]}, got ${withVols[i]}`);
+    }
+  }
+
+  // 3. Reject empty `with b:` block with exact line number
+  const emptyWith = compileBarocad([
+    'box b size=[20,20,20]',
+    'with b:',
+    '  # comment only',
+    'box c size=[10,10,10]',
+  ].join('\n'));
+  assert.equal(emptyWith.ok, false);
+  assert.ok(
+    emptyWith.errors.some((e) => e.includes('Line 2') && /empty with block/i.test(e)),
+    `expected empty with error at Line 2, got: ${emptyWith.errors.join('; ')}`,
+  );
+
+  // 4. Reject invalid target identifiers & malformed headers
+  for (const badHeader of ['with:', 'with 123:', 'with a-b:', 'with a b:', 'with b']) {
+    const res = compileBarocad([
+      'box b size=[20,20,20]',
+      badHeader,
+      '  fillet r=1 edges=vertical',
+    ].join('\n'));
+    assert.equal(res.ok, false, `expected failure for "${badHeader}"`);
+    assert.ok(
+      res.errors.some((e) => e.includes('Line 2')),
+      `expected Line 2 error for "${badHeader}", got: ${res.errors.join('; ')}`,
+    );
+  }
+
+  // 5. Reject nested `with` block with exact line number
+  const nestedWith = compileBarocad([
+    'box b size=[20,20,20]',
+    'with b:',
+    '  fillet r=1 edges=vertical',
+    '  with b:',
+    '    shell t=2 open=top',
+  ].join('\n'));
+  assert.equal(nestedWith.ok, false);
+  assert.ok(
+    nestedWith.errors.some((e) => e.includes('Line 4') && /nested/i.test(e)),
+    `expected nested with error at Line 4, got: ${nestedWith.errors.join('; ')}`,
+  );
+
+  // 6. Preserve exact source line number when a modifier inside `with` fails
+  const errLineRes = compileBarocad([
+    'box b size=[20,20,20]', // line 1
+    'with b:', // line 2
+    '  fillet r=1 edges=vertical', // line 3
+    '  fillet bogus_key=99', // line 4
+  ].join('\n'));
+  assert.equal(errLineRes.ok, false);
+  assert.ok(
+    errLineRes.errors.some((e) => e.includes('Line 4')),
+    `expected error reported at original Line 4, got: ${errLineRes.errors.join('; ')}`,
+  );
+
+  // 7. Works alongside `variant:` param overrides (while `with` inside `variant:` stays rejected)
+  const withVariant = compileBarocad([
+    'param w = 40 [20..80]',
+    'variant wide:',
+    '  param w = 60',
+    'part p:',
+    '  box b size=[w,30,20] anchor=base',
+    '  with b:',
+    '    fillet r=2 edges=vertical',
+    'place p as p1 at=[0,0,0]',
+  ].join('\n'), undefined, { variant: 'wide' });
+  assert.equal(withVariant.ok, true, withVariant.ok ? '' : [...withVariant.errors, ...withVariant.kernelErrors].join('; '));
+
+  const withInVariant = compileBarocad([
+    'param w = 40',
+    'variant bad:',
+    '  with b:',
+    '    fillet r=2',
+    'box b size=[w,30,20]',
+  ].join('\n'));
+  assert.equal(withInVariant.ok, false);
+  assert.ok(
+    withInVariant.errors.some((e) => e.includes('Line 3') && /variant/i.test(e)),
+    `expected variant error at Line 3, got: ${withInVariant.errors.join('; ')}`,
+  );
+});
