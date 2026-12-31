@@ -3593,3 +3593,102 @@ test('#6344 #6342 #6338 cutaway culled bodies and #6339 #6347 explode decals rou
     }
   }
 });
+
+test('#6355: decompileStudioDocToBarocad preserves symbolic assembly check expressions', () => {
+  // 1. PASS case (exact #6355 repro + floating_parts + max_air_gap)
+  const passSrc = [
+    'part p:',
+    '  box b size=[20,20,10] anchor=base',
+    'place p as p1',
+    'check min_z >= 0',
+    'check grounded == true',
+    'check floating_parts == 0',
+    'check max_air_gap <= 0.1',
+  ].join('\n');
+  const passRes = compileBarocad(passSrc);
+  assert.equal(passRes.ok, true, passRes.ok ? '' : passRes.errors.join('; '));
+  if (!passRes.ok) return;
+  const passDsl = decompileStudioDocToBarocad(passRes.doc);
+  assert.ok(passDsl.includes('check min_z >= 0'), `expected symbolic min_z check:\n${passDsl}`);
+  assert.ok(passDsl.includes('check grounded == true'), `expected symbolic grounded check:\n${passDsl}`);
+  assert.ok(passDsl.includes('check floating_parts == 0'), `expected symbolic floating_parts check:\n${passDsl}`);
+  assert.ok(passDsl.includes('check max_air_gap <= 0.1'), `expected symbolic max_air_gap check:\n${passDsl}`);
+  assert.doesNotMatch(passDsl, /^check\s+0\s*>=\s*0$/m, `collapsed min_z check:\n${passDsl}`);
+  assert.doesNotMatch(passDsl, /^check\s+1\s*==\s*1$/m, `collapsed grounded check:\n${passDsl}`);
+  assert.doesNotMatch(passDsl, /^check\s+0\s*==\s*0$/m, `collapsed floating_parts check:\n${passDsl}`);
+
+  const passRoundTrip = compileBarocad(passDsl);
+  assert.equal(passRoundTrip.ok, true, passRoundTrip.ok ? '' : passRoundTrip.errors.join('; '));
+  if (!passRoundTrip.ok) return;
+  assert.deepEqual(
+    passRoundTrip.checks.map((c) => ({ expr: c.expr, passed: c.passed })),
+    [
+      { expr: 'min_z >= 0', passed: true },
+      { expr: 'grounded == true', passed: true },
+      { expr: 'floating_parts == 0', passed: true },
+      { expr: 'max_air_gap <= 0.1', passed: true },
+    ],
+  );
+
+  // 2. FAIL case (min_z = -1.75 mm) preserves live assertions instead of literals
+  const failSrc = [
+    'part p:',
+    '  box b size=[20,20,10] at=[0,0,-1.75] anchor=base',
+    'place p as p1',
+    'check min_z >= 0',
+    'check grounded == true',
+    'check floating_parts == 0',
+    'check max_air_gap <= 0.1',
+  ].join('\n');
+  const failRes = compileBarocad(failSrc);
+  assert.equal(failRes.ok, true, failRes.ok ? '' : failRes.errors.join('; '));
+  if (!failRes.ok) return;
+  const failDsl = decompileStudioDocToBarocad(failRes.doc);
+  assert.ok(failDsl.includes('check min_z >= 0'), `expected symbolic min_z check in FAIL case:\n${failDsl}`);
+  assert.ok(failDsl.includes('check grounded == true'), `expected symbolic grounded check in FAIL case:\n${failDsl}`);
+  assert.ok(failDsl.includes('check floating_parts == 0'), `expected symbolic floating_parts check in FAIL case:\n${failDsl}`);
+  assert.ok(failDsl.includes('check max_air_gap <= 0.1'), `expected symbolic max_air_gap check in FAIL case:\n${failDsl}`);
+  assert.doesNotMatch(failDsl, /^check\s+-1\.75\s*>=\s*0$/m, `collapsed failing min_z:\n${failDsl}`);
+  assert.doesNotMatch(failDsl, /^check\s+0\s*==\s*1$/m, `collapsed failing grounded:\n${failDsl}`);
+
+  const failRoundTrip = compileBarocad(failDsl);
+  assert.equal(failRoundTrip.ok, true, failRoundTrip.ok ? '' : failRoundTrip.errors.join('; '));
+  if (!failRoundTrip.ok) return;
+  assert.equal(failRoundTrip.checks[0].passed, false);
+  assert.ok(Math.abs(failRoundTrip.checks[0].lhs - (-1.75)) < 1e-6);
+  assert.equal(failRoundTrip.checks[1].passed, false);
+  assert.equal(failRoundTrip.checks[1].lhs, 0);
+
+  // 3. Mutating decompiled geometry flips the live check result
+  const fixedDsl = failDsl.replace('at=[0, 0, -1.75]', '');
+  const fixedRes = compileBarocad(fixedDsl);
+  assert.equal(fixedRes.ok, true, fixedRes.ok ? '' : fixedRes.errors.join('; '));
+  if (!fixedRes.ok) return;
+  assert.equal(fixedRes.checks[0].passed, true);
+  assert.equal(fixedRes.checks[1].passed, true);
+
+  // 4. Floating assembly + mixed let variable + parenthesized/case-insensitive forms + grounded == false
+  const mixedSrc = [
+    'let floor_offset = 0.5',
+    'box base size=[20, 20, 10] anchor=base',
+    'box top size=[10, 10, 10] at=[0, 0, 12] anchor=base',
+    'check min_z + floor_offset >= 0',
+    'check min_z() >= 0',
+    'check MIN_Z >= 0',
+    'check Grounded == true',
+    'check grounded() != false',
+    'check floating_parts() == 1',
+    'check max_air_gap() >= 1.99',
+  ].join('\n');
+  const mixedRes = compileBarocad(mixedSrc);
+  assert.equal(mixedRes.ok, true, mixedRes.ok ? '' : mixedRes.errors.join('; '));
+  if (!mixedRes.ok) return;
+  const mixedDsl = decompileStudioDocToBarocad(mixedRes.doc);
+  assert.ok(mixedDsl.includes('check min_z + 0.5 >= 0'), `expected mixed let+min_z preservation:\n${mixedDsl}`);
+  assert.ok(mixedDsl.includes('check min_z() >= 0'), `expected min_z() preservation:\n${mixedDsl}`);
+  assert.ok(mixedDsl.includes('check MIN_Z >= 0'), `expected MIN_Z preservation:\n${mixedDsl}`);
+  assert.ok(mixedDsl.includes('check Grounded == true'), `expected Grounded preservation:\n${mixedDsl}`);
+  assert.ok(mixedDsl.includes('check grounded() != false'), `expected grounded() != false preservation:\n${mixedDsl}`);
+  assert.ok(mixedDsl.includes('check floating_parts() == 1'), `expected floating_parts() preservation:\n${mixedDsl}`);
+  assert.ok(mixedDsl.includes('check max_air_gap() >= 1.99'), `expected max_air_gap() preservation:\n${mixedDsl}`);
+});
