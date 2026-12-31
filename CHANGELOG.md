@@ -1,3 +1,14 @@
+## 0.5.156 (2026-12-31)
+
+- **BaroCAD QA fixes (`#6355`, `#6357`, `#6361`, `#6362`, `#6363`)**:
+  - Preserve symbolic assembly `check` expressions (`min_z`, `grounded`, `floating_parts`, `max_air_gap`) on `decompileStudioDocToBarocad` (`#6360`).
+  - Treat independent `z=0` grounded subassemblies as non-floating in `check floating_parts` and flag single hovering bodies (`#6359`).
+  - Default `explode axis=z` to `z_ground=true` and support explicit `z_ground=false` (`#6365`).
+  - Preserve unplaced `part` BOM metadata (`process`, `finish_spec`, `tol`) in `compiled.instances` / `doc.render.materials` and re-emit on decompile (`#6366`).
+  - Clear `decalScaleTicks`/`decalText` on `cutaway`-clipped difference nodes (keeping `decalOf`) and exclude decals attached to excluded hosts (`#6367`).
+- **CI hygiene (`#6353`)**:
+  - Enable `pnpm check:hygiene` ratchet gate in `CAD CI/type-check` (`#6358`).
+
 ## 0.5.155 (2026-12-31)
 
 - **BaroCAD `v0.5.154` QA bug fixes (`#6338`–`#6348`)**:
