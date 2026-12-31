@@ -4698,4 +4698,86 @@ test('variant suppress and override material= work end-to-end with strict valida
   if (!badMatOverride.ok) {
     assert.match(badMatOverride.errors.join('\n'), /Unknown material "unobtanium"/i);
   }
+
+  // CE4b regression: suppressing a subassembly must not materialize its orphaned child part template at origin
+  const subSuppressSrc = [
+    'material alu base="#cbd5e1" metalness=0.85 roughness=0.25',
+    'part leg material=alu:',
+    '  box l size=[4, 4, 20]',
+    'part top material=alu:',
+    '  box t size=[40, 40, 4] at=[0, 0, 12]',
+    'subassembly stand:',
+    '  place leg as l1 at=[-10, -10, 0]',
+    '  place leg as l2 at=[10, 10, 0]',
+    'place top',
+    'place stand as s1',
+    'variant headless:',
+    '  suppress stand',
+  ].join('\n');
+  const subBase = compileBarocad(subSuppressSrc);
+  assert.equal(subBase.ok, true, subBase.ok ? '' : subBase.errors.join('; '));
+  if (subBase.ok) assert.equal(subBase.evaluatedBodyCount, 3);
+  const subHeadless = compileBarocad(subSuppressSrc, undefined, { variant: 'headless' });
+  assert.equal(subHeadless.ok, true, subHeadless.ok ? '' : subHeadless.errors.join('; '));
+  if (subHeadless.ok) {
+    assert.equal(subHeadless.evaluatedBodyCount, 1);
+    const names = Object.values(subHeadless.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['top_1.t']);
+  }
+
+  // CE4g regression: suppressing the sole alias of a part must not materialize its unplaced template at origin
+  const soleAliasSrc = [
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'part heatsink:',
+    '  box f size=[10, 10, 4] at=[0, 0, 7]',
+    'place housing as h1',
+    'place heatsink as hs_top',
+    'variant lite:',
+    '  suppress hs_top',
+  ].join('\n');
+  const soleBase = compileBarocad(soleAliasSrc);
+  assert.equal(soleBase.ok, true, soleBase.ok ? '' : soleBase.errors.join('; '));
+  if (soleBase.ok) assert.equal(soleBase.evaluatedBodyCount, 2);
+  const soleLite = compileBarocad(soleAliasSrc, undefined, { variant: 'lite' });
+  assert.equal(soleLite.ok, true, soleLite.ok ? '' : soleLite.errors.join('; '));
+  if (soleLite.ok) {
+    assert.equal(soleLite.evaluatedBodyCount, 1);
+    const names = Object.values(soleLite.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['h1.b']);
+  }
+
+  // Guard: genuinely unplaced standalone part templates (zero refs BEFORE suppression) are preserved
+  const standaloneKept = compileBarocad([
+    'part standalone:',
+    '  box s size=[6, 6, 6] at=[30, 0, 0]',
+    'part temp:',
+    '  box t size=[10, 10, 10]',
+    'place temp as t1',
+    'variant only_standalone:',
+    '  suppress t1',
+  ].join('\n'), undefined, { variant: 'only_standalone' });
+  assert.equal(standaloneKept.ok, true, standaloneKept.ok ? '' : standaloneKept.errors.join('; '));
+  if (standaloneKept.ok) {
+    assert.equal(standaloneKept.evaluatedBodyCount, 1);
+    const names = Object.values(standaloneKept.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['standalone.s']);
+  }
+
+  // CE2b regression: mate referencing alias of a suppressed template reports suppressed target diagnostic
+  const mateAliasSuppressed = compileBarocad([
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'part heatsink:',
+    '  box f size=[10, 10, 4] at=[0, 0, 7]',
+    'place housing as h1',
+    'place heatsink as hs1',
+    'mate m1 fastened h1 hs1',
+    'variant lite:',
+    '  suppress heatsink',
+  ].join('\n'), undefined, { variant: 'lite' });
+  assert.equal(mateAliasSuppressed.ok, false);
+  if (!mateAliasSuppressed.ok) {
+    assert.match(mateAliasSuppressed.errors.join('\n'), /Mate references suppressed target "heatsink"/i);
+  }
 });

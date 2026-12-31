@@ -331,6 +331,18 @@ function applyMaterialOverrideToLine(text: string, materialName: string, isPartH
   return `${text} material=${materialName}`;
 }
 
+function collectEntryTemplateRefs(entries: readonly PlacementEntry[], out: Set<string>): void {
+  for (const entry of entries) {
+    if (entry.kind === 'place') {
+      out.add(entry.partName);
+    } else if (entry.kind === 'repeat') {
+      for (const place of entry.places) {
+        out.add(place.partName);
+      }
+    }
+  }
+}
+
 function applyVariantToPartitioned(
   variant: VariantBlock,
   partitioned: PartitionedVariantTargets,
@@ -341,6 +353,23 @@ function applyVariantToPartitioned(
   const hasSuppress = variant.suppresses.size > 0;
   const hasMaterialOverride = variant.materialOverrides.size > 0;
   if (!hasSuppress && !hasMaterialOverride) return;
+
+  // Record which templates were referenced before suppression so we only prune templates
+  // orphaned by `suppress`, never genuinely unplaced standalone `part`/`subassembly` templates.
+  const referencedPartsBefore = new Set<string>();
+  const referencedSubsBefore = new Set<string>();
+  const suppressedAliasToTemplate = new Map<string, string>();
+  if (hasSuppress) {
+    const allRefsBefore = new Set<string>();
+    collectEntryTemplateRefs(partitioned.placementEntries, allRefsBefore);
+    for (const sub of partitioned.subassemblyOrder) {
+      collectEntryTemplateRefs(sub.entries, allRefsBefore);
+    }
+    for (const ref of allRefsBefore) {
+      if (partitioned.partTemplates.has(ref)) referencedPartsBefore.add(ref);
+      if (partitioned.subassemblyTemplates.has(ref)) referencedSubsBefore.add(ref);
+    }
+  }
 
   // 1. Suppress / override top-level `place` statements.
   const keptPlacements: PlacementEntry[] = [];
@@ -354,7 +383,10 @@ function applyVariantToPartitioned(
     const suppressedByTemplate = Boolean(entry.alias && variant.suppresses.has(entry.partName));
     if (suppressedByAlias || suppressedByTemplate) {
       if (suppressedByAlias) matchedSuppresses.add(instanceId);
-      if (suppressedByTemplate) matchedSuppresses.add(entry.partName);
+      if (suppressedByTemplate) {
+        matchedSuppresses.add(entry.partName);
+        if (entry.alias) suppressedAliasToTemplate.set(entry.alias, entry.partName);
+      }
       continue;
     }
     const instMatOverride = variant.materialOverrides.get(instanceId);
@@ -416,7 +448,50 @@ function applyVariantToPartitioned(
   }
   partitioned.subassemblyOrder.splice(0, partitioned.subassemblyOrder.length, ...keptSubassemblies);
 
-  // 4. Reject any `mate` that references a suppressed target.
+  // 3b. Prune previously-referenced subassembly/part templates orphaned by suppression
+  // so `instantiateAssemblyAndRepeats` does not re-emit them as ghost unplaced parts.
+  if (hasSuppress) {
+    let prunedSub = true;
+    while (prunedSub) {
+      prunedSub = false;
+      const liveRefs = new Set<string>();
+      collectEntryTemplateRefs(partitioned.placementEntries, liveRefs);
+      for (const sub of partitioned.subassemblyOrder) {
+        collectEntryTemplateRefs(sub.entries, liveRefs);
+      }
+      const nextSubs: SubassemblyTemplate[] = [];
+      for (const sub of partitioned.subassemblyOrder) {
+        if (referencedSubsBefore.has(sub.name) && !liveRefs.has(sub.name)) {
+          partitioned.subassemblyTemplates.delete(sub.name);
+          prunedSub = true;
+          continue;
+        }
+        nextSubs.push(sub);
+      }
+      if (prunedSub) {
+        partitioned.subassemblyOrder.splice(0, partitioned.subassemblyOrder.length, ...nextSubs);
+      }
+    }
+
+    const finalLiveRefs = new Set<string>();
+    collectEntryTemplateRefs(partitioned.placementEntries, finalLiveRefs);
+    for (const sub of partitioned.subassemblyOrder) {
+      collectEntryTemplateRefs(sub.entries, finalLiveRefs);
+    }
+    const nextParts: PartTemplate[] = [];
+    for (const part of partitioned.partOrder) {
+      if (referencedPartsBefore.has(part.name) && !finalLiveRefs.has(part.name)) {
+        partitioned.partTemplates.delete(part.name);
+        continue;
+      }
+      nextParts.push(part);
+    }
+    if (nextParts.length !== partitioned.partOrder.length) {
+      partitioned.partOrder.splice(0, partitioned.partOrder.length, ...nextParts);
+    }
+  }
+
+  // 4. Reject any `mate` that references a suppressed target (including aliases of suppressed templates).
   if (hasSuppress) {
     for (const mate of partitioned.rawMateLines) {
       const mateMatch = mate.text.match(MATE_PARTS_RE);
@@ -431,6 +506,13 @@ function applyVariantToPartitioned(
           errors.push(
             `Line ${mate.lineNo}: Mate references suppressed target "${rootRef}" (via "${ref}") in variant "${variant.name}"`,
           );
+        } else {
+          const suppressedTpl = suppressedAliasToTemplate.get(rootRef);
+          if (suppressedTpl !== undefined) {
+            errors.push(
+              `Line ${mate.lineNo}: Mate references suppressed target "${suppressedTpl}" (via "${ref}") in variant "${variant.name}"`,
+            );
+          }
         }
       }
     }
