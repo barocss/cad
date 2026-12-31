@@ -36,6 +36,7 @@ import {
   classifyParallelLoftFrame,
   elevateStraightPathForSectionLaw,
   parseCurveSpec3D,
+  parseLoftContinuityOption,
   parseLoftGuideOption,
   parseLoftGuidesOption,
   parseSweepSectionLaw,
@@ -104,7 +105,7 @@ const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
 const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx', 'cy']);
 const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set(['depth', 'h', 'height', 'symmetric', 'draft', 'at', 'rot', 'pivot', 'color', 'material']);
 const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set(['axis', 'angle', 'at', 'rot', 'pivot', 'color', 'material']);
-const VALID_LOFT_KEYS: ReadonlySet<string> = new Set(['smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material']);
+const VALID_LOFT_KEYS: ReadonlySet<string> = new Set(['smooth', 'closed', 'guide', 'guides', 'start_continuity', 'end_continuity', 'at', 'rot', 'color', 'material']);
 const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set(['profile', 'path', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material']);
 
 export interface GeometryEmitterState {
@@ -570,9 +571,10 @@ export function emitGeometryLines(
         const hasGuide = kv.guide !== undefined || kv.guides !== undefined;
         const smooth = parseStrictBool(kv.smooth, 'smooth', !hasGuide);
         const closed = parseStrictBool(kv.closed, 'closed', false);
-        if (closed && hasGuide) {
-          throw new Error('loft: closed=true cannot be combined with guide/guides');
-        }
+        const startCont = parseLoftContinuityOption(kv.start_continuity, 'start_continuity');
+        const endCont = parseLoftContinuityOption(kv.end_continuity, 'end_continuity');
+        if (closed && hasGuide) throw new Error('loft: closed=true cannot be combined with guide/guides');
+        if ((startCont || endCont) && (closed || hasGuide)) throw new Error('loft: start_continuity/end_continuity cannot be combined with closed or guide/guides');
         const sketchIds = listRaw
           .split(/[,\s]+/)
           .map((s) => s.trim())
@@ -610,6 +612,7 @@ export function emitGeometryLines(
           closed ||
           (hasGuide && (smooth || hasNurbsSection));
         if (useWorldSkinLoft) {
+          if (startCont || endCont) throw new Error('loft: start_continuity/end_continuity require parallel section planes');
           if (records.some((rec) => Array.isArray(rec.profileNode.holes) && rec.profileNode.holes.length > 0)) {
             throw new Error('loft: sections with holes require parallel section planes on the same orientation without guide curves');
           }
@@ -720,6 +723,8 @@ export function emitGeometryLines(
           ...(hasGuide ? (kv.smooth !== undefined ? { smooth } : {}) : (smooth ? { smooth: true } : {})),
           ...(loftGuide !== undefined ? { guide: loftGuide } : {}),
           ...(loftGuides !== undefined ? { guides: loftGuides } : {}),
+          ...(startCont ? { startContinuity: startCont } : {}),
+          ...(endCont ? { endContinuity: endCont } : {}),
         });
         let orientedIdx = loftIdx;
         if (useGeneralCPlaneFrame) {

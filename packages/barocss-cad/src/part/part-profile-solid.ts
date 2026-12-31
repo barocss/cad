@@ -27,11 +27,12 @@ import {
 import { validateCurve, makeCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
+import { productionLoftSolid } from '../features/production-loft-sweep.js';
+import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { loftGuidesFromFeature, skinLoftSolid } from '../features/skin-loft-solid.js';
 import { sketchToWorldCurves } from '../features/surface-extrude.js';
 import type { XY } from '../brep/curved-arrangement.js';
 import type { ProfileSegmentInput } from '../features/extruded-profile-solid.js';
-import type { MassProperties } from '../brep/solid-mass.js';
 import type { Curve } from '../types.js';
 import type {
   CadPartDim, CadPartFeature, CadPartPoint2, CadPartSketchPlane, Frame, Part, Result, Solid, SweepStep,
@@ -553,6 +554,17 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       if (!Array.isArray(list) || list.length < 2 || list.length > CadPartLimits.copies) fail('INPUT', `sections must list 2 to ${CadPartLimits.copies} sections`);
       const closedLoft = f.closed === true;
       if (f.closed !== undefined && typeof f.closed !== 'boolean') fail('INPUT', 'closed must be true or false');
+      const parseEndCont = (v: unknown, key: 'startContinuity' | 'endContinuity'): 'free' | 'normal-to-profile' | undefined => {
+        if (v === undefined) return undefined;
+        if (v === 'free' || v === 'normal-to-profile') return v;
+        return fail('INPUT', `${key} must be 'free' or 'normal-to-profile'`);
+      };
+      const startContinuity = parseEndCont(f.startContinuity, 'startContinuity');
+      const endContinuity = parseEndCont(f.endContinuity, 'endContinuity');
+      const hasContinuity = startContinuity !== undefined || endContinuity !== undefined;
+      if (hasContinuity && (closedLoft || Object.hasOwn(f, 'guide') || Object.hasOwn(f, 'guides'))) {
+        fail('CAPABILITY', 'loft: startContinuity/endContinuity cannot be combined with closed or guide curves');
+      }
       const twoGuides = Object.hasOwn(f, 'guides');
       const multiGuides = twoGuides && Array.isArray(f.guides) && f.guides.length >= 3;
       const framedSections = (list as unknown[]).some(sec => isRecord(sec)
@@ -561,6 +573,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
         isRecord(sec) && typeof sec.sketch === 'string' && sec.z === undefined && sec.frame === undefined && !Object.hasOwn(sec, 'profile'),
       );
       if (closedLoft || sketchPlaneSections) {
+        if (hasContinuity) fail('CAPABILITY', 'loft: startContinuity/endContinuity require parallel z-stacked sections');
         if (closedLoft && (f.guide !== undefined || twoGuides)) {
           fail('INPUT', 'loft: closed 3D skin loft cannot be combined with guide curves');
         }
@@ -701,6 +714,7 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       // (CG1.3: a general guide — kind nurbs — on sketches stacked along their plane's normal takes the z path.)
       const nurbsGuide = isRecord(f.guide) && (f.guide as { kind?: unknown }).kind === 'nurbs' && !framedSections;
       if ((f.guide !== undefined && !nurbsGuide) || framedSections) {
+        if (hasContinuity) fail('CAPABILITY', 'loft: startContinuity/endContinuity require parallel z-stacked sections');
         if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
         const framed = (list as unknown[]).map((sec, i) => {
           if (!isRecord(sec) || sec.frame === undefined || sec.z !== undefined) return fail('INPUT', `sections[${i}] need an explicit frame without z`);
@@ -752,6 +766,19 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       });
       if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
       if (holeCount > 0 && nurbsGuide) fail('CAPABILITY', 'loft sections with holes do not support guide curves yet');
+      if (hasContinuity) {
+        if (holeCount > 0) fail('CAPABILITY', 'loft: startContinuity/endContinuity do not support sections with holes yet');
+        return placed(frame, () => {
+          const { brep } = productionLoftSolid({
+            id: at,
+            name: at,
+            sections: sections.map(({ profile, z }) => ({ profile, z })),
+            ...(startContinuity ? { startCondition: { kind: startContinuity } } : {}),
+            ...(endContinuity ? { endCondition: { kind: endContinuity } } : {}),
+          });
+          return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass: (density: number) => brepMassProperties(brep, density) }] };
+        });
+      }
       const guide = nurbsGuide ? { guide: guideInFrame(f.guide as Record<string, unknown>, frame) as LoftInput['guide'] } : {};
       return placed(frame, () => {
         const { brep, mass } = loftSolid({

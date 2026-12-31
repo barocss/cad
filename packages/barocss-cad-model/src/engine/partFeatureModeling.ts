@@ -917,6 +917,8 @@ export function lowerModelingFeature(node: ModelNode, index: number, at: { reado
         ...(node.closed ? { closed: true } : {}),
         ...(Object.hasOwn(node, 'guide') ? { guide: structuredClone(node.guide) } : {}),
         ...(Object.hasOwn(node, 'guides') ? { guides: structuredClone(node.guides) } : {}),
+        ...(node.startContinuity !== undefined ? { startContinuity: node.startContinuity } : {}),
+        ...(node.endContinuity !== undefined ? { endContinuity: node.endContinuity } : {}),
       };
     }
     case 'import': return { ...at, kind: 'import', step: node.step, ...((node.solids ?? 1) > 1 ? { each: true } : {}) };

@@ -1442,7 +1442,7 @@ type ModelNodeBase = ConstructionPlaneNode | DrivenSketchNode | RoundedRectangle
   | { kind: 'carve-views'; views: number[]; autoAlignCenters?: boolean; extrusionMarginMM?: Dim; softFilletRadius?: Dim }
   | { kind: 'sweep'; sketch: number; path: SweepPathStep[]; spec?: SweepPipeSpecRef; parentBranch?: SweepParentBranchRef }
   | { kind: 'sweep-curve'; sketch: number; name: string; mode?: 'exact' | 'exact-straight'; path: SweepCurvePath; pathNode?: number; pathPiece?: number; guide?: { name: string; path: SweepCurvePath }; sectionLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['sectionLaw']; frameLaw?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['frameLaw']; corrugation?: Extract<CadPartFeature, { kind: 'sweep-curve' }>['corrugation']; routeBundleMember?: { bundleId: string; memberId: string }; made?: Made }
-  | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; closed?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides'] }
+  | { kind: 'loft'; sections: LoftSection[]; smooth?: boolean; closed?: boolean; from?: number[]; guide?: LoftInput['guide']; guides?: LoftInput['guides']; startContinuity?: 'free' | 'normal-to-profile'; endContinuity?: 'free' | 'normal-to-profile' }
   | { kind: 'import'; name: string; step: string; solids?: number }
   | { kind: 'base-feature'; name: string; brep: Brep; units?: 'mm' }
   | { kind: 'mesh'; name: string; unit: string; positions?: number[]; indices?: number[]; blob?: { positions: string; indices: string }; representation?: 'facets'; pieces?: number; open?: boolean; repair?: MeshRepairRecord; crossings?: { count: number; at: [number, number, number][] }; role?: 'infill' }
