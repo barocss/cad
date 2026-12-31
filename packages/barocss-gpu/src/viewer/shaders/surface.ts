@@ -477,7 +477,7 @@ fn litColor(in: VOut, front: bool) -> vec4f {
   let areaFp = sqrt(length(cross(dpx, dpy)));
   let footprint = select(max(length(dpx), length(dpy)), areaFp, areaFp > 1e-9);
   let maxFp = max(length(dpx), length(dpy));
-  let finishKind = u32(object.finish.x + 0.5);
+  let finishKind = u32(object.finish.x + 0.5) & 31u;
   let finishFp = select(footprint, maxFp, finishKind == 4u || finishKind == 8u);
   let layerFp = select(finishFp, maxFp, finishKind == 11u);
   var layer = plainLayer(n, roughness);
@@ -858,7 +858,7 @@ fn sampleRefractionBackdrop(uv: vec2f) -> vec4f {
   let base = in.color.rgb * texel.rgb * shaderColor(in.uv, in.world, n);
   var layer = plainLayer(n, roughness);
   if (object.finish.x > 0.5 || object.finish.w > 0.0 || object.finishOrigin.w > 0.0) {
-    layer = finishLayer(local, n, roughness, select(footprint, maxFp, u32(object.finish.x + 0.5) == 4u));
+    layer = finishLayer(local, n, roughness, select(footprint, maxFp, (u32(object.finish.x + 0.5) & 31u) == 4u));
   }
   let v = select(-frame.forward.xyz, normalize(frame.eye.xyz - in.world), frame.eye.w > 0.5);
   let cn = layer.coatN;

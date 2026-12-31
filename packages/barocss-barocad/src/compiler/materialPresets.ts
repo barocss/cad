@@ -1,4 +1,4 @@
-import type { BarocadMaterialDef, BarocadMaterialFinish } from '../types.js';
+import type { BarocadFinishBrushDir, BarocadFinishMapping, BarocadMaterialDef, BarocadMaterialFinish } from '../types.js';
 import { assertAllowedKvKeys, evalScalarExpr, parseColor, parseKvArgs } from './parseHelpers.js';
 
 export type BarocadMaterialPreset = Readonly<Omit<BarocadMaterialDef, 'name'>>;
@@ -187,6 +187,8 @@ export interface BarocadMaterialPresetFinish {
   readonly finishScale?: number;
   readonly finishStrength?: number;
   readonly finishAxis?: readonly [number, number, number];
+  readonly brushDir?: BarocadFinishBrushDir;
+  readonly mapping?: BarocadFinishMapping;
 }
 
 /**
@@ -206,6 +208,8 @@ export const BAROCAD_MATERIAL_PRESET_FINISHES: Readonly<
           ...(p.finishScale !== undefined ? { finishScale: p.finishScale } : {}),
           ...(p.finishStrength !== undefined ? { finishStrength: p.finishStrength } : {}),
           ...(p.finishAxis !== undefined ? { finishAxis: p.finishAxis } : {}),
+          ...(p.brushDir !== undefined ? { brushDir: p.brushDir } : {}),
+          ...(p.mapping !== undefined ? { mapping: p.mapping } : {}),
         }),
       ]),
   ) as Partial<Record<BarocadMaterialPresetId, BarocadMaterialPresetFinish>>,
@@ -230,6 +234,7 @@ const PRESET_LIST = Object.keys(BAROCAD_MATERIAL_PRESETS).join(', ');
 const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
   'preset', 'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'clearcoat_roughness',
   'emissive', 'emissive_strength', 'finish', 'finish_scale', 'finish_strength', 'finish_axis',
+  'brush_dir', 'mapping',
   'transmission', 'ior', 'film', 'alpha_cutout', 'open_area',
 ]);
 
@@ -310,19 +315,37 @@ export function parseBarocadMaterialDef(
     else if (axTok === 'z') explicitFinishAxis = [0, 0, 1];
     else throw new Error(`Invalid material finish_axis "${kv.finish_axis}" (expected x | y | z)`);
   }
+  let explicitBrushDir: BarocadFinishBrushDir | undefined;
+  if (kv.brush_dir !== undefined) {
+    const bdTok = kv.brush_dir.replace(/^["']|["']$/g, '').trim().toLowerCase();
+    if (bdTok === 'u' || bdTok === 'v') explicitBrushDir = bdTok;
+    else throw new Error(`Invalid material brush_dir "${kv.brush_dir}" (expected u | v)`);
+  }
+  let explicitMapping: BarocadFinishMapping | undefined;
+  if (kv.mapping !== undefined) {
+    const mapTok = kv.mapping.replace(/^["']|["']$/g, '').trim().toLowerCase();
+    if (mapTok === 'radial' || mapTok === 'triplanar' || mapTok === 'axis') explicitMapping = mapTok;
+    else throw new Error(`Invalid material mapping "${kv.mapping}" (expected triplanar | radial | axis)`);
+  }
 
   const finishChanged = explicitFinish !== undefined && explicitFinish !== preset?.finish;
   const finish = explicitFinish ?? preset?.finish;
   if (
-    (explicitFinishScale !== undefined || explicitFinishStrength !== undefined || explicitFinishAxis !== undefined)
+    (explicitFinishScale !== undefined
+      || explicitFinishStrength !== undefined
+      || explicitFinishAxis !== undefined
+      || explicitBrushDir !== undefined
+      || explicitMapping !== undefined)
     && (!finish || finish === 'none')
   ) {
-    throw new Error(`material "${name}": finish_scale/finish_strength/finish_axis requires a non-"none" finish`);
+    throw new Error(`material "${name}": finish_scale/finish_strength/finish_axis/brush_dir/mapping requires a non-"none" finish`);
   }
   const keepPresetFinishParams = Boolean(finish && finish !== 'none' && !finishChanged);
   const finishScale = explicitFinishScale ?? (keepPresetFinishParams ? preset?.finishScale : undefined);
   const finishStrength = explicitFinishStrength ?? (keepPresetFinishParams ? preset?.finishStrength : undefined);
   const finishAxis = explicitFinishAxis ?? (keepPresetFinishParams ? preset?.finishAxis : undefined);
+  const brushDir = explicitBrushDir ?? (keepPresetFinishParams ? preset?.brushDir : undefined);
+  const mapping = explicitMapping ?? (keepPresetFinishParams ? preset?.mapping : undefined);
 
   let alphaCutoff: number | undefined;
   if (kv.alpha_cutout !== undefined) {
@@ -359,6 +382,8 @@ export function parseBarocadMaterialDef(
     ...(finishScale !== undefined ? { finishScale } : {}),
     ...(finishStrength !== undefined ? { finishStrength } : {}),
     ...(finishAxis !== undefined ? { finishAxis } : {}),
+    ...(brushDir !== undefined ? { brushDir } : {}),
+    ...(mapping !== undefined ? { mapping } : {}),
     ...(alphaCutoff !== undefined && alphaCutoff > 0 ? { alphaCutoff } : {}),
   };
 }

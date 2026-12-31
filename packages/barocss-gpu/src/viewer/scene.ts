@@ -97,6 +97,8 @@ export interface Material {
  * streaks along `axis`, a knurl's diamonds round `axis`, a blasted surface's pits. Machined, turned and brushed also stretch
  * the highlights across their marks (anisotropic reflection).
  */
+export type SurfaceFinishBrushDir = 'u' | 'v';
+export type SurfaceFinishMapping = 'radial' | 'triplanar' | 'axis';
 export interface SurfaceFinish {
   kind: SurfaceFinishKind;
   /** The marks' size or pitch in the mesh's units (default 1). */
@@ -107,6 +109,10 @@ export interface SurfaceFinish {
   axis?: Vec3;
   /** Turned, knurled: a point on the axis (mesh frame; default its origin). */
   origin?: Vec3;
+  /** Local tangent brush orientation for brushed/brushed_metal (`'u'` default, `'v'` rotates 90°). */
+  brushDir?: SurfaceFinishBrushDir;
+  /** Pattern projection mode for wood_grain (`'radial'` default 3D rings, `'triplanar'`, or `'axis'`). */
+  mapping?: SurfaceFinishMapping;
 }
 export type SurfaceFinishKind =
   | 'cast' | 'sand-cast' | 'machined' | 'turned' | 'brushed' | 'knurled' | 'blasted'
@@ -580,7 +586,7 @@ export class Mesh {
     // Surfaces only; zeros otherwise.)
     const fin = m.finish, surface = this.geometry.topology === 'triangles';
     if (surface && (fin || m.clearcoat > 0 || m.film > 0)) {
-      f[o + 52] = fin ? SURFACE_FINISHES.indexOf(fin.kind) + 1 : 0; f[o + 53] = fin?.scale ?? 1; f[o + 54] = fin?.strength ?? 0; f[o + 55] = m.clearcoat;
+      f[o + 52] = packSurfaceFinishCode(fin); f[o + 53] = fin?.scale ?? 1; f[o + 54] = fin?.strength ?? 0; f[o + 55] = m.clearcoat;
       const ax = resolveFinishAxis(fin, this._explicitFinishAxis, this.geometry.data), og = resolveFinishOrigin(fin, this._explicitFinishOrigin, this.geometry.bounds);
       f[o + 56] = ax[0]; f[o + 57] = ax[1]; f[o + 58] = ax[2]; f[o + 59] = m.clearcoatRoughness;
       f[o + 60] = og[0]; f[o + 61] = og[1]; f[o + 62] = og[2]; f[o + 63] = m.film;
@@ -608,7 +614,7 @@ export function hatchOf(h: CapHatch): CapHatch | null {
 }
 
 /** @internal (R2c: used by the viewer too.) */
-type PackedSurfaceFinish = Required<Omit<SurfaceFinish, 'origin' | 'axis'>> & { origin?: Vec3; axis?: Vec3 };
+type PackedSurfaceFinish = Required<Omit<SurfaceFinish, 'origin' | 'axis' | 'brushDir' | 'mapping'>> & { origin?: Vec3; axis?: Vec3; brushDir?: SurfaceFinishBrushDir; mapping?: SurfaceFinishMapping };
 export function materialOf(m: Material = {}): Required<Omit<Material, 'color' | 'emissiveColor' | 'map' | 'shader' | 'lineDash' | 'lineHiddenDash' | 'pointBorder' | 'finish' | 'surfaceFinish'>> & { color: Vec3; emissiveColor: Vec3 | null; map: ImageTexture | RenderTargetTexture | null; shader: ShaderMaterial | null; lineDash: readonly [number, number] | null; lineHiddenDash: readonly [number, number] | null | undefined; pointBorder: { width: number; color: Vec3 } | null; finish: PackedSurfaceFinish | null; surfaceFinish: ProceduralSurfaceFinish | null } {
   const hiddenDash = m.lineHiddenDash;
   const normalMap = dataMapOf(m.normalMap), roughnessMap = dataMapOf(m.roughnessMap), metallicMap = dataMapOf(m.metallicMap);
@@ -842,14 +848,31 @@ export function resolveFinishOrigin(
   return finish.origin ? [finish.origin[0], finish.origin[1], finish.origin[2]] : fallback;
 }
 
-/** A finish as packed: known kind, positive scale, strength 0–1, optional unit axis & explicit origin. */
+/**
+ * Packs a surface finish kind and optional brush/mapping flags into the `object.finish.x` integer code:
+ * bits 0..4 = finish kind (1..15, 0 = none), bit 5 = brushDir `'v'`, bits 6..7 = mapping (`0` radial/default, `1` triplanar, `2` axis).
+ */
+export function packSurfaceFinishCode(f: SurfaceFinish | null | undefined): number {
+  if (!f) return 0;
+  const kind = SURFACE_FINISHES.indexOf(f.kind) + 1;
+  if (kind <= 0) return 0;
+  const brushBit = f.brushDir === 'v' ? 32 : 0;
+  const mapBits = f.mapping === 'triplanar' ? 64 : f.mapping === 'axis' ? 128 : 0;
+  return kind | brushBit | mapBits;
+}
+
+/** A finish as packed: known kind, positive scale, strength 0–1, optional unit axis, explicit origin, brushDir & mapping. */
 function finishOf(f: SurfaceFinish | null | undefined): PackedSurfaceFinish | null {
   if (!f || !SURFACE_FINISHES.includes(f.kind)) return null;
   const axis = hasExplicitFinishAxis(f) ? normalizeAxisVec(f.axis!) : undefined;
   const origin = hasExplicitFinishOrigin(f) ? ([f.origin![0], f.origin![1], f.origin![2]] as Vec3) : undefined;
+  const brushDir = f.brushDir === 'u' || f.brushDir === 'v' ? f.brushDir : undefined;
+  const mapping = f.mapping === 'radial' || f.mapping === 'triplanar' || f.mapping === 'axis' ? f.mapping : undefined;
   return { kind: f.kind, scale: Number.isFinite(f.scale) && f.scale! > 0 ? f.scale! : 1, strength: f.strength === undefined ? 0.5 : unit(f.strength),
     ...(axis ? { axis } : {}),
-    ...(origin ? { origin } : {}) };
+    ...(origin ? { origin } : {}),
+    ...(brushDir ? { brushDir } : {}),
+    ...(mapping ? { mapping } : {}) };
 }
 
 

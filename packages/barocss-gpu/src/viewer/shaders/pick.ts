@@ -87,7 +87,7 @@ fn wireMeshDepthCutout(world: vec3f, geoN: vec3f) -> bool {
 }
 @fragment fn fsDepth(in: POut) {
   let geoN = cross(dpdx(in.world), dpdy(in.world));
-  let wireCut = (u32(object.finish.x + 0.5) == 14u && object.pick.w > 0u) && wireMeshDepthCutout(in.world, geoN);
+  let wireCut = ((u32(object.finish.x + 0.5) & 31u) == 14u && object.pick.w > 0u) && wireMeshDepthCutout(in.world, geoN);
   if (clippedAway(in.world) || wireCut) { discard; }
 }
 // The cap in the pick and the outline mask (G2): at the plane's depth, as fsCap draws it.

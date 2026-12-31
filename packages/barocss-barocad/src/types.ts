@@ -62,6 +62,9 @@ export type BarocadMaterialFinish =
   | 'brushed'
   | 'blasted';
 
+export type BarocadFinishBrushDir = 'u' | 'v';
+export type BarocadFinishMapping = 'radial' | 'triplanar' | 'axis';
+
 export interface BarocadMaterialDef {
   readonly name: string;
   readonly base: string;
@@ -76,6 +79,8 @@ export interface BarocadMaterialDef {
   readonly finishScale?: number;
   readonly finishStrength?: number;
   readonly finishAxis?: readonly [number, number, number];
+  readonly brushDir?: BarocadFinishBrushDir;
+  readonly mapping?: BarocadFinishMapping;
   readonly transmission?: number;
   readonly ior?: number;
   readonly film?: number;
@@ -178,6 +183,8 @@ export interface BarocadBodyAppearanceSpec {
   readonly finishScale?: number;
   readonly finishStrength?: number;
   readonly finishAxis?: readonly [number, number, number];
+  readonly brushDir?: BarocadFinishBrushDir;
+  readonly mapping?: BarocadFinishMapping;
   readonly transmission?: number;
   readonly ior?: number;
   readonly film?: number;

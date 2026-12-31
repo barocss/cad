@@ -5,7 +5,14 @@ import type { Vec3 } from './refTypes';
 export type Hex = `#${string}`;
 export const FINISH_KINDS = ['cast', 'sand-cast', 'machined', 'turned', 'brushed', 'knurled', 'blasted', 'carbon_weave', 'brushed_metal', 'cast_grain', 'leather_grain', 'bead_blasted', 'straight_knurl', 'wire_mesh', 'wood_grain'] as const;
 export type FinishKind = typeof FINISH_KINDS[number];
-export interface AppearanceFinish { kind: FinishKind; scale: number; strength: number; axis?: [number, number, number] }
+export interface AppearanceFinish {
+  kind: FinishKind;
+  scale: number;
+  strength: number;
+  axis?: [number, number, number];
+  brushDir?: 'u' | 'v';
+  mapping?: 'radial' | 'triplanar' | 'axis';
+}
 
 export interface Appearance {
   color: Hex;
