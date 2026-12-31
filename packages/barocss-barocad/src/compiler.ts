@@ -252,6 +252,7 @@ function compileBarocadInternal(
     variantNames,
     options?.variant,
     errors,
+    partitioned,
   );
   const { datumLines, remainingLines: topLevelLinesAfterDatum } = extractDatumLines(topLevelLinesBeforeDatum, errors);
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };

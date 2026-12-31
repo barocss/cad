@@ -4610,4 +4610,92 @@ test('variant suppress and override material= work end-to-end with strict valida
   assert.equal(applied[0].text, 'part housing material=abs_black:');
   const caseLine = applied.find((l) => l.text.includes('case_main'));
   assert.equal(caseLine?.text, 'place housing as case_main at=[0, 0, 0] material=titanium_satin');
+
+  // End-to-end compileBarocad with part + place + suppress + override material= (#6383 exact syntax)
+  const asmSrc = [
+    'material alu_raw base="#cbd5e1" metalness=0.85 roughness=0.25',
+    'material abs_black base="#18181b" metalness=0.05 roughness=0.55',
+    'material titanium_satin base="#9ca3af" metalness=0.9 roughness=0.3',
+    'param H = 24',
+    'part housing material=alu_raw:',
+    '  box body size=[40, 30, H]',
+    'part heatsink material=alu_raw:',
+    '  box fin size=[20, 20, 6] at=[0, 0, H/2 + 3]',
+    'part badge material=alu_raw:',
+    '  box plate size=[10, 4, 1] at=[0, 15, 0]',
+    'place housing',
+    'place heatsink',
+    'place badge',
+    'variant lite:',
+    '  param H = 20',
+    '  suppress heatsink, badge',
+    '  override housing material=abs_black',
+    'variant pro:',
+    '  param H = 28',
+    '  override housing material=titanium_satin',
+  ].join('\n');
+
+  const asmBase = compileBarocad(asmSrc);
+  assert.equal(asmBase.ok, true, asmBase.ok ? '' : asmBase.errors.join('; '));
+  if (asmBase.ok) {
+    assert.equal(asmBase.evaluatedBodyCount, 3);
+    assert.deepEqual(asmBase.variants, ['lite', 'pro']);
+  }
+
+  const asmLite = compileBarocad(asmSrc, undefined, { variant: 'lite' });
+  assert.equal(asmLite.ok, true, asmLite.ok ? '' : asmLite.errors.join('; '));
+  if (asmLite.ok) {
+    assert.equal(asmLite.evaluatedBodyCount, 1);
+    const ev = evaluateDoc(asmLite.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const h = ev.bodies[0];
+      assert.ok(Math.abs(h.mesh.bounds.max[2] - h.mesh.bounds.min[2] - 20) < 1e-4);
+      assert.equal(asmLite.render?.bodyAppearances?.[h.key]?.color, '#18181b');
+    }
+  }
+
+  const asmPro = compileBarocad(asmSrc, undefined, { variant: 'pro' });
+  assert.equal(asmPro.ok, true, asmPro.ok ? '' : asmPro.errors.join('; '));
+  if (asmPro.ok) {
+    assert.equal(asmPro.evaluatedBodyCount, 3);
+    const ev = evaluateDoc(asmPro.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const h = ev.bodies.find((b) => asmPro.doc.bodies?.[b.key]?.name?.includes('housing'));
+      assert.ok(h);
+      assert.ok(Math.abs(h.mesh.bounds.max[2] - h.mesh.bounds.min[2] - 28) < 1e-4);
+      assert.equal(asmPro.render?.bodyAppearances?.[h.key]?.color, '#9ca3af');
+    }
+  }
+
+  // Mate referencing a suppressed part is rejected with a clear diagnostic
+  const mateSuppressed = compileBarocad([
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'part heatsink:',
+    '  box f size=[10, 10, 4] at=[0, 0, 7]',
+    'place housing',
+    'place heatsink',
+    'mate m1 fastened housing heatsink',
+    'variant lite:',
+    '  suppress heatsink',
+  ].join('\n'), undefined, { variant: 'lite' });
+  assert.equal(mateSuppressed.ok, false);
+  if (!mateSuppressed.ok) {
+    assert.match(mateSuppressed.errors.join('\n'), /Mate references suppressed target "heatsink"/i);
+  }
+
+  // Unknown material in override reuses existing material validation
+  const badMatOverride = compileBarocad([
+    'part housing:',
+    '  box b size=[20, 20, 10]',
+    'place housing',
+    'variant lite:',
+    '  override housing material=unobtanium',
+  ].join('\n'), undefined, { variant: 'lite' });
+  assert.equal(badMatOverride.ok, false);
+  if (!badMatOverride.ok) {
+    assert.match(badMatOverride.errors.join('\n'), /Unknown material "unobtanium"/i);
+  }
 });

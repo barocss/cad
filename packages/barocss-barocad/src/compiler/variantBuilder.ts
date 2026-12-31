@@ -1,5 +1,11 @@
 import { splitParamRhsSpec } from './paramAndFormulaDeclarations.js';
-import type { SourceLine } from './types.js';
+import type {
+  PartTemplate,
+  PlacementEntry,
+  ScopedMateLine,
+  SourceLine,
+  SubassemblyTemplate,
+} from './types.js';
 
 const VARIANT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const TARGET_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
@@ -10,6 +16,16 @@ const BODY_DECL_RE = /^(box|cylinder|sphere|cone|torus|wedge|prism|capsule|tube|
 const OVERRIDE_LINE_RE = /^override\s+(\S+)\s+(.+)$/i;
 const OVERRIDE_ATTR_RE = /^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S+)$/;
 const MATERIAL_KV_REPLACE_RE = /(\bmaterial\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s:]+)/i;
+const MATE_PARTS_RE = /^mate\s+\S+\s+\S+\s+(\S+)\s+(\S+)/i;
+
+export interface PartitionedVariantTargets {
+  readonly partTemplates: Map<string, PartTemplate>;
+  readonly partOrder: PartTemplate[];
+  readonly subassemblyTemplates: Map<string, SubassemblyTemplate>;
+  readonly subassemblyOrder: SubassemblyTemplate[];
+  readonly placementEntries: PlacementEntry[];
+  readonly rawMateLines: ScopedMateLine[];
+}
 
 export interface VariantParamOverride {
   readonly lineNo: number;
@@ -315,10 +331,117 @@ function applyMaterialOverrideToLine(text: string, materialName: string, isPartH
   return `${text} material=${materialName}`;
 }
 
+function applyVariantToPartitioned(
+  variant: VariantBlock,
+  partitioned: PartitionedVariantTargets,
+  matchedSuppresses: Set<string>,
+  matchedMaterialOverrides: Set<string>,
+  errors: string[],
+): void {
+  const hasSuppress = variant.suppresses.size > 0;
+  const hasMaterialOverride = variant.materialOverrides.size > 0;
+  if (!hasSuppress && !hasMaterialOverride) return;
+
+  // 1. Suppress / override top-level `place` statements.
+  const keptPlacements: PlacementEntry[] = [];
+  for (const entry of partitioned.placementEntries) {
+    if (entry.kind !== 'place') {
+      keptPlacements.push(entry);
+      continue;
+    }
+    const instanceId = entry.alias ?? entry.partName;
+    const suppressedByAlias = variant.suppresses.has(instanceId);
+    const suppressedByTemplate = Boolean(entry.alias && variant.suppresses.has(entry.partName));
+    if (suppressedByAlias || suppressedByTemplate) {
+      if (suppressedByAlias) matchedSuppresses.add(instanceId);
+      if (suppressedByTemplate) matchedSuppresses.add(entry.partName);
+      continue;
+    }
+    const instMatOverride = variant.materialOverrides.get(instanceId);
+    if (instMatOverride) {
+      matchedMaterialOverrides.add(instanceId);
+      keptPlacements.push({
+        ...entry,
+        materialName: instMatOverride.materialName,
+      });
+      continue;
+    }
+    keptPlacements.push(entry);
+  }
+  partitioned.placementEntries.splice(0, partitioned.placementEntries.length, ...keptPlacements);
+
+  // 2. Suppress / override `part` templates.
+  const keptParts: PartTemplate[] = [];
+  for (const part of partitioned.partOrder) {
+    if (variant.suppresses.has(part.name)) {
+      matchedSuppresses.add(part.name);
+      partitioned.partTemplates.delete(part.name);
+      continue;
+    }
+    const matOverride = variant.materialOverrides.get(part.name);
+    if (matOverride) {
+      matchedMaterialOverrides.add(part.name);
+      const updatedPart: PartTemplate = {
+        ...part,
+        materialName: matOverride.materialName,
+      };
+      partitioned.partTemplates.set(part.name, updatedPart);
+      keptParts.push(updatedPart);
+      continue;
+    }
+    keptParts.push(part);
+  }
+  partitioned.partOrder.splice(0, partitioned.partOrder.length, ...keptParts);
+
+  // 3. Suppress / override `subassembly` templates.
+  const keptSubassemblies: SubassemblyTemplate[] = [];
+  for (const sub of partitioned.subassemblyOrder) {
+    if (variant.suppresses.has(sub.name)) {
+      matchedSuppresses.add(sub.name);
+      partitioned.subassemblyTemplates.delete(sub.name);
+      continue;
+    }
+    const matOverride = variant.materialOverrides.get(sub.name);
+    if (matOverride) {
+      matchedMaterialOverrides.add(sub.name);
+      const updatedSub: SubassemblyTemplate = {
+        ...sub,
+        materialName: matOverride.materialName,
+      };
+      partitioned.subassemblyTemplates.set(sub.name, updatedSub);
+      keptSubassemblies.push(updatedSub);
+      continue;
+    }
+    keptSubassemblies.push(sub);
+  }
+  partitioned.subassemblyOrder.splice(0, partitioned.subassemblyOrder.length, ...keptSubassemblies);
+
+  // 4. Reject any `mate` that references a suppressed target.
+  if (hasSuppress) {
+    for (const mate of partitioned.rawMateLines) {
+      const mateMatch = mate.text.match(MATE_PARTS_RE);
+      if (!mateMatch) continue;
+      for (const ref of [mateMatch[1], mateMatch[2]]) {
+        const rootRef = ref.split('.')[0];
+        if (variant.suppresses.has(ref)) {
+          errors.push(
+            `Line ${mate.lineNo}: Mate references suppressed target "${ref}" in variant "${variant.name}"`,
+          );
+        } else if (rootRef !== ref && variant.suppresses.has(rootRef)) {
+          errors.push(
+            `Line ${mate.lineNo}: Mate references suppressed target "${rootRef}" (via "${ref}") in variant "${variant.name}"`,
+          );
+        }
+      }
+    }
+  }
+}
+
 /**
  * Applies the selected variant's `param`, `suppress`, and `override material=` directives
- * to top-level lines, preserving each base parameter's `[min..max]` range, `type`, `unit`,
- * and `label` constraints.
+ * to top-level lines (and, when supplied, to partitioned `part`/`subassembly`/`place`/`mate`
+ * structures), preserving each base parameter's `[min..max]` range, `type`, `unit`, and `label`
+ * constraints.
  *
  * Uses `Map` lookups so prototype keys (`__proto__`, `constructor`, etc.) are never matched.
  */
@@ -328,6 +451,7 @@ export function applyVariantOverrides(
   variantNames: readonly string[],
   selectedVariant: string | undefined,
   errors: string[],
+  partitioned?: PartitionedVariantTargets,
 ): SourceLine[] {
   if (selectedVariant === undefined) {
     return [...lines];
@@ -405,6 +529,10 @@ export function applyVariantOverrides(
     }
 
     out.push(line);
+  }
+
+  if (partitioned) {
+    applyVariantToPartitioned(variant, partitioned, matchedSuppresses, matchedMaterialOverrides, errors);
   }
 
   for (const [paramName, override] of variant.overrides) {
