@@ -6702,6 +6702,32 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
     );
   }
 
+  // #6345, #6343, #6340 v0.5.154 material brush_dir/mapping & bare flush prompt parity check
+  for (const matToken of ['[brush_dir=u|v]', '[mapping=triplanar|radial|axis]', 'brush_dir', 'mapping', 'triplanar', 'radial', 'axis']) {
+    assert.ok(
+      BAROCAD_DOMAIN_PACKS.render_mate.includes(matToken),
+      `#6345/#6343/#6340 token "${matToken}" missing from render_mate domain pack`,
+    );
+    assert.ok(
+      BAROCAD_SYSTEM_PROMPT.includes(matToken),
+      `#6345/#6343/#6340 token "${matToken}" missing from BAROCAD_SYSTEM_PROMPT`,
+    );
+  }
+  for (const flushToken of ['flush|flush=true']) {
+    assert.ok(
+      BAROCAD_CORE_PROMPT.includes(flushToken),
+      `#6340 bare flush token "${flushToken}" missing from BAROCAD_CORE_PROMPT`,
+    );
+    assert.ok(
+      BAROCAD_DOMAIN_PACKS.render_mate.includes(flushToken),
+      `#6340 bare flush token "${flushToken}" missing from render_mate domain pack`,
+    );
+    assert.ok(
+      BAROCAD_SYSTEM_PROMPT.includes(flushToken),
+      `#6340 bare flush token "${flushToken}" missing from BAROCAD_SYSTEM_PROMPT`,
+    );
+  }
+
   // Exact required-key SSoT assertions for Batch 3 commands
   assert.deepEqual(BAROCAD_COMMAND_SPECS.pipe.required, ['path', 'r']);
   assert.deepEqual(BAROCAD_COMMAND_SPECS.helix.required, ['r', 'pitch', 'turns', 'wire']);
