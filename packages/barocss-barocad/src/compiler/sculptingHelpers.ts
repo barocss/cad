@@ -829,3 +829,20 @@ export function projectParallelLoftSection(
   if (planeName === 'xz') return { dx: orig[0], dy: orig[2], zHeight: -orig[1] };
   return { dx: orig[1], dy: orig[2], zHeight: orig[0] };
 }
+
+export function parseLoftContinuityOption(
+  raw: string | undefined,
+  keyName: 'start_continuity' | 'end_continuity',
+): 'free' | 'normal-to-profile' | undefined {
+  if (raw === undefined) return undefined;
+  const norm = raw.replace(/^["']|["']$/g, '').trim().toLowerCase().replace(/_/g, '-');
+  if (norm === 'free' || norm === 'g0') return 'free';
+  if (norm === 'normal-to-profile' || norm === 'g1') return 'normal-to-profile';
+  if (norm === 'g2' || norm === 'curvature-to-face' || norm === 'tangent-to-face') {
+    throw new Error(`loft ${keyName}="${raw}" requires an adjacent face reference (brep + faceName), which is not yet supported in BaroCAD loft syntax; use free (g0) | normal-to-profile (g1)`);
+  }
+  if (norm === 'direction-vector') {
+    throw new Error(`loft ${keyName}="${raw}" requires a direction vector, which is not yet supported in BaroCAD loft syntax; use free (g0) | normal-to-profile (g1)`);
+  }
+  throw new Error(`Invalid loft ${keyName} "${raw}" (expected free | g0 | normal-to-profile | g1)`);
+}

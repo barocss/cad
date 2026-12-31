@@ -2382,3 +2382,68 @@ test('#6210: shell on mixed-count closed-spline loft smooth=true and continuous 
     assert.ok((v.roundTripVolRelErr ?? Infinity) <= 1e-6, `#6210 [${label}] rtErr=${v.roundTripVolRelErr}`);
   }
 });
+
+test('#6384: loft start_continuity/end_continuity expose productionLoftSolid G1/free options, round-trip, and reject invalid/unsupported values', () => {
+  const baseSections = [
+    'sketch s0 on xy at=[0, 0, 0]:',
+    '  rect w=30 h=20',
+    'sketch s1 on xy at=[0, 0, 30]:',
+    '  circle r=8',
+  ];
+
+  // 1. Default omitted preserves legacy loftSolid behavior and emits no continuity args on decompile
+  const defaultSrc = [...baseSections, 'loft d from [s0, s1]'].join('\n');
+  const defRes = compileBarocad(defaultSrc);
+  assert.equal(defRes.ok, true, defRes.ok ? '' : [...defRes.errors, ...defRes.kernelErrors].join('; '));
+  if (!defRes.ok) return;
+  const defDsl = decompileStudioDocToBarocad(defRes.doc);
+  assert.doesNotMatch(defDsl, /start_continuity=|end_continuity=/);
+  const defVol = defRes.evalResult.bodies[0]?.volume ?? 0;
+  assert.ok(defVol > 0);
+
+  // 2. G1 (normal-to-profile) vs free (g0): real geometry change, strict B-Rep valid, lossless round-trip
+  const g1Src = [...baseSections, 'loft g1_body from [s0, s1] start_continuity=g1 end_continuity=g1'].join('\n');
+  const g1Res = compileBarocad(g1Src);
+  assert.equal(g1Res.ok, true, g1Res.ok ? '' : [...g1Res.errors, ...g1Res.kernelErrors].join('; '));
+  if (!g1Res.ok) return;
+  const g1Brep = partBreps(g1Res.doc)[0]?.brep;
+  assert.ok(g1Brep);
+  assert.equal(checkBrep(g1Brep, { strict: true }).valid, true);
+  const g1Vol = g1Res.evalResult.bodies[0]?.volume ?? 0;
+  assert.ok(Math.abs(g1Vol - defVol) > 10, `expected G1 loft volume ${g1Vol} to differ from default ${defVol}`);
+  const g1Dsl = decompileStudioDocToBarocad(g1Res.doc);
+  assert.match(g1Dsl, /start_continuity=normal-to-profile/);
+  assert.match(g1Dsl, /end_continuity=normal-to-profile/);
+  const g1V = verifyBarocadScript(g1Src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(g1V.ok, true, g1V.errors.join('; '));
+  assert.ok((g1V.roundTripVolRelErr ?? Infinity) <= 1e-6, `g1 rtErr=${g1V.roundTripVolRelErr}`);
+
+  // 3. Explicit free / g0 alias & mixed start/end round-trip cleanly
+  const mixSrc = [...baseSections, 'loft m_body from [s0, s1] start_continuity=normal_to_profile end_continuity=g0'].join('\n');
+  const mixRes = compileBarocad(mixSrc);
+  assert.equal(mixRes.ok, true, mixRes.ok ? '' : [...mixRes.errors, ...mixRes.kernelErrors].join('; '));
+  if (!mixRes.ok) return;
+  const mixDsl = decompileStudioDocToBarocad(mixRes.doc);
+  assert.match(mixDsl, /start_continuity=normal-to-profile/);
+  assert.match(mixDsl, /end_continuity=free/);
+  const mixRt = verifyBarocadRoundTripFixedPoint(mixSrc);
+  assert.equal(mixRt.ok, true, mixRt.errors.join('; '));
+
+  // 4. Reject unknown values and unsupported face-/direction-requiring values
+  for (const [label, extra, pattern] of [
+    ['unknown-start', 'start_continuity=g3', /Invalid loft start_continuity/i],
+    ['unknown-end', 'end_continuity=banana', /Invalid loft end_continuity/i],
+    ['g2-needs-face', 'start_continuity=g2', /adjacent face/i],
+    ['curvature-needs-face', 'end_continuity=curvature-to-face', /adjacent face/i],
+    ['tangent-needs-face', 'start_continuity=tangent-to-face', /adjacent face/i],
+    ['direction-needs-vec', 'end_continuity=direction-vector', /direction vector/i],
+    ['guide-conflict', 'start_continuity=g1 guide=[[0,0,0],[5,0,15],[0,0,30]]', /cannot be combined/i],
+  ] as const) {
+    const badSrc = [...baseSections, `loft bad from [s0, s1] ${extra}`].join('\n');
+    const badRes = compileBarocad(badSrc);
+    assert.equal(badRes.ok, false, `#6384 [${label}] expected compile error`);
+    if (!badRes.ok) {
+      assert.match([...badRes.errors, ...badRes.kernelErrors].join(' | '), pattern, `#6384 [${label}] unexpected error`);
+    }
+  }
+});

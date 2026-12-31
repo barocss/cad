@@ -518,7 +518,8 @@ export function decompileStudioDocToBarocad(
           guideArg = ` guides=[${rails}]`;
         }
         const closedArg = node.closed ? ' closed=true' : '';
-        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${closedArg}${guideArg}${transformSuffix(rot, at)}${suffix}`);
+        const contArg = `${node.startContinuity ? ` start_continuity=${node.startContinuity}` : ''}${node.endContinuity ? ` end_continuity=${node.endContinuity}` : ''}`;
+        lines.push(`loft ${id} from [${sectionIds.join(', ')}]${smoothArg}${closedArg}${contArg}${guideArg}${transformSuffix(rot, at)}${suffix}`);
       }
       continue;
     }
