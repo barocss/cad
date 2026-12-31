@@ -158,7 +158,7 @@ function collectExplodeTargets(
       key: body.key,
       name: metaName && metaName.length > 0 ? metaName : body.key,
       nodeIdx: ref.node,
-      side: ref.side,
+      side: ref.side as Side,
       min: aabb.min,
       max: aabb.max,
     });
@@ -271,12 +271,12 @@ function remapDocKeyMetadata(doc: StudioDoc, keyMap: ReadonlyMap<string, string>
     doc.bodies = nextBodies;
   }
 
-  if (doc.render?.bodyAppearances) {
-    const nextAppearances: NonNullable<NonNullable<StudioDoc['render']>['bodyAppearances']> = {};
-    for (const [k, app] of Object.entries(doc.render.bodyAppearances)) {
+  if (doc.render?.appearances) {
+    const nextAppearances: NonNullable<NonNullable<StudioDoc['render']>['appearances']> = {};
+    for (const [k, app] of Object.entries(doc.render.appearances)) {
       nextAppearances[keyMap.get(k) ?? k] = app;
     }
-    doc.render.bodyAppearances = nextAppearances;
+    doc.render.appearances = nextAppearances;
   }
 
   if (doc.render?.materials) {
@@ -318,11 +318,11 @@ export function applyExplodeDirective(
   emittedBodies: Map<string, BodyRecord>,
   errors: string[],
   renderSpec?: BarocadRenderSpec,
-): { changed: boolean; doc: StudioDoc } {
-  if (!evalRes.ok) return { changed: false, doc };
+): { changed: boolean; doc: StudioDoc; renderSpec?: BarocadRenderSpec } {
+  if (!evalRes.ok) return { changed: false, doc, renderSpec };
   const targets = collectExplodeTargets(doc, evalRes.bodies);
   const shifts = computeExplodeShifts(directive, targets, errors);
-  if (!shifts) return { changed: false, doc };
+  if (!shifts) return { changed: false, doc, renderSpec };
 
   const keyMap = new Map<string, string>();
   const movedByNodeSide = new Map<string, { newIdx: number }>();
@@ -351,19 +351,20 @@ export function applyExplodeDirective(
     movedByNodeSide.set(`${t.nodeIdx}:${t.side}`, { newIdx });
   }
 
-  if (keyMap.size === 0) return { changed: false, doc };
+  if (keyMap.size === 0) return { changed: false, doc, renderSpec };
 
   const finalDoc: StudioDoc = {
     ...nextDoc,
     ...(nextDoc.render ? { render: { ...nextDoc.render } } : {}),
   };
   remapDocKeyMetadata(finalDoc, keyMap);
+  let nextRenderSpec = renderSpec;
   if (renderSpec?.bodyAppearances) {
-    const nextAppearances: NonNullable<BarocadRenderSpec['bodyAppearances']> = {};
+    const nextAppearances: Record<string, (typeof renderSpec.bodyAppearances)[string]> = {};
     for (const [k, app] of Object.entries(renderSpec.bodyAppearances)) {
       nextAppearances[keyMap.get(k) ?? k] = app;
     }
-    renderSpec.bodyAppearances = nextAppearances;
+    nextRenderSpec = { ...renderSpec, bodyAppearances: nextAppearances };
   }
 
   for (const [id, rec] of emittedBodies) {
@@ -374,5 +375,5 @@ export function applyExplodeDirective(
     }
   }
 
-  return { changed: true, doc: finalDoc };
+  return { changed: true, doc: finalDoc, renderSpec: nextRenderSpec };
 }

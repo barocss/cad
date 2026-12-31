@@ -372,7 +372,7 @@ function compileBarocadInternal(
   }
   let doc = prefixDoc(base, nodes.length);
 
-  const { expectedBodyCount, renderSpec } = attachBodiesRenderAndMatesToDoc(
+  const { expectedBodyCount, renderSpec: initialAttachedRenderSpec } = attachBodiesRenderAndMatesToDoc(
     doc,
     emittedBodies,
     initialRenderSpec,
@@ -383,6 +383,7 @@ function compileBarocadInternal(
     calloutsList,
     warnings,
   );
+  let renderSpec = initialAttachedRenderSpec;
   attachToursToDoc(doc, toursList);
   const gearsList = buildCompiledGearsList(gearNetwork, emittedBodies, doc.nodes);
   const resolvedFlexPipes = resolveCompiledFlexPipes(flexPipesList, emittedBodies, doc.nodes);
@@ -417,6 +418,7 @@ function compileBarocadInternal(
     if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
     if (explodeOut.changed) {
       doc = explodeOut.doc;
+      renderSpec = explodeOut.renderSpec;
       evalRes = evaluateBarocadDocCached(doc);
       if (!evalRes.ok || evalRes.bodies.length === 0) {
         const evalErr = !evalRes.ok ? formatKernelEvalError(evalRes.error) : 'Explode evaluated to 0 solid bodies';
