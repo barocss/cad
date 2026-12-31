@@ -26,7 +26,7 @@ BaroCAD v10 DSL Grammar:
 ${BAROCAD_DOMAIN_PACKS.render_mate}
 
 [Construction Planes & Sketches]
-datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=
+datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=, mirror across
 offset_plane <id> from=<xy|xz|yz|planeId|bId> [face=<sel>] offset=<e> [flip=true]
 plane_along_path <id> {path=<sId>|target=<bId> edge=<name>} {t=0..1|distance=<e>} [from_end=true] [flip=true]
 plane_at_angle <id> {axis=x|y|z|target=<bId> edge=<name>|origin=[...] dir=[...]|path=<sId>} angle=<deg> [ref=...] [flip=true]
@@ -47,11 +47,11 @@ sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
   # prefer rect r=<e> for rounded boxes
 
 [Solids, Primitives & Sweeps] (all accept [at=...] [rot=...] [color=...] [material=...])
-extrude <id> from <sketchId> depth=<e> [symmetric=true] [pivot=sketch|origin|center|[px,py,pz]]
+extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [pivot=sketch|origin|center|[px,py,pz]]  # |draft|<89
 revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [pivot=sketch|origin|center|[px,py,pz]]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
 rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
 sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]  # anisotropic rect/strap & open move+line smooth=true
-loft <id> from [<s1>, <s2>, ...] [smooth=true] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]  # polygon corner_r= sections + shell supported
+loft <id> from [<s1>, <s2>, ...] [smooth=true] [start_continuity=free|g1] [end_continuity=free|g1] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]  # polygon corner_r= sections + shell supported
 box <id> size=[w,d,h] [anchor=center|base]
 cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
 sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] [angle=360]
@@ -90,7 +90,7 @@ transform_face <targetId> {face=<sel>|faces=[...]} mode=translate|rotate|normal-
 cylindrical_wrap <targetId> {face=<name> u=[u0,u1] v=[v0,v1] h=<e> | sketch=<sId> depth=<e> [r=|offset=] [axis=] [material=]} [as <id>]
 face_knurl <targetId> face=<name|curved|outer|inner> [pattern=diamond|straight|diagonal-right|diagonal-left]
   [mode=raised|cut] [count=<n>] [depth=<e>] [helix_angle=<deg>] [len=<e> start_offset=<e> end=+|-] [as <id>]
-face_thread <targetId> face=<name|curved|outer|inner> [mode=cosmetic|modeled] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
+face_thread <targetId> face=<name|curved|outer|inner> [mode=cosmetic|modeled] [spec="..."] [designation="..."] [pitch=<e>] [d=<e>] [len=<e>]
   [hand=left|right] [as <id>]
 scale_ticks <targetId> [face=curved|conical|planar] [side=<dir|±x|±y|±z|inward|outward>] [at=[u,v]] [r=<e>] count=<4..360> [major_every=<M>]
   [h=<e>] [width=<e>] [depth=<e>] [start=<deg>] [span=<deg>] [clockwise=true] [mode=decal|engrave] [axis=x|y|z]

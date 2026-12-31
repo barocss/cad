@@ -55,14 +55,14 @@ explode {grid=true [z_ground=true|false] [gap=<e>] | axis=<x|y|z> [factor=<n>] [
 repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]: # place
 repeat <count> linear step=[dx,dy,dz]: # place
 mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
-datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=
+datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=, mirror across
 offset_plane <id> from=<xy|xz|yz|planeId|bId> [face=<sel>] offset=<e> [flip=true]
 sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]]:
   rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] | circle r=<e> [d=<e>] [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
   polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false]
   move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close
   hole_pattern {circular count=<n> r=<e>|linear count=<n> step=[dx,dy]} <shape> ...
-extrude <id> from <sketchId> depth=<e> [symmetric=true] | revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]
+extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] | revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]
 box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
 sphere <id> r=<e> | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
 fillet <targetId> r=<e> [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false] [edges=...]
@@ -74,7 +74,7 @@ export const BAROCAD_DOMAIN_PACKS: Record<BarocadPromptDomain, string> = {
 shell <targetId> t=<e> [open=top|... | open=[top, bottom] | open=none] | draft <targetId> angle=<deg> [axis=x|y|z]
 hollow_fill <id> tank=<tankId> [wall=<e>] [fill_ratio=<0.05..0.98>] [clearance=<e>] [corner_r=<e>]
 hole <targetId> d=<e> [thread="M<n>"] [depth=<e>|through=true] at=[x,y,z] [axis=x|y|z] [side=min|max] [cb_d=<e> cb_depth=<e>] [cs_d=<e> [cs_angle=90]]  # countersink_d, countersink_angle
-rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]
+rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [draft=<deg>] [at_z=<e>] [dir=[dx,dy,dz]] [face=floor|...] [as <id>]  # draft in [0,45)
 boss <targetId> od=<e> [id=<e> hole_depth=<e>] h=<e> at=[x,y[,z]] [face=floor|...] [style=cylinder|corner] [draft=<deg>]
   [ribs=<n> rib_t=<e> rib_h=<e> rib_len=<e>] [as <id>]  # style=corner bridges corner walls (draft=0 only)
 snap_fit <targetId> at=[x,y[,z]] [len=<e>] [w=<e>] [t=<e> tip_t=<e>] [hook=<e>] [dir=<deg>]
@@ -97,7 +97,7 @@ living_hinge <targetId> len=<e> w=<e> slit_w=<e> pitch=<e> bridge=<e> [pattern=s
 crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n>] [face=...] [as <id>]`,
 
   hardware: `[Powertrain, Bearings, Hardware & Piping] (common: [axis=x|y|z] [at=...] [rot=...] [anchor=...] [color=...] [material=...])
-gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>]
+gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [anchor=base|center|top]
 rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>]
 internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [profile_shift=<x> helix_angle=<deg> hand=left|right]
   [cutter_teeth=<N> cutter_shift=<x> cutter_tip_r=<e>] [pressure_angle=20]
@@ -151,7 +151,7 @@ pipe <id> path=[[x,y,z]|<anchor>, ...] r=<e> [wall=<t>] [bend_r=<e> | corner_r=<
 flex_pipe <id> from=partA[x,y,z]|[x,y,z] to=partB[x,y,z]|[x,y,z] r=<e> [wall=<t>] [length=<e>] [sag=<e>]
   [dir_from=<vec|anchor_dir(a)|a>] [dir_to=<vec|-anchor_dir(a)|a>] [min_bend_r=<e>]
 helix <id> r=<majorR> pitch=<p> turns=<n> wire=<wireR> [left=true|false]
-thread <targetId> d=<nominalD> pitch=<p> length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]`,
+thread <targetId> [spec="..."] [d=<nominalD> pitch=<p>] length=<len> [internal=true|false] [at=[x,y,z]] [axis=x|y|z]`,
 
   sheet_frame: `[Structural Frames & T-Slot] (common: [at=...] [rot=...] [color=...] [material=...])
 frame <id> path=[[x,y,z],...] [segments=[[i,j],...]] [profile=rect|round|ibeam|channel|angle]
@@ -225,7 +225,7 @@ subd_scale <targetId> face=<dir|idx> factor=<e|[sx,sy,sz]>
 subd_move <targetId> face=<dir|idx> by=[dx,dy,dz]
 
 [Mirror & Patterns]
-mirror <id> from <targetId> across <xy|xz|yz>
+mirror <id> [from] <targetId> across <xy|xz|yz|datum> [offset=<e>]  # solid body ID only (plane datum, not instance alias)
 pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true]
 pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]]
 curve_body_pattern <targetId> {path=<sId>|target=<bId> edge=<name>} {count=<n>|spacing=<e>|ratios=[...]}

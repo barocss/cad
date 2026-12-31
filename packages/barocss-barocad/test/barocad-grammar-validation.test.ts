@@ -6742,3 +6742,36 @@ test('CommandSpec SSoT registry: invariants, prompt parity, key validation with 
   assert.ok(compileBarocad('sketch s on xy:\n  rect w=40 h=30\nsheet sh from s t=2 r=2\nflange sh edge=front').ok === false);
   assert.ok(compileBarocad('sketch s on xy:\n  rect w=40 h=30\nsurface_patch p from s\nthicken p').ok === false);
 });
+
+test('#6397 v0.5.157 prompt parity: gear anchor, mirror datum, extrude/rib draft, loft continuity, thread spec', () => {
+  // 1. gear [anchor=base|center|top] (#6376)
+  assert.ok(BAROCAD_DOMAIN_PACKS.hardware.includes('[anchor=base|center|top]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [anchor=base|center|top]'));
+
+  // 2. mirror <id> [from] <targetId> across <xy|xz|yz|datum> (#6377)
+  assert.ok(BAROCAD_DOMAIN_PACKS.surface_subd.includes('mirror <id> [from] <targetId> across <xy|xz|yz|datum>'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.surface_subd.includes('solid body ID only'));
+  assert.ok(BAROCAD_CORE_PROMPT.includes('mirror across'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('mirror <id> [from] <targetId> across <xy|xz|yz|datum>'));
+
+  // 3. extrude [draft=<deg>] & rib [draft=<deg>] (#6378)
+  assert.ok(BAROCAD_CORE_PROMPT.includes('extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>]'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.enclosure.includes('rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [draft=<deg>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('rib <targetId> from=[x1,y1[,z1]] to=[x2,y2[,z2]] t=<e> [h=<e>] [draft=<deg>]'));
+
+  // 4. loft [start_continuity=free|g1] [end_continuity=free|g1] (#6392)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('[start_continuity=free|g1] [end_continuity=free|g1]'));
+
+  // 5. thread / face_thread [spec="..."] (#6391)
+  assert.ok(BAROCAD_DOMAIN_PACKS.hardware.includes('thread <targetId> [spec="..."]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('thread <targetId> [spec="..."]'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('face_thread <targetId> face=<name|curved|outer|inner> [mode=cosmetic|modeled] [spec="..."]'));
+
+  // Prompt budget checks
+  assert.ok(BAROCAD_CORE_PROMPT.split('\n').length <= 120, `BAROCAD_CORE_PROMPT lines=${BAROCAD_CORE_PROMPT.split('\n').length}`);
+  assert.ok(buildBarocadPrompt({ domains: ['enclosure'] }).split('\n').length <= 160);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000, `BAROCAD_SYSTEM_PROMPT len=${BAROCAD_SYSTEM_PROMPT.length}`);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+  assert.ok(Math.max(...BAROCAD_CORE_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
