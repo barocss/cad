@@ -1,0 +1,153 @@
+import { assertAllowedKvKeys } from './parseHelpers.js';
+
+export type CommandSpecDomain =
+  | 'core'
+  | 'enclosure'
+  | 'hardware'
+  | 'sheet_frame'
+  | 'surface_subd'
+  | 'render_mate';
+
+export interface CommandSpec {
+  readonly name: string;
+  readonly domain: CommandSpecDomain;
+  readonly keys: readonly string[];
+  readonly required?: readonly string[];
+  readonly aliases?: Readonly<Record<string, string>>;
+  readonly example?: string;
+}
+
+const HARDWARE_PLACE_KEYS = ['axis', 'at', 'rot', 'anchor', 'color', 'material'] as const;
+
+export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
+  hole: {
+    name: 'hole',
+    domain: 'enclosure',
+    keys: ['d', 'axis', 'at', 'through', 'depth', 'cb_d', 'cb_depth', 'cs_d', 'cs_angle', 'side'],
+    aliases: {
+      diameter: 'd',
+      r: 'd',
+      radius: 'd',
+      countersink_d: 'cs_d',
+      countersink_angle: 'cs_angle',
+    },
+    example: 'box b size=[40,40,10]\nhole b d=6 through=true at=[0,0,0] axis=z',
+  },
+  shell: {
+    name: 'shell',
+    domain: 'enclosure',
+    keys: ['t', 'open'],
+    required: ['t'],
+    aliases: { thickness: 't' },
+    example: 'box b size=[40,30,20]\nshell b t=2 open=top',
+  },
+  boss: {
+    name: 'boss',
+    domain: 'enclosure',
+    keys: ['od', 'id', 'h', 'at', 'face', 'draft', 'ribs', 'hole_depth', 'rib_t', 'rib_h', 'rib_len', 'as'],
+    required: ['od', 'h'],
+    aliases: { height: 'h' },
+    example: 'box b size=[60,40,20]\nshell b t=2 open=top\nboss b od=8 id=3.2 h=10 at=[0,0] face=floor',
+  },
+  rib: {
+    name: 'rib',
+    domain: 'enclosure',
+    keys: ['from', 'to', 't', 'h', 'at_z', 'face', 'dir', 'as'],
+    required: ['from', 'to', 't'],
+    aliases: { thickness: 't', height: 'h' },
+    example: 'box b size=[60,40,20]\nshell b t=2 open=top\nrib b from=[-20,0] to=[20,0] t=1.5 h=8 face=floor',
+  },
+  snap_fit: {
+    name: 'snap_fit',
+    domain: 'enclosure',
+    keys: ['at', 'len', 'w', 't', 'tip_t', 'hook', 'dir', 'entry', 'retention', 'face', 'as'],
+    required: ['at'],
+    aliases: { length: 'len', width: 'w' },
+    example: 'box b size=[60,40,20]\nshell b t=2 open=top\nsnap_fit b at=[0,16] len=10 w=6 t=1.5 hook=1.2 face=floor',
+  },
+  lip_groove: {
+    name: 'lip_groove',
+    domain: 'enclosure',
+    keys: ['kind', 'h', 't', 'clearance', 'side', 'face', 'as'],
+    required: ['h', 't'],
+    aliases: { mode: 'kind', height: 'h', thickness: 't' },
+    example: 'box b size=[60,40,20]\nshell b t=3 open=top\nlip_groove b kind=lip h=2 t=1.2 side=inner face=top',
+  },
+  thin_extrude: {
+    name: 'thin_extrude',
+    domain: 'surface_subd',
+    keys: [
+      'from', 't', 'depth', 'wall_side', 'end_cap', 'extent', 'depth2',
+      'offset', 'draft', 'draft2', 'at', 'rot', 'color', 'material',
+    ],
+    required: ['from', 't', 'depth'],
+    aliases: { wall: 't', height: 'depth' },
+    example: 'sketch s on xy:\n  rect w=30 h=20\nthin_extrude w from s t=2 depth=15',
+  },
+  control_knob: {
+    name: 'control_knob',
+    domain: 'hardware',
+    keys: ['od', 'h', 'style', 'skirt_d', 'skirt_h', 'bore', 'pointer', ...HARDWARE_PLACE_KEYS],
+    required: ['od', 'h'],
+    aliases: { height: 'h' },
+    example: 'control_knob k od=24 h=16 style=knurled',
+  },
+  toggle_switch: {
+    name: 'toggle_switch',
+    domain: 'hardware',
+    keys: ['bushing_d', 'bushing_h', 'lever_len', 'lever_angle', 'nut', ...HARDWARE_PLACE_KEYS],
+    example: 'toggle_switch sw lever_len=14 lever_angle=25',
+  },
+  rubber_foot: {
+    name: 'rubber_foot',
+    domain: 'hardware',
+    keys: ['od', 'h', 'taper_deg', 'recess_d', 'bolt_d', ...HARDWARE_PLACE_KEYS],
+    required: ['od', 'h'],
+    aliases: { height: 'h' },
+    example: 'rubber_foot ft od=18 h=8',
+  },
+  panel_socket: {
+    name: 'panel_socket',
+    domain: 'hardware',
+    keys: ['od', 'body_d', 'bore_d', 'flange_h', 'body_h', 'pin_count', 'pin_ring_d', 'pin_d', ...HARDWARE_PLACE_KEYS],
+    required: ['od'],
+    example: 'panel_socket sk od=22 pin_count=4',
+  },
+  mate: {
+    name: 'mate',
+    domain: 'render_mate',
+    keys: ['axis', 'at', 'limits', 'ratio', 'effort', 'velocity', 'damping'],
+    example: 'part a:\n  box b1 size=[10,10,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa at=[0,0,0]\nplace b as pb at=[10,0,0]\nmate m1 fastened pa pb',
+  },
+};
+
+export function buildCommandKeySet(spec: CommandSpec): Set<string> {
+  const keys = new Set<string>(spec.keys);
+  if (spec.aliases) {
+    for (const alias of Object.keys(spec.aliases)) {
+      keys.add(alias);
+    }
+  }
+  return keys;
+}
+
+const COMMAND_SPEC_KEY_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries(BAROCAD_COMMAND_SPECS).map(([name, spec]) => [name, buildCommandKeySet(spec)]),
+);
+
+export function getCommandSpec(name: string): CommandSpec | undefined {
+  return Object.prototype.hasOwnProperty.call(BAROCAD_COMMAND_SPECS, name)
+    ? BAROCAD_COMMAND_SPECS[name]
+    : undefined;
+}
+
+export function assertCommandSpecKeys(
+  kv: Readonly<Record<string, string>>,
+  specName: string,
+): void {
+  const allowed = COMMAND_SPEC_KEY_SETS.get(specName);
+  if (!allowed) {
+    throw new Error(`Unknown CommandSpec "${specName}"`);
+  }
+  assertAllowedKvKeys(kv, allowed, specName);
+}

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import {
+  BAROCAD_COMMAND_SPECS,
   BAROCAD_CORE_PROMPT,
   BAROCAD_DOMAIN_EXAMPLES,
   BAROCAD_DOMAIN_PACKS,
@@ -9,7 +10,11 @@ import {
   BAROCAD_MATERIAL_PRESET_FINISHES,
   BAROCAD_PROMPT_DOMAINS,
   BAROCAD_SYSTEM_PROMPT,
+  assertCommandSpecKeys,
   buildBarocadPrompt,
+  buildCommandKeySet,
+  getCommandSpec,
+  type CommandSpecDomain,
   analyzeBarocadAssemblyClearance,
   buildBarocadDownloadFilename,
   classifyBarocadError,
@@ -45,6 +50,7 @@ import {
   revolvePlaneForAxis,
   stripComment,
 } from '../src/compiler/parseHelpers.js';
+import { VALID_HOLE_KEYS, VALID_SHELL_KEYS } from '../src/compiler/types.js';
 
 test('lexer strictness: rejects null bytes, unclosed quotes with Line/Col, and extra/unbalanced brackets while preserving escaped quotes and Korean filenames', () => {
   // 1. Null-byte (\0) rejection with exact line and column
@@ -6491,4 +6497,107 @@ test('#6301 BAROCAD_MATERIAL_PRESET_FINISHES stays in sync with BAROCAD_MATERIAL
     assert.match(out, /extrude\s+b\s+/);
     assert.doesNotMatch(out, /tour:/);
   }
+});
+
+test('CommandSpec SSoT registry: invariants, prompt parity, key validation with suggestions, and compiling examples', () => {
+  const validDomains = new Set<CommandSpecDomain>([
+    'core',
+    'enclosure',
+    'hardware',
+    'sheet_frame',
+    'surface_subd',
+    'render_mate',
+  ]);
+  const specs = Object.entries(BAROCAD_COMMAND_SPECS);
+  assert.ok(specs.length >= 12, `expected at least 12 registered CommandSpecs, got ${specs.length}`);
+
+  const esc = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const hasToken = (text: string, token: string): boolean =>
+    new RegExp(`(?<![A-Za-z0-9_])${esc(token)}(?![A-Za-z0-9_])`).test(text);
+
+  for (const [key, spec] of specs) {
+    assert.equal(spec.name, key, `spec map key "${key}" must match spec.name "${spec.name}"`);
+    assert.equal(getCommandSpec(key), spec);
+    assert.ok(validDomains.has(spec.domain), `invalid domain "${spec.domain}" on "${spec.name}"`);
+    assert.ok(spec.keys.length > 0, `spec "${spec.name}" must define non-empty keys`);
+
+    const canonicalSet = new Set(spec.keys);
+    assert.equal(canonicalSet.size, spec.keys.length, `duplicate canonical key in "${spec.name}"`);
+
+    if (spec.required) {
+      for (const req of spec.required) {
+        assert.ok(canonicalSet.has(req), `required key "${req}" on "${spec.name}" must be in keys`);
+      }
+    }
+
+    if (spec.aliases) {
+      for (const [alias, target] of Object.entries(spec.aliases)) {
+        assert.ok(
+          !canonicalSet.has(alias),
+          `alias "${alias}" on "${spec.name}" must not collide with canonical keys`,
+        );
+        assert.ok(
+          canonicalSet.has(target),
+          `alias "${alias}" -> "${target}" on "${spec.name}" must point to a canonical key`,
+        );
+      }
+    }
+
+    // Prompt parity: name and every canonical non-alias key appear in BAROCAD_SYSTEM_PROMPT and its domain pack
+    const domainPrompt = spec.domain === 'core' ? BAROCAD_CORE_PROMPT : BAROCAD_DOMAIN_PACKS[spec.domain];
+    assert.ok(
+      hasToken(BAROCAD_SYSTEM_PROMPT, spec.name),
+      `command "${spec.name}" missing from BAROCAD_SYSTEM_PROMPT`,
+    );
+    assert.ok(
+      hasToken(domainPrompt, spec.name),
+      `command "${spec.name}" missing from "${spec.domain}" domain pack`,
+    );
+    for (const k of spec.keys) {
+      assert.ok(
+        hasToken(BAROCAD_SYSTEM_PROMPT, k),
+        `canonical key "${k}" of "${spec.name}" missing from BAROCAD_SYSTEM_PROMPT`,
+      );
+      assert.ok(
+        hasToken(domainPrompt, k),
+        `canonical key "${k}" of "${spec.name}" missing from "${spec.domain}" domain pack`,
+      );
+    }
+
+    // assertCommandSpecKeys accepts all canonical keys + aliases and rejects unknown keys with nearest suggestion
+    const fullSet = buildCommandKeySet(spec);
+    const validKv: Record<string, string> = {};
+    for (const k of fullSet) validKv[k] = '1';
+    assert.doesNotThrow(() => assertCommandSpecKeys(validKv, spec.name));
+
+    const firstKey = spec.keys[0];
+    const typoKey = `${firstKey}zz`;
+    assert.throws(
+      () => assertCommandSpecKeys({ [typoKey]: '1' }, spec.name),
+      new RegExp(`Unknown option "${esc(typoKey)}" on ${esc(spec.name)}.*did you mean "`, 'i'),
+    );
+
+    // Every registered example compiles cleanly with 0 errors
+    if (spec.example) {
+      const res = compileBarocad(spec.example);
+      assert.equal(
+        res.ok,
+        true,
+        `example for "${spec.name}" failed to compile: ${res.ok ? '' : res.errors.join('; ')}`,
+      );
+    }
+  }
+
+  // Exact parity with exported legacy key sets in compiler/types.ts
+  assert.deepEqual(
+    [...buildCommandKeySet(BAROCAD_COMMAND_SPECS.hole)].sort(),
+    [...VALID_HOLE_KEYS].sort(),
+  );
+  assert.deepEqual(
+    [...buildCommandKeySet(BAROCAD_COMMAND_SPECS.shell)].sort(),
+    [...VALID_SHELL_KEYS].sort(),
+  );
+
+  // Unknown CommandSpec name fails explicitly
+  assert.throws(() => assertCommandSpecKeys({}, 'no_such_command'), /Unknown CommandSpec "no_such_command"/);
 });

@@ -1,5 +1,6 @@
 import { pushDifference, pushUnion, registerHardwareAnchors as registerCotsAnchors, applyAxisAndTransforms as applyAxisRotAt, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { LoopSegment } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
   assertAllowedKvKeys,
@@ -25,9 +26,6 @@ const makeKeySet = (fields: readonly string[]): ReadonlySet<string> => new Set([
 
 const VALID_HEX_FITTING_KEYS = makeKeySet(['af', 'h', 'height', 'bore', 'collar_d', 'collar_h', 'chamfer']);
 const VALID_ELBOW_FITTING_KEYS = makeKeySet(['bore', 'od', 'hex_af', 'leg1', 'leg2', 'angle']);
-const VALID_RUBBER_FOOT_KEYS = makeKeySet(['od', 'h', 'height', 'taper_deg', 'recess_d', 'bolt_d']);
-const VALID_TOGGLE_SWITCH_KEYS = makeKeySet(['bushing_d', 'bushing_h', 'lever_len', 'lever_angle', 'nut']);
-const VALID_CONTROL_KNOB_KEYS = makeKeySet(['od', 'h', 'height', 'style', 'skirt_d', 'skirt_h', 'bore', 'pointer']);
 
 const q6 = (v: number): number => Number(v.toFixed(6));
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
@@ -422,7 +420,7 @@ function emitRubberFoot(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_RUBBER_FOOT_KEYS, 'rubber_foot');
+  assertCommandSpecKeys(kv, 'rubber_foot');
 
   const od = reqPosLen(kv, 'od', env, 'rubber_foot');
   const hKey = kv.h !== undefined ? 'h' : 'height';
@@ -507,7 +505,7 @@ function emitToggleSwitch(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_TOGGLE_SWITCH_KEYS, 'toggle_switch');
+  assertCommandSpecKeys(kv, 'toggle_switch');
 
   const bushingD = optLen(kv, 'bushing_d', env, 'toggle_switch', false) ?? 6.35;
   const bushingH = optLen(kv, 'bushing_h', env, 'toggle_switch', false) ?? 8.0;
@@ -626,7 +624,7 @@ function emitControlKnob(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CONTROL_KNOB_KEYS, 'control_knob');
+  assertCommandSpecKeys(kv, 'control_knob');
 
   const od = reqPosLen(kv, 'od', env, 'control_knob');
   const hKey = kv.h !== undefined ? 'h' : 'height';
