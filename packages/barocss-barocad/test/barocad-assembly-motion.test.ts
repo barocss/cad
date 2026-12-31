@@ -7,6 +7,7 @@ import { exportUsd } from '@barocss/cad-model/robot/usd';
 // @ts-expect-error shared .mjs test helper
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { partBrepsBarocadDocCached } from '../src/compiler/sliceEvalCache.ts';
+import { measureEmittedTargetAabb } from '../src/compiler/placeTransforms.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
@@ -3665,4 +3666,226 @@ test('place coaxial= rejects missing host, missing dot, invalid syntax, and unkn
       assert.match(r.errors.join('; '), tc.expectRe, `unexpected error for ${tc.name}: ${r.errors.join('; ')}`);
     }
   }
+});
+
+test('place coaxial=<host>.axis infers horizontal X/Y and vertical Z cylinder axes when on is omitted', () => {
+  // Exact minimal repro from #6327 (axis=y host at z=82)
+  const ySrc = `
+part pitch_shaft_tpl:
+  cylinder psh r=4.0 h=84 axis=y at=[0, 0, 0]
+
+place pitch_shaft_tpl as pitch_shaft at=[0, 0, 82]
+
+part pitch_collar_tpl:
+  tube pc od=15 id=8.2 h=4 axis=y
+
+place pitch_collar_tpl as pitch_collar_l coaxial=pitch_shaft.axis at=[0, 38, 0]
+place pitch_collar_tpl as pitch_collar_r coaxial=pitch_shaft.axis at=[0, -38, 0]
+`;
+  const yRes = compileBarocad(ySrc);
+  assert.equal(yRes.ok, true, yRes.ok ? '' : yRes.errors.join('; '));
+  if (!yRes.ok) return;
+  const yEval = evaluateDoc(yRes.doc, 1);
+  assert.equal(yEval.ok, true);
+  if (!yEval.ok) return;
+  const centerOf = (evalRes: typeof yEval, doc: typeof yRes.doc, prefix: string): [number, number, number] => {
+    const matches = evalRes.bodies.filter((b) => {
+      const name = doc.bodies?.[b.key]?.name ?? '';
+      return name === prefix || name.startsWith(`${prefix}.`);
+    });
+    assert.ok(matches.length > 0, `expected body for ${prefix}`);
+    const min: [number, number, number] = [Infinity, Infinity, Infinity];
+    const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
+    for (const b of matches) {
+      for (let a = 0; a < 3; a++) {
+        min[a] = Math.min(min[a], b.mesh.bounds.min[a]);
+        max[a] = Math.max(max[a], b.mesh.bounds.max[a]);
+      }
+    }
+    return [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), 0.5 * (min[2] + max[2])];
+  };
+  const eps = 1e-3;
+  const cl = centerOf(yEval, yRes.doc, 'pitch_collar_l');
+  const cr = centerOf(yEval, yRes.doc, 'pitch_collar_r');
+  assert.ok(Math.abs(cl[0] - 0) < eps && Math.abs(cl[1] - 38) < eps && Math.abs(cl[2] - 82) < eps, `pitch_collar_l center: ${JSON.stringify(cl)}`);
+  assert.ok(Math.abs(cr[0] - 0) < eps && Math.abs(cr[1] - -38) < eps && Math.abs(cr[2] - 82) < eps, `pitch_collar_r center: ${JSON.stringify(cr)}`);
+  const yClr = analyzeBarocadAssemblyClearance(yRes);
+  assert.equal(yClr.overlappingPairs.length, 0, `expected 0 interferences for axis=y, got ${JSON.stringify(yClr.overlappingPairs)}`);
+  assert.equal(yClr.coplanarOverlaps?.length ?? 0, 0, `expected 0 coplanar overlaps for axis=y`);
+
+  // axis=x horizontal host
+  const xSrc = `
+part shaft_x:
+  cylinder sx r=4.0 h=84 axis=x at=[0, 0, 0]
+place shaft_x as sx at=[0, 15, 60]
+part collar_x:
+  tube cx od=15 id=8.2 h=4 axis=x
+place collar_x as cx_p coaxial=sx.axis at=[30, 0, 0]
+place collar_x as cx_n coaxial=sx.axis at=[-30, 0, 0]
+`;
+  const xRes = compileBarocad(xSrc);
+  assert.equal(xRes.ok, true, xRes.ok ? '' : xRes.errors.join('; '));
+  if (!xRes.ok) return;
+  const xEval = evaluateDoc(xRes.doc, 1);
+  assert.equal(xEval.ok, true);
+  if (!xEval.ok) return;
+  const cxp = centerOf(xEval, xRes.doc, 'cx_p');
+  const cxn = centerOf(xEval, xRes.doc, 'cx_n');
+  assert.ok(Math.abs(cxp[0] - 30) < eps && Math.abs(cxp[1] - 15) < eps && Math.abs(cxp[2] - 60) < eps, `cx_p center: ${JSON.stringify(cxp)}`);
+  assert.ok(Math.abs(cxn[0] - -30) < eps && Math.abs(cxn[1] - 15) < eps && Math.abs(cxn[2] - 60) < eps, `cx_n center: ${JSON.stringify(cxn)}`);
+
+  // axis=z vertical host
+  const zSrc = `
+part shaft_z:
+  cylinder sz r=4.0 h=84 axis=z at=[0, 0, 0]
+place shaft_z as sz at=[12, -8, 0]
+part collar_z:
+  tube cz od=15 id=8.2 h=4 axis=z
+place collar_z as cz_1 coaxial=sz.axis at=[0, 0, 25]
+`;
+  const zRes = compileBarocad(zSrc);
+  assert.equal(zRes.ok, true, zRes.ok ? '' : zRes.errors.join('; '));
+  if (!zRes.ok) return;
+  const zEval = evaluateDoc(zRes.doc, 1);
+  assert.equal(zEval.ok, true);
+  if (!zEval.ok) return;
+  const cz1 = centerOf(zEval, zRes.doc, 'cz_1');
+  assert.ok(Math.abs(cz1[0] - 12) < eps && Math.abs(cz1[1] - -8) < eps && Math.abs(cz1[2] - 25) < eps, `cz_1 center: ${JSON.stringify(cz1)}`);
+});
+
+test('place ... on <target>.<face> accepts standalone flush flag and preserves strict rejections', () => {
+  // Exact minimal repro from #6320
+  const okSrc = `
+part base:
+  box b size=[40, 40, 10] at=[0, 0, 5]
+part cap:
+  box c size=[20, 20, 6] at=[0, 0, 3]
+place base as b1 at=[0, 0, 0]
+place cap as c1 on b1.top flush
+`;
+  const okRes = compileBarocad(okSrc);
+  assert.equal(okRes.ok, true, okRes.ok ? '' : okRes.errors.join('; '));
+  if (!okRes.ok) return;
+  const okEval = evaluateDoc(okRes.doc, 1);
+  assert.equal(okEval.ok, true);
+  if (!okEval.ok) return;
+  const c1Body = okEval.bodies.find((b) => (okRes.doc.bodies?.[b.key]?.name ?? '').startsWith('c1'));
+  assert.ok(c1Body, 'expected c1 body');
+  assert.ok(Math.abs(c1Body.mesh.bounds.min[2] - 10) < 1e-4, `expected c1 minZ=10, got ${c1Body.mesh.bounds.min[2]}`);
+
+  // Case-insensitive standalone FLUSH and material=flush untouched
+  const matOk = compileBarocad(`
+material flush base="#94a3b8"
+part base:
+  box b size=[20, 20, 10] at=[0, 0, 5]
+part cap:
+  box c size=[10, 10, 4] at=[0, 0, 2]
+place base as b1 at=[0, 0, 0]
+place cap as c1 on b1.top FLUSH material=flush
+`);
+  assert.equal(matOk.ok, true, matOk.ok ? '' : matOk.errors.join('; '));
+
+  // Strict rejections preserved
+  const rejects: { name: string; src: string; re: RegExp }[] = [
+    {
+      name: 'flush=false rejected',
+      src: 'part b:\n  box x size=[10,10,10]\nplace b as b1\nplace b as b2 on b1.top flush=false',
+      re: /flush=false is not supported/,
+    },
+    {
+      name: 'bare flush without on rejected',
+      src: 'part b:\n  box x size=[10,10,10]\nplace b as b1 flush',
+      re: /flush= requires on/,
+    },
+    {
+      name: 'bare flush combined with gap rejected',
+      src: 'part b:\n  box x size=[10,10,10]\nplace b as b1\nplace b as b2 on b1.top flush gap=1',
+      re: /cannot combine flush=true with gap=/,
+    },
+    {
+      name: 'duplicate bare flush rejected',
+      src: 'part b:\n  box x size=[10,10,10]\nplace b as b1\nplace b as b2 on b1.top flush flush',
+      re: /Duplicate "flush"/,
+    },
+    {
+      name: 'bare flush plus flush=true rejected',
+      src: 'part b:\n  box x size=[10,10,10]\nplace b as b1\nplace b as b2 on b1.top flush flush=true',
+      re: /Duplicate "flush"/,
+    },
+  ];
+  for (const tc of rejects) {
+    const r = compileBarocad(tc.src);
+    assert.equal(r.ok, false, `expected failure for ${tc.name}`);
+    if (!r.ok) assert.match(r.errors.join('; '), tc.re, `unexpected error for ${tc.name}: ${r.errors.join('; ')}`);
+  }
+});
+
+test('place ... on <target>.top excludes engrave/scale_ticks decal helper bodies from host AABB', () => {
+  // Exact minimal repro from #6324 (plus standalone flush)
+  const src = `
+part plate:
+  box b size=[60,40,6] at=[0,0,3]
+  engrave b text="OK" depth=0.15 size=6 face=top at=[0,-12] mode=decal
+
+part collar:
+  cylinder c r=8 h=6 axis=z at=[0,0,3]
+
+place plate as p at=[0,0,0]
+place collar as c1 on p.top flush=true
+check max_air_gap <= 0.01
+check floating_parts == 0
+`;
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  const ev = evaluateDoc(res.doc, 1);
+  assert.equal(ev.ok, true);
+  if (!ev.ok) return;
+  const c1Body = ev.bodies.find((b) => (res.doc.bodies?.[b.key]?.name ?? '').startsWith('c1'));
+  assert.ok(c1Body, 'expected c1 body');
+  assert.ok(Math.abs(c1Body.mesh.bounds.min[2] - 6) < 1e-4, `expected c1 minZ=6.000 (not 6.070), got ${c1Body.mesh.bounds.min[2]}`);
+
+  // Multi-decal host (both engrave decal and scale_ticks decal)
+  const multiSrc = `
+part dial_plate:
+  cylinder d r=20 h=6 axis=z at=[0,0,3]
+  engrave d text="RPM" depth=0.2 size=5 face=top at=[0,-8] mode=decal
+  scale_ticks d face=planar count=12 major_every=3 r=16 h=3 width=0.5 depth=0.18 side=top mode=decal
+
+part knob:
+  cylinder k r=6 h=8 axis=z at=[0,0,4]
+
+place dial_plate as dp at=[0,0,0]
+place knob as k1 on dp.top flush
+check max_air_gap <= 0.01
+check floating_parts == 0
+`;
+  const mRes = compileBarocad(multiSrc);
+  assert.equal(mRes.ok, true, mRes.ok ? '' : mRes.errors.join('; '));
+  if (!mRes.ok) return;
+  const mEval = evaluateDoc(mRes.doc, 1);
+  assert.equal(mEval.ok, true);
+  if (!mEval.ok) return;
+  const k1Body = mEval.bodies.find((b) => (mRes.doc.bodies?.[b.key]?.name ?? '').startsWith('k1'));
+  assert.ok(k1Body, 'expected k1 body');
+  assert.ok(Math.abs(k1Body.mesh.bounds.min[2] - 6) < 1e-4, `expected k1 minZ=6.000, got ${k1Body.mesh.bounds.min[2]}`);
+
+  // Fallback: when a prefix matches ONLY decal bodies (no structural body), still returns decal AABB
+  const emitted = new Map([
+    ['only_decal.__text_decal_1', { nodeIdx: 0, rootIdx: 0, decalOf: 'other.b' }],
+  ]);
+  const stubCtx = {
+    evaluateTargetSlice: () => ({
+      ok: true as const,
+      body: {
+        mesh: {
+          positions: new Float32Array([0, 0, 6, 1, 1, 6.07]),
+          bounds: { min: [0, 0, 6], max: [1, 1, 6.07] },
+        },
+      },
+    }),
+  } as unknown as Parameters<typeof measureEmittedTargetAabb>[1];
+  const fallbackBox = measureEmittedTargetAabb(emitted, stubCtx, 'only_decal');
+  assert.ok(fallbackBox !== null, 'expected decal-only fallback AABB');
+  assert.ok(Math.abs(fallbackBox.max[2] - 6.07) < 1e-4, `expected fallback maxZ=6.07, got ${fallbackBox.max[2]}`);
 });
