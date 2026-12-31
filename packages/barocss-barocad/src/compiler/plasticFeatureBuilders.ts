@@ -356,7 +356,6 @@ function emitCornerBossBridgesAndBore(
       kind: 'sketch',
       profile: 'polygon',
       points: ensureCCW2D(ptsUV.map(([u, v]) => toSk(u, v))),
-      closed: true,
       plane: bridgePlane,
     });
     return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
