@@ -3692,3 +3692,92 @@ test('#6355: decompileStudioDocToBarocad preserves symbolic assembly check expre
   assert.ok(mixedDsl.includes('check floating_parts() == 1'), `expected floating_parts() preservation:\n${mixedDsl}`);
   assert.ok(mixedDsl.includes('check max_air_gap() >= 1.99'), `expected max_air_gap() preservation:\n${mixedDsl}`);
 });
+
+test('#6361 unplaced and placed part BOM metadata (process/finish_spec/tol) survives compile, doc serialization, and decompile round-trip', () => {
+  const unplacedSrc = [
+    'material alu preset=aluminum_champagne',
+    'part housing material=alu process="CNC 3-axis" finish_spec="Anodize Black Type III" tol="ISO 2768-m":',
+    '  box b1 size=[40,30,15] at=[0,0,7.5]',
+  ].join('\n');
+
+  const c1 = compileBarocad(unplacedSrc);
+  assert.equal(c1.ok, true, c1.ok ? '' : [...c1.errors, ...c1.kernelErrors].join('; '));
+  if (!c1.ok) return;
+  assert.equal(c1.instances.length, 1);
+  assert.equal(c1.instances[0].templateName, 'housing');
+  assert.equal(c1.instances[0].instanceName, 'housing');
+  assert.equal(c1.instances[0].process, 'CNC 3-axis');
+  assert.equal(c1.instances[0].finishSpec, 'Anodize Black Type III');
+  assert.equal(c1.instances[0].tol, 'ISO 2768-m');
+  assert.deepEqual(c1.instances[0].bodyIds, ['housing.b1']);
+
+  const roundTrippedDoc = JSON.parse(JSON.stringify(c1.doc));
+  assert.deepEqual(JSON.parse(roundTrippedDoc.render.materials['barocad:partMeta:housing']), {
+    process: 'CNC 3-axis',
+    finishSpec: 'Anodize Black Type III',
+    tol: 'ISO 2768-m',
+  });
+
+  const d1 = decompileStudioDocToBarocad(c1.doc);
+  assert.ok(d1.includes('process="CNC 3-axis"'), `missing process in decompiled DSL:\n${d1}`);
+  assert.ok(d1.includes('finish_spec="Anodize Black Type III"'), `missing finish_spec in decompiled DSL:\n${d1}`);
+  assert.ok(d1.includes('tol="ISO 2768-m"'), `missing tol in decompiled DSL:\n${d1}`);
+
+  const c2 = compileBarocad(d1);
+  assert.equal(c2.ok, true, c2.ok ? '' : [...c2.errors, ...c2.kernelErrors].join('; '));
+  if (!c2.ok) return;
+  assert.equal(c2.instances.length, 1);
+  assert.equal(c2.instances[0].process, 'CNC 3-axis');
+  assert.equal(c2.instances[0].finishSpec, 'Anodize Black Type III');
+  assert.equal(c2.instances[0].tol, 'ISO 2768-m');
+  const vol1 = c1.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  const vol2 = c2.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  assert.ok(Math.abs(vol1 - vol2) < 1e-3, `volume drift ${vol1} vs ${vol2}`);
+
+  // Placed part preserves instanceName + BOM metadata through decompile -> recompile
+  const placedSrc = `${unplacedSrc}\nplace housing as h1`;
+  const p1 = compileBarocad(placedSrc);
+  assert.equal(p1.ok, true, p1.ok ? '' : [...p1.errors, ...p1.kernelErrors].join('; '));
+  if (!p1.ok) return;
+  assert.equal(p1.instances.length, 1);
+  assert.equal(p1.instances[0].instanceName, 'h1');
+  assert.equal(p1.instances[0].process, 'CNC 3-axis');
+  assert.equal(p1.instances[0].finishSpec, 'Anodize Black Type III');
+  assert.equal(p1.instances[0].tol, 'ISO 2768-m');
+  assert.ok(p1.doc.render?.materials?.['barocad:partMeta:housing']?.includes('CNC 3-axis'));
+
+  const pd1 = decompileStudioDocToBarocad(p1.doc);
+  assert.ok(pd1.includes('process="CNC 3-axis"'), `missing process in placed decompiled DSL:\n${pd1}`);
+  assert.ok(pd1.includes('finish_spec="Anodize Black Type III"'), `missing finish_spec in placed decompiled DSL:\n${pd1}`);
+  assert.ok(pd1.includes('tol="ISO 2768-m"'), `missing tol in placed decompiled DSL:\n${pd1}`);
+
+  const p2 = compileBarocad(pd1);
+  assert.equal(p2.ok, true, p2.ok ? '' : [...p2.errors, ...p2.kernelErrors].join('; '));
+  if (!p2.ok) return;
+  assert.equal(p2.instances.length, 1);
+  assert.equal(p2.instances[0].instanceName, 'h1');
+  assert.equal(p2.instances[0].process, 'CNC 3-axis');
+  assert.equal(p2.instances[0].finishSpec, 'Anodize Black Type III');
+  assert.equal(p2.instances[0].tol, 'ISO 2768-m');
+
+  // Escaped quote in metadata value survives decompile -> recompile, and unplaced part without BOM does not leak into instances
+  const mixedSrc = [
+    'part housing process="CNC \\"5-axis\\"" tol="ISO 2768-f":',
+    '  box b1 size=[20, 10, 5] at=[0, 0, 2.5]',
+    'part plain:',
+    '  box p1 size=[10, 10, 5] at=[40, 0, 2.5]',
+  ].join('\n');
+  const m1 = compileBarocad(mixedSrc);
+  assert.equal(m1.ok, true, m1.ok ? '' : [...m1.errors, ...m1.kernelErrors].join('; '));
+  if (!m1.ok) return;
+  assert.deepEqual(m1.instances.map((i) => i.templateName), ['housing']);
+  assert.equal(m1.instances[0].process, 'CNC "5-axis"');
+  assert.equal(m1.instances[0].tol, 'ISO 2768-f');
+  const md1 = decompileStudioDocToBarocad(m1.doc);
+  assert.ok(md1.includes('process="CNC \\"5-axis\\""'), `escaped quote lost in:\n${md1}`);
+  const m2 = compileBarocad(md1);
+  assert.equal(m2.ok, true, m2.ok ? '' : [...m2.errors, ...m2.kernelErrors].join('; '));
+  if (!m2.ok) return;
+  assert.equal(m2.instances[0].process, 'CNC "5-axis"');
+  assert.equal(m2.instances[0].tol, 'ISO 2768-f');
+});

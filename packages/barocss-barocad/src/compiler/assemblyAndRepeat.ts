@@ -755,7 +755,8 @@ export function instantiateAssemblyAndRepeats(
       const tplLook = resolveTemplateMaterial(partTpl, `part "${partTpl.name}"`);
       const finalLook = mergeAppearance(overrideLook, tplLook);
       partsList.push(instancePrefix);
-      if (isPlaced && instancesOut) {
+      const hasBomMeta = Boolean(partTpl.process || partTpl.finishSpec || partTpl.tol);
+      if ((isPlaced || hasBomMeta) && instancesOut) {
         instancesOut.push({
           templateName: targetName,
           instanceName: instancePrefix,
