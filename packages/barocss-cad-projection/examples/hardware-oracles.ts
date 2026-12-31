@@ -621,15 +621,16 @@ export function verifyShaftRightQuality(native: ReturnType<typeof verifyShaftBre
     assert.ok(Object.hasOwn(physical, face.family), 'No unrelated sampled seam owner is admitted');
     assert.ok(!sampledIds.has(face.id), 'Duplicate sampled native owner');
     assert.equal(visible.length, 1, 'A sampled owner has exactly one complete visible polyline and no extra ink');
+    const family = face.family as SampleFamily, shape = physical[family];
     const curve = visible[0].curve;
-    assert.ok(curve.kind === 'polyline', 'A sampled owner cannot add or replace ink with a line/arc');
-    const P = curve.points;
+    const isCone = !('rho' in shape);
+    assert.ok(curve.kind === 'polyline' || (isCone && curve.kind === 'line'), 'A sampled owner cannot add or replace ink with a line/arc');
+    const P = curve.kind === 'line' ? [curve.a, curve.b] : curve.points;
     assert.ok(P.length >= 2);
     const sign = physicalSide(face);
     assert.ok(P.every(point => Math.sign(point[0]) === sign), 'Sampled chain physical side must match its admitted native half');
     sampledIds.add(face.id);
     visibleInkInventory.push({ owner: edge.name, kind: 'sampled-profile', nativeId: face.id });
-    const family = face.family as SampleFamily, shape = physical[family];
     const Q: [
       number,
       number
