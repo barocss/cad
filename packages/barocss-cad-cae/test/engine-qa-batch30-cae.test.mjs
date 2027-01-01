@@ -57,7 +57,59 @@ test('#4516 simulateMbdSpringFriction rejects RK4-unstable stiff step instead of
   );
   assert.ok(Number.isFinite(ok.peakDynamicForceN));
   assert.ok(Number.isFinite(ok.feaLoadCaseHandoff.peakForceN));
+  assert.equal(ok.integratorUsed, 'rk4');
+  assert.equal(ok.substepHalvings, 0);
   assert.ok(ok.samples.every((s) => Number.isFinite(s.positionM) && Number.isFinite(s.velocityMPerS)));
+
+  // Stiff spring-damper regime: explicit RK4 throws, implicit-trbdf2 and auto stay finite & accurate.
+  const stiffBody = {
+    id: 'b_stiff',
+    massKg: 1.0,
+    stiffnessNPerM: 1e6,
+    dampingNPerMPerS: 200,
+    frictionMu: 0.15,
+    initialPosM: 0.01,
+    initialVelMPerS: 0,
+  };
+  assert.throws(() => simulateMbdSpringFriction(stiffBody, { durationS: 0.1, dtS: 0.01, integrator: 'rk4' }), RangeError);
+  const implicitRes = simulateMbdSpringFriction(stiffBody, { durationS: 0.1, dtS: 0.01, integrator: 'implicit-trbdf2' });
+  assert.equal(implicitRes.integratorUsed, 'implicit-trbdf2');
+  assert.ok(Number.isFinite(implicitRes.peakDynamicForceN) && implicitRes.peakDynamicForceN > 0);
+  assert.ok(implicitRes.samples.every((s) => Number.isFinite(s.positionM) && Number.isFinite(s.velocityMPerS)));
+  const autoRes = simulateMbdSpringFriction(stiffBody, { durationS: 0.1, dtS: 0.01, integrator: 'auto' });
+  assert.equal(autoRes.integratorUsed, 'implicit-trbdf2');
+  assert.equal(autoRes.peakDynamicForceN, implicitRes.peakDynamicForceN);
+
+  // Non-stiff regime: auto chooses rk4 and matches implicit-trbdf2 peak force closely.
+  const autoSoft = simulateMbdSpringFriction(
+    {
+      id: 'b_soft',
+      massKg: 1.0,
+      stiffnessNPerM: 100,
+      dampingNPerMPerS: 2,
+      frictionMu: 0.1,
+      initialPosM: 0.05,
+      initialVelMPerS: 0,
+    },
+    { durationS: 0.2, dtS: 0.002, integrator: 'auto' },
+  );
+  const impSoft = simulateMbdSpringFriction(
+    {
+      id: 'b_soft',
+      massKg: 1.0,
+      stiffnessNPerM: 100,
+      dampingNPerMPerS: 2,
+      frictionMu: 0.1,
+      initialPosM: 0.05,
+      initialVelMPerS: 0,
+    },
+    { durationS: 0.2, dtS: 0.002, integrator: 'implicit-trbdf2' },
+  );
+  assert.equal(autoSoft.integratorUsed, 'rk4');
+  assert.ok(Math.abs(autoSoft.peakDisplacementM - impSoft.peakDisplacementM) < 1e-4);
+
+  // Invalid integrator name throws RangeError
+  assert.throws(() => simulateMbdSpringFriction(stiffBody, { durationS: 0.1, dtS: 0.01, integrator: 'bogus' }), RangeError);
 });
 
 test('#4517 routePipe3D deduplicates blocked fallback path and rejects non-positive pipe/flow parameters', () => {
