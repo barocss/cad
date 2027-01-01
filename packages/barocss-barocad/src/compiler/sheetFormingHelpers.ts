@@ -7,7 +7,7 @@ import {
 } from './enclosureJoineryBuilders.js';
 import { clamp, dot3 } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
-import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
+import { buildFilletedOpenPathLoopNode, buildRoundedPolygonFromPoints } from './sketchBuilders.js';
 import { SHELL_OPEN_DIRS, type SketchRecord, type SliceBody } from './types.js';
 
 type SheetPathSegment = NonNullable<Extract<ModelNode, { kind: 'sheet-path-flange' }>['segments']>[number];
@@ -521,6 +521,118 @@ function computeProfileMaxOutwardU(
   return Math.max(0, pIn1U, pOut1U, pIn2U, pOut2U);
 }
 
+function computeFilletedClosedPolylineSegments(
+  rawPts: readonly [number, number][],
+  pathPlane: DocPlane | undefined,
+  userCornerR: number | undefined,
+  params: {
+    readonly thickness: number;
+    readonly bendRadius: number;
+    readonly effAngle: number;
+    readonly effSide: 'left' | 'right';
+    readonly resolvedLength: number;
+    readonly lenOffset: number;
+    readonly refU: number;
+    readonly initialWidth: number | undefined;
+    readonly pickDefaultWidth: (segments?: readonly SheetPathSegment[], maxCornerCapR?: number) => number;
+  },
+): { segments: SheetPathSegment[]; resolvedWidth: number | undefined } {
+  const dedup: [number, number][] = rawPts.map(([x, y]) => [x, y]);
+  if (
+    dedup.length >= 4 &&
+    Math.hypot(dedup[dedup.length - 1][0] - dedup[0][0], dedup[dedup.length - 1][1] - dedup[0][1]) <= 1e-6
+  ) {
+    dedup.pop();
+  }
+  if (dedup.length < 3) {
+    throw new Error('sheet_path_flange closed path requires at least 3 distinct vertices');
+  }
+  const pts2: [number, number][] = [];
+  for (let i = 0; i < dedup.length; i++) {
+    const prev = dedup[(i - 1 + dedup.length) % dedup.length];
+    const cur = dedup[i];
+    const next = dedup[(i + 1) % dedup.length];
+    const dx1 = cur[0] - prev[0];
+    const dy1 = cur[1] - prev[1];
+    const dx2 = next[0] - cur[0];
+    const dy2 = next[1] - cur[1];
+    const l1 = Math.hypot(dx1, dy1);
+    const l2 = Math.hypot(dx2, dy2);
+    if (!(l1 > 1e-6) || !(l2 > 1e-6)) {
+      throw new Error(`sheet_path_flange path requires distinct consecutive vertices (segment ${i})`);
+    }
+    const crossZ = (dx1 * dy2 - dy1 * dx2) / (l1 * l2);
+    const dotXY = (dx1 * dx2 + dy1 * dy2) / (l1 * l2);
+    if (Math.abs(crossZ) <= 1e-6 && dotXY > 0) continue;
+    pts2.push(cur);
+  }
+  const m = pts2.length;
+  if (m < 3) {
+    throw new Error('sheet_path_flange closed path must enclose non-zero area');
+  }
+  const segLens: number[] = new Array(m);
+  const segDirs: [number, number][] = new Array(m);
+  for (let i = 0; i < m; i++) {
+    const p0 = pts2[i];
+    const p1 = pts2[(i + 1) % m];
+    const dx = p1[0] - p0[0];
+    const dy = p1[1] - p0[1];
+    const d = Math.hypot(dx, dy);
+    if (!(d > 1e-6)) {
+      throw new Error(`sheet_path_flange path requires distinct consecutive vertices (segment ${i})`);
+    }
+    segLens[i] = d;
+    segDirs[i] = [dx / d, dy / d];
+  }
+  const turns: number[] = new Array(m).fill(0);
+  for (let i = 0; i < m; i++) {
+    const uIn = segDirs[(i - 1 + m) % m];
+    const uOut = segDirs[i];
+    const crossZ = uIn[0] * uOut[1] - uIn[1] * uOut[0];
+    const dotXY = clamp(uIn[0] * uOut[0] + uIn[1] * uOut[1], -1, 1);
+    turns[i] = Math.atan2(crossZ, dotXY);
+  }
+  let maxFeasibleR = Infinity;
+  for (let i = 0; i < m; i++) {
+    const tA = Math.tan(Math.abs(turns[i]) / 2);
+    const tB = Math.tan(Math.abs(turns[(i + 1) % m]) / 2);
+    const denom = tA + tB;
+    if (denom > 1e-9) {
+      const lim = (segLens[i] - 0.5) / denom;
+      if (lim < maxFeasibleR) maxFeasibleR = lim;
+    }
+  }
+  let nextWidth = params.initialWidth;
+  let effCornerR: number;
+  if (userCornerR !== undefined) {
+    effCornerR = userCornerR;
+  } else {
+    const straightLeg = Math.max(1, params.resolvedLength - params.lenOffset);
+    const maxU = computeProfileMaxOutwardU(params.thickness, params.bendRadius, params.effAngle, straightLeg);
+    const widthForClearance = nextWidth ?? params.pickDefaultWidth(undefined, maxFeasibleR);
+    if (nextWidth === undefined) nextWidth = widthForClearance;
+    const minU = params.refU - widthForClearance;
+    let neededR = params.bendRadius;
+    for (const turn of turns) {
+      if (Math.abs(turn) <= 1e-4) continue;
+      const radialSign = turn > 0
+        ? (params.effSide === 'left' ? 1 : -1)
+        : (params.effSide === 'left' ? -1 : 1);
+      const req = radialSign > 0 ? Math.max(0, -minU) + 1.0 : Math.max(0, maxU) + 1.0;
+      if (req > neededR) neededR = req;
+    }
+    effCornerR = neededR <= maxFeasibleR
+      ? neededR
+      : maxFeasibleR > 0.5
+        ? Math.max(Math.min(params.bendRadius, maxFeasibleR), Math.min(neededR, maxFeasibleR))
+        : params.bendRadius;
+  }
+  const loopNode = buildRoundedPolygonFromPoints(pts2, effCornerR, pathPlane ?? XY_PLANE);
+  const outSegs = loopSketchToPathSegments(loopNode);
+  if (nextWidth === undefined) nextWidth = params.pickDefaultWidth(outSegs);
+  return { segments: outSegs, resolvedWidth: nextWidth };
+}
+
 export interface SheetPathFlangeBuildInput {
   readonly skRec?: SketchRecord;
   readonly inlinePath?: readonly [number, number][];
@@ -693,10 +805,53 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
       const pts2 = pNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
       resolveOpenPolyline(pts2, skRec.plane, skRec.pathCornerR);
     } else if (pNode.profile === 'loop' && pNode.closed === false) {
-      segments = loopSketchToPathSegments(pNode);
-      if (resolvedWidth === undefined) resolvedWidth = pickDefaultWidth(segments);
-      plane = skRec.plane;
-      resolvedClosed = false;
+      const rawSegs = loopSketchToPathSegments(pNode);
+      if (rawSegs.length >= 1 && rawSegs.every((s) => s.kind === 'line')) {
+        const pts2: [number, number][] = [
+          [Number(rawSegs[0].start[0]), Number(rawSegs[0].start[1])],
+          ...rawSegs.map((s) => { const e = s.end ?? s.start; return [Number(e[0]), Number(e[1])] as [number, number]; }),
+        ];
+        resolveOpenPolyline(pts2, skRec.plane, skRec.pathCornerR);
+      } else {
+        segments = rawSegs;
+        if (resolvedWidth === undefined) resolvedWidth = pickDefaultWidth(segments);
+        plane = skRec.plane;
+        resolvedClosed = false;
+      }
+    } else if (pNode.profile === 'rectangle') {
+      const x0 = Number(pNode.min[0]), y0 = Number(pNode.min[1]);
+      const x1 = Number(pNode.max[0]), y1 = Number(pNode.max[1]);
+      {
+      const closedRes = computeFilletedClosedPolylineSegments([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], skRec.plane, explicitCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      if (skRec.plane) plane = skRec.plane;
+      resolvedClosed = true;
+    }
+    } else if (pNode.profile === 'polygon') {
+      const pts2 = pNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+      {
+      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      if (skRec.plane) plane = skRec.plane;
+      resolvedClosed = true;
+    }
+    } else if (pNode.profile === 'loop' && pNode.segments.length >= 3 && pNode.segments.every((s) => s.kind === 'line')) {
+      const pts2 = pNode.segments.map((s) => [Number(s.start[0]), Number(s.start[1])] as [number, number]);
+      {
+      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      if (skRec.plane) plane = skRec.plane;
+      resolvedClosed = true;
+    }
     } else {
       if (pNode.profile === 'loop') {
         const loopSegs = loopSketchToPathSegments(pNode);
@@ -713,8 +868,12 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
     }
   } else if (inlinePath) {
     if (closed === true) {
-      if (resolvedWidth === undefined) resolvedWidth = pickDefaultWidth();
-      path = inlinePath.map((p) => [p[0], p[1]]);
+      const closedRes = computeFilletedClosedPolylineSegments(inlinePath, undefined, explicitCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      resolvedClosed = true;
     } else {
       resolveOpenPolyline(inlinePath, undefined, undefined);
     }
