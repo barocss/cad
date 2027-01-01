@@ -237,7 +237,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -283,7 +283,7 @@ jobs:
             libbuild-tsgo-sdk-${{ runner.os }}-
       - name: Build @barocss/cad dist if missing or stale
         run: node scripts/build-library.mjs --only=barocss-cad
-      - name: Run @barocss/barocad test shard ${{ matrix.shard }}/2 (TEST_CONCURRENCY=2)
+      - name: Run @barocss/barocad test shard ${{ matrix.shard }}/4 (TEST_CONCURRENCY=2)
         env:
           EVENT_NAME: ${{ github.event_name }}
           AFFECTED_TEST_SUITES_BAROCAD: ${{ needs.changes.outputs.test_suites_barocad }}
@@ -294,7 +294,7 @@ jobs:
             ONLY_FLAG="--only=${AFFECTED_TEST_SUITES_BAROCAD}"
           fi
           node scripts/ci-parallel.mjs --concurrency=1 $ONLY_FLAG \
-            "barocad::pnpm --filter @barocss/barocad exec node scripts/test.mjs --shard=${{ matrix.shard }}/2"
+            "barocad::pnpm --filter @barocss/barocad exec node scripts/test.mjs --shard=${{ matrix.shard }}/4"
 
   test-cli:
     needs: changes
@@ -484,7 +484,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
