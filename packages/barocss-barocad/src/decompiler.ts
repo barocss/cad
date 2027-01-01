@@ -654,7 +654,7 @@ export function decompileStudioDocToBarocad(
             node.path.knots.length === rawPts3.length + 4 &&
             node.path.knots.slice(4, -4).every((k, idx, arr) => idx % 3 !== 0 || (arr[idx + 1] === k && arr[idx + 2] === k));
           const isSmoothCubic = !filleted && hasPiecewiseCubicKnots;
-          const isGeneralBSpline = !filleted && !isSmoothCubic && node.path.degree >= 2 && rawPts3.length >= 4;
+          const isGeneralBSpline = Boolean(node.guide) || (!filleted && !isSmoothCubic && node.path.degree >= 2 && rawPts3.length >= 4);
           if (isGeneralBSpline) {
             lines.push(`sketch ${pathId} on xy:`);
             lines.push(`  path ${formatExactNurbsCurveSpec(node.path)}`);
@@ -699,13 +699,16 @@ export function decompileStudioDocToBarocad(
           }
         }
         const law = node.sectionLaw;
-        const lawTwistArg = law && Math.abs(law.twist) > 1e-6
-          ? ` twist=${Object.is(law.twist, -0) ? '0' : String(law.twist)}`
-          : '';
-        const lawScaleArg = law && Math.abs(law.scale - 1) > 1e-6
-          ? ` scale=${Object.is(law.scale, -0) ? '0' : String(law.scale)}`
-          : '';
-        lines.push(`sweep ${id} profile=${profId} path=${pathId}${lawTwistArg}${lawScaleArg}${transformSuffix(rot, at)}${suffix}`);
+        const lawTwistArg = law && Math.abs(law.twist) > 1e-6 ? ` twist=${Object.is(law.twist, -0) ? '0' : String(law.twist)}` : '';
+        const lawScaleArg = law && Math.abs(law.scale - 1) > 1e-6 ? ` scale=${Object.is(law.scale, -0) ? '0' : String(law.scale)}` : '';
+        let guideArg = '';
+        if (node.guide) {
+          const guideId = `sk_${sketchSeq++}`;
+          lines.push(`sketch ${guideId} on xy:`);
+          lines.push(`  path ${formatExactNurbsCurveSpec(node.guide.path)}`);
+          guideArg = ` guide=${guideId}`;
+        }
+        lines.push(`sweep ${id} profile=${profId} path=${pathId}${guideArg}${lawTwistArg}${lawScaleArg}${transformSuffix(rot, at)}${suffix}`);
       }
       continue;
     }

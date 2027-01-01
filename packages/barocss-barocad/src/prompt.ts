@@ -50,7 +50,7 @@ sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
 extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [pivot=sketch|origin|center|[px,py,pz]]  # |draft|<89
 revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [pivot=sketch|origin|center|[px,py,pz]]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
 rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
-sweep <id> profile=<sketchId> path=<pathSketchId> [smooth=true] [twist=<-180..180>] [scale=<e>]  # anisotropic rect/strap & open move+line smooth=true
+sweep <id> profile=<sketchId> path=<pathSketchId> [guide=<guideSketchId>] [smooth=true] [twist=<-180..180>] [scale=<e>]  # anisotropic rect/strap & open move+line smooth=true
 loft <id> from [<s1>, <s2>, ...] [smooth=true] [start_continuity=free|g1] [end_continuity=free|g1] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]  # polygon corner_r= sections + shell supported
 box <id> size=[w,d,h] [anchor=center|base]
 cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
