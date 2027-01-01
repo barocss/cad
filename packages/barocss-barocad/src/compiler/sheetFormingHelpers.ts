@@ -357,12 +357,12 @@ export function resolveSheetSkinSemanticFace(
     if (allCands.length === 0) {
       throw new Error(`${construct} could not find a planar "${lower}" face on "${targetId}"`);
     }
-    // #6444: exclude synthetic '+'-merged mesh face names and formed bead/dimple crest faces
-    // when valid unmerged base sheet skin faces exist on the same normal direction.
-    const baseCands = allCands.filter((c) => !c.name.includes('+') && !/\.(?:out|in)\.crest(?:\.|$)/i.test(c.name));
-    const eligibleCands = baseCands.length > 0 ? baseCands : allCands;
-    const skinCands = eligibleCands.filter((c) => c.isSkin);
-    const pool = skinCands.length > 0 ? skinCands : eligibleCands;
+    // #6444: preserve #5851 opposing-skin priority first, then exclude synthetic '+'-merged
+    // mesh face names and formed bead/dimple crest faces when unmerged skin faces exist.
+    const skinCands = allCands.filter((c) => c.isSkin);
+    const primary = skinCands.length > 0 ? skinCands : allCands;
+    const baseCands = primary.filter((c) => !c.name.includes('+') && !/\.(?:out|in)\.crest(?:\.|$)/i.test(c.name));
+    const pool = baseCands.length > 0 ? baseCands : primary;
     pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
     const best = pool[0];
     return {
