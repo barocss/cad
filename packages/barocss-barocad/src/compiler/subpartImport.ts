@@ -263,23 +263,24 @@ function resolveAndBuildSubpart(
   }
 }
 
-function mergeImportedCotsTables(built: CachedSubpartBuild, sinks?: SubpartMetadataSinks): void {
+function mergeImportedCotsTables(built: CachedSubpartBuild, sinks?: SubpartMetadataSinks, alias?: string): void {
   if (!sinks) return;
-  if (built.bearingRows) {
-    for (const row of built.bearingRows) sinks.bearingRowsMap.set(row.id, row);
-  }
-  if (built.driveRows) {
-    for (const row of built.driveRows) sinks.driveRowsMap.set(row.id, row);
-  }
-  if (built.oringRows) {
-    for (const row of built.oringRows) sinks.oringRowsMap.set(row.id, row);
-  }
-  if (built.ringRows) {
-    for (const row of built.ringRows) sinks.ringRowsMap.set(row.id, row);
-  }
-  if (built.connectorRows) {
-    for (const row of built.connectorRows) sinks.connectorRowsMap.set(row.id, row);
-  }
+  const insertRow = <T extends { readonly id: string }>(map: Map<string, T>, row: T): void => {
+    if (!map.has(row.id)) {
+      map.set(row.id, row);
+      return;
+    }
+    if (!alias) return;
+    const namespaced = `${alias}_${row.id}`;
+    if (!map.has(namespaced)) {
+      map.set(namespaced, { ...row, id: namespaced });
+    }
+  };
+  if (built.bearingRows) for (const row of built.bearingRows) insertRow(sinks.bearingRowsMap, row);
+  if (built.driveRows) for (const row of built.driveRows) insertRow(sinks.driveRowsMap, row);
+  if (built.oringRows) for (const row of built.oringRows) insertRow(sinks.oringRowsMap, row);
+  if (built.ringRows) for (const row of built.ringRows) insertRow(sinks.ringRowsMap, row);
+  if (built.connectorRows) for (const row of built.connectorRows) insertRow(sinks.connectorRowsMap, row);
 }
 
 function isImportedDecalBody(b: CachedImportedBody): boolean {
@@ -386,7 +387,7 @@ export function tryEmitSubpartImportStatement(
     const hasImportRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
     const look = ctx.resolveAppearance(kv, scope);
     const built = resolveAndBuildSubpart(specifier, overrides, session);
-    mergeImportedCotsTables(built, sinks);
+    mergeImportedCotsTables(built, sinks, fullAlias);
     if (built.bodies.length === 0) {
       ctx.warnings.push(`import "${specifier}" as "${alias}" produced 0 solid bodies`);
       return true;
@@ -515,7 +516,6 @@ export function tryEmitSubpartImportStatement(
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'cut at');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'cut rot');
     const built = resolveAndBuildSubpart(specifier, overrides, session);
-    mergeImportedCotsTables(built, sinks);
     const savedNodeCount = ctx.nodes.length;
 
     const structuralBodies = built.bodies.filter((b) => !isImportedDecalBody(b));

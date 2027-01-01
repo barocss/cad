@@ -556,8 +556,8 @@ export async function verifyAndRenderBarocad(options) {
           ? {
               verifyBarocadScript: (src, verifyOpts) =>
                 rawCore.verifyBarocadScript(src, {
-                  compileOptions: { resolveImport, ...(verifyOpts?.compileOptions ?? {}) },
                   ...verifyOpts,
+                  compileOptions: { resolveImport, ...(verifyOpts?.compileOptions ?? {}) },
                 }),
             }
           : {}),
