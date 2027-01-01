@@ -144,11 +144,11 @@ function addFace(b: Builder, id: string, name: string, kind: DisplayFace['kind']
 
 const baseName = (name: string | undefined) => (name ?? '').replace(/#\d+$/, '');
 
-function classifySemanticRole(name: string): FaceSemanticRole {
+function classifySemanticRole(name: string, kind?: 'plane' | 'curved'): FaceSemanticRole {
   const lower = baseName(name).toLowerCase();
   if (/\.(?:out|in)\.crest(?:\.|$)/.test(lower) || /\.crest(?:\.|$)/.test(lower)) return 'bead-crest';
   if (/\.dimple(?:\.|$)/.test(lower)) return 'dimple';
-  if (/\.(?:fillet|blend|round)(?:\.|$)/.test(lower)) return 'fillet-blend';
+  if (/\.(?:fillet|blend|round)(?:\.|$)/.test(lower) || (kind === 'curved' && /\.face$/.test(lower))) return 'fillet-blend';
   if (/\.bend(?:\.|$)/.test(lower)) return 'bend';
   if (/\.(?:flange|leg)(?:\.|$)/.test(lower)) return 'flange';
   if (/\.(?:top|bottom|front|back|left|right|cap)(?:\.|$)/.test(lower)) return 'cap';
@@ -512,7 +512,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     const ownerFeatureId = /^([a-zA-Z]+\d+(?:_p\d+)?)[_/]/.exec(root)?.[1];
     const originFeatureId = extractOriginFeatureId(addedDisplayFace.brepFaceNames) ?? ownerFeatureId;
     if (originFeatureId) addedDisplayFace.originFeatureId = originFeatureId;
-    const role = classifySemanticRole(addedDisplayFace.brepFaceNames[0] ?? addedDisplayFace.name);
+    const role = classifySemanticRole(addedDisplayFace.brepFaceNames[0] ?? addedDisplayFace.name, addedDisplayFace.kind);
     addedDisplayFace.semanticRole = role;
     addedDisplayFace.isSynthetic = addedDisplayFace.isMergedDisplayFace || role === 'bead-crest' || role === 'dimple' || role === 'fillet-blend';
     const radialBore = radialBoreMembers && members.length === 2 && names.length === 1 && names[0].endsWith('.side0') &&
