@@ -3510,11 +3510,17 @@ test('#6456 explode moves a belt and its wheels as one rigid drive and round-tri
 
   // Adversarial: from=<wheel> anchors the whole drive, a decal on a wheel follows the drive,
   // and a drilled (subtract) wheel stays in the rigid group.
-  const variants: readonly { label: string; extra: readonly string[]; directive: string; anchored?: true }[] = [
+  const variants: readonly { label: string; extra: readonly string[]; directive: string; anchored?: true; members?: readonly string[] }[] = [
     { label: 'from=wheel radial', extra: [], directive: 'explode radial=true factor=1.6 from=bd1.p1', anchored: true },
     { label: 'from=wheel axis', extra: [], directive: 'explode axis=x factor=2 from=bd1.p2', anchored: true },
     { label: 'decal on wheel', extra: ['  engrave p2 text="A" depth=0.15 size=4 face=top at=[0, 8] mode=decal'], directive: 'explode radial=true factor=1.6' },
     { label: 'drilled wheel', extra: ['  cylinder hole r=2 h=30 axis=z at=[-40, 28, 0]', '  subtract p1 hole'], directive: 'explode radial=true factor=1.6' },
+    {
+      label: 'serpentine shared wheel',
+      extra: [`  pulley p3 type=timing pitch=5 offset=0.57 ${groove} teeth=16 w=10 bore=6 at=[100, 20, 0]`, '  belt b2 wheels=[p2, p3]'],
+      directive: 'explode radial=true factor=1.6',
+      members: [...drive, 'bd1.p3', 'bd1.b2'],
+    },
   ];
   for (const v of variants) {
     const lines = [...baseLines.slice(0, 6), ...v.extra, baseLines[6]];
@@ -3526,7 +3532,7 @@ test('#6456 explode moves a belt and its wheels as one rigid drive and round-tri
     const e0 = evaluateDoc(before.doc, 1);
     const e1 = evaluateDoc(after.doc, 1);
     if (!e0.ok || !e1.ok) { assert.fail(`${v.label}: evaluateDoc failed`); continue; }
-    const shifts = drive.map((name) => {
+    const shifts = (v.members ?? drive).map((name) => {
       const a = centerOf(before.doc, e0.bodies, name);
       const b = centerOf(after.doc, e1.bodies, name);
       return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];

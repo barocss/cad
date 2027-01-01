@@ -316,14 +316,33 @@ function buildBeltRigidGroups(doc: StudioDoc, targets: readonly ExplodeTargetBod
       if (n?.kind === 'belt' && !beltOf.has(t.key)) beltOf.set(t.key, n);
     }
   }
-  const out = new Map<string, string>();
+  // Union belts that share a wheel (serpentine / multi-stage drives) into one rigid group.
+  const parentOf = new Map<string, string>();
   for (const [beltKey, belt] of beltOf) {
+    ufFind(parentOf, beltKey);
     for (const w of belt.wheels) {
       const wheelKey = keyByLineage.get(w);
-      if (wheelKey && wheelKey !== beltKey && !beltOf.has(wheelKey) && !out.has(wheelKey)) out.set(wheelKey, beltKey);
+      if (wheelKey && wheelKey !== beltKey && !beltOf.has(wheelKey)) ufUnite(parentOf, beltKey, wheelKey);
     }
   }
+  const out = new Map<string, string>();
+  for (const k of parentOf.keys()) {
+    const leader = ufFind(parentOf, k);
+    if (leader !== k) out.set(k, leader);
+  }
   return out;
+}
+
+function ufFind(parentOf: Map<string, string>, k: string): string {
+  let r = k;
+  while (parentOf.has(r) && parentOf.get(r) !== r) r = parentOf.get(r)!;
+  parentOf.set(k, r);
+  return r;
+}
+
+function ufUnite(parentOf: Map<string, string>, a: string, b: string): void {
+  const ra = ufFind(parentOf, a), rb = ufFind(parentOf, b);
+  if (ra !== rb) parentOf.set(rb, ra);
 }
 
 /** Targets matched by `from=`, mapping a matched rigid follower (e.g. a belt wheel) to its leader. */
