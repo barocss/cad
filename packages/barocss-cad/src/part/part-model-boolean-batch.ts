@@ -358,7 +358,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
         const baseFeatureBacked = baseAuthor?.kind === 'base-feature';
         const filletedBacked = baseAuthor?.kind === 'fillet';
         const derivedBacked = baseAuthor?.kind === 'split' || baseAuthor?.kind === 'split-line'
-          || baseAuthor?.kind === 'split-face' || baseAuthor?.kind === 'shell'
+          || baseAuthor?.kind === 'split-face' || baseAuthor?.kind === 'shell' || baseAuthor?.kind === 'delete-face'
           || baseAuthor?.kind === 'difference' || baseAuthor?.kind === 'union' || baseAuthor?.kind === 'intersect';
         const basePolygonOffset = baseAuthor?.kind === 'extrude' && rigidChain.basePart.solid.kind === 'upright'
           && rigidChain.basePart.solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
@@ -456,7 +456,7 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       const baseFeatureBacked = baseCursor?.kind === 'base-feature';
       const filletedBacked = baseCursor?.kind === 'fillet';
       const derivedBacked = baseCursor?.kind === 'split' || baseCursor?.kind === 'split-line'
-        || baseCursor?.kind === 'split-face' || baseCursor?.kind === 'shell'
+        || baseCursor?.kind === 'split-face' || baseCursor?.kind === 'shell' || baseCursor?.kind === 'delete-face'
         || baseCursor?.kind === 'difference' || baseCursor?.kind === 'union' || baseCursor?.kind === 'intersect';
       const polygonOffset = (hole?.kind === 'extrude' || hole?.kind === 'translate') && target[0].solid.kind === 'upright'
         && target[0].solid.solid.slabs[0]?.regions[0]?.outer.length !== 6
