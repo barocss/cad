@@ -22,6 +22,7 @@ import {
   parseKvArgs,
   parseQuotedString,
 } from './parseHelpers.js';
+import { recordEnvLetDecl } from '../decompiler/fixedPointDatumHelpers.js';
 
 const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const VALID_PARAM_OPTION_KEYS: ReadonlySet<string> = new Set(['type', 'unit', 'label']);
@@ -445,6 +446,9 @@ export function tryEmitParamLetOrFnDeclaration(
         sym.sentinels.delete(name);
         if (evaluated.dim !== 'scalar') {
           sym.varDims.set(name, evaluated.dim);
+        }
+        if (!isPartScope) {
+          recordEnvLetDecl(env, name, rhsRaw.trim());
         }
       }
     }

@@ -16,6 +16,11 @@ import { registerCompiledFlexPipes } from './decompiler/flexPipeEmitter.js';
 import { registerCompiledInstances } from './decompiler/instanceGroupingEmitter.js';
 import { registerCompiledLetVars } from './decompiler/renderMatesEmitter.js';
 import {
+  getEnvLetDecls,
+  registerCompiledLetDecls,
+  registerCompiledRawChecks,
+} from './decompiler/fixedPointDatumHelpers.js';
+import {
   evaluateDeferredAssemblyChecks,
   type DeferredAssemblyCheckSpec,
 } from './assemblyClearance.js';
@@ -575,6 +580,11 @@ function compileBarocadInternal(
     if (!Object.hasOwn(paramEnv, k) && Number.isFinite(v)) letVars[k] = v;
   }
   registerCompiledLetVars(doc, letVars);
+  registerCompiledLetDecls(doc, getEnvLetDecls(topEnv));
+  registerCompiledRawChecks(
+    doc,
+    checks.map((c) => ({ expr: c.expr, lhs: c.lhs, rhs: c.rhs })),
+  );
   registerCompiledSpecVersion(doc, partitioned.specVersion);
   registerCompiledDatums(doc, datums);
   registerCompiledVariants(doc, variantBlocks);
