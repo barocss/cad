@@ -66,11 +66,11 @@ function isNonFiniteLiteral(raw: string): boolean {
   return (
     lower === 'nan'
     || lower === 'infinity'
-    || '+infinity' === lower
-    || '-infinity' === lower
-    || 'inf' === lower
-    || '+inf' === lower
-    || '-inf' === lower
+    || lower === '+infinity'
+    || lower === '-infinity'
+    || lower === 'inf'
+    || lower === '+inf'
+    || lower === '-inf'
   );
 }
 
