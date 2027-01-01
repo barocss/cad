@@ -1,3 +1,12 @@
+## 0.5.159 — 2027-01-01
+
+### Added
+- **barocad**: wire `sweep guide=<sketchId>` to exact closed cubic guide sweep and lossless NURBS decompile (#6388, #6432)
+
+### Fixed
+- **shell**: remap `shell-walls` v1/v2 references on `n10+` node IDs and preserve indexed fillet face names (#6428, #6429, #6430)
+- **cad**: revert #6426 `boolean-intersections.ts` `along` change that regressed #5906 chamfer (#6431)
+
 ## 0.5.158 — 2027-01-01
 
 ### Fixed
