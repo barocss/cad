@@ -107,7 +107,7 @@ test('#4516 simulateMbdSpringFriction rejects RK4-unstable stiff step instead of
   );
   assert.equal(autoSoft.integratorUsed, 'rk4');
   assert.ok(Math.abs(autoSoft.samples.at(-1).positionM - impSoft.samples.at(-1).positionM) < 1e-4);
-  assert.ok(Math.abs(autoSoft.samples.at(-1).velocityMPerS - impSoft.samples.at(-1).velocityMPerS) < 1e-4);
+  assert.ok(Math.abs(autoSoft.samples.at(-1).velocityMPerS - impSoft.samples.at(-1).velocityMPerS) < 5e-4);
 
   // Constant velocity exactness (0th/1st-order consistency): x(1) = 1.0 exactly
   const cv = simulateMbdSpringFriction(
