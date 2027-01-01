@@ -1,5 +1,5 @@
 import { unprojectEnclosureUVToWorld } from '../sharedHelpers.js';
-import { finalizeModifierBody as finalizePlasticModifier, pushDifference, pushUnion } from './builderSharedHelpers.js';
+import { finalizeModifierBody as finalizePlasticModifier, pushDifference, pushUnion, splitTargetAndAsAlias } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { emitHollowFillStatement } from './hollowFillBuilder.js';
@@ -32,25 +32,6 @@ const DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> =
 const VALID_VENT_KEYS: ReadonlySet<string> = new Set([
   'pattern', 'w', 'width', 'h', 'height', 'count', 'rib_w', 'spar_w', 'slot_w', 'rim', 'depth', 'angle', 'at', 'face', 'as',
 ]);
-
-function splitTargetAndAsAlias(
-  rawHeader: string,
-  construct: string,
-): { targetId: string; aliasId: string; rest: string } {
-  const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
-  if (!m) {
-    throw new Error(`${construct} requires a target body identifier`);
-  }
-  const targetId = m[1];
-  let rest = m[2].trim();
-  let aliasId = targetId;
-  const asTrailing = rest.match(/\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
-  if (asTrailing && asTrailing.index !== undefined) {
-    aliasId = asTrailing[1];
-    rest = rest.slice(0, asTrailing.index).trim();
-  }
-  return { targetId, aliasId, rest };
-}
 
 function parseOptionalAsId(
   kv: Record<string, string>,
