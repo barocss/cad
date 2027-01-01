@@ -798,25 +798,33 @@ export function buildCompiledGearsList(
   docNodes: readonly ModelNode[],
 ): BarocadGearInstanceSpec[] {
   const { resolvedGears, gearAdj } = network;
-  const gearBodyKeys: string[] = resolvedGears.map((g) => {
-    const rec = emittedBodies.get(g.bodyId)!;
-    return bodyKey({ node: rec.nodeIdx, side: 'solid' }, docNodes);
+  const gearBodyKeys: (string | undefined)[] = resolvedGears.map((g) => {
+    const rec = emittedBodies.get(g.bodyId);
+    if (!rec || rec.consumed) return undefined;
+    return bodyKey({ node: rec.nodeIdx, side: rec.side ?? 'solid' }, docNodes);
   });
-  return resolvedGears.map((g, i) => {
-    const meshingWith: BarocadGearMeshingPeerSpec[] = gearAdj[i].map((j) => {
+  const out: BarocadGearInstanceSpec[] = [];
+  for (let i = 0; i < resolvedGears.length; i++) {
+    const ownKey = gearBodyKeys[i];
+    if (!ownKey) continue;
+    const g = resolvedGears[i];
+    const meshingWith: BarocadGearMeshingPeerSpec[] = [];
+    for (const j of gearAdj[i]) {
+      const peerKey = gearBodyKeys[j];
+      if (!peerKey) continue;
       const peer = resolvedGears[j];
       const axisSign = dot3(g.axis, peer.axis) >= 0 ? 1 : -1;
       const senseSign = g.internal !== peer.internal ? 1 : -1;
-      return {
+      meshingWith.push({
         id: peer.id,
-        bodyKey: gearBodyKeys[j],
+        bodyKey: peerKey,
         ratio: senseSign * axisSign * (g.teeth / peer.teeth),
-      };
-    });
-    return {
+      });
+    }
+    out.push({
       id: g.id,
       partName: g.partName,
-      bodyKey: gearBodyKeys[i],
+      bodyKey: ownKey,
       teeth: g.teeth,
       module: g.module,
       pitchRadius: g.pitchRadius,
@@ -824,6 +832,7 @@ export function buildCompiledGearsList(
       center: g.center,
       axis: g.axis,
       meshingWith,
-    };
-  });
+    });
+  }
+  return out;
 }

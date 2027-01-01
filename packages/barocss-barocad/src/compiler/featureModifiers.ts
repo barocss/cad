@@ -334,7 +334,8 @@ export function tryEmitBodyModifierStatement(
     b.consumed = true;
     if (asId && asId !== aId) a.consumed = true;
     const outId = asId ?? aId;
-    localBodies.set(outId, { nodeIdx, rootIdx: a.rootIdx, side: 'solid', color: a.color, material: a.material });
+    const partCount = op === 'subtract' && a.partCount && a.partCount > 1 && (!a.side || a.side === 'solid') ? a.partCount : undefined;
+    localBodies.set(outId, { nodeIdx, rootIdx: a.rootIdx, side: 'solid', ...(partCount !== undefined ? { partCount } : {}), color: a.color, material: a.material });
     transferDecalHost(localBodies, scope, [aId, bId], outId, nodeIdx, true);
     return true;
   }
