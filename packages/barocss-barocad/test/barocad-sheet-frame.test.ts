@@ -2481,3 +2481,25 @@ test('#6448 Phase 2 DisplayFace exposes originFeatureId, semanticRole, and isSyn
   assert.equal(topCap.originFeatureId, 'n1');
   assert.equal(topCap.isSynthetic, false);
 });
+
+test('#6461 coplanar boolean merged display faces fall back to owning feature ID for originFeatureId', () => {
+  const src = [
+    'box a size=[20, 20, 10] anchor=base at=[0, 0, 0]',
+    'box b size=[20, 20, 10] anchor=base at=[10, 0, 0]',
+    'union a b as c',
+  ].join('\n');
+  const res = compileBarocad(src, 'issue-6461', { strictChecks: false });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+  const body = evaluateDoc(res.doc).bodies[0];
+  assert.ok(body && body.mesh.faces.length > 0);
+  const merged = body.mesh.faces.filter((f) => f.isMergedDisplayFace);
+  assert.ok(merged.length >= 2, 'expected merged coplanar faces from union');
+  for (const f of body.mesh.faces) {
+    assert.equal(typeof f.originFeatureId, 'string', `missing originFeatureId on ${f.id} (${f.name})`);
+    assert.ok(f.originFeatureId!.length > 0);
+  }
+  for (const f of merged) {
+    assert.match(f.originFeatureId!, /^n\d+$/, `expected owning boolean feature ID on ${f.id}`);
+  }
+});
