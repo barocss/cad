@@ -257,8 +257,55 @@ function collectExplodeTargets(
   }
   targets.sort((a, b) => a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
   const decalToHostKey = buildDecalHostKeyMap(doc, emittedBodies, presentKeys);
-  const hostTargets = targets.filter((t) => !decalToHostKey.has(t.key));
+  // #6456: a belt and its two wheels are one rigid drive; move them by one shared offset
+  // (computed from their union AABB) so decompile re-emits matching wheel/belt transforms.
+  const beltGroups = buildBeltRigidGroups(doc, targets);
+  const unionByLeader = new Map<string, ExplodeTargetBody>();
+  for (const [followerKey, leaderKey] of beltGroups) {
+    if (decalToHostKey.has(leaderKey)) continue;
+    decalToHostKey.set(followerKey, leaderKey);
+    const follower = targets.find((t) => t.key === followerKey)!;
+    const base = unionByLeader.get(leaderKey) ?? targets.find((t) => t.key === leaderKey)!;
+    unionByLeader.set(leaderKey, {
+      ...base,
+      min: [Math.min(base.min[0], follower.min[0]), Math.min(base.min[1], follower.min[1]), Math.min(base.min[2], follower.min[2])],
+      max: [Math.max(base.max[0], follower.max[0]), Math.max(base.max[1], follower.max[1]), Math.max(base.max[2], follower.max[2])],
+    });
+  }
+  const hostTargets = targets
+    .filter((t) => !decalToHostKey.has(t.key))
+    .map((t) => unionByLeader.get(t.key) ?? t);
   return { targets, hostTargets, decalToHostKey };
+}
+
+/** Root feature index of a body node, unwrapping rigid translate/rotate wrappers. */
+function rigidRootOf(nodes: readonly ModelNode[], idx: number): number {
+  let cur = idx;
+  for (let guard = 0; guard < nodes.length; guard++) {
+    const n = nodes[cur] as { kind?: string; parent?: { node?: unknown } } | undefined;
+    if (!n || (n.kind !== 'translate' && n.kind !== 'rotate') || typeof n.parent?.node !== 'number') break;
+    cur = n.parent.node;
+  }
+  return cur;
+}
+
+/** Maps each wheel body key to the body key of the belt that runs on it (#6456). */
+function buildBeltRigidGroups(doc: StudioDoc, targets: readonly ExplodeTargetBody[]): Map<string, string> {
+  const keyByRoot = new Map<number, string>();
+  for (const t of targets) {
+    const root = rigidRootOf(doc.nodes, t.nodeIdx);
+    if (!keyByRoot.has(root)) keyByRoot.set(root, t.key);
+  }
+  const out = new Map<string, string>();
+  for (const t of targets) {
+    const belt = doc.nodes[rigidRootOf(doc.nodes, t.nodeIdx)];
+    if (belt?.kind !== 'belt') continue;
+    for (const w of belt.wheels) {
+      const wheelKey = keyByRoot.get(w);
+      if (wheelKey && wheelKey !== t.key && !out.has(wheelKey)) out.set(wheelKey, t.key);
+    }
+  }
+  return out;
 }
 
 function computeExplodeShifts(

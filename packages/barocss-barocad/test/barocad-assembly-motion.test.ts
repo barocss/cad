@@ -3460,6 +3460,55 @@ box right_cap size=[16, 12, 8] at=[0, 30, 0]
   }
 });
 
+test('#6456 explode moves a belt and its wheels as one rigid drive and round-trips across radial/axis/grid modes', () => {
+  const groove = 'groove=[[-1.5, 0], [-0.8, 1.8], [0.8, 1.8], [1.5, 0]]';
+  const baseLines = [
+    'box base size=[200, 140, 10] anchor=base at=[0, 0, -10]',
+    'box tower size=[20, 20, 40] anchor=base at=[70, 50, 0]',
+    'part belt_drive:',
+    `  pulley p1 type=timing pitch=5 offset=0.57 ${groove} teeth=16 w=10 bore=6 at=[-40, 20, 0]`,
+    `  pulley p2 type=timing pitch=5 offset=0.57 ${groove} teeth=24 w=10 bore=6 at=[40, -25, 0]`,
+    '  belt b1 wheels=[p1, p2]',
+    'place belt_drive as bd1 at=[0, 0, 5]',
+  ];
+  const r0 = compileBarocad(baseLines.join('\n'), 'issue-6456-base');
+  assert.equal(r0.ok, true, r0.ok ? '' : r0.errors.join('; '));
+  if (!r0.ok) return;
+  const ev0 = evaluateDoc(r0.doc, 1);
+  assert.equal(ev0.ok, true);
+  if (!ev0.ok) return;
+  const centerOf = (doc: typeof r0.doc, bodies: typeof ev0.bodies, name: string): [number, number, number] => {
+    const b = bodies.find((x) => doc.bodies?.[x.key]?.name === name);
+    assert.ok(b, `missing body named "${name}"`);
+    const { min, max } = b.mesh.bounds;
+    return [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), 0.5 * (min[2] + max[2])];
+  };
+  const drive = ['bd1.p1', 'bd1.p2', 'bd1.b1'] as const;
+  for (const directive of ['explode radial=true factor=1.6', 'explode axis=x factor=1.8', 'explode grid=true gap=20']) {
+    const src = [...baseLines, directive].join('\n');
+    const r1 = compileBarocad(src, 'issue-6456');
+    assert.equal(r1.ok, true, `${directive}: ${r1.ok ? '' : r1.errors.join('; ')}`);
+    if (!r1.ok) continue;
+    const ev1 = evaluateDoc(r1.doc, 1);
+    assert.equal(ev1.ok, true);
+    if (!ev1.ok) continue;
+    const shiftOf = (name: string) => {
+      const a = centerOf(r0.doc, ev0.bodies, name);
+      const b = centerOf(r1.doc, ev1.bodies, name);
+      return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    };
+    const ref = shiftOf(drive[0]);
+    assert.ok(Math.hypot(ref[0], ref[1], ref[2]) > 1, `${directive}: belt drive did not move (${ref})`);
+    for (const name of drive.slice(1)) {
+      const s = shiftOf(name);
+      assert.ok(Math.hypot(s[0] - ref[0], s[1] - ref[1], s[2] - ref[2]) < 1e-6, `${directive}: ${name} shift ${s} != ${ref}`);
+    }
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, compiled: r1 });
+    assert.equal(rep.ok, true, `${directive}: ${rep.errors.join('; ')}`);
+    assert.ok(rep.roundTripVolRelErr !== null && rep.roundTripVolRelErr <= 1e-6, `${directive}: relErr=${rep.roundTripVolRelErr}`);
+  }
+});
+
 test('explode rejects invalid combinations, out-of-range values, missing anchor, invalid axis, and duplicates', () => {
   const cases: { name: string; src: string; expectRe: RegExp }[] = [
     {
