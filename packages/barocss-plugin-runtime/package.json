@@ -1,6 +1,6 @@
 {
   "name": "@barocss/plugin-runtime",
-  "version": "0.5.160",
+  "version": "0.5.161",
   "private": false,
   "type": "module",
   "sideEffects": false,
