@@ -34,7 +34,7 @@ test('v10.4: 2-point 3D structural member (strut ...) lowers to 2-node 0-boolean
       label: 'solid 10:1 slender rectangular beam',
       src: 'strut slat from=[10, -15, 5] to=[40, 25, 125] size=[20, 2]',
       expectedVol: 20 * 2 * 130,
-      matchRe: /strut slat from=\[10, -15, 5\] to=[40, 25, 125\] size=\[20, 2\]/,
+      matchRe: /strut slat from=\[10, -15, 5\] to=\[40, 25, 125\] size=\[20, 2\]/,
     },
     {
       label: 'hollow rectangular box tube',
