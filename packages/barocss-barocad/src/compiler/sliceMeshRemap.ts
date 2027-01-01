@@ -608,6 +608,9 @@ function remapAndTranslateFace(
     ...(f.brepFaceNames
       ? { brepFaceNames: f.brepFaceNames.map((nm) => (nm ? renamePersistentName(nm, idMap, knownFaces) : nm)) }
       : {}),
+    ...(f.originFeatureId
+      ? { originFeatureId: idMap.get(f.originFeatureId) ?? f.originFeatureId }
+      : {}),
   };
 }
 

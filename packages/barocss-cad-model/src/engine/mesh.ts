@@ -20,6 +20,7 @@ export type { Vec3 };
 
 /** Canonical quality-8 geometry of one native member of a merged display face. */
 export interface NativeDisplayFace { name: string; kind: 'plane' | 'curved'; normal: Vec3; centroid: Vec3; area: number; radius?: number }
+export type FaceSemanticRole = 'skin' | 'edge-wall' | 'flange' | 'bend' | 'bead-crest' | 'dimple' | 'fillet-blend' | 'cap' | 'side' | 'unknown';
 /** `radius`: a cylinder's or a sphere's. */
 export interface DisplayFace { nativeFaces?: NativeDisplayFace[]; index: number; id: string; name: string; kind: 'plane' | 'curved'; normal: Vec3; centroid: Vec3; area: number; radius?: number; /** A mesh region (its triangles are the surface: no chord error, A6.3). */ facet?: true; /** O8: the lump (the B-rep body, 0 first) this face is on — only on a body of two or more lumps. */ lump?: number;
   /** The full native name of an unmerged planar face in the root body mesh. */
@@ -53,7 +54,13 @@ export interface DisplayFace { nativeFaces?: NativeDisplayFace[]; index: number;
   /** Exact unmerged native `brep.faces[i].name` entries backing this display face (#6448 Phase 1). */
   brepFaceNames?: readonly string[];
   /** True when this display face merges B-rep faces with distinct base names (`a+b+c`) (#6448 Phase 1). */
-  isMergedDisplayFace?: boolean }
+  isMergedDisplayFace?: boolean;
+  /** Feature node ID that created this display face when unambiguous (e.g. `n2`) (#6448 Phase 2). */
+  originFeatureId?: string;
+  /** Structured semantic role classifying this display face without regex parsing (#6448 Phase 2). */
+  semanticRole?: FaceSemanticRole;
+  /** True when this display face is a synthetic merge or formed sub-feature surface (#6448 Phase 2). */
+  isSynthetic?: boolean }
 /** Native member coordinates belong only to the original unplaced body. */
 export function withoutNativeFaces(face: DisplayFace): DisplayFace {
   const { nativeFaces, nativePlaneName, nativeAxisPlane, nativeAlignFace, nativeInsetOutline, ...display } = face;
@@ -136,6 +143,30 @@ function addFace(b: Builder, id: string, name: string, kind: DisplayFace['kind']
 }
 
 const baseName = (name: string | undefined) => (name ?? '').replace(/#\d+$/, '');
+
+function classifySemanticRole(name: string): FaceSemanticRole {
+  const lower = baseName(name).toLowerCase();
+  if (/\.(?:out|in)\.crest(?:\.|$)/.test(lower) || /\.crest(?:\.|$)/.test(lower)) return 'bead-crest';
+  if (/\.dimple(?:\.|$)/.test(lower)) return 'dimple';
+  if (/\.(?:fillet|blend|round)(?:\.|$)/.test(lower)) return 'fillet-blend';
+  if (/\.bend(?:\.|$)/.test(lower)) return 'bend';
+  if (/\.(?:flange|leg)(?:\.|$)/.test(lower)) return 'flange';
+  if (/\.(?:top|bottom|front|back|left|right|cap)(?:\.|$)/.test(lower)) return 'cap';
+  if (/\.side\d*(?:\.|$)/.test(lower)) return 'side';
+  if (/\.(?:edge|wall)(?:\.|$)/.test(lower)) return 'edge-wall';
+  return 'unknown';
+}
+
+function extractOriginFeatureId(brepFaceNames: readonly string[]): string | undefined {
+  let shared: string | undefined;
+  for (const raw of brepFaceNames) {
+    const m = /^([a-zA-Z]+\d+(?:_p\d+)?)\./.exec(raw);
+    if (!m) continue;
+    if (shared === undefined) shared = m[1];
+    else if (shared !== m[1]) return undefined;
+  }
+  return shared;
+}
 /** Whether two edge ends are one point (to 1e-6 of the size). */
 const near = (p: Vec3, q: Vec3) => len(sub(p, q)) < 1e-6 * Math.max(1, len(p));
 const pushSegment = (lines: number[], p: Vec3, q: Vec3) => { lines.push(p[0], p[1], p[2], q[0], q[1], q[2]); };
@@ -478,6 +509,11 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     addedDisplayFace.brepFaceIndices = members.map(id => faceIndexById.get(id)!);
     addedDisplayFace.brepFaceNames = members.map(id => nameOf.get(id) ?? '');
     addedDisplayFace.isMergedDisplayFace = names.length > 1;
+    const originFeatureId = extractOriginFeatureId(addedDisplayFace.brepFaceNames);
+    if (originFeatureId) addedDisplayFace.originFeatureId = originFeatureId;
+    const role = classifySemanticRole(addedDisplayFace.brepFaceNames[0] ?? addedDisplayFace.name);
+    addedDisplayFace.semanticRole = role;
+    addedDisplayFace.isSynthetic = addedDisplayFace.isMergedDisplayFace || role === 'bead-crest' || role === 'dimple' || role === 'fillet-blend';
     const radialBore = radialBoreMembers && members.length === 2 && names.length === 1 && names[0].endsWith('.side0') &&
       members.every(id => nameOf.get(id) === names[0] + '#1' || nameOf.get(id) === names[0] + '#2');
     if ((brep.source.family === 'prismatic-solid' || radialBore) && members.length > 1 && rootKind !== 'planar' && rootKind !== 'facet') {

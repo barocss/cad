@@ -2455,3 +2455,29 @@ test('#6448 Phase 1 DisplayFace exposes structured brepFaceIndices, brepFaceName
   assert.equal(sawMerged, true, 'expected at least one merged display face on beaded sheet');
   assert.equal(sawUnmerged, true, 'expected unmerged display faces on beaded sheet');
 });
+
+test('#6448 Phase 2 DisplayFace exposes originFeatureId, semanticRole, and isSynthetic', () => {
+  const src = [
+    'sketch base_sk on xy:',
+    '  rect w=240 h=160',
+    'sheet chassis from base_sk t=2 r=2.5 k=0.44',
+    'sheet_bead chassis path=[[-45,-40],[45,-40]] w=8 depth=3 draft=15 fillet_r=1.0 face=top',
+    'sheet_dimple chassis shape=round size=14 depth=3 hole_d=5 at=[180,35] face=top',
+  ].join('\n');
+  const res = compileBarocad(src, 'rfc-6448-p2', { strictChecks: false });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+  const mesh = evaluateDoc(res.doc).bodies[0]?.mesh;
+  assert.ok(mesh, 'expected evaluated display mesh');
+  const beadCrests = mesh.faces.filter((f) => f.semanticRole === 'bead-crest');
+  assert.ok(beadCrests.length >= 1, 'expected at least one bead-crest semantic face');
+  for (const f of beadCrests) {
+    assert.equal(f.isSynthetic, true, `bead-crest face ${f.name} must be isSynthetic=true`);
+    assert.equal(typeof f.originFeatureId, 'string', `bead-crest face ${f.name} must carry originFeatureId`);
+  }
+  const topCap = mesh.faces.find((f) => f.name === 'n1.top');
+  assert.ok(topCap, 'expected n1.top cap face');
+  assert.equal(topCap.semanticRole, 'cap');
+  assert.equal(topCap.originFeatureId, 'n1');
+  assert.equal(topCap.isSynthetic, false);
+});
