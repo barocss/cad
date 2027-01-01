@@ -586,7 +586,7 @@ test('barocad test runner --shard=1/2 and 2/2 partition all 9 test files LPT-bal
 
   // Top 2 heaviest files lead distinct shards with near-equal LPT load (<= 5% skew)
   assert.equal(shards2[0][0], 'barocad-hardware-drive.test.ts');
-  assert.equal(shards2[1][0], 'barocad-solid-blends.test.ts');
+  assert.equal(shards2[1][0], 'barocad-surface-detail.test.ts');
   const loads2 = shards2.map(s => s.reduce((acc, f) => acc + getBarocadTestWeight(f), 0));
   assert.ok(
     Math.max(...loads2) / Math.min(...loads2) <= 1.05,
