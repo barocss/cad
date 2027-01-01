@@ -1,11 +1,5 @@
 import type { DocPlane, LoftSection, SweepCurvePath } from '@barocss/cad-model/doc';
-import {
-  cloneEnvWithSymbols,
-  combineAdditiveDim,
-  evaluateBarocadComparison,
-  evaluateBarocadExprDetailed,
-  getOrAttachEnvSymbols,
-} from '../expr.js';
+import { cloneEnvWithSymbols, combineAdditiveDim, evaluateBarocadComparison, evaluateBarocadExprDetailed, getOrAttachEnvSymbols } from '../expr.js';
 import type { BarocadAnchorSpec, BarocadCalloutSpec, BarocadCheckResult, BarocadFlexPipeSpec, BarocadMaterialDef, BarocadParam } from '../types.js';
 import { resolvePointRefOrVec3, tryEmitAnchorStatement, tryEmitCalloutStatement } from './anchorHelpers.js';
 import { applySketchOpTransform } from './sketchPivotTransform.js';
@@ -32,72 +26,21 @@ import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
 import { tryEmitSubpartImportStatement, type SubpartImportSession } from './subpartImport.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
-import {
-  classifyParallelLoftFrame,
-  elevateStraightPathForSectionLaw,
-  parseCurveSpec3D,
-  parseLoftContinuityOption,
-  parseLoftGuideOption,
-  parseLoftGuidesOption,
-  parseSweepSectionLaw,
-  projectParallelLoftSection,
-} from './sculptingHelpers.js';
+import { classifyParallelLoftFrame, elevateStraightPathForSectionLaw, parseCurveSpec3D, parseLoftContinuityOption, parseLoftGuideOption, parseLoftGuidesOption, parseSweepSectionLaw, projectParallelLoftSection } from './sculptingHelpers.js';
 import { splitTopLevelComparison, tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
-import {
-  assertAllowedKvKeys,
-  buildSketchPlane,
-  cross3,
-  diagnoseStatementIdentifierError,
-  dot3,
-  evalAngleExpr,
-  evalLengthExpr,
-  mat3ToEulerXYZ,
-  parseAngleVec3,
-  parseIdent,
-  parseKvArgs,
-  parseStrictBool,
-  parseVec3,
-  planeFor,
-} from './parseHelpers.js';
-import {
-  buildSweepCurvePathFromSketch,
-  parsePathSpec,
-} from './pathAndSweepBuilders.js';
+import { assertAllowedKvKeys, buildSketchPlane, cross3, diagnoseStatementIdentifierError, dot3, evalAngleExpr, evalLengthExpr, mat3ToEulerXYZ, parseAngleVec3, parseIdent, parseKvArgs, parseStrictBool, parseVec3, planeFor } from './parseHelpers.js';
+import { buildSweepCurvePathFromSketch, parsePathSpec } from './pathAndSweepBuilders.js';
 import { computeMaxSweepBendExtent } from './sweepBendClearance.js';
 import { tryEmitPrimitiveOrPipeDomeStrut } from './pipeDomeStrutBuilders.js';
 import { tryEmitScaleTicksStatement } from './scaleTicksBuilder.js';
 import { buildAxisAwareRevolveSplineProfile, splinePointsCrossRevolveAxis } from './revolveSplineProfile.js';
-import {
-  buildPolygonSketchNode,
-  buildSplineSketchSpec,
-  computeProfileRadialExtent,
-  offsetSketchToXYPlane,
-} from './sketchBuilders.js';
+import { buildPolygonSketchNode, buildSplineSketchSpec, computeProfileRadialExtent, offsetSketchToXYPlane } from './sketchBuilders.js';
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
 import { applyGcsSketchCommand, flushGcsSketch, isGcsSketchCommand } from './sketchWave2Gcs.js';
 import { flushPendingRegionChain, tryHandleWave2SketchStatement } from './sketchWave2Helpers.js';
 import { formatOpenSketchProfileError, resolveClosedPathSketchForRevolve, validateClosedSketchProfileForSolidOp } from './sketchLoopDiagnostics.js';
-import {
-  buildEllipseSketchRecord,
-  buildRectSketchRecord,
-  buildSlotSketchRecord,
-  coalesceMultilineSketchLines,
-  flushPendingHoleChain,
-  tryHandleWave1SketchStatement,
-  type Wave1SketchHost,
-} from './sketchWave1Helpers.js';
-import type {
-  AnalyticSectionSpec,
-  BodyRecord,
-  GeometryScopeSpec,
-  LoftShellMeta,
-  PendingGearPrim,
-  PendingRackPrim,
-  PlaneRecord,
-  SketchRecord,
-  SliceEvaluatorContext,
-  SourceLine,
-} from './types.js';
+import { buildEllipseSketchRecord, buildRectSketchRecord, buildSlotSketchRecord, coalesceMultilineSketchLines, flushPendingHoleChain, tryHandleWave1SketchStatement, type Wave1SketchHost } from './sketchWave1Helpers.js';
+import type { AnalyticSectionSpec, BodyRecord, GeometryScopeSpec, LoftShellMeta, PendingGearPrim, PendingRackPrim, PlaneRecord, SketchRecord, SliceEvaluatorContext, SourceLine } from './types.js';
 
 export const MAX_TOTAL_DOC_NODES = 16384;
 
