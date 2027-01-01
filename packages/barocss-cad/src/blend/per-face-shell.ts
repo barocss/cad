@@ -2109,7 +2109,10 @@ function perFaceGeneralShell(
         } catch { /* fall through */ }
       }
       if (!slab) {
-        failShell('CAPABILITY', `Per-face Shell could not offset general face "${g.name}" in this configuration yet.`);
+        failShell(
+          'CAPABILITY',
+          `[SHELL_GENERAL_FACE_UNSUPPORTED] Per-face Shell could not offset general face "${g.name}" in this configuration yet. Multi-thickness shell supports planar and constant-radius cylindrical faces only; use a uniform shell thickness, replace variable fillet(r1/r2) with constant-radius fillet(r=...), or apply the variable fillet after shelling.`,
+        );
       }
       slabs.push(slab);
     }
