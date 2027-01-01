@@ -4909,6 +4909,35 @@ test('#6443 decompileStudioDocToBarocad re-emits top-level variant blocks and re
   if (recompiled.ok) {
     assert.deepEqual(recompiled.variants, ['tall']);
   }
+
+  // Adversarial: comma-separated suppress must not duplicate lines, and forbidden names must be dropped.
+  const multiSupSrc = [
+    'param h = 10',
+    'variant lite:',
+    '  suppress rib1, rib2',
+    'box base size=[20, 20, 10] anchor=base',
+    'box rib1 size=[4, 4, 4] anchor=base at=[20, 0, 0]',
+    'box rib2 size=[4, 4, 4] anchor=base at=[-20, 0, 0]',
+  ].join('\n');
+  const multiRes = compileBarocad(multiSupSrc, 'issue-6443-sup');
+  assert.equal(multiRes.ok, true, multiRes.ok ? '' : multiRes.errors.join('\n'));
+  if (multiRes.ok) {
+    const multiDec = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(multiRes.doc)) as typeof multiRes.doc);
+    assert.equal(multiDec.match(/suppress rib1, rib2/g)?.length, 1, multiDec);
+  }
+  const poison = JSON.parse(JSON.stringify(res.doc)) as typeof res.doc;
+  if (poison.render?.materials) {
+    poison.render.materials['barocad:variants'] = JSON.stringify([
+      { name: '__proto__', lines: ['param x = 1'] },
+      { name: 'constructor', lines: ['param y = 2'] },
+      { name: 'ok_var', lines: ['param z = 3', 'param bad = 1\nbox hack w=1'] },
+    ]);
+  }
+  const decPoison = decompileStudioDocToBarocad(poison);
+  assert.equal(decPoison.includes('__proto__'), false);
+  assert.equal(decPoison.includes('constructor'), false);
+  assert.equal(decPoison.includes('box hack'), false);
+  assert.match(decPoison, /^variant ok_var:$/m);
 });
 
 test('place multi-constraint supports on+align, on+coaxial+align, tangent, and conflict diagnostics (#6382)', () => {

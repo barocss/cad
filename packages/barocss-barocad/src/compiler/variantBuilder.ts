@@ -651,6 +651,7 @@ export function applyVariantOverrides(
 }
 
 const VARIANTS_MATERIAL_KEY = 'barocad:variants';
+const FORBIDDEN_VARIANT_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface SerializedVariantBlock {
   readonly name: string;
@@ -670,7 +671,13 @@ export function registerCompiledVariants(
   for (const block of variants.values()) {
     const bodyLines: string[] = [];
     for (const ov of block.overrides.values()) bodyLines.push(ov.rawText);
-    for (const sup of block.suppresses.values()) bodyLines.push(sup.rawText);
+    const seenSuppress = new Set<string>();
+    for (const sup of block.suppresses.values()) {
+      if (!seenSuppress.has(sup.rawText)) {
+        seenSuppress.add(sup.rawText);
+        bodyLines.push(sup.rawText);
+      }
+    }
     for (const mat of block.materialOverrides.values()) bodyLines.push(mat.rawText);
     serialized.push({ name: block.name, lines: bodyLines });
   }
@@ -721,7 +728,7 @@ export function emitDecompiledVariants(
   for (const item of parsed) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as Partial<SerializedVariantBlock>;
-    if (typeof rec.name !== 'string' || !VARIANT_NAME_RE.test(rec.name)) continue;
+    if (typeof rec.name !== 'string' || !VARIANT_NAME_RE.test(rec.name) || FORBIDDEN_VARIANT_NAMES.has(rec.name)) continue;
     if (!Array.isArray(rec.lines)) continue;
     lines.push(`variant ${rec.name}:`);
     for (const ln of rec.lines) {
