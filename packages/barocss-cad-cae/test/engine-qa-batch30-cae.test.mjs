@@ -106,7 +106,23 @@ test('#4516 simulateMbdSpringFriction rejects RK4-unstable stiff step instead of
     { durationS: 0.2, dtS: 0.002, integrator: 'implicit-trbdf2' },
   );
   assert.equal(autoSoft.integratorUsed, 'rk4');
-  assert.ok(Math.abs(autoSoft.peakDisplacementM - impSoft.peakDisplacementM) < 1e-4);
+  assert.ok(Math.abs(autoSoft.samples.at(-1).positionM - impSoft.samples.at(-1).positionM) < 1e-4);
+  assert.ok(Math.abs(autoSoft.samples.at(-1).velocityMPerS - impSoft.samples.at(-1).velocityMPerS) < 1e-4);
+
+  // Constant velocity exactness (0th/1st-order consistency): x(1) = 1.0 exactly
+  const cv = simulateMbdSpringFriction(
+    { id: 'b_cv', massKg: 1, stiffnessNPerM: 0, dampingNPerMPerS: 0, frictionMu: 0, initialPosM: 0, initialVelMPerS: 1 },
+    { durationS: 1.0, dtS: 0.1, integrator: 'implicit-trbdf2' },
+  );
+  assert.ok(Math.abs(cv.samples.at(-1).positionM - 1.0) < 1e-6, `expected x(1)=1, got ${cv.samples.at(-1).positionM}`);
+
+  // Undamped harmonic oscillator 2nd-order convergence on dtS halving: exact cos(10)
+  const oscBody = { id: 'b_osc', massKg: 1, stiffnessNPerM: 100, dampingNPerMPerS: 0, frictionMu: 0, initialPosM: 1, initialVelMPerS: 0 };
+  const exactX = Math.cos(10);
+  const errCoarse = Math.abs(simulateMbdSpringFriction(oscBody, { durationS: 1.0, dtS: 0.01, integrator: 'implicit-trbdf2' }).samples.at(-1).positionM - exactX);
+  const errFine = Math.abs(simulateMbdSpringFriction(oscBody, { durationS: 1.0, dtS: 0.005, integrator: 'implicit-trbdf2' }).samples.at(-1).positionM - exactX);
+  assert.ok(errFine < 1e-3, `expected fine error < 1e-3, got ${errFine}`);
+  assert.ok(errFine / errCoarse < 0.30, `expected ~4x error drop (2nd-order), got ratio=${errFine / errCoarse}`);
 
   // Invalid integrator name throws RangeError
   assert.throws(() => simulateMbdSpringFriction(stiffBody, { durationS: 0.1, dtS: 0.01, integrator: 'bogus' }), RangeError);

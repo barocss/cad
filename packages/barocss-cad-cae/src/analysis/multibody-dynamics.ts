@@ -9,7 +9,6 @@ import {
 const MAX_MBD_STEPS = 500_000;
 const TRBDF2_GAMMA = 2 - Math.SQRT2;
 const TRBDF2_D = TRBDF2_GAMMA / 2;
-const TRBDF2_W = Math.SQRT2 / 4;
 const TRBDF2_A = 1 / (TRBDF2_GAMMA * (2 - TRBDF2_GAMMA));
 const TRBDF2_B = ((1 - TRBDF2_GAMMA) * (1 - TRBDF2_GAMMA)) / (TRBDF2_GAMMA * (2 - TRBDF2_GAMMA));
 const FRICTION_REG_V = 1e-3;
@@ -130,7 +129,8 @@ function stepTrBdf21Dof(
     driveFreqHz,
   );
   if (s1.ok) {
-    const hW = TRBDF2_W * h;
+    // Bank et al. (1985) BDF2 implicit diagonal coeff: (1 - gamma)/(2 - gamma) === gamma/2 === TRBDF2_D
+    const hW = TRBDF2_D * h;
     const s2 = solveImplicitStage(
       TRBDF2_A * s1.x - TRBDF2_B * x,
       TRBDF2_A * s1.v - TRBDF2_B * v,
