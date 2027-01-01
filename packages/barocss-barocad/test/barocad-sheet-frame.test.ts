@@ -2398,3 +2398,21 @@ rib enc from=[0, -18] to=[0, 18] t=1.8 h=6 at_z=${wall}
     assert.match(fpWall.decompiled1, /rib enc from=\[0, -18\] to=\[0, 18\].*at_z=/, fpWall.decompiled1);
   }
 });
+
+test('#6444 sheet_bead followed by sheet_dimple on face=top resolves base sheet skin instead of merged bead crest', () => {
+  const src = [
+    'sketch base_sk on xy:',
+    '  rect w=240 h=160',
+    'sheet chassis from base_sk t=2 r=2.5 k=0.44',
+    'sheet_bead chassis path=[[-45,-40],[45,-40]] w=8 depth=3 draft=15 fillet_r=1.0 face=top',
+    'sheet_dimple chassis shape=round size=14 depth=3 hole_d=5 at=[180,35] face=top',
+  ].join('\n');
+  const res = compileBarocad(src, 'issue-6444', { strictChecks: false });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (res.ok) {
+    assert.equal(res.warnings.length, 0, res.warnings.join('\n'));
+    assert.equal(res.doc.nodes.some((n) => n.kind === 'sheet-dimple'), true);
+    const rt = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, maxVolumeRelErr: 1e-6 });
+    assert.equal(rt.ok, true, rt.errors.join('; '));
+  }
+});
