@@ -2447,3 +2447,136 @@ test('#6384: loft start_continuity/end_continuity expose productionLoftSolid G1/
     }
   }
 });
+
+test('#6550: surface_patch + offset_surface + trim_surface + thicken chain passes strictBrep, STEP manifold, clearance, and fixed-point RT', () => {
+  const src = [
+    'sketch sp on xy:',
+    '  rect w=50 h=40',
+    'surface_patch p from sp continuity=G1 bulge=1.2',
+    'offset_surface p d=2 as p_off',
+    'trim_surface p_off plane=xz at=0 keep=positive as p_trim',
+    'thicken p_trim t=2.5 dir=out as p_solid',
+  ].join('\n');
+
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : [...compiled.errors, ...compiled.kernelErrors].join('; '));
+  if (!compiled.ok) return;
+
+  const v1 = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v1.ok, true, v1.errors.join('; '));
+  assert.ok((v1.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${v1.roundTripVolRelErr}`);
+
+  const rt = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, checkStepManifold: true });
+  assert.equal(rt.ok, true, rt.errors.join('; '));
+  assert.equal(rt.astLineCountDiff, 0);
+  assert.equal(rt.exactTextFixedPoint, true);
+  assert.ok(rt.volRelErr <= 1e-6, `volRelErr=${rt.volRelErr}`);
+  assert.ok(rt.maxAabbDiffMm <= 1e-4, `maxAabbDiffMm=${rt.maxAabbDiffMm}`);
+  assert.equal(rt.stepManifold?.valid, true);
+  assert.equal(rt.stepManifold?.closedShellCount, 1);
+
+  // Grounded assembly with an offset_surface construction sheet must not count the open sheet as floating
+  const groundedWithSheetSrc = [
+    'box pedestal size=[50, 20, 2] at=[0, 10, 1]',
+    'sketch sp on xy:',
+    '  rect w=50 h=40',
+    'surface_patch p from sp continuity=C0',
+    'offset_surface p d=2 as p_off',
+    'trim_surface p_off plane=xz at=0 keep=positive as p_trim',
+    'thicken p_trim t=2.5 dir=out as p_solid',
+    'check floating_parts == 0',
+  ].join('\n');
+  const cg = compileBarocad(groundedWithSheetSrc);
+  assert.equal(cg.ok, true, cg.ok ? '' : [...cg.errors, ...cg.kernelErrors].join('; '));
+  if (cg.ok) {
+    assert.equal(cg.checks[0]?.passed, true, `grounded check failed: ${JSON.stringify(cg.checks[0])}`);
+    assert.equal(analyzeBarocadAssemblyClearance(cg).floatingCount, 0);
+  }
+
+  const pureSheetSrc = [
+    'sketch sp on xy:',
+    '  rect w=40 h=30',
+    'surface_patch p from sp continuity=G1 bulge=0.8',
+    'offset_surface p d=1.5 as p_off',
+  ].join('\n');
+  const sheetRt = verifyBarocadRoundTripFixedPoint(pureSheetSrc, { strictBrep: true, checkStepManifold: true });
+  assert.equal(sheetRt.ok, true, sheetRt.errors.join('; '));
+  assert.equal(sheetRt.astLineCountDiff, 0);
+  assert.ok(sheetRt.volRelErr <= 1e-6, `pureSheet volRelErr=${sheetRt.volRelErr}`);
+});
+
+test('#6525: infinity glyph emboss mode=solid uses clean figure-8 contour with exact B-Rep F/E/V RT parity', () => {
+  for (const size of [4, 5, 8]) {
+    const src = [
+      'box p size=[40, 20, 8] at=[0, 0, 4]',
+      `emboss p text="∞" depth=0.6 size=${size} face=top mode=solid`,
+    ].join('\n');
+    const c1 = compileBarocad(src, { strictBrep: true });
+    assert.equal(c1.ok, true, `#6525 size=${size} compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    const dec = decompileStudioDocToBarocad(c1.doc);
+    const c2 = compileBarocad(dec, { strictBrep: true });
+    assert.equal(c2.ok, true, `#6525 size=${size} recompile failed: ${c2.ok ? '' : c2.errors.join('; ')}`);
+    if (c2.ok) {
+      const b1 = partBreps(c1.doc)[0].brep;
+      const b2 = partBreps(c2.doc)[0].brep;
+      assert.equal(b2.faces.length, b1.faces.length, `#6525 size=${size} face count drift`);
+      assert.equal(b2.edges.length, b1.edges.length, `#6525 size=${size} edge count drift`);
+      assert.equal(b2.vertices.length, b1.vertices.length, `#6525 size=${size} vertex count drift`);
+    }
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true });
+    assert.equal(fp.ok, true, `#6525 size=${size} RT failed: ${fp.errors.join('; ')}`);
+    assert.equal(fp.astLineCountDiff, 0, `#6525 size=${size} astLineCountDiff`);
+  }
+
+  const engraveSrc = [
+    'box p size=[40, 20, 8] at=[0, 0, 4]',
+    'engrave p text="∞" depth=0.6 size=5 face=top',
+  ].join('\n');
+  const fpEng = verifyBarocadRoundTripFixedPoint(engraveSrc, { strictBrep: true });
+  assert.equal(fpEng.ok, true, `#6525 engrave RT failed: ${fpEng.errors.join('; ')}`);
+  assert.equal(fpEng.astLineCountDiff, 0, '#6525 engrave astLineCountDiff');
+});
+
+test('#6543: hollow_fill(clearance>0) inside shell tank is contained (floating_parts==0) while stray body still floats', () => {
+  for (const open of ['none', 'top'] as const) {
+    const src = [
+      'box tank size=[60, 60, 40] anchor=base',
+      `shell tank t=4 open=${open}`,
+      'hollow_fill water tank=tank wall=4 fill_ratio=0.6 clearance=0.4',
+      'check floating_parts == 0',
+    ].join('\n');
+    const res = compileBarocad(src, { strictBrep: true });
+    assert.equal(res.ok, true, `#6543 open=${open} failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.checks[0]?.passed, true, `#6543 open=${open} check floating_parts == 0`);
+    assert.equal(res.checks[0]?.lhs, 0, `#6543 open=${open} lhs`);
+    const clr = analyzeBarocadAssemblyClearance(res);
+    assert.equal(clr.floatingCount, 0, `#6543 open=${open} floatingCount`);
+    assert.equal(clr.maxAirGapMm, 0, `#6543 open=${open} maxAirGapMm`);
+    assert.equal(clr.hasInterference, false, `#6543 open=${open} hasInterference`);
+    assert.ok(
+      clr.minClearanceMm !== null && Math.abs(clr.minClearanceMm - 0.4) < 0.05,
+      `#6543 open=${open} minClearanceMm=${clr.minClearanceMm}`,
+    );
+    const rt = verifyBarocadRoundTripFixedPoint(src);
+    assert.equal(rt.ok, true, `#6543 open=${open} RT failed: ${rt.errors.join('; ')}`);
+    assert.equal(rt.astLineCountDiff, 0, `#6543 open=${open} astLineCountDiff`);
+  }
+
+  const straySrc = [
+    'box tank size=[60, 60, 40] anchor=base',
+    'shell tank t=4 open=top',
+    'hollow_fill water tank=tank wall=4 fill_ratio=0.6 clearance=0.4',
+    'sphere stray r=5 at=[0, 0, 100]',
+    'check floating_parts == 1',
+  ].join('\n');
+  const strayRes = compileBarocad(straySrc, { strictBrep: true });
+  assert.equal(strayRes.ok, true, strayRes.ok ? '' : strayRes.errors.join('; '));
+  if (strayRes.ok) {
+    assert.equal(strayRes.checks[0]?.passed, true);
+    assert.equal(strayRes.checks[0]?.lhs, 1);
+    const clrStray = analyzeBarocadAssemblyClearance(strayRes);
+    assert.equal(clrStray.floatingCount, 1);
+  }
+});
