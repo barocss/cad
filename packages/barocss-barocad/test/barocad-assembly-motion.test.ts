@@ -4159,6 +4159,54 @@ check floating_parts == 1
     assert.equal(singleHoverRes.checks.length, 1);
     assert.equal(singleHoverRes.checks[0].lhs, 1, JSON.stringify(singleHoverRes.checks[0]));
     assert.equal(singleHoverRes.checks[0].passed, true, JSON.stringify(singleHoverRes.checks[0]));
+    const clr = analyzeBarocadAssemblyClearance(singleHoverRes);
+    assert.equal(clr.floatingCount, singleHoverRes.checks[0].lhs, 'floatingCount must match check floating_parts on single hovering body');
+  }
+});
+
+test('#6445 analyzeBarocadAssemblyClearance.floatingCount matches check floating_parts across grounded, mixed, and hovering assemblies', () => {
+  const cases: readonly { label: string; src: string; expectedFloating: number }[] = [
+    {
+      label: 'single-grounded',
+      src: 'box a size=[20,20,10] anchor=base at=[0,0,0]\ncheck floating_parts == 0',
+      expectedFloating: 0,
+    },
+    {
+      label: 'grounded-plus-touching-stack',
+      src: 'box a size=[20,20,10] anchor=base at=[0,0,0]\nbox b size=[12,12,10] anchor=base at=[0,0,10]\ncheck floating_parts == 0',
+      expectedFloating: 0,
+    },
+    {
+      label: 'grounded-plus-independent-plus-one-floating',
+      src: [
+        'box a size=[20,20,10] anchor=base at=[0,0,0]',
+        'box b size=[20,20,10] anchor=base at=[50,0,0]',
+        'box c size=[10,10,10] anchor=base at=[100,0,8]',
+        'check floating_parts == 1',
+      ].join('\n'),
+      expectedFloating: 1,
+    },
+    {
+      label: 'all-hovering-2body',
+      src: [
+        'box a size=[20,20,10] anchor=base at=[0,0,5]',
+        'box b size=[10,10,10] anchor=base at=[40,0,12]',
+        'check floating_parts == 2',
+      ].join('\n'),
+      expectedFloating: 2,
+    },
+  ];
+  for (const tc of cases) {
+    const res = compileBarocad(tc.src, `issue-6445-${tc.label}`, { strictChecks: false });
+    assert.equal(res.ok, true, `${tc.label}: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.equal(res.checks.length, 1, `${tc.label}: expected 1 check`);
+    assert.equal(res.checks[0].lhs, tc.expectedFloating, `${tc.label}: check floating_parts mismatch`);
+    const clr = analyzeBarocadAssemblyClearance(res);
+    assert.equal(clr.floatingCount, tc.expectedFloating, `${tc.label}: analyzeBarocadAssemblyClearance.floatingCount mismatch`);
+    assert.equal(clr.floatingCount, res.checks[0].lhs, `${tc.label}: oracle parity failed`);
+    assert.equal(typeof clr.maxAirGapMm, 'number');
+    assert.ok(Number.isFinite(clr.maxAirGapMm) && clr.maxAirGapMm >= 0);
   }
 });
 

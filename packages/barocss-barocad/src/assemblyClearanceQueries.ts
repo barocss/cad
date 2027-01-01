@@ -82,11 +82,13 @@ export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
   readonly pairKey: (a: string, b: string) => string;
   readonly touchTolMm: number;
   readonly interferenceVolTolMm3: number;
+  readonly isSurfaceDecal?: (body: TBody) => boolean;
+  readonly isIntraFrameSibling?: (a: TBody, b: TBody) => boolean;
 }
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const VOLUME_DIM = 'compound:3:0' as const;
-const DEFAULT_CONTACT_TOL_MM = 0.25;
+export const DEFAULT_CONTACT_TOL_MM = 0.25;
 
 type AssemblyQueryFn =
   | 'clearance'
@@ -145,7 +147,7 @@ function isBodyGrounded(body: PreparedAssemblyBodyRef): { valid: boolean; ground
  * grounded body are counted as floating; if the entire assembly hovers (no
  * grounded body at all), all bodies are counted as floating.
  */
-function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
+export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
   bodies: readonly TBody[],
   measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
   contactTolMm = DEFAULT_CONTACT_TOL_MM,
@@ -520,7 +522,19 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
   };
   const getConnectivityCached = (): AssemblyConnectivityMetrics => {
     if (!connectivityCache) {
-      connectivityCache = computeAssemblyConnectivity(preparedList, measureCached, DEFAULT_CONTACT_TOL_MM);
+      const connBodies = deps.isSurfaceDecal
+        ? preparedList.filter((b) => !deps.isSurfaceDecal!(b))
+        : preparedList;
+      connectivityCache = computeAssemblyConnectivity(
+        connBodies,
+        (a, b) => {
+          if (deps.isIntraFrameSibling?.(a, b)) {
+            return { minClearanceMm: 0, interferenceVolumeMm3: 0, interfering: false };
+          }
+          return measureCached(a, b);
+        },
+        DEFAULT_CONTACT_TOL_MM,
+      );
     }
     return connectivityCache;
   };
