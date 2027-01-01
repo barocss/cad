@@ -571,6 +571,8 @@ export {
 
 export {
   simulateMbdSpringFriction,
+  type MbdSpringIntegratorKind,
+  type MbdResolvedSpringIntegrator,
   type MbdSpringDamperBody,
   type MbdTimeSample,
   type MbdSimulationResult,
