@@ -335,7 +335,7 @@ export function resolveSheetSkinSemanticFace(
       readonly proj: number;
       readonly area: number;
       readonly isSkin: boolean;
-      readonly isMergedDisplay: boolean;
+      readonly isSyntheticOrMerged: boolean;
     }
     const allCands: FaceCand[] = [];
     for (let i = 0; i < body.mesh.faces.length; i++) {
@@ -353,17 +353,17 @@ export function resolveSheetSkinSemanticFace(
         proj: dot3(c, dirVec),
         area: f.area ?? 0,
         isSkin: isSheetSkinFace(body, i),
-        isMergedDisplay: f.isMergedDisplayFace ?? f.name.includes('+'),
+        isSyntheticOrMerged: f.isSynthetic ?? ((f.isMergedDisplayFace ?? f.name.includes('+')) || /\.(?:out|in)\.crest(?:\.|$)/i.test(f.name)),
       });
     }
     if (allCands.length === 0) {
       throw new Error(`${construct} could not find a planar "${lower}" face on "${targetId}"`);
     }
-    // #6444/#6448: preserve #5851 opposing-skin priority first, then exclude merged display
-    // faces (via structured `isMergedDisplayFace`) and formed bead/dimple crest faces when unmerged skin faces exist.
+    // #6444/#6448: preserve #5851 opposing-skin priority first, then exclude synthetic/merged
+    // faces via structured `isSynthetic` metadata (with legacy fallback).
     const skinCands = allCands.filter((c) => c.isSkin);
     const primary = skinCands.length > 0 ? skinCands : allCands;
-    const baseCands = primary.filter((c) => !c.isMergedDisplay && !/\.(?:out|in)\.crest(?:\.|$)/i.test(c.name));
+    const baseCands = primary.filter((c) => !c.isSyntheticOrMerged);
     const pool = baseCands.length > 0 ? baseCands : primary;
     pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
     const best = pool[0];
