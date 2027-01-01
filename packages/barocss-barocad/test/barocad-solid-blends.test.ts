@@ -4940,6 +4940,20 @@ test('#6428 #6429: multi-thickness shell works on n10+ node IDs and after vertic
     assert.match(r3.errors.join('\n'), /OFFSET_FOLDS/);
     assert.equal(/unknown face "n3\.face"/i.test(r3.errors.join('\n')), false);
   }
+
+  // #6446: variable fillet(r1/r2) followed by multi-thickness shell emits explicit refusal code + actionable guidance.
+  const src6446 = [
+    'box h size=[80,60,30] at=[0,0,15]',
+    'fillet h r1=2.0 r2=6.0 edges=vertical',
+    'shell h t=3.0 open=top floor_t=5.0 face_thickness={left=4.5}',
+  ].join('\n');
+  const r4 = compileBarocad(src6446, 'issue-6446', { strictChecks: false });
+  assert.equal(r4.ok, false);
+  if (!r4.ok) {
+    const msg = r4.errors.join('\n');
+    assert.match(msg, /SHELL_GENERAL_FACE_UNSUPPORTED/);
+    assert.match(msg, /constant-radius|uniform shell|after shelling/i);
+  }
 });
 
 test('#6388 sweep guide=<sketchId> compiles closed cubic rail + guide with lossless RT and refuses invalid guides', () => {
