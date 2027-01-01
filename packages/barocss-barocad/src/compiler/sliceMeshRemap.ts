@@ -604,6 +604,10 @@ function remapAndTranslateFace(
     ...(f.revolutionAxis ? { revolutionAxis: { c: shift3(f.revolutionAxis.c, dx, dy, dz), a: copy3(f.revolutionAxis.a) } } : {}),
     ...(f.rulingAxis ? { rulingAxis: copy3(f.rulingAxis) } : {}),
     ...(f.freeform ? { freeform: [...f.freeform] } : {}),
+    ...(f.brepFaceIndices ? { brepFaceIndices: [...f.brepFaceIndices] } : {}),
+    ...(f.brepFaceNames
+      ? { brepFaceNames: f.brepFaceNames.map((nm) => (nm ? renamePersistentName(nm, idMap, knownFaces) : nm)) }
+      : {}),
   };
 }
 
