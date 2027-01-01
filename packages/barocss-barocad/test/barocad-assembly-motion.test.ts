@@ -8,7 +8,7 @@ import { exportUsd } from '@barocss/cad-model/robot/usd';
 import { verifyStepClosedShellManifold } from '../../barocss-cad/test/helpers/step-manifold-verifier.mjs';
 import { partBrepsBarocadDocCached } from '../src/compiler/sliceEvalCache.ts';
 import { measureEmittedTargetAabb } from '../src/compiler/placeTransforms.ts';
-import { applyVariantOverrides, extractVariantBlocks } from '../src/compiler/variantBuilder.ts';
+import { applyVariantOverrides, extractVariantBlocks, finalizeDecompiledVariants } from '../src/compiler/variantBuilder.ts';
 import {
   BAROCAD_SYSTEM_PROMPT,
   analyzeBarocadAssemblyClearance,
@@ -4992,6 +4992,70 @@ test('decompileStudioDocToBarocad round-trips top-level datum planes/axes and pa
   assert.equal(decPoison.includes('__proto__'), false);
   assert.equal(decPoison.includes('bad_ax'), false);
   assert.match(decPoison, /^datum valid_p plane=xy z=4$/m);
+});
+
+test('#6460 decompile normalizes variant suppress/override targets so active-variant RT recompiles to the same geometry', () => {
+  const src = [
+    'param body_h = 28 [16..48]',
+    'material al preset=aluminum_champagne finish=brushed_metal finish_axis=x',
+    'material blk preset=aluminum_anodized_black finish=bead_blasted',
+    'part base material=al:',
+    '  box b size=[90,60,body_h] at=[0,0,body_h/2]',
+    'part cap material=al:',
+    '  box c size=[78,48,10] at=[0,0,5]',
+    'part badge material=blk:',
+    '  box bg size=[28,8,2] at=[0,0,1]',
+    'place base as b1',
+    'place cap as c1 on b1.top',
+    'place badge as bg1 on c1.top at=[20,10,0]',
+    'variant tall_dark:',
+    '  param body_h = 40',
+    '  suppress badge',
+    '  override c1 material=blk',
+  ].join('\n');
+  const vol = (r: Extract<ReturnType<typeof compileBarocad>, { ok: true }>) =>
+    r.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+  for (const variant of [undefined, 'tall_dark'] as const) {
+    const res = compileBarocad(src, 'issue-6460', { strictChecks: false, variant });
+    assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+    if (!res.ok) continue;
+    const dec = decompileStudioDocToBarocad(JSON.parse(JSON.stringify(res.doc)) as typeof res.doc);
+    assert.match(dec, /^variant tall_dark:$/m, dec);
+    assert.match(dec, /^ {2}param body_h = 40$/m, dec);
+    assert.match(dec, /^ {2}# suppress badge \(already applied or renamed by decompile\)$/m, dec);
+    assert.match(dec, /^ {2}# override c1 material=blk /m, dec);
+    for (const v2 of [undefined, 'tall_dark'] as const) {
+      const rt = compileBarocad(dec, 'issue-6460-rt', { strictChecks: false, variant: v2 });
+      assert.equal(rt.ok, true, `variant=${variant} rt=${v2}: ${rt.ok ? '' : rt.errors.join('; ')}`);
+      if (rt.ok) {
+        // The decompiled text is the baked configuration: geometry must match whichever variant compiled it.
+        assert.equal(rt.evalResult.bodies.length, res.evalResult.bodies.length);
+        assert.ok(Math.abs(vol(rt) - vol(res)) <= 1e-6 * vol(res), `variant=${variant} rt=${v2}: ${vol(rt)} vs ${vol(res)}`);
+      }
+    }
+  }
+
+  // Targets that survive decompile under the same name stay live; only missing ones are commented.
+  const keepRes = compileBarocad([
+    'box f1 size=[10, 10, 4] anchor=base at=[-40, -25, 0]',
+    'box f2 size=[10, 10, 4] anchor=base at=[40, 25, 0]',
+    'variant lite:',
+    '  suppress f2',
+  ].join('\n'), 'issue-6460-keep');
+  assert.equal(keepRes.ok, true, keepRes.ok ? '' : keepRes.errors.join('; '));
+  if (keepRes.ok) {
+    const keepDec = decompileStudioDocToBarocad(keepRes.doc);
+    assert.match(keepDec, /^extrude f2 /m, keepDec);
+    assert.match(keepDec, /^ {2}suppress f2$/m, keepDec);
+    const lite = compileBarocad(keepDec, 'issue-6460-keep-rt', { variant: 'lite' });
+    assert.equal(lite.ok, true, lite.ok ? '' : lite.errors.join('; '));
+    if (lite.ok) assert.equal(lite.evalResult.bodies.length, 1);
+  }
+  // Partial multi-target suppress keeps the live target and comments only the missing one.
+  assert.deepEqual(
+    finalizeDecompiledVariants(['variant v:', '  suppress f2, ghost', 'material m1 base="#fff"', 'extrude f2 from sk depth=4']),
+    ['variant v:', '  suppress f2\n  # suppress ghost (already applied or renamed by decompile)', 'material m1 base="#fff"', 'extrude f2 from sk depth=4'],
+  );
 });
 
 test('#6443 decompileStudioDocToBarocad re-emits top-level variant blocks and recompiles with options.variant', () => {

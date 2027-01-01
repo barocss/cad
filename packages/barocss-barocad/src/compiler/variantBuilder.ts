@@ -738,3 +738,49 @@ export function emitDecompiledVariants(
     }
   }
 }
+
+const DECLARED_ID_RE = /^([a-z_][a-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/;
+const AS_ID_RE = /\bas\s+([A-Za-z_][A-Za-z0-9_-]*)\b/g;
+
+/**
+ * Normalizes re-emitted `variant` blocks against the final (flattened, baked) decompiled text (#6460).
+ * Decompile renames bodies/materials and bakes the compiled configuration, so a `suppress`/`override`
+ * whose target or material no longer exists is kept only as a `#` comment: re-compiling with the same
+ * variant is then a no-op on already-baked state instead of an "unknown target" failure.
+ */
+export function finalizeDecompiledVariants(lines: string[]): string[] {
+  const declared = new Set<string>();
+  const materials = new Set<string>();
+  let inVariant = false;
+  for (const ln of lines) {
+    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; continue; }
+    if (inVariant && /^\s/.test(ln)) continue;
+    inVariant = false;
+    const m = DECLARED_ID_RE.exec(ln.trim());
+    if (m) {
+      declared.add(m[2]);
+      if (m[1] === 'material') materials.add(m[2]);
+    }
+    for (const a of ln.matchAll(AS_ID_RE)) declared.add(a[1]);
+  }
+  inVariant = false;
+  return lines.map((ln) => {
+    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; return ln; }
+    if (!inVariant || !/^\s/.test(ln)) { inVariant = false; return ln; }
+    const body = ln.trim();
+    const sup = /^suppress\s+(.+)$/i.exec(body);
+    if (sup) {
+      const targets = sup[1].split(',').map((t) => t.trim()).filter(Boolean);
+      const kept = targets.filter((t) => declared.has(t));
+      if (kept.length === targets.length) return ln;
+      const dropped = targets.filter((t) => !declared.has(t));
+      const note = `  # suppress ${dropped.join(', ')} (already applied or renamed by decompile)`;
+      return kept.length > 0 ? `  suppress ${kept.join(', ')}\n${note}` : note;
+    }
+    const ov = /^override\s+(\S+)\s+material\s*=\s*(\S+)$/i.exec(body);
+    if (ov && (!declared.has(ov[1]) || !materials.has(ov[2]))) {
+      return `  # ${body} (already applied or renamed by decompile)`;
+    }
+    return ln;
+  });
+}
