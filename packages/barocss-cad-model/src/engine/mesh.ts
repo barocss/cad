@@ -47,7 +47,13 @@ export interface DisplayFace { nativeFaces?: NativeDisplayFace[]; index: number;
   /** A freeform curved face (a NURBS or SubD patch, its curvature varying inside a triangle; O59): its B-rep faces, measured on request. */
   freeform?: string[];
   /** A freeform face's chord depth (mm), measured against its exact surface at sampled points by measureChords (O59). */
-  chordDepth?: number }
+  chordDepth?: number;
+  /** 0-based indices into `brep.faces` backing this display face (#6448 Phase 1). */
+  brepFaceIndices?: readonly number[];
+  /** Exact unmerged native `brep.faces[i].name` entries backing this display face (#6448 Phase 1). */
+  brepFaceNames?: readonly string[];
+  /** True when this display face merges B-rep faces with distinct base names (`a+b+c`) (#6448 Phase 1). */
+  isMergedDisplayFace?: boolean }
 /** Native member coordinates belong only to the original unplaced body. */
 export function withoutNativeFaces(face: DisplayFace): DisplayFace {
   const { nativeFaces, nativePlaneName, nativeAxisPlane, nativeAlignFace, nativeInsetOutline, ...display } = face;
@@ -439,6 +445,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
   const groups = new Map<string, string[]>();
   for (const f of brep.faces) { const r = find(f.id), l = groups.get(r); if (l) l.push(f.id); else groups.set(r, [f.id]); }
   const faceById = new Map(brep.faces.map(f => [f.id, f]));
+  const faceIndexById = new Map(brep.faces.map((f, i) => [f.id, i]));
   const loopsById = new Map(brep.loops.map(loop => [loop.id, loop]));
   const coedgesById = new Map(brep.coedges.map(use => [use.id, use]));
   const edgesById = new Map(brep.edges.map(edge => [edge.id, edge]));
@@ -467,6 +474,10 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
       ? faceGeometry(nativeFace) : undefined;
     const draftedPlane = drafted?.kind === 'plane' ? drafted : undefined;
     addFace(b, root, names.length === 1 ? names[0] : members.map(m => nameOf.get(m)!).join('+'), rootKind === 'planar' || flatRegion || flatNurbs ? 'plane' : 'curved', pos, nor, idx);
+    const addedDisplayFace = b.faces[b.faces.length - 1];
+    addedDisplayFace.brepFaceIndices = members.map(id => faceIndexById.get(id)!);
+    addedDisplayFace.brepFaceNames = members.map(id => nameOf.get(id)!).filter((n): n is string => Boolean(n));
+    addedDisplayFace.isMergedDisplayFace = names.length > 1;
     const radialBore = radialBoreMembers && members.length === 2 && names.length === 1 && names[0].endsWith('.side0') &&
       members.every(id => nameOf.get(id) === names[0] + '#1' || nameOf.get(id) === names[0] + '#2');
     if ((brep.source.family === 'prismatic-solid' || radialBore) && members.length > 1 && rootKind !== 'planar' && rootKind !== 'facet') {

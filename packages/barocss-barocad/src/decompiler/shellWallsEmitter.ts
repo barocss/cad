@@ -24,7 +24,10 @@ function dirOfFaceName(
   const target = stripShellSeamSuffix(faceName);
   for (const face of parentBody.mesh.faces) {
     if (!face.name || !face.normal) continue;
-    const rawMembers = face.name.split('+').map(stripShellSeamSuffix);
+    const memberNames = face.brepFaceNames && face.brepFaceNames.length > 0
+      ? face.brepFaceNames
+      : face.name.split('+');
+    const rawMembers = memberNames.map(stripShellSeamSuffix);
     if (rawMembers.length === 1 && rawMembers[0] === target) {
       return bestDirForNormal(face.normal);
     }

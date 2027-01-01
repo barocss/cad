@@ -2416,3 +2416,42 @@ test('#6444 sheet_bead followed by sheet_dimple on face=top resolves base sheet 
     assert.equal(rt.ok, true, rt.errors.join('; '));
   }
 });
+
+test('#6448 Phase 1 DisplayFace exposes structured brepFaceIndices, brepFaceNames, and isMergedDisplayFace', () => {
+  const src = [
+    'sketch base_sk on xy:',
+    '  rect w=240 h=160',
+    'sheet chassis from base_sk t=2 r=2.5 k=0.44',
+    'sheet_bead chassis path=[[-45,-40],[45,-40]] w=8 depth=3 draft=15 fillet_r=1.0 face=top',
+  ].join('\n');
+  const res = compileBarocad(src, 'rfc-6448-p1', { strictChecks: false });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+  const bodies = partBreps(res.doc);
+  assert.ok(bodies.length >= 1);
+  const { brep } = bodies[0];
+  const mesh = evaluateDoc(res.doc).bodies[0]?.mesh;
+  assert.ok(mesh, 'expected evaluated display mesh');
+  assert.ok(mesh.faces.length > 0);
+  let sawMerged = false;
+  let sawUnmerged = false;
+  for (const df of mesh.faces) {
+    assert.ok(Array.isArray(df.brepFaceIndices) && df.brepFaceIndices.length >= 1, `missing brepFaceIndices on ${df.name}`);
+    assert.ok(Array.isArray(df.brepFaceNames), `missing brepFaceNames on ${df.name}`);
+    assert.equal(typeof df.isMergedDisplayFace, 'boolean', `missing isMergedDisplayFace on ${df.name}`);
+    for (const idx of df.brepFaceIndices) {
+      assert.ok(idx >= 0 && idx < brep.faces.length, `out-of-range brepFaceIndex ${idx}`);
+    }
+    for (const nm of df.brepFaceNames) {
+      assert.equal(nm.includes('+'), false, `brepFaceNames entry must not contain synthetic '+': ${nm}`);
+    }
+    if (df.isMergedDisplayFace) {
+      sawMerged = true;
+      assert.ok(df.brepFaceNames.length >= 2, `merged face ${df.name} must list >= 2 native brepFaceNames`);
+    } else {
+      sawUnmerged = true;
+    }
+  }
+  assert.equal(sawMerged, true, 'expected at least one merged display face on beaded sheet');
+  assert.equal(sawUnmerged, true, 'expected unmerged display faces on beaded sheet');
+});

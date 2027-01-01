@@ -453,7 +453,8 @@ export function buildFaceMatcherForToken(
       const allNames = new Set<string>();
       for (const f of aligned) {
         const c = f.centroid ? sign * f.centroid[axisIdx] : -Infinity;
-        for (const p of f.name!.split('+')) {
+        const memberNames = f.brepFaceNames && f.brepFaceNames.length > 0 ? f.brepFaceNames : f.name!.split('+');
+        for (const p of memberNames) {
           allNames.add(p);
           allNames.add(baseFaceName(p));
           if (c >= extreme - 1e-2) {
@@ -500,7 +501,8 @@ export function buildFaceMatcherForToken(
   const allFaceNames: string[] = [];
   for (const f of body.mesh.faces) {
     if (!f.name) continue;
-    for (const p of f.name.split('+')) {
+    const memberNames = f.brepFaceNames && f.brepFaceNames.length > 0 ? f.brepFaceNames : f.name.split('+');
+    for (const p of memberNames) {
       if (p && !allFaceNames.includes(p)) allFaceNames.push(p);
     }
   }
@@ -523,8 +525,10 @@ export function getEdgeFaceAtoms(edge: DisplayEdge, mesh: DisplayMesh): readonly
     if (parts.length >= 2) return [parts[0], parts[1]];
   }
   if (edge.faces && edge.faces.length >= 2) {
-    const fa = mesh.faces[edge.faces[0]]?.name?.split('+')[0];
-    const fb = mesh.faces[edge.faces[1]]?.name?.split('+')[0];
+    const f0 = mesh.faces[edge.faces[0]];
+    const f1 = mesh.faces[edge.faces[1]];
+    const fa = f0?.brepFaceNames?.[0] ?? f0?.name?.split('+')[0];
+    const fb = f1?.brepFaceNames?.[0] ?? f1?.name?.split('+')[0];
     if (fa && fb) return [fa, fb];
   }
   return null;
