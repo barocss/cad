@@ -2501,5 +2501,6 @@ test('#6461 coplanar boolean merged display faces fall back to owning feature ID
   }
   for (const f of merged) {
     assert.match(f.originFeatureId!, /^n\d+$/, `expected owning boolean feature ID on ${f.id}`);
+    assert.ok(f.originFeatureId !== 'n1' && f.originFeatureId !== 'n3', `merged face ${f.id} must credit boolean owner, got ${f.originFeatureId}`);
   }
 });
