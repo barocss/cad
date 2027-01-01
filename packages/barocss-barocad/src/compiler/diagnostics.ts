@@ -853,7 +853,7 @@ export function classifyBarocadError(
   const boolDiag = matchInvalidBooleanDiagnostic(msg, loc, suggestClosestIdentifier);
   if (boolDiag) return boolDiag;
   if (
-    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer)|at least|at most)|must (?:leave|exceed|stay|extend)(?:\s+\S+)?\s+at least|must (?:not exceed|clear|lie between|stay clear of|stay within|reach past|be narrower than|exceed)\b|leaves (?:less than|too little|insufficient)\b|leave less than\b|exceeds (?:safe|available|clear span|base length)\b|breaks through\b|Expected (?:finite|positive|integer|number)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|is supported only with mode=decal|Invalid (?:number|length|angle|dimension|radius|thickness|count|maxTotalInstances|maxImportDepth|maxImportReads)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
+    /\b(must be (?:(?:an?\s+)?(?:positive|non-negative|finite|greater|less|between|integer))|Expected (?:finite|positive|integer|number)|out of range|outside declared range|Division by zero|Domain error|requires (?:positive|non-zero|integer|finite|labels=deg)|is supported only with mode=decal|Invalid (?:number|length|angle|dimension|radius|thickness|count|maxTotalInstances|maxImportDepth|maxImportReads)|not finite|NaN|Infinity)\b|\(expected\s+[+-]?\d+(?:\.\d+)?\.\.[+-]?\d+(?:\.\d+)?\)/i.test(msg)
   ) {
     const parameter = extractInvalidParamName(msg, loc.statement);
     return {
@@ -909,6 +909,26 @@ export function classifyBarocadError(
   // 5. Unsupported feature / kernel limitation.
   if (/\b(not supported|does not support|unsupported|not implemented|engine gap|kernel limitation|cannot be combined)\b/i.test(msg)) {
     return { kind: 'unsupported', severity: 'error', message: msg, ...loc, remediation: { action: 'check_syntax', hint: 'Replace this unsupported construct or option combination with a supported alternative.' } };
+  }
+
+  // 5b. COTS / domain parameter clearance & range refusals (evaluated after geometry_refused).
+  if (
+    /\b(must be (?:at least|at most)|must (?:leave|exceed|stay|extend)(?:\s+\S+)?\s+at least|must (?:not exceed|clear|lie between|stay clear of|stay within|reach past|be narrower than|exceed)\b|leaves (?:less than|too little|insufficient)\b|leave less than\b|exceeds (?:safe|available|clear span|base length)\b|breaks through\b)/i.test(msg)
+  ) {
+    const parameter = extractInvalidParamName(msg, loc.statement);
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        ...(parameter ? { parameter } : {}),
+        hint: parameter
+          ? `Adjust "${parameter}" to satisfy its valid positive/finite range.`
+          : 'Adjust the numeric parameter value to satisfy its valid domain/range.',
+      },
+    };
   }
 
   // 6. Syntax / parse / structural error.
