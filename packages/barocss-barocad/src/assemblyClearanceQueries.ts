@@ -86,7 +86,7 @@ export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const VOLUME_DIM = 'compound:3:0' as const;
-const DEFAULT_CONTACT_TOL_MM = 0.25;
+export const DEFAULT_CONTACT_TOL_MM = 0.25;
 
 type AssemblyQueryFn =
   | 'clearance'
@@ -145,7 +145,7 @@ function isBodyGrounded(body: PreparedAssemblyBodyRef): { valid: boolean; ground
  * grounded body are counted as floating; if the entire assembly hovers (no
  * grounded body at all), all bodies are counted as floating.
  */
-function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
+export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
   bodies: readonly TBody[],
   measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
   contactTolMm = DEFAULT_CONTACT_TOL_MM,

@@ -23,8 +23,11 @@ import {
   partBrepsBarocadDocCached,
 } from './compiler/sliceEvalCache.js';
 import {
+  DEFAULT_CONTACT_TOL_MM,
+  computeAssemblyConnectivity,
   evaluateDeferredAssemblyChecksImpl,
   resolveAssemblyQueryAggregate,
+  type AssemblyQueryPairMeasurement,
   type DeferredAssemblyCheckSpec,
 } from './assemblyClearanceQueries.js';
 export { resolveAssemblyQueryAggregate, type DeferredAssemblyCheckSpec };
@@ -108,6 +111,10 @@ export interface AssemblyClearanceReport {
   readonly minClearanceMm: number | null;
   readonly totalInterferenceVolumeMm3: number;
   readonly hasInterference: boolean;
+  /** Connected-component floating body count using the exact same `computeAssemblyConnectivity` oracle as `check floating_parts` (#6445). */
+  readonly floatingCount: number;
+  /** Prim MST maximum air gap (mm) using the exact same `computeAssemblyConnectivity` oracle as `check max_air_gap` (#6445). */
+  readonly maxAirGapMm: number;
   readonly exactBudgetExceeded?: boolean;
   readonly exactVolumeDeferredCount?: number;
   readonly warnings?: readonly string[];
@@ -754,6 +761,7 @@ export function analyzeBarocadAssemblyClearance(
   const useLazyBreps = maxDistanceMm !== undefined && Boolean(result.evalResult?.ok && result.evalResult.bodies.length >= 32);
   const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult, useLazyBreps, result.render?.bodyAppearances);
   if (bodies.length < 2) {
+    const conn = computeAssemblyConnectivity(bodies, () => null, DEFAULT_CONTACT_TOL_MM);
     return {
       pairs: [],
       overlappingPairs: [],
@@ -766,6 +774,8 @@ export function analyzeBarocadAssemblyClearance(
       minClearanceMm: null,
       totalInterferenceVolumeMm3: 0,
       hasInterference: false,
+      floatingCount: conn.floatingParts,
+      maxAirGapMm: conn.maxAirGapMm,
     };
   }
 
@@ -773,6 +783,7 @@ export function analyzeBarocadAssemblyClearance(
   const overlappingPairs: AssemblyPairClearance[] = [];
   const containedPairs: AssemblyPairClearance[] = [];
   const tightClearancePairs: AssemblyPairClearance[] = [];
+  const pairMeasureCache = new Map<string, AssemblyQueryPairMeasurement>();
   let minClearanceMm = Infinity;
   let totalInterferenceVolumeMm3 = 0;
   let hasInterference = false;
@@ -796,6 +807,7 @@ export function analyzeBarocadAssemblyClearance(
     if (aabbGapMm(a.aabb, b.aabb) <= 0.05) coplanarPairs.push([i, j]);
     const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState, tightClearanceMm);
     if (!measured) return;
+    pairMeasureCache.set(pairSetKey(a.key, b.key), measured);
     let status: BarocadClearanceStatus;
     let opticalContainmentHint: string | undefined;
     if (measured.interfering) {
@@ -885,6 +897,28 @@ export function analyzeBarocadAssemblyClearance(
   const touchingPairs = pairs.filter((p) => p.status === 'touching');
   const volumetricInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 > 0).length;
   const unresolvedInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 <= 0).length;
+  const structuralBodies = bodies.filter((b) => !isSurfaceDecalBody(b));
+  const connectivity = computeAssemblyConnectivity(
+    structuralBodies,
+    (a, b) => {
+      if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) {
+        return { minClearanceMm: 0, interferenceVolumeMm3: 0, interfering: false };
+      }
+      const k = pairSetKey(a.key, b.key);
+      const cached = pairMeasureCache.get(k);
+      if (cached) return cached;
+      if (maxDistanceMm !== undefined) {
+        const gap = aabbGapMm(a.aabb, b.aabb);
+        if (gap > DEFAULT_CONTACT_TOL_MM) {
+          return { minClearanceMm: gap, interferenceVolumeMm3: 0, interfering: false };
+        }
+      }
+      const m = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs);
+      if (m) pairMeasureCache.set(k, m);
+      return m;
+    },
+    DEFAULT_CONTACT_TOL_MM,
+  );
   return {
     pairs,
     overlappingPairs,
@@ -897,6 +931,8 @@ export function analyzeBarocadAssemblyClearance(
     minClearanceMm: pairs.length === 0 || !Number.isFinite(minClearanceMm) ? null : minClearanceMm,
     totalInterferenceVolumeMm3,
     hasInterference,
+    floatingCount: connectivity.floatingParts,
+    maxAirGapMm: connectivity.maxAirGapMm,
     ...(exactBudgetExceeded ? { exactBudgetExceeded: true } : {}),
     ...(exactVolumeDeferredCount > 0 ? { exactVolumeDeferredCount, warnings } : {}),
     ...(coplanarOverlaps.length > 0 ? { coplanarOverlaps } : {}),
