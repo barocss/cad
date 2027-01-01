@@ -1,7 +1,7 @@
 import { type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { formatDecompiledFilletRadius } from './compiler/variableFilletHelper.js';
 import { emitDecompiledDatums } from './compiler/datumBuilder.js';
-import { emitDecompiledVariants } from './compiler/variantBuilder.js';
+import { emitDecompiledVariants, finalizeDecompiledVariants } from './compiler/variantBuilder.js';
 import { tryDecompileMixedCurveSweepPath } from './decompiler/sketchChainEmitter.js';
 import { buildEdgeNodeRankMap, canonicalEdgeKey, edgeRankStructuralKey } from './compiler/edgeKeyMatching.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './compiler/edgeFilterClassification.js';
@@ -975,5 +975,5 @@ export function decompileStudioDocToBarocad(
   emitDecompiledChecks(doc, lines, usedIds, partPrefixToBodyId, partPrefixToBodyIds);
   emitDecompiledToursSection(doc, bodyIdOfNode, usedIds, partPrefixToBodyId, partPrefixToBodyIds, lines);
 
-  return `${lines.join('\n').trimEnd()}\n`;
+  return `${finalizeDecompiledVariants(lines).join('\n').trimEnd()}\n`;
 }

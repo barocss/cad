@@ -738,3 +738,44 @@ export function emitDecompiledVariants(
     }
   }
 }
+
+const PLACE_ALIAS_RE = /^place\s+\S+\s+as\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
+
+/**
+ * Normalizes re-emitted `variant` blocks against the final (flattened, baked) decompiled text (#6460).
+ * Decompile renames bodies and re-derives every material as `mat_N` from per-body appearances, and bakes
+ * the compiled configuration. A `suppress` target stays live only if the output still declares it the way
+ * the variant matcher resolves targets (`BODY_DECL_RE` body statements, `part`/`subassembly` headers,
+ * `place ... as` aliases). `override ... material=` is always kept only as a comment: original material
+ * names never survive decompile, so any name match would be coincidental and could paint the wrong material.
+ */
+export function finalizeDecompiledVariants(lines: string[]): string[] {
+  const targets = new Set<string>();
+  let inVariant = false;
+  for (const ln of lines) {
+    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; continue; }
+    if (inVariant && /^\s/.test(ln)) continue;
+    inVariant = false;
+    if (/^\s/.test(ln)) continue;
+    const m = BODY_DECL_RE.exec(ln) ?? PART_HEADER_RE.exec(ln) ?? /^subassembly\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i.exec(ln);
+    if (m) targets.add(m[m.length - 1]);
+    const alias = PLACE_ALIAS_RE.exec(ln);
+    if (alias) targets.add(alias[1]);
+  }
+  inVariant = false;
+  return lines.map((ln) => {
+    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; return ln; }
+    if (!inVariant || !/^\s/.test(ln)) { inVariant = false; return ln; }
+    const body = ln.trim();
+    const sup = /^suppress\s+(.+)$/i.exec(body);
+    if (sup) {
+      const all = sup[1].split(',').map((t) => t.trim()).filter(Boolean);
+      const kept = all.filter((t) => targets.has(t));
+      if (kept.length === all.length) return ln;
+      const note = `  # suppress ${all.filter((t) => !targets.has(t)).join(', ')} (already applied or renamed by decompile)`;
+      return kept.length > 0 ? `  suppress ${kept.join(', ')}\n${note}` : note;
+    }
+    if (/^override\s/i.test(body)) return `  # ${body} (already applied or renamed by decompile)`;
+    return ln;
+  });
+}
