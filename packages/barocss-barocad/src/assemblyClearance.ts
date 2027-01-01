@@ -760,8 +760,9 @@ export function analyzeBarocadAssemblyClearance(
 
   const useLazyBreps = maxDistanceMm !== undefined && Boolean(result.evalResult?.ok && result.evalResult.bodies.length >= 32);
   const bodies = buildPreparedBodiesFromDoc(result.doc, result.evalResult, useLazyBreps, result.render?.bodyAppearances);
+  const structuralBodies = bodies.filter((b) => !isSurfaceDecalBody(b));
   if (bodies.length < 2) {
-    const conn = computeAssemblyConnectivity(bodies, () => null, DEFAULT_CONTACT_TOL_MM);
+    const conn = computeAssemblyConnectivity(structuralBodies, () => null, DEFAULT_CONTACT_TOL_MM);
     return {
       pairs: [],
       overlappingPairs: [],
@@ -897,7 +898,6 @@ export function analyzeBarocadAssemblyClearance(
   const touchingPairs = pairs.filter((p) => p.status === 'touching');
   const volumetricInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 > 0).length;
   const unresolvedInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 <= 0).length;
-  const structuralBodies = bodies.filter((b) => !isSurfaceDecalBody(b));
   const connectivity = computeAssemblyConnectivity(
     structuralBodies,
     (a, b) => {
@@ -958,5 +958,7 @@ export function evaluateDeferredAssemblyChecks(
     pairKey: pairSetKey,
     touchTolMm: DEFAULT_TOUCH_TOL_MM,
     interferenceVolTolMm3: DEFAULT_INTERFERENCE_VOL_TOL_MM3,
+    isSurfaceDecal: isSurfaceDecalBody,
+    isIntraFrameSibling: (a, b) => a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx,
   }, warningsOut);
 }

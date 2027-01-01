@@ -82,6 +82,8 @@ export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
   readonly pairKey: (a: string, b: string) => string;
   readonly touchTolMm: number;
   readonly interferenceVolTolMm3: number;
+  readonly isSurfaceDecal?: (body: TBody) => boolean;
+  readonly isIntraFrameSibling?: (a: TBody, b: TBody) => boolean;
 }
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
@@ -520,7 +522,19 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
   };
   const getConnectivityCached = (): AssemblyConnectivityMetrics => {
     if (!connectivityCache) {
-      connectivityCache = computeAssemblyConnectivity(preparedList, measureCached, DEFAULT_CONTACT_TOL_MM);
+      const connBodies = deps.isSurfaceDecal
+        ? preparedList.filter((b) => !deps.isSurfaceDecal!(b))
+        : preparedList;
+      connectivityCache = computeAssemblyConnectivity(
+        connBodies,
+        (a, b) => {
+          if (deps.isIntraFrameSibling?.(a, b)) {
+            return { minClearanceMm: 0, interferenceVolumeMm3: 0, interfering: false };
+          }
+          return measureCached(a, b);
+        },
+        DEFAULT_CONTACT_TOL_MM,
+      );
     }
     return connectivityCache;
   };
