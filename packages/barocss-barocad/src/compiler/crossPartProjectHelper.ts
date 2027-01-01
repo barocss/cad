@@ -48,10 +48,49 @@ interface ResolvedProjectTarget {
 interface CylindricalCandidate {
   readonly name: string;
   readonly origin: readonly [number, number, number];
+  readonly worldOrigin: readonly [number, number, number];
+  readonly worldAxis: readonly [number, number, number];
   readonly axis: readonly [number, number, number];
   readonly radius: number;
   readonly isInner: boolean;
   readonly center: readonly [number, number, number];
+}
+
+function cylAxisLineDist(
+  p: readonly [number, number, number],
+  lineOrigin: readonly [number, number, number],
+  lineAxis: readonly [number, number, number],
+): number {
+  const dx = p[0] - lineOrigin[0];
+  const dy = p[1] - lineOrigin[1];
+  const dz = p[2] - lineOrigin[2];
+  const t = dx * lineAxis[0] + dy * lineAxis[1] + dz * lineAxis[2];
+  return Math.hypot(dx - t * lineAxis[0], dy - t * lineAxis[1], dz - t * lineAxis[2]);
+}
+
+function dedupeProjectedCylinders(candidates: readonly CylindricalCandidate[]): CylindricalCandidate[] {
+  const unique: CylindricalCandidate[] = [];
+  for (const c of candidates) {
+    const dup = unique.some((u) => {
+      if (u.isInner !== c.isInner) return false;
+      if (Math.abs(u.radius - c.radius) > 1e-3) return false;
+      const align = Math.abs(
+        u.worldAxis[0] * c.worldAxis[0] + u.worldAxis[1] * c.worldAxis[1] + u.worldAxis[2] * c.worldAxis[2],
+      );
+      if (align < 1 - 1e-4) return false;
+      return cylAxisLineDist(c.worldOrigin, u.worldOrigin, u.worldAxis) < 1e-3;
+    });
+    if (!dup) unique.push(c);
+  }
+  return unique;
+}
+
+function sortCylindersByWorldOrigin(pool: readonly CylindricalCandidate[]): CylindricalCandidate[] {
+  return [...pool].sort((a, b) => {
+    if (Math.abs(a.worldOrigin[0] - b.worldOrigin[0]) > 1e-3) return a.worldOrigin[0] - b.worldOrigin[0];
+    if (Math.abs(a.worldOrigin[1] - b.worldOrigin[1]) > 1e-3) return a.worldOrigin[1] - b.worldOrigin[1];
+    return a.worldOrigin[2] - b.worldOrigin[2];
+  });
 }
 
 function transposeMat3(m: Mat3): Mat3 {
@@ -311,22 +350,28 @@ function collectCylindricalFaces(
     const laLen = Math.hypot(localAxisRaw[0], localAxisRaw[1], localAxisRaw[2]) || 1;
     const localAxis: [number, number, number] = [localAxisRaw[0] / laLen, localAxisRaw[1] / laLen, localAxisRaw[2] / laLen];
 
+    const isInner = f.analytic.outward !== undefined
+      ? f.analytic.outward === -1
+      : f.sense === 'reversed';
     out.push({
       name: f.name ?? '',
       origin: localOrigin,
+      worldOrigin: [rawOrigin[0], rawOrigin[1], rawOrigin[2]],
+      worldAxis: axisUnit,
       axis: localAxis,
       radius: f.analytic.radius,
-      isInner: f.sense === 'reversed',
+      isInner,
       center: localCenter,
     });
   }
-  out.sort((a, b) =>
+  const deduped = dedupeProjectedCylinders(out);
+  deduped.sort((a, b) =>
     (a.radius - b.radius)
     || (a.center[0] - b.center[0])
     || (a.center[1] - b.center[1])
     || (a.center[2] - b.center[2])
     || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return out;
+  return deduped;
 }
 
 function toSketchPlane(plane: DocPlane): SketchPlane {
@@ -444,22 +489,40 @@ function projectEdgeSelector(
   const boreMatch = lower.match(/^(?:bore|hole|inner)(?:_(\d+))?$/);
   if (boreMatch) {
     const innerCyls = cyls.filter((c) => c.isInner);
-    const pool = innerCyls.length > 0 ? innerCyls : cyls;
-    const idx = boreMatch[1] !== undefined ? Number(boreMatch[1]) : 0;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= pool.length) {
-      throw new Error(`project: no cylindrical bore "${selector}" found on "${refLabel}" (found ${pool.length} cylinder(s))`);
+    const basePool = innerCyls.length > 0 ? innerCyls : cyls;
+    if (boreMatch[1] !== undefined) {
+      const sortedPool = sortCylindersByWorldOrigin(basePool);
+      const idx = Number.parseInt(boreMatch[1], 10);
+      if (!Number.isInteger(idx) || idx < 1 || idx > sortedPool.length) {
+        throw new Error(
+          `project: no cylindrical bore "${selector}" found on "${refLabel}" (found ${sortedPool.length} cylinder(s); 1-based bore_1..bore_${Math.max(1, sortedPool.length)})`,
+        );
+      }
+      return { profileNode: projectCylinderAsSketchNode(sortedPool[idx - 1], plane, undefined, offsetDist, refLabel) };
     }
-    return { profileNode: projectCylinderAsSketchNode(pool[idx], plane, undefined, offsetDist, refLabel) };
+    if (basePool.length === 0) {
+      throw new Error(`project: no cylindrical bore "${selector}" found on "${refLabel}" (found 0 cylinder(s))`);
+    }
+    return { profileNode: projectCylinderAsSketchNode(basePool[0], plane, undefined, offsetDist, refLabel) };
   }
   const outerMatch = lower.match(/^(?:outer|cylinder)(?:_(\d+))?$/);
   if (outerMatch) {
     const outerCyls = cyls.filter((c) => !c.isInner);
-    const pool = outerCyls.length > 0 ? outerCyls : cyls;
-    const idx = outerMatch[1] !== undefined ? Number(outerMatch[1]) : pool.length - 1;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= pool.length) {
+    const basePool = outerCyls.length > 0 ? outerCyls : cyls;
+    if (outerMatch[1] !== undefined) {
+      const sortedPool = sortCylindersByWorldOrigin(basePool);
+      const idx = Number.parseInt(outerMatch[1], 10);
+      if (!Number.isInteger(idx) || idx < 1 || idx > sortedPool.length) {
+        throw new Error(
+          `project: no outer cylinder "${selector}" found on "${refLabel}" (found ${sortedPool.length} cylinder(s); 1-based outer_1..outer_${Math.max(1, sortedPool.length)})`,
+        );
+      }
+      return { profileNode: projectCylinderAsSketchNode(sortedPool[idx - 1], plane, undefined, offsetDist, refLabel) };
+    }
+    if (basePool.length === 0) {
       throw new Error(`project: no outer cylinder "${selector}" found on "${refLabel}"`);
     }
-    return { profileNode: projectCylinderAsSketchNode(pool[idx], plane, undefined, offsetDist, refLabel) };
+    return { profileNode: projectCylinderAsSketchNode(basePool[basePool.length - 1], plane, undefined, offsetDist, refLabel) };
   }
 
   // Edge index or edge name lookup on B-Rep edges.
@@ -582,18 +645,29 @@ export function buildCrossPartProjectedSketch(
   const sel = resolved.selector;
   const lowerSel = sel.toLowerCase();
 
-  // Explicit `axis=` or `<target>.axis` / `<target>.axis_<k>`
-  const axisMatch = lowerSel.match(/^axis(?:_(\d+))?$/);
-  if (mode === 'axis' || axisMatch) {
+  // Explicit `axis=` or `<target>.axis` / `<target>.axis_<k>` (including `axis=<target>.bore_<n>`)
+  const axisMatch = lowerSel.match(/^(?:axis|bore|hole|inner)(?:_(\d+))?$/);
+  if (mode === 'axis' || /^axis(?:_\d+)?$/.test(lowerSel)) {
     const cyls = collectCylindricalFaces(brep, scope, resolved.inWorldSpace);
     const innerCyls = cyls.filter((c) => c.isInner);
-    const pool = innerCyls.length > 0 ? innerCyls : cyls;
-    const idx = axisMatch?.[1] !== undefined ? Number(axisMatch[1]) : 0;
-    if (pool.length === 0 || idx < 0 || idx >= pool.length) {
+    const basePool = innerCyls.length > 0 ? innerCyls : cyls;
+    if (axisMatch?.[1] !== undefined) {
+      const sortedPool = sortCylindersByWorldOrigin(basePool);
+      const idx = Number.parseInt(axisMatch[1], 10);
+      if (sortedPool.length === 0 || !Number.isInteger(idx) || idx < 1 || idx > sortedPool.length) {
+        throw new Error(
+          `project: no cylindrical axis "${sel}" found on "${resolved.bodyId}" (found ${sortedPool.length} cylinder(s); 1-based 1..${Math.max(1, sortedPool.length)})`,
+        );
+      }
+      return {
+        profileNode: projectCylinderAsSketchNode(sortedPool[idx - 1], plane, radiusOverride, offsetDist, targetRef),
+      };
+    }
+    if (basePool.length === 0) {
       throw new Error(`project: no cylindrical axis "${sel}" found on "${resolved.bodyId}"`);
     }
     return {
-      profileNode: projectCylinderAsSketchNode(pool[idx], plane, radiusOverride, offsetDist, targetRef),
+      profileNode: projectCylinderAsSketchNode(basePool[0], plane, radiusOverride, offsetDist, targetRef),
     };
   }
 

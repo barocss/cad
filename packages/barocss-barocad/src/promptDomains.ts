@@ -84,19 +84,19 @@ vent <targetId> [pattern=slots|grid|honeycomb|radial] w=<e> [h=<e>] [count=<n>|s
   [at=[x,y[,z]]] [face=...] [as <id>]
 cable_grommet <targetId> bore=<e> [style=round|slot|twin] [span=<e>] [flange_d=<e> flange_depth=<e>]
   [collar_h=<e> collar_wall=<e>] [at=[x,y]] [face=...] [as <id>]
-connector_opening <targetId> w=<e> h=<e> depth=<e> [shape=stadium|rect|round]
+connector_opening <targetId> w=<e> h=<e> depth=<e> [shape=stadium|rect|round] [face=...] [at=[x,y,z]] [rot=<deg>]
   [body_w=<e> body_h=<e> body_len=<e> body_r=<e> body_shape=stadium|rect|round] [as <id>]
 connector_body <id> opening=<opId>
-panel_cutout <targetId> d=<e> [style=double-d|d-flat|keyed] [flat=<e>] [face=...] [as <id>]
-keyhole_slot <targetId> head_d=<e> neck_w=<e> len=<e> [style=through|stepped] [face=...] [as <id>]
-captive_nut_slot <targetId> af=<e> nut_d=<e> [seat=<e> len=<e> depth=<e>] [entry=top|side] [face=...] [as <id>]
-dogbone <targetId> bit_d=<e> [style=classic-dogbone|t-bone|minimal] [edges=...|edge=...] [as <id>]
+panel_cutout <targetId> d=<e> [style=double-d|d-flat|keyed] [flat=<e>] [at=[u,v]] [depth=<e>] [face=...] [as <id>]
+keyhole_slot <targetId> head_d=<e> neck_w=<e> len=<e> [style=through|stepped] [at=[u,v]] [depth=<e>] [face=...] [as <id>]
+captive_nut_slot <targetId> af=<e> nut_d=<e> [seat=<e> len=<e> depth=<e>] [entry=top|side] [at=[u,v]] [face=...] [as <id>]
+dogbone <targetId> bit_d=<e> [style=classic-dogbone|t-bone|minimal] [edges=...|where(...)|edge=...] [as <id>]
 finger_joint <aId> <bId> [count=<n>|w=<e>] [clearance=<e> start_tab=true|false] [as <id>]
 tab_and_slot <aId> <bId> [edge=front|back|left|right|top|bottom|<key>] [face=front|back|left|right|top|bottom|<f>] len=<e> h=<e> [count=<n> clearance=<e>] [as <id>]
 living_hinge <targetId> len=<e> w=<e> slit_w=<e> pitch=<e> bridge=<e> [pattern=staggered|straight|lattice] [face=...] [as <id>]
 crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n>] [face=...] [as <id>]`,
 
-  hardware: `[Powertrain, Bearings, Hardware & Piping] (common: [axis=x|y|z] [at=...] [rot=...] [anchor=...] [color=...] [material=...])
+  hardware: `[Powertrain, Bearings, Hardware & Piping] (solids: [at=...] [rot=...] [color=...] [material=...]; [axis=x|y|z] except rack/belt/retaining_ring/pin/oring/pipe/flex_pipe/helix; [anchor=...] only where shown)
 gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [anchor=base|center|top]
 rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>]
 internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [profile_shift=<x> helix_angle=<deg> hand=left|right]
@@ -129,7 +129,7 @@ oring_gland <targetId> type=piston|rod|face [ring_id=<e> ring_cs=<e>|ring="<id>"
 bolt <id> size="M3..M20" length=<e> [head=hex|socket|button] [modelled=true|false] [axis=x|y|z]
 nut <id> size="M3..M20" [modelled=true|false] [axis=x|y|z]
 eye_bolt <id> [style=bolt|nut] eye_id=<e> ring_d=<e> shoulder_d=<e> shoulder_h=<e> [shank_d=<e> shank_len=<e> | bore=<e> bore_depth=<e>]
-wing_nut <id> hub_d=<e> hub_h=<e> wing_span=<e> wing_h=<e> wing_t=<e> [bore=<e>]
+wing_nut <id> hub_d=<e> hub_h=<e> wing_span=<e> wing_h=<e> wing_t=<e> [bore=<e> bore_depth=<e> wing_tip_r=<e> flange_d=<e> flange_h=<e>]
 t_slot_nut <id> flange_w=<e> flange_t=<e> neck_w=<e> neck_h=<e> len=<e> [bore=<e>]
 handwheel <id> od=<e> [rim_d=<e> spokes=<N> bore=<e> handle_h=<e>]
 lobed_knob <id> od=<e> grip_h=<e> [lobes=<N> bore=<e> bore_depth=<e> pocket_side=top|bottom|none]
@@ -142,9 +142,9 @@ bellcrank <id> arm1=<e> arm2=<e> t=<e> [angle=90 pivot_od=<e> pivot_id=<e> end_o
 turnbuckle <id> [style=open-body|hex-body] len=<e> w=<e> [h=<e> win_len=<e> win_w=<e> boss_d=<e> boss_len=<e> bore=<e>]
 hex_fitting <id> af=<e> h=<e> [bore=<e> collar_d=<e> collar_h=<e> chamfer=true|false anchor=base|center|top|collar_top]
 elbow_fitting <id> bore=<e> od=<e> [hex_af=<e> leg1=<e> leg2=<e> angle=90|45|135 anchor=corner|center|port1|port2]
-rubber_foot <id> od=<e> h=<e> [taper_deg=<deg> recess_d=<e> bolt_d=<e>]
+rubber_foot <id> od=<e> h=<e> [taper_deg=<deg> recess_d=<e> bolt_d=<e> anchor=base|center|top]
 toggle_switch <id> [bushing_d=<e> bushing_h=<e> lever_len=<e> lever_angle=<deg> nut=true|false anchor=panel|base|center|top]
-control_knob <id> od=<e> h=<e> [style=knurled|fluted|skirted skirt_d=<e> skirt_h=<e> bore=<e> pointer=true|false]
+control_knob <id> od=<e> h=<e> [style=knurled|fluted|skirted skirt_d=<e> skirt_h=<e> bore=<e> pointer=true|false anchor=base|center|top]
 clamp_ring <id> id=<e> od=<e> h=<e> [slit=<e> ear_len=<e> ear_h=<e> ear_t=<e> bolt_d=<e> axis=x|y|z anchor=center|bottom|top|ear_mid]
 panel_socket <id> od=<e> [body_d=<e> bore_d=<e> flange_h=<e> body_h=<e> pin_count=<0..12> pin_ring_d=<e> pin_d=<e> axis=x|y|z anchor=flange_bottom|center|top]
 pipe <id> path=[[x,y,z]|<anchor>, ...] r=<e> [wall=<t>] [bend_r=<e> | corner_r=<e> | smooth=true]
@@ -255,7 +255,7 @@ render:
   section <x|y|z> offset=<mm> [flip=true] [outline="#hex"] [outline_width=<0.5..8>] | isolate <id|[...]> [ghost_opacity=<0.02..0.6>] | floor solid|dots|none
   turntable true|false [seconds=<1..60>] | output 1k|2k|4k [format=png|webp|mp4]
 callout "<text>" at=<anchor|[x,y,z]> [offset=[dx,dy,dz]] [color="#hex"]
-tour [<name>]:
+tour [<name>]:  # indented directives or inline | after step "<title>":
   step "<title>": camera <view|az= el=> [zoom=] | section <x|y|z> offset=<e>|none | isolate <id|[...]|none> | callout "<t>" at=<pt> [side=] | param <k>=<v> | caption "<t>" | duration=<s|3>
 
 [Assembly, Placement, Mates & Studies]
