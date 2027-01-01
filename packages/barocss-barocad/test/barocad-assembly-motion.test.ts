@@ -3507,6 +3507,38 @@ test('#6456 explode moves a belt and its wheels as one rigid drive and round-tri
     assert.equal(rep.ok, true, `${directive}: ${rep.errors.join('; ')}`);
     assert.ok(rep.roundTripVolRelErr !== null && rep.roundTripVolRelErr <= 1e-6, `${directive}: relErr=${rep.roundTripVolRelErr}`);
   }
+
+  // Adversarial: from=<wheel> anchors the whole drive, a decal on a wheel follows the drive,
+  // and a drilled (subtract) wheel stays in the rigid group.
+  const variants: readonly { label: string; extra: readonly string[]; directive: string; anchored?: true }[] = [
+    { label: 'from=wheel radial', extra: [], directive: 'explode radial=true factor=1.6 from=bd1.p1', anchored: true },
+    { label: 'from=wheel axis', extra: [], directive: 'explode axis=x factor=2 from=bd1.p2', anchored: true },
+    { label: 'decal on wheel', extra: ['  engrave p2 text="A" depth=0.15 size=4 face=top at=[0, 8] mode=decal'], directive: 'explode radial=true factor=1.6' },
+    { label: 'drilled wheel', extra: ['  cylinder hole r=2 h=30 axis=z at=[-40, 28, 0]', '  subtract p1 hole'], directive: 'explode radial=true factor=1.6' },
+  ];
+  for (const v of variants) {
+    const lines = [...baseLines.slice(0, 6), ...v.extra, baseLines[6]];
+    const before = compileBarocad(lines.join('\n'), 'issue-6456-v0');
+    const src = [...lines, v.directive].join('\n');
+    const after = compileBarocad(src, 'issue-6456-v1');
+    assert.equal(before.ok && after.ok, true, `${v.label}: ${after.ok ? '' : after.errors.join('; ')}`);
+    if (!before.ok || !after.ok) continue;
+    const e0 = evaluateDoc(before.doc, 1);
+    const e1 = evaluateDoc(after.doc, 1);
+    if (!e0.ok || !e1.ok) { assert.fail(`${v.label}: evaluateDoc failed`); continue; }
+    const shifts = drive.map((name) => {
+      const a = centerOf(before.doc, e0.bodies, name);
+      const b = centerOf(after.doc, e1.bodies, name);
+      return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    });
+    for (const s of shifts.slice(1)) {
+      assert.ok(Math.hypot(s[0] - shifts[0][0], s[1] - shifts[0][1], s[2] - shifts[0][2]) < 1e-6, `${v.label}: drive not rigid ${JSON.stringify(shifts)}`);
+    }
+    // Anchored drive stays put in XY (radial may still apply the global z_ground lift).
+    if (v.anchored) assert.ok(Math.hypot(shifts[0][0], shifts[0][1]) < 1e-6, `${v.label}: anchored drive moved ${shifts[0]}`);
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, compiled: after });
+    assert.equal(rep.ok, true, `${v.label}: ${rep.errors.join('; ')}`);
+  }
 });
 
 test('explode rejects invalid combinations, out-of-range values, missing anchor, invalid axis, and duplicates', () => {

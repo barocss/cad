@@ -275,43 +275,79 @@ function collectExplodeTargets(
   const hostTargets = targets
     .filter((t) => !decalToHostKey.has(t.key))
     .map((t) => unionByLeader.get(t.key) ?? t);
+  // Resolve multi-level chains (e.g. decal -> wheel -> belt) so followers inherit the final leader's shift.
+  for (const key of [...decalToHostKey.keys()]) {
+    const seen = new Set<string>([key]);
+    let cur = decalToHostKey.get(key)!;
+    while (decalToHostKey.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = decalToHostKey.get(cur)!;
+    }
+    decalToHostKey.set(key, cur);
+  }
   return { targets, hostTargets, decalToHostKey };
 }
 
-/** Root feature index of a body node, unwrapping rigid translate/rotate wrappers. */
-function rigidRootOf(nodes: readonly ModelNode[], idx: number): number {
+/**
+ * Feature indices a body node derives from along its host lineage: rigid wrappers and
+ * host-modifying features (subtract/fillet/... `parent`), so a drilled pulley still resolves
+ * to the pulley node referenced by `belt.wheels` (#6456).
+ */
+function hostLineageOf(nodes: readonly ModelNode[], idx: number): number[] {
+  const out: number[] = [];
   let cur = idx;
   for (let guard = 0; guard < nodes.length; guard++) {
-    const n = nodes[cur] as { kind?: string; parent?: { node?: unknown } } | undefined;
-    if (!n || (n.kind !== 'translate' && n.kind !== 'rotate') || typeof n.parent?.node !== 'number') break;
+    out.push(cur);
+    const n = nodes[cur] as { parent?: { node?: unknown } } | undefined;
+    if (!n || typeof n.parent?.node !== 'number' || n.parent.node === cur) break;
     cur = n.parent.node;
   }
-  return cur;
+  return out;
 }
 
 /** Maps each wheel body key to the body key of the belt that runs on it (#6456). */
 function buildBeltRigidGroups(doc: StudioDoc, targets: readonly ExplodeTargetBody[]): Map<string, string> {
-  const keyByRoot = new Map<number, string>();
+  const keyByLineage = new Map<number, string>();
+  const beltOf = new Map<string, Extract<ModelNode, { kind: 'belt' }>>();
   for (const t of targets) {
-    const root = rigidRootOf(doc.nodes, t.nodeIdx);
-    if (!keyByRoot.has(root)) keyByRoot.set(root, t.key);
+    for (const idx of hostLineageOf(doc.nodes, t.nodeIdx)) {
+      if (!keyByLineage.has(idx)) keyByLineage.set(idx, t.key);
+      const n = doc.nodes[idx];
+      if (n?.kind === 'belt' && !beltOf.has(t.key)) beltOf.set(t.key, n);
+    }
   }
   const out = new Map<string, string>();
-  for (const t of targets) {
-    const belt = doc.nodes[rigidRootOf(doc.nodes, t.nodeIdx)];
-    if (belt?.kind !== 'belt') continue;
+  for (const [beltKey, belt] of beltOf) {
     for (const w of belt.wheels) {
-      const wheelKey = keyByRoot.get(w);
-      if (wheelKey && wheelKey !== t.key && !out.has(wheelKey)) out.set(wheelKey, t.key);
+      const wheelKey = keyByLineage.get(w);
+      if (wheelKey && wheelKey !== beltKey && !beltOf.has(wheelKey) && !out.has(wheelKey)) out.set(wheelKey, beltKey);
     }
   }
   return out;
+}
+
+/** Targets matched by `from=`, mapping a matched rigid follower (e.g. a belt wheel) to its leader. */
+function matchExplodeFrom(
+  from: string,
+  targets: readonly ExplodeTargetBody[],
+  allTargets: readonly ExplodeTargetBody[] | undefined,
+  followerToLeader: ReadonlyMap<string, string> | undefined,
+): ExplodeTargetBody[] {
+  const hit = (t: ExplodeTargetBody) => t.name === from || t.name.startsWith(`${from}.`) || t.key === from;
+  const keys = new Set(targets.filter(hit).map((t) => t.key));
+  for (const t of allTargets ?? []) {
+    const leader = followerToLeader?.get(t.key);
+    if (leader && hit(t)) keys.add(leader);
+  }
+  return targets.filter((t) => keys.has(t.key));
 }
 
 function computeExplodeShifts(
   directive: ExplodeDirective,
   targets: readonly ExplodeTargetBody[],
   errors: string[],
+  allTargets?: readonly ExplodeTargetBody[],
+  followerToLeader?: ReadonlyMap<string, string>,
 ): Map<string, [number, number, number]> | null {
   const shifts = new Map<string, [number, number, number]>();
   if (targets.length === 0) return shifts;
@@ -359,9 +395,7 @@ function computeExplodeShifts(
   if (directive.mode === 'radial') {
     const anchorKeys = new Set<string>();
     const matchTargets = directive.from
-      ? targets.filter(
-          (t) => t.name === directive.from || t.name.startsWith(`${directive.from}.`) || t.key === directive.from,
-        )
+      ? matchExplodeFrom(directive.from, targets, allTargets, followerToLeader)
       : targets;
     if (directive.from && matchTargets.length === 0) {
       errors.push(`Line ${directive.lineNo}: explode from="${directive.from}" did not match any solid body`);
@@ -426,10 +460,7 @@ function computeExplodeShifts(
   let c0: number;
 
   if (directive.from) {
-    const prefix = `${directive.from}.`;
-    const matched = targets.filter(
-      (t) => t.name === directive.from || t.name.startsWith(prefix) || t.key === directive.from,
-    );
+    const matched = matchExplodeFrom(directive.from, targets, allTargets, followerToLeader);
     if (matched.length === 0) {
       errors.push(`Line ${directive.lineNo}: explode from="${directive.from}" did not match any solid body`);
       return null;
@@ -556,7 +587,7 @@ export function applyExplodeDirective(
     evalRes.bodies,
     emittedBodies,
   );
-  const shifts = computeExplodeShifts(directive, hostTargets, errors);
+  const shifts = computeExplodeShifts(directive, hostTargets, errors, targets, decalToHostKey);
   if (!shifts) return { changed: false, doc, renderSpec };
 
   // Propagate each host body's exact shift to its attached decal helper bodies so
