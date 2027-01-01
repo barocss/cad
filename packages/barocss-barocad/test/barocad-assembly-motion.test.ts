@@ -5056,6 +5056,41 @@ test('#6460 decompile normalizes variant suppress/override targets so active-var
     finalizeDecompiledVariants(['variant v:', '  suppress f2, ghost', 'material m1 base="#fff"', 'extrude f2 from sk depth=4']),
     ['variant v:', '  suppress f2\n  # suppress ghost (already applied or renamed by decompile)', 'material m1 base="#fff"', 'extrude f2 from sk depth=4'],
   );
+
+  // Adversarial: targets colliding with decompiled sketch / param ids must not stay live, and a material
+  // override must never be re-bound by coincidental `mat_N` name equality (decompile renumbers materials).
+  const collisions: readonly { label: string; src: string; variant: string }[] = [
+    {
+      label: 'sketch-id collision',
+      src: ['part sk_1:', '  box q size=[10,10,10]', 'part other:', '  box o size=[5,5,5]', 'place sk_1 as p1', 'place other as p2 at=[30,0,0]', 'variant lite:', '  suppress sk_1'].join('\n'),
+      variant: 'lite',
+    },
+    {
+      label: 'param-name collision',
+      src: ['param p1 = 10', 'part p1:', '  box q size=[p1,10,10]', 'part other:', '  box o size=[5,5,5]', 'place p1 as inst', 'place other as p2 at=[30,0,0]', 'variant lite:', '  suppress p1'].join('\n'),
+      variant: 'lite',
+    },
+    {
+      label: 'material-name swap',
+      src: ['material mat_2 preset=aluminum_anodized_black', 'material mat_1 preset=aluminum_champagne', 'box a size=[10,10,10] material=mat_2', 'box c size=[10,10,10] at=[60,0,0] material=mat_1', 'variant dark:', '  override c material=mat_2'].join('\n'),
+      variant: 'dark',
+    },
+  ];
+  for (const c of collisions) {
+    for (const compiledWith of [undefined, c.variant]) {
+      const res = compileBarocad(c.src, 'issue-6460-collide', { strictChecks: false, variant: compiledWith });
+      assert.equal(res.ok, true, `${c.label}: ${res.ok ? '' : res.errors.join('; ')}`);
+      if (!res.ok) continue;
+      const dec = decompileStudioDocToBarocad(res.doc);
+      assert.doesNotMatch(dec, /^ {2}(suppress|override) /m, `${c.label}: stale directive left live\n${dec}`);
+      const rt = compileBarocad(dec, 'issue-6460-collide-rt', { strictChecks: false, variant: c.variant });
+      assert.equal(rt.ok, true, `${c.label} (compiled with ${compiledWith}): ${rt.ok ? '' : rt.errors.join('; ')}`);
+      if (rt.ok) {
+        const appearances = (r: typeof rt) => Object.values(r.doc.render?.appearances ?? {}).map((a) => a?.color).sort().join(',');
+        assert.equal(appearances(rt), appearances(res), `${c.label}: RT changed body appearances`);
+      }
+    }
+  }
 });
 
 test('#6443 decompileStudioDocToBarocad re-emits top-level variant blocks and recompiles with options.variant', () => {
