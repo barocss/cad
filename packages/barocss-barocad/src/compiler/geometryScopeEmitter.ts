@@ -106,7 +106,7 @@ const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx'
 const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set(['depth', 'h', 'height', 'symmetric', 'draft', 'at', 'rot', 'pivot', 'color', 'material']);
 const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set(['axis', 'angle', 'at', 'rot', 'pivot', 'color', 'material']);
 const VALID_LOFT_KEYS: ReadonlySet<string> = new Set(['smooth', 'closed', 'guide', 'guides', 'start_continuity', 'end_continuity', 'at', 'rot', 'color', 'material']);
-const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set(['profile', 'path', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material']);
+const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set(['profile', 'path', 'guide', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material']);
 
 export interface GeometryEmitterState {
   readonly topEnv: Record<string, number>;
@@ -797,20 +797,17 @@ export function emitGeometryLines(
         const sectionLaw = parseSweepSectionLaw(kv.twist, kv.scale, env);
         const profileId = parseIdent(kv.profile);
         const pathId = parseIdent(kv.path);
-        if (!profileId || !pathId) {
-          throw new Error('sweep requires profile=<sketchId> and path=<pathSketchId>');
-        }
-        if (
-          (!sketches.has(profileId) && failedSketches.has(profileId)) ||
-          (!sketches.has(pathId) && failedSketches.has(pathId))
-        ) {
-          continue;
-        }
+        const guideId = kv.guide !== undefined ? parseIdent(kv.guide) : null;
+        if (kv.guide !== undefined && !guideId) throw new Error('sweep guide must be a sketch identifier (guide=<guideSketchId>)');
+        if (!profileId || !pathId) throw new Error('sweep requires profile=<sketchId> and path=<pathSketchId>');
+        if ((!sketches.has(profileId) && failedSketches.has(profileId)) || (!sketches.has(pathId) && failedSketches.has(pathId)) || (guideId && !sketches.has(guideId) && failedSketches.has(guideId))) continue;
         const profileSk = sketches.get(profileId);
         if (!profileSk) throw new Error(`Unknown profile sketch "${profileId}" in sweep`);
         if (profileSk.isPath) throw new Error(`sweep profile "${profileId}" must be a closed sketch, not an open path`);
         const pathSk = sketches.get(pathId);
         if (!pathSk) throw new Error(`Unknown path sketch "${pathId}" in sweep`);
+        const guideSk = guideId ? sketches.get(guideId) : undefined;
+        if (guideId && !guideSk) throw new Error(`Unknown guide sketch "${guideId}" in sweep`);
         let curvePath: SweepCurvePath = buildSweepCurvePathFromSketch(
           pathSk,
           pathId,
@@ -818,6 +815,9 @@ export function emitGeometryLines(
           explicitSmooth,
           (pts3D) => computeMaxSweepBendExtent(profileSk, pts3D),
         );
+        const guidePath = guideId && guideSk
+          ? buildSweepCurvePathFromSketch(guideSk, guideId, () => computeProfileRadialExtent(profileSk), explicitSmooth)
+          : undefined;
         if (sectionLaw) {
           curvePath = elevateStraightPathForSectionLaw(curvePath);
           if (curvePath.degree !== 3 && curvePath.degree !== 2) {
@@ -831,7 +831,9 @@ export function emitGeometryLines(
           kind: 'sweep-curve',
           sketch: skIdx,
           name: id,
-          ...(sectionLaw ? { mode: 'exact' as const, sectionLaw } : {}),
+          ...(sectionLaw || guidePath ? { mode: 'exact' as const } : {}),
+          ...(sectionLaw ? { sectionLaw } : {}),
+          ...(guideId && guidePath ? { guide: { name: guideId, path: guidePath } } : {}),
           path: curvePath,
         });
         const finalIdx = sliceCtx.applyTransforms(

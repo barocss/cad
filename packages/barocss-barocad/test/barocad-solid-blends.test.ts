@@ -4941,3 +4941,78 @@ test('#6428 #6429: multi-thickness shell works on n10+ node IDs and after vertic
     assert.equal(/unknown face "n3\.face"/i.test(r3.errors.join('\n')), false);
   }
 });
+
+test('#6388 sweep guide=<sketchId> compiles closed cubic rail + guide with lossless RT and refuses invalid guides', () => {
+  const railPts: [number, number, number][] = [
+    [160, 5, 35], [160, 40, 40], [80, 80, 80], [30, 80, 75], [-20, 80, 70], [-40, 40, 20], [-40, 5, 15],
+    [-40, -30, 10], [-20, -60, 50], [30, -60, 55], [80, -60, 60], [160, -30, 30], [160, 5, 35],
+  ];
+  const guidePts: [number, number, number][] = railPts.map(([x, y, z]) => [x + 8, y, z + 12]);
+  const knots = [0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, 4];
+  const fmtNurbs = (pts: [number, number, number][]) =>
+    `nurbs(pts=${JSON.stringify(pts)}, knots=${JSON.stringify(knots)}, degree=3)`;
+
+  // Closed C2 cubic rail + offset closed C2 cubic guide -> exact manifold solid & lossless round-trip
+  const okSrc = [
+    'sketch prof on xz at=[160,5,35]:',
+    '  rect w=2 h=2',
+    'sketch rail on xy:',
+    `  path ${fmtNurbs(railPts)}`,
+    'sketch g on xy:',
+    `  path ${fmtNurbs(guidePts)}`,
+    'sweep ring profile=prof path=rail guide=g',
+  ].join('\n');
+  const okRes = compileBarocad(okSrc);
+  assert.equal(okRes.ok, true, okRes.ok ? '' : okRes.errors.join('\n'));
+  if (okRes.ok) {
+    const ring = partBreps(okRes.doc)[0];
+    assert.equal(checkBrep(ring.brep, { strict: true }).valid, true);
+    const vol = brepMassProperties(ring.brep, 1).volume;
+    assert.ok(Number.isFinite(vol) && vol > 0, `expected positive volume, got ${vol}`);
+    const rtSrc = decompileStudioDocToBarocad(okRes.doc);
+    assert.match(rtSrc, /sweep\s+ring\b.*\bguide=sk_\d+/);
+    const rtRes = compileBarocad(rtSrc);
+    assert.equal(rtRes.ok, true, rtRes.ok ? '' : rtRes.errors.join('\n'));
+    if (rtRes.ok) {
+      const volRt = brepMassProperties(partBreps(rtRes.doc)[0].brep, 1).volume;
+      assert.ok(Math.abs(volRt - vol) < 1e-4, `round-trip volume drift: ${vol} vs ${volRt}`);
+    }
+  }
+
+  // Open rail + guide= -> clean [SWEEP_GUIDE] refusal
+  const openSrc = [
+    'sketch prof on xz:',
+    '  rect w=4 h=2',
+    'sketch rail on xy:',
+    '  path [[0,0], [20,0], [40,10]] smooth=true',
+    'sketch g on xy:',
+    '  path [[0,6], [20,6], [40,16]] smooth=true',
+    'sweep bad profile=prof path=rail guide=g',
+  ].join('\n');
+  const openRes = compileBarocad(openSrc);
+  assert.equal(openRes.ok, false);
+  if (!openRes.ok) assert.match(openRes.errors.join('\n'), /SWEEP_GUIDE/);
+
+  // Unknown guide sketch -> clean error
+  const missingRes = compileBarocad([
+    'sketch prof on xz at=[160,5,35]:',
+    '  rect w=2 h=2',
+    'sketch rail on xy:',
+    `  path ${fmtNurbs(railPts)}`,
+    'sweep bad profile=prof path=rail guide=nope',
+  ].join('\n'));
+  assert.equal(missingRes.ok, false);
+  if (!missingRes.ok) assert.match(missingRes.errors.join('\n'), /Unknown guide sketch "nope"/);
+
+  // Non-identifier guide value -> clean error
+  const badIdentRes = compileBarocad([
+    'sketch prof on xz at=[160,5,35]:',
+    '  rect w=2 h=2',
+    'sketch rail on xy:',
+    `  path ${fmtNurbs(railPts)}`,
+    'sweep bad profile=prof path=rail guide=123',
+  ].join('\n'));
+  assert.equal(badIdentRes.ok, false);
+  if (!badIdentRes.ok) assert.match(badIdentRes.errors.join('\n'), /Invalid identifier "123"/);
+});
+
