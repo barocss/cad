@@ -33,8 +33,14 @@ import {
   parseStrictBool,
   parseVec3,
   planeFor,
+  projectSketchPointTo3D,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import {
+  buildFilletedPolylineSweepCurvePath,
+  buildPolylineSweepCurvePath,
+  buildSmoothSweepCurvePath,
+} from './pathAndSweepBuilders.js';
 import { evaluateBarocadDocCached } from './sliceEvalCache.js';
 import { composeConstructionSketchPlane } from './sketchBuilders.js';
 import type { BodyRecord, PlaneRecord, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
@@ -44,7 +50,7 @@ const VALID_CURVE_BP_KEYS = new Set([
   'start_offset', 'end_offset', 'orientation', 'bank', 'anchor', 'result', 'as',
 ]);
 const VALID_OFFSET_PLANE_KEYS = new Set(['from', 'face', 'offset', 'flip']);
-const VALID_PLANE_ALONG_PATH_KEYS = new Set(['path', 'target', 'edge', 't', 'distance', 'from_end', 'flip']);
+const VALID_PLANE_ALONG_PATH_KEYS = new Set(['path', 'seg', 'target', 'edge', 't', 'distance', 'from_end', 'flip']);
 const VALID_PLANE_AT_ANGLE_KEYS = new Set(['axis', 'target', 'edge', 'origin', 'dir', 'path', 'seg', 'angle', 'ref', 'ref_body', 'ref_face', 'flip']);
 const VALID_THREE_PT_PLANE_KEYS = new Set(['p1', 'p2', 'p3', 'flip']);
 const VALID_TANGENT_PLANE_KEYS = new Set(['on', 'face', 'angle', 'elevation', 'parallel', 'flip']);
@@ -84,6 +90,57 @@ export function pushSketchNodeForRef(
   const clean = { ...sk.profileNode, ...(overridePlane ? { plane: overridePlane } : {}) } as Record<string, unknown>;
   delete clean.planeRef;
   return ctx.pushNode(clean as unknown as ModelNode);
+}
+
+function pushPathSketchNodeForCurveRef(
+  ctx: SliceEvaluatorContext,
+  sk: SketchRecord,
+): number {
+  if (
+    sk.isPath &&
+    sk.pathPoints3D &&
+    sk.pathPoints3D.length >= 2 &&
+    sk.profileNode.profile === 'polygon'
+  ) {
+    const pts2 = sk.profileNode.points;
+    const pts3 = sk.pathPoints3D;
+    let hasOffPlaneZ = pts3.length !== pts2.length;
+    if (!hasOffPlaneZ) {
+      for (let i = 0; i < pts3.length; i++) {
+        const proj = projectSketchPointTo3D([Number(pts2[i][0]), Number(pts2[i][1])], sk.plane);
+        if (Math.hypot(pts3[i][0] - proj[0], pts3[i][1] - proj[1], pts3[i][2] - proj[2]) > 1e-6) {
+          hasOffPlaneZ = true;
+          break;
+        }
+      }
+    }
+    if (hasOffPlaneZ || Boolean(sk.pathSmooth) || sk.pathCornerR !== undefined) {
+      const curve = sk.pathCornerR !== undefined
+        ? buildFilletedPolylineSweepCurvePath(pts3, sk.pathCornerR)
+        : sk.pathSmooth
+          ? buildSmoothSweepCurvePath(pts3)
+          : buildPolylineSweepCurvePath(pts3);
+      const first = pts3[0];
+      const last = pts3[pts3.length - 1];
+      const isClosed = pts3.length >= 3 && Math.hypot(last[0] - first[0], last[1] - first[1], last[2] - first[2]) <= 1e-6;
+      const curveNode: Extract<ModelNode, { kind: 'sketch'; profile: 'curve' }> = {
+        kind: 'sketch',
+        profile: 'curve',
+        curves: [
+          {
+            degree: curve.degree,
+            knots: [...curve.knots],
+            controlPoints: curve.controlPoints.map((p) => [p[0], p[1], p[2]]),
+            weights: [...curve.weights],
+          },
+        ],
+        closed: isClosed,
+        plane: sk.plane,
+      };
+      return ctx.pushNode(curveNode);
+    }
+  }
+  return pushSketchNodeForRef(ctx, sk);
 }
 
 export function resolveSketchPlaneTarget(
@@ -365,7 +422,7 @@ function emitCurveFeaturePattern(
   const spacing = parsePosLen(kv.spacing, env, 'curve_feature_pattern spacing');
   const count = parseIntInRange(kv.count, env, 'curve_feature_pattern count', 1, 64);
   const source = resolveOptionalSource(kv, localBodies, 'curve_feature_pattern');
-  const skIdx = pushSketchNodeForRef(ctx, sk);
+  const skIdx = pushPathSketchNodeForCurveRef(ctx, sk);
   const node: ModelNode = {
     kind: 'curve-feature-pattern',
     parent: bodyRefOf(targetRec),
@@ -403,7 +460,7 @@ function emitCurveBodyPattern(
     if (!pathId) throw new Error('curve_body_pattern path= requires a sketch identifier');
     const sk = sketches.get(pathId);
     if (!sk) throw new Error(`Unknown path sketch "${pathId}" in curve_body_pattern`);
-    path = { sketch: pushSketchNodeForRef(ctx, sk) };
+    path = { sketch: pushPathSketchNodeForCurveRef(ctx, sk) };
   } else {
     const guideId = parseIdent(kv.target);
     if (!guideId || !kv.edge) throw new Error('curve_body_pattern edge guide requires both target=<bodyId> and edge=<name>');
@@ -496,12 +553,20 @@ function emitPlaneAlongPath(
   if (hasSketch === hasEdge) throw new Error('plane_along_path requires either path=<sketchId> or target=<bodyId> edge=<name>');
   if (kv.t !== undefined && kv.distance !== undefined) throw new Error('plane_along_path cannot specify both t= and distance=');
   let source: PlaneAlongPathSource;
+  if (kv.seg !== undefined && !hasSketch) {
+    throw new Error('plane_along_path seg= is only valid with path=<sketchId>');
+  }
   if (hasSketch) {
     const pathId = parseIdent(kv.path);
     if (!pathId) throw new Error('plane_along_path path= requires a sketch identifier');
     const sk = sketches.get(pathId);
     if (!sk) throw new Error(`Unknown path sketch "${pathId}" in plane_along_path`);
-    source = { kind: 'sketch', sketch: pushSketchNodeForRef(ctx, sk) };
+    const seg = kv.seg !== undefined ? parseIntInRange(kv.seg, env, 'plane_along_path seg', 0, 1024) : undefined;
+    source = {
+      kind: 'sketch',
+      sketch: pushPathSketchNodeForCurveRef(ctx, sk),
+      ...(seg !== undefined ? { segment: seg } : {}),
+    };
   } else {
     const bId = parseIdent(kv.target);
     if (!bId || !kv.edge) throw new Error('plane_along_path edge source requires both target=<bodyId> and edge=<name>');
