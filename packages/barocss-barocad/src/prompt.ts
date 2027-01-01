@@ -33,13 +33,13 @@ plane_at_angle <id> {axis=x|y|z|target=<bId> edge=<name>|origin=[...] dir=[...]|
 three_point_plane <id> p1=[x,y,z] p2=[x,y,z] p3=[x,y,z] [flip=true]
 tangent_plane <id> on=<bId> face=<name|curved> [angle=<deg>|parallel=<p>] [flip=true]
 sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
-  rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] [rot=<deg>] | circle r=<e> [d=<e>] [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>] [rot=<deg>]
+  rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] [rot=<deg>] | circle r=<e> [d=<e>] [cx=<e> cy=<e>] [rot=<deg>] | slot w=<e> h=<e> [cx=<e> cy=<e>] [rot=<deg>]
   ellipse rx=<e> ry=<e> [cx=<e> cy=<e>] [rot=<deg>] | ngon sides=<3..64> r=<e> [d=<e>] [flat=true] [corner_r=<e>] [cx=<e> cy=<e>] [rot=<deg>]
   polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false] | path [[x1,y1[,z1]], ...] [smooth=true | corner_r=<e>]
   equation_curve {x="<f(t)>" y="<g(t)>" t=[t0,t1] | y="<f(x)>" x=[x0,x1]} [unit=rad|deg|mm] [close=none|chord|x-axis|y-axis] [samples=<4..64>]
   move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | conic to=[x,y] via=[px,py] rho=<.05..0.95> | close | mirror axis=x|y [at=<e>]
   smooth_corners r=<e> [g2=0..100] | fillet v=<i|[i,j]> r=<e> | chamfer v=<i> d1=<e> [d2=<e>]
-  project [face=|edge=|axis=]<partOrBody>.<face|bore|edge|axis> [offset=<e>] [r=<e>]  # cross-part projection into sketch UV
+  project [face=|edge=|axis=]<partOrBody>.<face|bore|edge|axis> [offset=<e>] [r=<e>]  # cross-part projection into sketch UV (bore_<n> 1-based)
   union_2d|subtract_2d <shape> | text "<s>" size=<e> | svg_path "<d>" [scale=<e>]
   pt <id> [x,y] [fixed=true] | seg <id> <pA> <pB> | circ <id> <pC> r=<e> | constrain horizontal|vertical|length|radius|tangent(...)
   offset d=<e> [join=round|miter|bevel] | hole <shape|offset> ... | hole: <chain> | region: <chain>
@@ -50,7 +50,7 @@ sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]] [tilt=<deg>]:
 extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [pivot=sketch|origin|center|[px,py,pz]]  # |draft|<89
 revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [pivot=sketch|origin|center|[px,py,pz]]  # radial coord >= 0 (never cross spin axis < 0); hollow uses r > 0
 rail_revolve <id> profile=<sId> rail=<sId> [axis=x|y|z] [scale_mode=radial-proportional|rigid-offset] [cap_ends=true|false] [solid=true|false]
-sweep <id> profile=<sketchId> path=<pathSketchId> [guide=<guideSketchId>] [smooth=true] [twist=<-180..180>] [scale=<e>]  # anisotropic rect/strap & open move+line smooth=true
+sweep <id> profile=<sketchId> path=<pathSketchId> [guide=<guideSketchId>] [smooth=true] [twist=<-180..180>] [scale=<e>]  # guide= requires closed cubic rail; anisotropic rect/strap & open move+line smooth=true
 loft <id> from [<s1>, <s2>, ...] [smooth=true] [start_continuity=free|g1] [end_continuity=free|g1] [guide=[[x,y,z],...]|<pId> | guides=[[[...]],...]]  # polygon corner_r= sections + shell supported
 box <id> size=[w,d,h] [anchor=center|base]
 cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
@@ -72,16 +72,16 @@ ${BAROCAD_DOMAIN_PACKS.enclosure}
 [Modifiers, Face Editing, Booleans & Text]
 transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]]
 clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]]
-fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex] [continuity=g1|g2]
-  [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
+fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex|where(...)] [continuity=g1|g2]
+  [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]  # corner=g2 requires continuity=g1
 chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex]
 split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]|tool=<cutterId>} [at=<e>] [gap=<e>]
   [keep=both|positive|negative|inside|outside] [as <id> | as [<aId>, <bId>]]
-split_face <targetId> face=<name|dir|all> {pull=[dx,dy,dz]|curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]|curves=[...]}
+split_face <targetId> face=<name|dir|all|where(...)|min/max(x|y|z)> {pull=[dx,dy,dz]|curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]|curves=[...]}
   [names=[...]] [as <id>]
-paint_face <targetId> {face=<name|dir|all>|faces=[...]} {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]
-offset_face <targetId> face=<name|top|...> d=<e> [as <id>]
-delete_face <targetId> {face=<name>|faces=[...]} [generalized=true] [expand_coaxial=true] [as <id>]
+paint_face <targetId> {face=<name|dir|all|fillet|where(...)|min/max(x|y|z)>|faces=[...]} {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]
+offset_face <targetId> face=<name|top|...|where(...)|min/max(x|y|z)> d=<e> [as <id>]
+delete_face <targetId> {face=<name|fillet|where(...)|min/max(x|y|z)>|faces=[...]} [generalized=true] [expand_coaxial=true] [as <id>]
 face_dome <targetId> face=<sel> h=<e> [shape=elliptical|spherical] [dir=convex|concave] [inset=<e>] [continuous=true|false]
 face_fillet <targetId> faces=[<f1>,<f2>] r=<e> [as <id>]
 full_round <targetId> {face=<sel>|faces=[...]} [along=x|y] [as <id>]
