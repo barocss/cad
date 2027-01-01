@@ -1,3 +1,8 @@
+## 0.5.160 — 2027-01-01
+
+### Added
+- **cad-cae**: add L-stable 2nd-order implicit **TR-BDF2** (`implicit-trbdf2`) and `auto` stiff-regime integrator to `simulateMbdSpringFriction` with analytic 2×2 Jacobian Newton solve, adaptive substep halving, and `integratorUsed`/`substepHalvings` telemetry (#6441)
+
 ## 0.5.159 — 2027-01-01
 
 ### Added
