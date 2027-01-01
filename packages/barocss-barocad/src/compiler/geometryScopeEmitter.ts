@@ -507,7 +507,9 @@ export function emitGeometryLines(
         }
         if (sk.isPath) throw new Error(formatOpenSketchProfileError('extrude', sketchId, sk));
         validateClosedSketchProfileForSolidOp(sketchId, sk, 'extrude');
-        const basePlane = sk.profileNode.plane ?? planeFor(sk.planeName, sk.origin);
+        const basePlane = sk.planeRef !== undefined
+          ? sk.plane
+          : (sk.profileNode.plane ?? planeFor(sk.planeName, sk.origin));
         const plane: DocPlane = symmetric
           ? {
               ...basePlane,
@@ -518,11 +520,21 @@ export function emitGeometryLines(
               ],
             }
           : basePlane;
-        if (sk.planeRef !== undefined && symmetric) {
-          throw new Error('extrude symmetric=true is not supported on a construction-plane sketch (use offset_plane instead)');
-        }
         const skIdx = pushSketchNodeForRef(sliceCtx, sk, sk.planeRef === undefined ? plane : undefined);
-        const extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth, ...(Math.abs(draft) > 1e-12 ? { draft } : {}) });
+        let extIdx = sliceCtx.pushNode({ kind: 'extrude', sketch: skIdx, height: depth, ...(Math.abs(draft) > 1e-12 ? { draft } : {}) });
+        if (sk.planeRef !== undefined && symmetric) {
+          const nLen = Math.hypot(basePlane.normal[0], basePlane.normal[1], basePlane.normal[2]) || 1;
+          const half = depth * 0.5;
+          extIdx = sliceCtx.pushNode({
+            kind: 'translate',
+            parent: { node: extIdx, side: 'solid' },
+            offset: [
+              (-basePlane.normal[0] / nLen) * half || 0,
+              (-basePlane.normal[1] / nLen) * half || 0,
+              (-basePlane.normal[2] / nLen) * half || 0,
+            ],
+          });
+        }
         const finalIdx = applySketchOpTransform(sliceCtx, 'extrude', id, extIdx, kv, sk.origin, env, anchorScope);
         const look = sliceCtx.resolveAppearance(kv, scope);
         localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });

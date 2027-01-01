@@ -5,6 +5,7 @@
 import { bodyKey, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import { filterTargetEdges } from './edgeFilterClassification.js';
+import { evaluateEdgeSelectorDsl, isEdgeWhereSelector } from './selectorDsl.js';
 import { formatRefCandidatesSuffix, resolvePersistentEdgeToken, type PersistentRefMatchResult } from './edgeKeyMatching.js';
 import { dot3, parseQuotedString } from './parseHelpers.js';
 import {
@@ -61,11 +62,27 @@ export function resolveSemanticCurvedOrFilletFaces(
   const cleaned = unquoteToken(rawToken);
   const lower = cleaned.toLowerCase();
 
+  const isFilletFace = (f: (typeof body.mesh.faces)[number]): boolean =>
+    f.semanticRole === 'fillet-blend'
+    || Boolean(
+      f.name
+      && (/(?:^|\.)(?:fillet|blend|round)\b/i.test(f.name)
+        || (f.kind === 'curved' && /\.face(?:#\d+)?$/i.test(f.name))),
+    );
+
   if (lower === 'fillet') {
     const filletNames: string[] = [];
+    const pushFilletName = (nm: string | undefined): void => {
+      if (nm && !nm.includes('+') && !filletNames.includes(nm)) filletNames.push(nm);
+    };
     for (const f of body.mesh.faces) {
-      if (f.name && /(?:^|\.)fillet\b/i.test(f.name) && !filletNames.includes(f.name)) {
-        filletNames.push(f.name);
+      if (!isFilletFace(f)) continue;
+      if (f.nativeFaces?.length) {
+        for (const nf of f.nativeFaces) pushFilletName(nf.name);
+      } else if (f.brepFaceNames?.length && opts?.allowMultiple) {
+        for (const bn of f.brepFaceNames) pushFilletName(bn);
+      } else {
+        pushFilletName(f.name);
       }
     }
     if (filletNames.length === 0) {
@@ -92,7 +109,7 @@ export function resolveSemanticCurvedOrFilletFaces(
     if (lower === 'side') return { matched: false };
     throw new Error(`${construct} could not find a curved face on "${targetId}"`);
   }
-  const nonBevel = allCurved.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!));
+  const nonBevel = allCurved.filter((f) => !isFilletFace(f) && !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!));
   const pool = nonBevel.length > 0 ? nonBevel : allCurved;
 
   if (lower === 'hole' || lower === 'inner' || lower === 'bore' || (opts?.preferInner && lower !== 'outer' && lower !== 'side')) {
@@ -130,7 +147,8 @@ export function formatFaceNotFoundHint(
   requestedToken?: string,
 ): string {
   const nonBevelCurved = body.mesh.faces.filter(
-    (f) => f.kind === 'curved' && Boolean(f.name) && !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!),
+    (f) => f.kind === 'curved' && Boolean(f.name) && f.semanticRole !== 'fillet-blend'
+      && !/\.face(?:#\d+)?$/i.test(f.name!) && !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!),
   );
   const planarDirs: string[] = [];
   for (const [dirName, dirVec] of Object.entries(SHELL_OPEN_DIRS)) {
@@ -200,7 +218,9 @@ export function resolveSurfaceEmbossCurvedFaces(
   if (curved.length === 0) {
     throw new Error(`surface_emboss could not find a curved face on "${targetId}"`);
   }
-  const nonBevel = curved.filter((f) => !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!));
+  const nonBevel = curved.filter(
+    (f) => f.semanticRole !== 'fillet-blend' && !/\.face(?:#\d+)?$/i.test(f.name!) && !/(?:^|\.)(?:chamfer|bevel|fillet)\b/i.test(f.name!),
+  );
   const pool = nonBevel.length > 0 ? nonBevel : curved;
   const expandNames = (list: typeof pool): string[] => {
     const out: string[] = [];
@@ -266,6 +286,11 @@ export function resolveDogboneEdges(
   for (const raw of rawTokens) {
     const tok = unquoteToken(raw);
     if (!tok) throw new Error('dogbone edges must not be empty');
+    if (isEdgeWhereSelector(tok)) {
+      const hits = evaluateEdgeSelectorDsl(body.mesh, tok, targetId, 'dogbone');
+      for (const h of hits) pushUnique(h);
+      continue;
+    }
     const lower = tok.toLowerCase();
     if (lower === 'vertical') {
       const vert = new Set(filterTargetEdges(body.mesh, 'vertical'));
