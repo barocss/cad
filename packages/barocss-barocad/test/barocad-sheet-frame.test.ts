@@ -9,6 +9,7 @@ import {
   verifyBarocadRoundTripFixedPoint,
   verifyBarocadScript,
 } from '../src/index.ts';
+import { runB4ScopeImportPlacementRegressions } from './helpers/barocad-compiler-helpers.ts';
 
 test('v10.4: 2-point 3D structural member (strut ...) lowers to 2-node 0-boolean gimbal-lock-free B-Rep with exact closed-form volumes and tryDetectStrutExtrude round-trip', () => {
   // Exact 3D Pythagorean quadruple [30, 40, 120] -> L = 130.000000 mm!
@@ -2503,4 +2504,8 @@ test('#6461 coplanar boolean merged display faces fall back to owning feature ID
     assert.match(f.originFeatureId!, /^n\d+$/, `expected owning boolean feature ID on ${f.id}`);
     assert.ok(f.originFeatureId !== 'n1' && f.originFeatureId !== 'n3', `merged face ${f.id} must credit boolean owner, got ${f.originFeatureId}`);
   }
+});
+
+test('#6477 #6489 #6505 #6512 #6523 #6474 #6500 #6504 #6524 #6541: B4 scope, import, variant, with, and placement regressions', async () => {
+  await runB4ScopeImportPlacementRegressions();
 });
