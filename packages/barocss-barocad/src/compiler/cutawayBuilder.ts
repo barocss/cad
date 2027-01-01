@@ -442,7 +442,14 @@ function suppressExclusiveUpstreamNodes(
     const idx = stack.pop()!;
     const node = nodes[idx];
     if (!node) continue;
-    for (const ref of getUpstreamNodeRefs(node)) {
+    // #6457: `belt.wheels` is a parameter-only reference (beltFeature reads wheel center/pitch/teeth
+    // from doc.nodes directly without requiring an emitted wheel B-Rep). Skipping `wheels` here
+    // ensures a fully-culled pulley/sprocket is suppressed instead of leaking as an uncut body
+    // missing doc.bodies metadata (and falling back to default material).
+    const refs = node.kind === 'belt'
+      ? getUpstreamNodeRefs(node).filter((ref) => !node.wheels.includes(ref))
+      : getUpstreamNodeRefs(node);
+    for (const ref of refs) {
       if (!keepReachable.has(ref)) {
         keepReachable.add(ref);
         stack.push(ref);
