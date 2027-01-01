@@ -29,11 +29,12 @@ import { shellRevolvedNurbs } from './part-revolve-nurbs-shell.js';
 import { perFaceShellOperation } from './part-per-face-shell.js';
 import { offsetCavity, offsetShell, retrimIsoBoxNurbsFaces, smoothOffsetBody, type OffsetCavityReport } from '../blend/offset-cavity.js';
 import { regionShellWithReport } from '../blend/region-shell.js';
+import { tryStackedLoftShell } from '../blend/stacked-loft-shell.js';
 import { meshInnerOffset } from '../mesh/mesh-offset.js';
 import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
 import { cross, dot, len, scale, sub, unit, addScaled, dotSub, clamp, dir3, neg, triCross, unitCross, sub2, dot2, lineSeg2 } from '../core/vec3.js';
 import { type Point } from '../types.js';
-import { thickenSheetBrep, thickenSolid } from '../brep/thicken-solid.js';
+import { thickenSheetBrep, thickenSolid, type ThickenBoundaryPlane } from '../brep/thicken-solid.js';
 import { thickenSheetExact } from '../features/offset-surface-sheet.js';
 import { isThickenPlanarError, thickenPlanarSolid } from '../brep/thicken-planar.js';
 import { isThickenCylinderError, thickenCylinderSolid } from '../brep/thicken-cylinder.js';
@@ -227,11 +228,32 @@ function shellOpenDoubleCurvedSheet(
     }
   }
 
+  const boundaryPlanes: ThickenBoundaryPlane[] = [];
+  const capTol = Math.max(1e-4, 1e-4 * origBounds.scale);
+  for (const f of body.faces) {
+    if (!expandedOpen.has(f.name ?? '')) continue;
+    try {
+      const g = faceGeometry(f, origBounds.scale);
+      if (g.kind === 'plane') {
+        const n = unit(g.n);
+        if (!boundaryPlanes.some(bp => Math.abs(dot(bp.normal, n)) > 0.999 && Math.abs(dot(sub(bp.origin, g.o), n)) <= capTol)) {
+          boundaryPlanes.push({ origin: g.o, normal: n, tolerance: capTol });
+        }
+      }
+    } catch { /* non-planar open face */ }
+  }
+
   const thickened: Brep[] = [];
   for (let i = 0; i < components.length; i++) {
     const compId = components.length === 1 ? at : `${at}_c${i}`;
     try {
-      const piece = thickenSheetBrep({ id: compId, brep: components[i], thickness: t, side: 'reverse' });
+      const piece = thickenSheetBrep({
+        id: compId,
+        brep: components[i],
+        thickness: t,
+        side: 'reverse',
+        ...(boundaryPlanes.length ? { boundaryPlanes } : {}),
+      });
       const rep = checkBrepStrict(piece);
       if (!rep.valid) {
         if (onInvalidWall) onInvalidWall();
@@ -456,7 +478,10 @@ export function shellOperation(f: CadPartFeature & Record<string, unknown>, t: T
       const target = solids(f.target, 'target'), part = target[0];
       if (target.length !== 1) return fail('REFERENCE', 'Per-face Shell needs one target body (name it as id/k).');
       if (f.open !== undefined || f.join !== undefined) {
-        return perFaceShellOperation(part, f as Extract<CadPartFeature, { kind: 'shell-walls' }>, t);
+        return perFaceShellOperation(part, f as Extract<CadPartFeature, { kind: 'shell-walls' }>, t, (tUniform, openNames, exp) => ({
+          kind: 'solid',
+          parts: [shellOf(part, tUniform, openNames, at, fail, exp)],
+        }));
       }
       if (t.featureKind(f.target) !== 'extrude' || part.solid.kind !== 'upright')
         return fail('CAPABILITY', 'Per-face Shell needs one original upright box extrusion.');
@@ -1008,45 +1033,127 @@ function tryDraftedBrepShell(body: Brep, t: number, open: string[], at: string):
 /** The slab route's refusals of a face's kind or trim, which the offset route may take instead (other refusals stand). */
 const OFFSET_ROUTE = /freeform faces joined to others|trimmed by a curve other than its rulings and circles|bounded by a curve that is not a line or an arc/;
 /** General B-Rep shell pipeline: slab-based generalShell, then smooth offsetShell/offsetCavity, then regionShell. */
+function hasNonPerpendicularPlanarOpening(body: Brep, openSet: ReadonlySet<string>): boolean {
+  if (!openSet.size) return false;
+  const { loops, coedges } = brepEdgeMaps(body);
+  const edgeFaces = new Map<string, Brep['faces'][number][]>();
+  for (const f of body.faces) {
+    for (const lid of f.loops) {
+      const lp = loops.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedges.get(cid);
+        if (ce) appendToMapArray(edgeFaces, ce.edge, f);
+      }
+    }
+  }
+  const faceCenterNormal = (f: Brep['faces'][number]): Point | null => {
+    try {
+      const g = faceGeometry(f);
+      if (g.kind === 'plane') return unit(g.n);
+    } catch { /* freeform */ }
+    if (f.surface.kind === 'facets') return null;
+    const S = nurbsOf(f);
+    const u0 = S.knotsU[0], u1 = S.knotsU[S.knotsU.length - 1];
+    const v0 = S.knotsV[0], v1 = S.knotsV[S.knotsV.length - 1];
+    const du = Math.max(1e-6 * (u1 - u0), 1e-9), dv = Math.max(1e-6 * (v1 - v0), 1e-9);
+    for (const [fu, fv] of [[0.5, 0.05], [0.5, 0.5], [0.5, 0.95]] as const) {
+      const um = u0 + fu * (u1 - u0), vm = v0 + fv * (v1 - v0);
+      const raw = triCross(
+        evaluateSurface(S, um, vm),
+        evaluateSurface(S, Math.min(u1, um + du), vm),
+        evaluateSurface(S, um, Math.min(v1, vm + dv)),
+      );
+      if (len(raw) > 1e-12) return unit(scale(raw, senseSign(f.sense)));
+    }
+    return null;
+  };
+  for (const fOpen of body.faces) {
+    if (!fOpen.name || !openSet.has(fOpen.name)) continue;
+    let nOpen: Point | null = null;
+    try {
+      const g = faceGeometry(fOpen);
+      if (g.kind === 'plane') nOpen = unit(g.n);
+    } catch { /* non-planar */ }
+    if (!nOpen) continue;
+    for (const lid of fOpen.loops) {
+      const lp = loops.get(lid);
+      if (!lp) continue;
+      for (const cid of lp.coedges) {
+        const ce = coedges.get(cid);
+        const inc = ce ? edgeFaces.get(ce.edge) : undefined;
+        if (!inc) continue;
+        for (const fWall of inc) {
+          if (fWall.id === fOpen.id || (fWall.name && openSet.has(fWall.name))) continue;
+          const nWall = faceCenterNormal(fWall);
+          if (nWall && Math.abs(dot(nWall, nOpen)) > 1e-4) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fail: Tools['fail'], expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null): { solid: Solid; shellOffset?: OffsetCavityReport } {
   const body = brepOf(part, 'target'), names = new Set(body.faces.map(f => f.name ?? ''));
-  for (const n of open) if (!names.has(n)) fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(body, 'face', n, { expected: expect?.get(n), featureKind: 'shell' }));
-  const openings = new Set(open);
-  const limit = openings.size === 1 ? boxShellWallLimit(body, open[0]) : undefined;
+  const expandedOpenList: string[] = [];
+  for (const n of open) {
+    if (names.has(n)) {
+      if (!expandedOpenList.includes(n)) expandedOpenList.push(n);
+      continue;
+    }
+    const prefix = `${n}#`;
+    const parts = body.faces.map(f => f.name ?? '').filter(fn => fn.startsWith(prefix));
+    if (parts.length > 0) {
+      for (const p of parts) if (!expandedOpenList.includes(p)) expandedOpenList.push(p);
+    } else {
+      fail('SELECTION', `no face named ${n} to open; faces: ${[...names].slice(0, 12).join(', ')}`, buildBrokenReferenceDiagnostic(body, 'face', n, { expected: expect?.get(n), featureKind: 'shell' }));
+    }
+  }
+  const openings = new Set(expandedOpenList);
+  const limit = openings.size === 1 ? boxShellWallLimit(body, expandedOpenList[0]) : undefined;
   if (limit !== undefined && t >= limit)
-    fail('PARAMETER', `a wall of ${t} mm leaves no hollow at ${open[0]}; use a wall less than ${limit} mm`, makeDiagnostic('SHELL_OPENING_WALL_LIMIT', [open[0]], `Enter Wall less than ${limit} mm to keep the selected face open.`, t, limit, 'mm'));
+    fail('PARAMETER', `a wall of ${t} mm leaves no hollow at ${expandedOpenList[0]}; use a wall less than ${limit} mm`, makeDiagnostic('SHELL_OPENING_WALL_LIMIT', [expandedOpenList[0]], `Enter Wall less than ${limit} mm to keep the selected face open.`, t, limit, 'mm'));
   if (body.faces.length > 64) {
-    const prismaticBrep = tryPrismaticBrepShell(body, t, open, at, fail);
+    const prismaticBrep = tryPrismaticBrepShell(body, t, expandedOpenList, at, fail);
     if (prismaticBrep) return { solid: { kind: 'brep', brep: prismaticBrep } };
   }
-  const draftedBrep = tryDraftedBrepShell(body, t, open, at);
+  const draftedBrep = tryDraftedBrepShell(body, t, expandedOpenList, at);
   if (draftedBrep) return { solid: { kind: 'brep', brep: draftedBrep } };
   try { return { solid: { kind: 'brep', brep: generalShell(body, t, openings, at) } }; }
   catch (cause) {
     const fallbackOrFail = (err: BrepError, msg: string): { solid: Solid; shellOffset?: OffsetCavityReport } => {
-      if (open.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(err.message)) {
-        return { solid: { kind: 'brep', brep: shellOpenDoubleCurvedSheet(body, t, open, at, fail, () => fail('CAPABILITY', msg, kernelDiagnosticOf(err))) } };
+      if (expandedOpenList.length && !SKIP_OPEN_SHEET_FALLBACK_RE.test(err.message)) {
+        return { solid: { kind: 'brep', brep: shellOpenDoubleCurvedSheet(body, t, expandedOpenList, at, fail, () => fail('CAPABILITY', msg, kernelDiagnosticOf(err))) } };
       }
       return fail('CAPABILITY', msg, kernelDiagnosticOf(err));
     };
     const handleInner = (inner: unknown): { solid: Solid; shellOffset?: OffsetCavityReport } => {
+      const pmInner = inner instanceof BrepError ? /PARAMETER:\s*(?:shell:\s*)?(.*)$/s.exec(inner.message) : null;
+      if (pmInner) fail('PARAMETER', pmInner[1], kernelDiagnosticOf(inner as BrepError));
       const m = inner instanceof BrepError ? /CAPABILITY: (.*)$/s.exec(inner.message) : null;
       if (m) return fallbackOrFail(inner as BrepError, m[1]);
       throw inner;
     };
     if (cause instanceof BrepError && !/\[WALL_NEAR_RADIUS\]/.test(cause.message)) {
-      const prismaticFallback = tryPrismaticBrepShell(body, t, open, at, fail);
+      const prismaticFallback = tryPrismaticBrepShell(body, t, expandedOpenList, at, fail);
       if (prismaticFallback) return { solid: { kind: 'brep', brep: prismaticFallback } };
     }
     // A closed body of freeform faces meeting smoothly (a SubD body): its cavity, its faces offset (R11.2a, D110); kept
     // faces trimmed planes and cylinders too, offset exactly, where the opening leaves no sharp edge (R11.2c-1, D112).
     if (cause instanceof BrepError && OFFSET_ROUTE.test(cause.message)) {
       const offsetBody = retrimIsoBoxNurbsFaces(body);
-      if (smoothOffsetBody(offsetBody, new Set(open))) {
+      if (smoothOffsetBody(offsetBody, openings)) {
         // Opened faces (R11.2b, D111): the kept faces, their offset and the wall's end at the opening's edges.
+        // #6481: When an opened planar cap meets smooth tapered/lofted side walls non-perpendicularly, normal-ruled
+        // offsetShell protrudes past the cap plane; solve planar-clipped stacked loft shell first so rims stay flush.
         try {
-          if (open.length) {
-            const built = offsetShell(offsetBody, t, new Set(open), at, at);
+          if (expandedOpenList.length) {
+            if (hasNonPerpendicularPlanarOpening(offsetBody, openings)) {
+              const stacked = tryStackedLoftShell(offsetBody, t, openings, at, true);
+              if (stacked) return { solid: { kind: 'brep', brep: stacked.brep }, shellOffset: stacked.report };
+            }
+            const built = offsetShell(offsetBody, t, openings, at, at);
             return { solid: { kind: 'brep', brep: built.shell }, shellOffset: built.report };
           }
           const built = offsetCavity(offsetBody, t, `${at}_in`, at);
@@ -1056,7 +1163,7 @@ function shellGeneralBrep(part: Part, t: number, open: string[], at: string, fai
       }
       // Sharp edges between such faces' smooth regions and the planes that bound the body: bands and regions' slabs (R11.2c-2, D113).
       try {
-        const built = regionShellWithReport(offsetBody, t, new Set(open), at);
+        const built = regionShellWithReport(offsetBody, t, openings, at);
         return { solid: { kind: 'brep', brep: built.brep }, shellOffset: built.report };
       }
       catch (inner) { return handleInner(inner); }

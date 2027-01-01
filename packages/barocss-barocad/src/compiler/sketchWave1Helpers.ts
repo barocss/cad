@@ -147,7 +147,23 @@ function appendHolesToSketch(
     );
   }
   validateNewHolesAgainstSketch(sk.profileNode, existing, newHoles, paramEnv);
-  sk.profileNode = { ...sk.profileNode, holes: [...existing, ...newHoles] };
+  const nextHoles = [...existing, ...newHoles];
+  const prevTags = sk.profileNode.profile === 'loop' ? sk.profileNode.sideTags : undefined;
+  const nextSideTags = prevTags
+    ? {
+        ...prevTags,
+        holes: nextHoles.map((h, hi) =>
+          prevTags.holes?.[hi]?.length === h.length
+            ? prevTags.holes[hi]
+            : h.map((_, si) => `h${hi}s${si}`),
+        ),
+      }
+    : undefined;
+  sk.profileNode = {
+    ...sk.profileNode,
+    holes: nextHoles,
+    ...(nextSideTags ? { sideTags: nextSideTags } : {}),
+  };
   sk.analyticSpec = undefined;
 }
 

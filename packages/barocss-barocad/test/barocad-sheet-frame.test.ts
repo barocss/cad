@@ -2189,13 +2189,13 @@ test('#5852 sheet_perforate + sheet_knockout (centered, explicit at=[u,v], shift
   const c1 = compileBarocad(exactRepro);
   assert.equal(c1.ok, true);
   if (c1.ok) {
-    assert.match(decompileStudioDocToBarocad(c1.doc), /sheet_knockout .*at=\[0, 0\]/);
+    assert.match(decompileStudioDocToBarocad(c1.doc), /sheet_knockout .*at=\[60, 40\]/);
   }
 
-  // 2. Explicit at=[25, 10] retains attached knockout disc and drops tiny 12.8 mm^3 scrap sliver
+  // 2. Explicit local sheet-skin at=[85, 50] (+25, +10 from [60, 40] center) retains attached knockout disc and drops tiny 12.8 mm^3 scrap sliver
   const offsetRepro = exactRepro.replace(
     'sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 face=top',
-    'sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 at=[25, 10] face=top',
+    'sheet_knockout plate d=16 od=20 kerf=1.0 tabs=3 at=[85, 50] face=top',
   );
   const v2 = verifyBarocadScript(offsetRepro, { strictBrep: true, checkRoundTrip: true });
   assert.equal(v2.ok, true, `#5852 at=[25, 10] failed: ${v2.errors.join('; ')}`);
@@ -2240,7 +2240,7 @@ test('#5852 sheet_perforate + sheet_knockout (centered, explicit at=[u,v], shift
       '  sketch lb on xy:',
       '    rect w=120 h=16',
       '  sheet plate from lb t=2 r=2 k=0.5',
-      '  sheet_knockout plate d=18 kerf=1.0 tabs=2 angle=90 at=[-42, 0] face=top',
+      '  sheet_knockout plate d=18 kerf=1.0 tabs=2 angle=90 at=[18, 8] face=top',
     ].join('\n'),
   ]) {
     const splitRes = compileBarocad(splitSrc);
@@ -2503,4 +2503,79 @@ test('#6461 coplanar boolean merged display faces fall back to owning feature ID
     assert.match(f.originFeatureId!, /^n\d+$/, `expected owning boolean feature ID on ${f.id}`);
     assert.ok(f.originFeatureId !== 'n1' && f.originFeatureId !== 'n3', `merged face ${f.id} must credit boolean owner, got ${f.originFeatureId}`);
   }
+});
+
+test('B6 sheet & frame regressions (#6507, #6538, #6471, #6475, #6548): primary web face=top priority, unified local sheet-skin UV, auto-center louver avoidance, and tslot XZ mitre round-trip', () => {
+  // 1. #6507: flange + hem + sheet_perforate face=top targets main web skin (not small elevated hem lip)
+  const src6507 = [
+    'sketch s on xy:',
+    '  rect w=80 h=50',
+    'sheet bracket from s t=1.5 r=1.5 k=0.44',
+    'flange bracket edge=front len=18 angle=90',
+    'hem bracket edge=back type=open len=6 gap=1.5',
+    'sheet_perforate bracket hole=4 pitch=10 pattern=round margin=8 face=top',
+  ].join('\n');
+  const v6507 = verifyBarocadScript(src6507, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6507.ok, true, `#6507 failed: ${v6507.errors.join('; ')}`);
+  assert.equal(v6507.roundTripVolRelErr, 0);
+
+  // 2. #6538: sheet_knockout and sheet_lance_tab at=[u,v] agree with local sheet-skin UV [0..w, 0..h] on centered & shifted plates
+  const src6538 = [
+    'sketch s on xy:',
+    '  rect w=40 h=48',
+    'sheet panel from s t=1.5 r=1.5 k=0.44',
+    'sheet_knockout panel d=10 od=14 kerf=1.0 tabs=3 at=[20, 34] face=top',
+    'sheet_lance_tab panel len=10 w=6 bend_angle=35 at=[20, 14] face=top',
+  ].join('\n');
+  const v6538 = verifyBarocadScript(src6538, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6538.ok, true, `#6538 failed: ${v6538.errors.join('; ')}`);
+  assert.equal(v6538.roundTripVolRelErr, 0);
+  const shifted6538 = src6538.replace('rect w=40 h=48', 'rect w=40 h=48 cx=35 cy=-20');
+  const v6538Shift = verifyBarocadScript(shifted6538, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6538Shift.ok, true, `#6538 shifted failed: ${v6538Shift.errors.join('; ')}`);
+  assert.ok(Math.abs(v6538Shift.totalVolumeMm3 - v6538.totalVolumeMm3) <= 1e-2, 'local UV must be translation-invariant');
+
+  // 3. #6471: flange + hem + louver + auto-centered sheet_dimple (at= omitted) lands on clear main web island
+  const src6471 = [
+    'sketch s on xy:',
+    '  rect w=52 h=60',
+    'sheet guard_sh from s t=1.5 r=1.5 k=0.44',
+    'flange guard_sh edge=front len=14 angle=90',
+    'hem guard_sh edge=back type=open len=6 gap=1.5',
+    'louver guard_sh w=18 h=3 depth=6 face=top',
+    'sheet_dimple guard_sh shape=round size=9 depth=2 face=top',
+  ].join('\n');
+  const v6471 = verifyBarocadScript(src6471, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6471.ok, true, `#6471 failed: ${v6471.errors.join('; ')}`);
+  assert.equal(v6471.roundTripVolRelErr, 0);
+
+  // Oversized dimple that cannot fit anywhere reports concrete clearance & required margin
+  const bad6471 = compileBarocad(src6471.replace('size=9', 'size=46'));
+  assert.equal(bad6471.ok, false);
+  if (!bad6471.ok) {
+    assert.match(bad6471.errors.join(' '), /dimple footprint extends outside the selected sheet face or too close to a bend\/edge.*clearance/i);
+  }
+
+  // 4. #6475: sheet_jog + sheet_bead face=top selects primary web skin instead of elevated jog leg
+  const src6475 = [
+    'sketch s on xy:',
+    '  rect w=100 h=60',
+    'sheet jpanel from s t=1.5 r=1.5 k=0.44',
+    'sheet_jog jpanel edge=right offset=8 len=18 angle=45',
+    'sheet_bead jpanel path=[[18, 30], [48, 30]] w=5 depth=2.5 face=top',
+  ].join('\n');
+  const v6475 = verifyBarocadScript(src6475, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6475.ok, true, `#6475 failed: ${v6475.errors.join('; ')}`);
+  assert.equal(v6475.roundTripVolRelErr, 0);
+
+  // 5. #6548: tslot XZ vertical-horizontal corner=miter with material= round-trips cleanly & keeps min_z == 0
+  const src6548 = [
+    'material al preset=aluminum_champagne',
+    'tslot portal path=[[0, 0, 0], [0, 0, 80], [80, 0, 80]] size=20 cells=1 open_slots=4 corner=miter material=al',
+    'check min_z == 0',
+  ].join('\n');
+  const v6548 = verifyBarocadScript(src6548, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6548.ok, true, `#6548 failed: ${v6548.errors.join('; ')}`);
+  assert.equal(v6548.bodyCount, 2);
+  assert.ok((v6548.roundTripVolRelErr ?? Infinity) <= 1e-6);
 });

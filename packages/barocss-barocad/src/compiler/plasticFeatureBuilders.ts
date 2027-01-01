@@ -297,9 +297,13 @@ function ensureCCW2D(pts: [number, number][]): [number, number][] {
   return area2 < 0 ? [...pts].reverse() : pts;
 }
 
+type CornerLoopSegment = Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>['segments'][number];
+
 function emitCornerBossBridgesAndBore(
   ctx: SliceEvaluatorContext,
-  bossIdx: number,
+  targetNodeIdx: number,
+  makeBossNode: (parentNodeIdx: number) => Extract<ModelNode, { kind: 'mounting-boss' }>,
+  ribCount: number,
   body: SliceBody,
   face: ResolvedPlanarFace,
   uv: readonly [number, number],
@@ -336,6 +340,8 @@ function emitCornerBossBridgesAndBore(
   const endV = wallV + dirV * overlapV;
   const endDu = dirU * (endU - bx);
   const endDv = dirV * (endV - by);
+  const wallDu = dirU * (wallU - bx);
+  const wallDv = dirV * (wallV - by);
 
   const n = face.normal;
   const faceN = dot3(face.centroid, n);
@@ -361,43 +367,128 @@ function emitCornerBossBridgesAndBore(
     return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
   };
 
-  let currentIdx = bossIdx;
-  if (endDu > outerRadius + 1e-4 && endDv > outerRadius + 1e-4) {
-    // Single self-overlap-free L-shaped corner bridge uniting both wall webs cleanly.
-    const lPolyUV: [number, number][] = [
-      [bx - dirU * outerRadius, by],
-      [bx - dirU * outerRadius, endV],
-      [bx + dirU * outerRadius, endV],
-      [bx + dirU * outerRadius, by + dirV * outerRadius],
-      [endU, by + dirV * outerRadius],
-      [endU, by - dirV * outerRadius],
-      [bx, by - dirV * outerRadius],
-      [bx, by],
-    ];
-    const bridgeIdx = pushExtrudedPoly(lPolyUV);
-    currentIdx = pushUnion(ctx, currentIdx, bridgeIdx);
-  } else {
-    if (endDu > 1e-4) {
-      const uMin = Math.min(bx, endU);
-      const uMax = Math.max(bx, endU);
-      const bridgeUIdx = pushExtrudedPoly([
-        [uMin, by - outerRadius],
-        [uMax, by - outerRadius],
-        [uMax, by + outerRadius],
-        [uMin, by + outerRadius],
-      ]);
-      currentIdx = pushUnion(ctx, currentIdx, bridgeUIdx);
+  const effEndU = endDu >= outerRadius
+    ? endU
+    : (dirU > 0
+        ? Math.min(bounds.bodyMaxU - Math.min(0.05, Math.max(0, wallGapU * 0.5)), bx + outerRadius)
+        : Math.max(bounds.bodyMinU + Math.min(0.05, Math.max(0, wallGapU * 0.5)), bx - outerRadius));
+  const effEndV = endDv >= outerRadius
+    ? endV
+    : (dirV > 0
+        ? Math.min(bounds.bodyMaxV - Math.min(0.05, Math.max(0, wallGapV * 0.5)), by + outerRadius)
+        : Math.max(bounds.bodyMinV + Math.min(0.05, Math.max(0, wallGapV * 0.5)), by - outerRadius));
+  const effEndDu = dirU * (effEndU - bx);
+  const effEndDv = dirV * (effEndV - by);
+
+  let currentIdx: number;
+  // #6462: When ribCount === 0 and the corner web covers the full boss radius toward both walls,
+  // emit a single unified 2D loop (exact 90° quarter-circle outer arc + embedded wall webs) so no
+  // standalone cylinder ever touches an inner wall or bridge along a non-manifold tangent line.
+  if (ribCount === 0 && effEndDu >= outerRadius - 1e-6 && effEndDv >= outerRadius - 1e-6) {
+    const hasOpenCornerNotch = wallDu > outerRadius + 1e-3 && wallDv > outerRadius + 1e-3;
+    const rawPolyUV: [number, number][] = hasOpenCornerNotch
+      ? [
+          [bx - dirU * outerRadius, by],
+          [bx - dirU * outerRadius, effEndV],
+          [bx + dirU * outerRadius, effEndV],
+          [bx + dirU * outerRadius, by + dirV * outerRadius],
+          [effEndU, by + dirV * outerRadius],
+          [effEndU, by - dirV * outerRadius],
+          [bx, by - dirV * outerRadius],
+        ]
+      : [
+          [bx - dirU * outerRadius, by],
+          [bx - dirU * outerRadius, effEndV],
+          [effEndU, effEndV],
+          [effEndU, by - dirV * outerRadius],
+          [bx, by - dirV * outerRadius],
+        ];
+    const cSk = toSk(bx, by);
+    const midSk = toSk(
+      bx - dirU * outerRadius * Math.SQRT1_2,
+      by - dirV * outerRadius * Math.SQRT1_2,
+    );
+    let polySk = rawPolyUV.map(([u, v]) => toSk(u, v));
+    const lastSk = polySk[polySk.length - 1];
+    const arcCross = (lastSk[0] - cSk[0]) * (midSk[1] - cSk[1]) - (lastSk[1] - cSk[1]) * (midSk[0] - cSk[0]);
+    if (arcCross < 0) {
+      polySk = [...polySk].reverse();
     }
-    if (endDv > 1e-4) {
-      const vMin = Math.min(by, endV);
-      const vMax = Math.max(by, endV);
-      const bridgeVIdx = pushExtrudedPoly([
-        [bx - outerRadius, vMin],
-        [bx + outerRadius, vMin],
-        [bx + outerRadius, vMax],
-        [bx - outerRadius, vMax],
-      ]);
-      currentIdx = pushUnion(ctx, currentIdx, bridgeVIdx);
+    const segments: CornerLoopSegment[] = [];
+    for (let k = 0; k < polySk.length - 1; k++) {
+      segments.push({ kind: 'line', start: polySk[k], end: polySk[k + 1] });
+    }
+    segments.push({
+      kind: 'arc',
+      start: polySk[polySk.length - 1],
+      end: polySk[0],
+      center: cSk,
+      direction: 'ccw',
+    });
+    const skIdx = ctx.pushNode({
+      kind: 'sketch',
+      profile: 'loop',
+      segments,
+      plane: bridgePlane,
+    });
+    const cornerBossSolidIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
+    currentIdx = pushUnion(ctx, targetNodeIdx, cornerBossSolidIdx);
+  } else {
+    // Detached/ribbed or narrow-wall fallback: union wall bridge(s) BEFORE mounting-boss when tangent to walls.
+    const tangentToWall = wallDu <= outerRadius + 1e-3 || wallDv <= outerRadius + 1e-3;
+    const pushBridgesOnto = (baseIdx: number): number => {
+      let accIdx = baseIdx;
+      if (endDu > outerRadius + 1e-4 && endDv > outerRadius + 1e-4) {
+        const lPolyUV: [number, number][] = tangentToWall
+          ? [
+              [bx - dirU * outerRadius, by],
+              [bx - dirU * outerRadius, endV],
+              [endU, endV],
+              [endU, by - dirV * outerRadius],
+              [bx, by - dirV * outerRadius],
+              [bx, by],
+            ]
+          : [
+              [bx - dirU * outerRadius, by],
+              [bx - dirU * outerRadius, endV],
+              [bx + dirU * outerRadius, endV],
+              [bx + dirU * outerRadius, by + dirV * outerRadius],
+              [endU, by + dirV * outerRadius],
+              [endU, by - dirV * outerRadius],
+              [bx, by - dirV * outerRadius],
+              [bx, by],
+            ];
+        accIdx = pushUnion(ctx, accIdx, pushExtrudedPoly(lPolyUV));
+      } else {
+        if (endDu > 1e-4) {
+          const uMin = Math.min(bx, endU);
+          const uMax = Math.max(bx, endU);
+          accIdx = pushUnion(ctx, accIdx, pushExtrudedPoly([
+            [uMin, by - outerRadius],
+            [uMax, by - outerRadius],
+            [uMax, by + outerRadius],
+            [uMin, by + outerRadius],
+          ]));
+        }
+        if (endDv > 1e-4) {
+          const vMin = Math.min(by, endV);
+          const vMax = Math.max(by, endV);
+          accIdx = pushUnion(ctx, accIdx, pushExtrudedPoly([
+            [bx - outerRadius, vMin],
+            [bx + outerRadius, vMin],
+            [bx + outerRadius, vMax],
+            [bx - outerRadius, vMax],
+          ]));
+        }
+      }
+      return accIdx;
+    };
+    if (tangentToWall) {
+      const bridgedTargetIdx = pushBridgesOnto(targetNodeIdx);
+      currentIdx = ctx.pushNode(makeBossNode(bridgedTargetIdx));
+    } else {
+      const bossIdx = ctx.pushNode(makeBossNode(targetNodeIdx));
+      currentIdx = pushBridgesOnto(bossIdx);
     }
   }
 
@@ -679,9 +770,9 @@ export function tryEmitPlasticFeatureStatement(
     const uv: [number, number] = !parsedAt.hasZ && Math.abs(face.normal[2]) < 0.99
       ? [parsedAt.pt[0], parsedAt.pt[1]]
       : projectWorldToEnclosureUV(parsedAt.pt, face.normal);
-    const bossNode: Extract<ModelNode, { kind: 'mounting-boss' }> = {
+    const makeBossNode = (parentNodeIdx: number): Extract<ModelNode, { kind: 'mounting-boss' }> => ({
       kind: 'mounting-boss',
-      parent: { node: target.nodeIdx, side: 'solid' },
+      parent: { node: parentNodeIdx, side: 'solid' },
       face: face.name,
       center: uv,
       outerDiameter: od,
@@ -693,11 +784,10 @@ export function tryEmitPlasticFeatureStatement(
       ...(ribCount > 0 && ribThickness !== undefined ? { ribThickness } : {}),
       ...(ribCount > 0 && ribHeight !== undefined ? { ribHeight } : {}),
       ...(ribCount > 0 && ribLength !== undefined ? { ribLength } : {}),
-    };
-    const bossIdx = ctx.pushNode(bossNode);
+    });
     const finalIdx = styleRaw === 'corner'
-      ? emitCornerBossBridgesAndBore(ctx, bossIdx, slice.body, face, uv, od / 2, h, holeD, holeDepth)
-      : bossIdx;
+      ? emitCornerBossBridgesAndBore(ctx, target.nodeIdx, makeBossNode, ribCount, slice.body, face, uv, od / 2, h, holeD, holeDepth)
+      : ctx.pushNode(makeBossNode(target.nodeIdx));
     finalizePlasticModifier(localBodies, targetId, aliasId, target, finalIdx);
     return true;
   }

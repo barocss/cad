@@ -274,23 +274,38 @@ export function sheetFaceOriginUV(body: SliceBody, faceIdx: number): [number, nu
 }
 
 /**
- * Computes the face centroid in the kernel's `resolveEnclosureFaceFrame` `(u, v)` frame
- * (used by `sheet-knockout`, `sheet-lance-tab`, `sheet-card-guide`, `sheet-half-shear`).
+ * Comparator for verified opposing-skin sheet faces (#6507, #6471, #6475):
+ * prioritizes larger primary web skin area over small elevated hem lips or jog steps,
+ * falling back to `comparePlanarFaceCandidates` when areas match (or when `preferInner` is true).
  */
-export function enclosureFaceCenterUV(body: SliceBody, faceIdx: number): [number, number] {
-  const f = body.mesh.faces[faceIdx];
+export function compareSheetSkinFaceCandidates(
+  a: { readonly normal: readonly [number, number, number]; readonly centroid: readonly [number, number, number]; readonly proj: number; readonly area: number },
+  b: { readonly normal: readonly [number, number, number]; readonly centroid: readonly [number, number, number]; readonly proj: number; readonly area: number },
+  preferInner: boolean,
+): number {
+  if (!preferInner && Math.abs(b.area - a.area) > Math.max(1e-2, 1e-3 * Math.max(a.area, b.area))) {
+    return b.area - a.area;
+  }
+  return comparePlanarFaceCandidates(a, b, preferInner);
+}
+
+function enclosureFrameOfFace(
+  body: SliceBody,
+  faceIdx: number,
+): {
+  readonly origin: [number, number, number];
+  readonly uAxis: [number, number, number];
+  readonly vAxis: [number, number, number];
+} {
   const n = planeNormalOfFace(body, faceIdx) ?? [0, 0, 1];
-  const c: [number, number, number] = f.centroid
-    ? [f.centroid[0], f.centroid[1], f.centroid[2]]
-    : faceCentroidOfMesh(body, faceIdx);
   const o = planeOriginOfFace(body, faceIdx);
   const k = [0, 1, 2].find((i) => Math.abs(Math.abs(n[i]) - 1) <= 1e-9);
   if (k !== undefined) {
-    const origin: [number, number, number] = [k === 0 ? o[0] : 0, k === 1 ? o[1] : 0, k === 2 ? o[2] : 0];
-    const uAxis: [number, number, number] = k === 0 ? [0, 1, 0] : [1, 0, 0];
-    const vAxis: [number, number, number] = k === 2 ? [0, 1, 0] : [0, 0, 1];
-    const rel: [number, number, number] = [c[0] - origin[0], c[1] - origin[1], c[2] - origin[2]];
-    return [dot3(rel, uAxis), dot3(rel, vAxis)];
+    return {
+      origin: [k === 0 ? o[0] : 0, k === 1 ? o[1] : 0, k === 2 ? o[2] : 0],
+      uAxis: k === 0 ? [0, 1, 0] : [1, 0, 0],
+      vAxis: k === 2 ? [0, 1, 0] : [0, 0, 1],
+    };
   }
   const h = Math.hypot(n[0], n[1]);
   const uAxis: [number, number, number] = h > 1e-9 ? unitVec3([-n[1] / h, n[0] / h, 0]) : [1, 0, 0];
@@ -300,8 +315,146 @@ export function enclosureFaceCenterUV(body: SliceBody, faceIdx: number): [number
     n[0] * uAxis[1] - n[1] * uAxis[0],
   ];
   const d = dot3(o, n);
-  const rel: [number, number, number] = [c[0] - n[0] * d, c[1] - n[1] * d, c[2] - n[2] * d];
-  return [dot3(rel, uAxis), dot3(rel, vAxis)];
+  return {
+    origin: [n[0] * d, n[1] * d, n[2] * d],
+    uAxis,
+    vAxis,
+  };
+}
+
+/**
+ * Computes the face centroid in the kernel's `resolveEnclosureFaceFrame` `(u, v)` frame
+ * (used by `sheet-knockout`, `sheet-lance-tab`, `sheet-card-guide`, `sheet-half-shear`).
+ */
+export function enclosureFaceCenterUV(body: SliceBody, faceIdx: number): [number, number] {
+  const f = body.mesh.faces[faceIdx];
+  const c: [number, number, number] = f.centroid
+    ? [f.centroid[0], f.centroid[1], f.centroid[2]]
+    : faceCentroidOfMesh(body, faceIdx);
+  const enc = enclosureFrameOfFace(body, faceIdx);
+  const rel: [number, number, number] = [c[0] - enc.origin[0], c[1] - enc.origin[1], c[2] - enc.origin[2]];
+  return [dot3(rel, enc.uAxis), dot3(rel, enc.vAxis)];
+}
+
+/**
+ * Exact 3D-mediated bijection from local sheet-skin `(u, v)` (`resolveSheetSkinPair`, origin `face.exact.o`)
+ * to kernel enclosure-face `(u, v)` (`resolveEnclosureFaceFrame`, #6538).
+ */
+export function sheetSkinUVToEnclosureUV(
+  body: SliceBody,
+  faceIdx: number,
+  uv: readonly [number, number],
+): [number, number] {
+  const n = planeNormalOfFace(body, faceIdx) ?? [0, 0, 1];
+  const o = planeOriginOfFace(body, faceIdx);
+  const skin = faceBasis2D(n);
+  const p: [number, number, number] = [
+    o[0] + skin.uAxis[0] * uv[0] + skin.vAxis[0] * uv[1],
+    o[1] + skin.uAxis[1] * uv[0] + skin.vAxis[1] * uv[1],
+    o[2] + skin.uAxis[2] * uv[0] + skin.vAxis[2] * uv[1],
+  ];
+  const enc = enclosureFrameOfFace(body, faceIdx);
+  const rel: [number, number, number] = [p[0] - enc.origin[0], p[1] - enc.origin[1], p[2] - enc.origin[2]];
+  return [dot3(rel, enc.uAxis), dot3(rel, enc.vAxis)];
+}
+
+/**
+ * Exact inverse of `sheetSkinUVToEnclosureUV` for lossless decompiler emission (#6538).
+ */
+export function enclosureUVToSheetSkinUV(
+  body: SliceBody,
+  faceIdx: number,
+  euv: readonly [number, number],
+): [number, number] {
+  const n = planeNormalOfFace(body, faceIdx) ?? [0, 0, 1];
+  const o = planeOriginOfFace(body, faceIdx);
+  const enc = enclosureFrameOfFace(body, faceIdx);
+  const p: [number, number, number] = [
+    enc.origin[0] + enc.uAxis[0] * euv[0] + enc.vAxis[0] * euv[1],
+    enc.origin[1] + enc.uAxis[1] * euv[0] + enc.vAxis[1] * euv[1],
+    enc.origin[2] + enc.uAxis[2] * euv[0] + enc.vAxis[2] * euv[1],
+  ];
+  const skin = faceBasis2D(n);
+  const rel: [number, number, number] = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+  return [dot3(rel, skin.uAxis), dot3(rel, skin.vAxis)];
+}
+
+/**
+ * Generates deterministic interior sheet-skin `(u, v)` candidates ranked by boundary/cutout clearance
+ * so auto-centered forming features (`at=` omitted) avoid central louver/cutout openings (#6471).
+ */
+export function sheetFaceCandidateInteriorUVs(
+  body: SliceBody,
+  faceIdx: number,
+  centerUV: readonly [number, number],
+): [number, number][] {
+  const n = planeNormalOfFace(body, faceIdx);
+  if (!n) return [];
+  const o = planeOriginOfFace(body, faceIdx);
+  const { uAxis, vAxis } = faceBasis2D(n);
+  const mesh = extractFaceMesh2D(body, faceIdx, o, uAxis, vAxis);
+  if (mesh.tris.length === 0 || !(mesh.uMax > mesh.uMin && mesh.vMax > mesh.vMin)) return [];
+
+  // Identify boundary segments of `faceIdx`'s 2D triangulation via Euclidean distance welding (zero cell-boundary splits).
+  const uniqueVerts: (readonly [number, number])[] = [];
+  const vertIdOf = (p: readonly [number, number]): number => {
+    for (let vi = 0; vi < uniqueVerts.length; vi++) {
+      const q = uniqueVerts[vi];
+      if ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) <= 1e-10) return vi;
+    }
+    uniqueVerts.push(p);
+    return uniqueVerts.length - 1;
+  };
+  const edgeCounts = new Map<string, { a: readonly [number, number]; b: readonly [number, number]; count: number }>();
+  for (const [a, b, c] of mesh.tris) {
+    const va = vertIdOf(a), vb = vertIdOf(b), vc = vertIdOf(c);
+    for (const [i0, i1, p0, p1] of [[va, vb, a, b], [vb, vc, b, c], [vc, va, c, a]] as const) {
+      if (i0 === i1) continue;
+      const ek = i0 < i1 ? `${i0}:${i1}` : `${i1}:${i0}`;
+      const prev = edgeCounts.get(ek);
+      if (prev) prev.count += 1;
+      else edgeCounts.set(ek, { a: p0, b: p1, count: 1 });
+    }
+  }
+  const boundarySegs = [...edgeCounts.values()].filter((e) => e.count === 1);
+  if (boundarySegs.length === 0) return [];
+
+  const clearanceOf = (pt: readonly [number, number]): number => {
+    let best = Infinity;
+    for (const seg of boundarySegs) {
+      const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1];
+      const l2 = dx * dx + dy * dy;
+      const t = l2 > 1e-12 ? clamp(((pt[0] - seg.a[0]) * dx + (pt[1] - seg.a[1]) * dy) / l2, 0, 1) : 0;
+      const d = Math.hypot(pt[0] - (seg.a[0] + t * dx), pt[1] - (seg.a[1] + t * dy));
+      if (d < best) best = d;
+    }
+    return best;
+  };
+
+  const rawPts: [number, number][] = [];
+  const gridN = 9;
+  for (let iu = 1; iu <= gridN; iu++) {
+    const u = mesh.uMin + ((mesh.uMax - mesh.uMin) * iu) / (gridN + 1);
+    for (let iv = 1; iv <= gridN; iv++) {
+      const v = mesh.vMin + ((mesh.vMax - mesh.vMin) * iv) / (gridN + 1);
+      rawPts.push([u, v]);
+    }
+  }
+  for (const [a, b, c] of mesh.tris) {
+    rawPts.push([(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3]);
+  }
+
+  const scored: { uv: [number, number]; clearance: number; centerDist: number }[] = [];
+  for (const uv of rawPts) {
+    if (!mesh.tris.some((tri) => pointInTri2D(uv, tri, 1e-5))) continue;
+    const clearance = clearanceOf(uv);
+    if (!(clearance > 0.5)) continue;
+    const centerDist = Math.hypot(uv[0] - centerUV[0], uv[1] - centerUV[1]);
+    if (centerDist <= 1e-3) continue;
+    scored.push({ uv, clearance, centerDist });
+  }
+  scored.sort((a, b) => (b.clearance - a.clearance) || (a.centerDist - b.centerDist));
+  return scored.slice(0, 24).map((s) => s.uv);
 }
 
 /**
@@ -365,7 +518,11 @@ export function resolveSheetSkinSemanticFace(
     const primary = skinCands.length > 0 ? skinCands : allCands;
     const baseCands = primary.filter((c) => !c.isSyntheticOrMerged);
     const pool = baseCands.length > 0 ? baseCands : primary;
-    pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
+    pool.sort((a, b) =>
+      skinCands.length > 0
+        ? compareSheetSkinFaceCandidates(a, b, preferInner)
+        : comparePlanarFaceCandidates(a, b, preferInner),
+    );
     const best = pool[0];
     return {
       name: best.name,

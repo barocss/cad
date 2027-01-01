@@ -1,4 +1,4 @@
-import { bodyKey, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, frameSegmentEnds, type MemberSection, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import {
   SHELL_DIR_NAMES,
@@ -245,6 +245,60 @@ export function tryDecompileFrameNode(
   };
 
   if (node.kind === 'frame') {
+    if (node.section.kind === 'tslot') {
+      const { terminalIdx, rot, at } = foldTransformChain(i);
+      let id: string;
+      let suffix: string;
+      if (node.segments.length > 1 && doc && nodes && usedIds) {
+        const part0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
+        const part0Meta = doc.bodies?.[part0Key];
+        const baseName = part0Meta?.name ? part0Meta.name.replace(/_1$/, '') : undefined;
+        id = sanitizeId(baseName, usedIds, `body_${terminalIdx}`);
+        suffix = appearanceSuffixFor
+          ? appearanceSuffixFor(terminalIdx, 'part0')
+          : (part0Meta?.color && /^#[0-9a-fA-F]{3,8}$/.test(part0Meta.color) ? ` color="${part0Meta.color}"` : '');
+        if (baseName) {
+          const pushId = (prefix: string): void => {
+            if (partPrefixToBodyId && !partPrefixToBodyId.has(prefix)) partPrefixToBodyId.set(prefix, id);
+            if (partPrefixToBodyIds) {
+              const arr = partPrefixToBodyIds.get(prefix);
+              if (!arr) partPrefixToBodyIds.set(prefix, [id]);
+              else if (!arr.includes(id)) arr.push(id);
+            }
+          };
+          pushId(baseName);
+        }
+      } else {
+        const look = lookSuffixFor(terminalIdx);
+        id = look.id;
+        suffix = look.suffix;
+      }
+      bodyIdOfNode.set(i, id);
+      bodyIdOfNode.set(terminalIdx, id);
+      const sec = node.section;
+      const ptsStr = node.points.map((p) => `[${fmtNum(numDim(p[0], params))}, ${fmtNum(numDim(p[1], params))}, ${fmtNum(numDim(p[2], params))}]`).join(', ');
+      const segsStr = node.segments.map((s) => {
+        const [a, b] = frameSegmentEnds(s);
+        return `[${a}, ${b}]`;
+      }).join(', ');
+      const corner = node.corners?.default === 'mitre' ? 'miter' : node.corners?.default ?? 'butt';
+      const parts = [
+        `tslot ${id}`,
+        `path=[${ptsStr}]`,
+        `segments=[${segsStr}]`,
+        `size=${fmtNum(numDim(sec.size, params))}`,
+        `cells=${sec.cells}`,
+        sec.cells === 1 && sec.openSlots !== undefined ? `open_slots=${sec.openSlots}` : '',
+        `opening=${fmtNum(numDim(sec.opening, params))}`,
+        `lip=${fmtNum(numDim(sec.lip, params))}`,
+        `undercut=${fmtNum(numDim(sec.undercut, params))}`,
+        `depth=${fmtNum(numDim(sec.depth, params))}`,
+        `bore=${fmtNum(numDim(sec.bore, params))}`,
+        `corner=${corner}`,
+      ].filter(Boolean);
+      lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+      return true;
+    }
     if (node.follows || node.bends?.length || node.overrides?.length || node.trims?.length) {
       return false;
     }

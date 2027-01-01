@@ -29,7 +29,12 @@ import {
 } from './parseHelpers.js';
 import { pickSemanticSheetEdge } from './sheetEdgeFrame.js';
 import { resolveFrameAttachmentFaceName } from './semanticRefHelpers.js';
-import { buildSheetPathFlangeNode, resolveSheetSkinSemanticFace } from './sheetFormingHelpers.js';
+import {
+  buildSheetPathFlangeNode,
+  resolveSheetSkinSemanticFace,
+  sheetFaceCandidateInteriorUVs,
+  sheetSkinUVToEnclosureUV,
+} from './sheetFormingHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
 function parse2DPathPoints(raw: string, env: Readonly<Record<string, number>>, label: string): [number, number][] {
@@ -332,11 +337,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_dimple');
     const face = resolvedFace.name;
     const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_dimple at');
-    const node: ModelNode = {
+    const makeDimpleNode = (c: [number, number]): ModelNode => ({
       kind: 'sheet-dimple',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       face,
-      center,
+      center: c,
       ...(shape !== undefined ? { shape } : {}),
       size,
       ...(length !== undefined ? { length } : {}),
@@ -345,8 +350,26 @@ export function tryEmitSheetAndFrameExtStatement(
       ...(holeDiameter !== undefined ? { holeDiameter } : {}),
       ...(angle !== undefined ? { angle } : {}),
       ...(direction !== undefined ? { direction } : {}),
-    };
-    const idx = emitProbeAndPush(ctx, node, 'sheet_dimple');
+    });
+    let chosenNode = makeDimpleNode(center);
+    if (kv.at === undefined) {
+      const probe = ctx.tryExtraNodeSlice(chosenNode);
+      if (!probe.ok) {
+        let placed = false;
+        for (const candUV of sheetFaceCandidateInteriorUVs(slice.body, resolvedFace.faceIdx, resolvedFace.centerUV)) {
+          const candNode = makeDimpleNode(candUV);
+          if (ctx.tryExtraNodeSlice(candNode).ok) {
+            chosenNode = candNode;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) {
+          throw new Error(`sheet_dimple failed: ${probe.errorMessage}`);
+        }
+      }
+    }
+    const idx = kv.at === undefined ? ctx.pushNode(chosenNode) : emitProbeAndPush(ctx, chosenNode, 'sheet_dimple');
     finalizeTargetModifier(localBodies, targetId, outId, target, idx);
     return true;
   }
@@ -526,7 +549,13 @@ export function tryEmitSheetAndFrameExtStatement(
     if (!slice.ok) throw new Error(`sheet_knockout failed on "${targetId}": ${slice.errorMessage}`);
     const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_knockout');
     const face = resolvedFace.name;
-    const center = parseCenter2D(kv.at, env, resolvedFace.enclosureCenterUV, 'sheet_knockout at');
+    const center = kv.at !== undefined
+      ? sheetSkinUVToEnclosureUV(
+          slice.body,
+          resolvedFace.faceIdx,
+          parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_knockout at'),
+        )
+      : resolvedFace.enclosureCenterUV;
     const node: ModelNode = {
       kind: 'sheet-knockout',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -562,7 +591,13 @@ export function tryEmitSheetAndFrameExtStatement(
     if (!slice.ok) throw new Error(`sheet_lance_tab failed on "${targetId}": ${slice.errorMessage}`);
     const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_lance_tab');
     const face = resolvedFace.name;
-    const center = parseCenter2D(kv.at, env, resolvedFace.enclosureCenterUV, 'sheet_lance_tab at');
+    const center = kv.at !== undefined
+      ? sheetSkinUVToEnclosureUV(
+          slice.body,
+          resolvedFace.faceIdx,
+          parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_lance_tab at'),
+        )
+      : resolvedFace.enclosureCenterUV;
     const node: ModelNode = {
       kind: 'sheet-lance-tab',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },

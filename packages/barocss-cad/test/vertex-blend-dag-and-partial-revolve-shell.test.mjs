@@ -485,3 +485,99 @@ test('revolve + open shell supports cubic bezier profiles and refuses folding th
     err => err instanceof CadPartError && /OFFSET_FOLDS/.test(err.message),
   );
 });
+
+test('tapered smooth loft open shell, rail-revolve #1..#4 open shell, and replace-face fillet overhang shell (#6481, #6494, #6503)', () => {
+  // 1. #6481: 3-section tapered smooth loft + open=[top, bottom] keeps exact planar grounding (`min_z === 0`, `max_z === 44`)
+  const makeRoundedRectLoop = (w, h, r) => [
+    { kind: 'line', start: [-w / 2 + r, -h / 2] },
+    { kind: 'arc', start: [w / 2 - r, -h / 2], center: [w / 2 - r, -h / 2 + r], direction: 'ccw' },
+    { kind: 'line', start: [w / 2, -h / 2 + r] },
+    { kind: 'arc', start: [w / 2, h / 2 - r], center: [w / 2 - r, h / 2 - r], direction: 'ccw' },
+    { kind: 'line', start: [w / 2 - r, h / 2] },
+    { kind: 'arc', start: [-w / 2 + r, h / 2], center: [-w / 2 + r, h / 2 - r], direction: 'ccw' },
+    { kind: 'line', start: [-w / 2, h / 2 - r] },
+    { kind: 'arc', start: [-w / 2, -h / 2 + r], center: [-w / 2 + r, -h / 2 + r], direction: 'ccw' },
+  ];
+  const loft6481 = evaluateCadPart(doc([
+    { id: 's0', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'loop', segments: makeRoundedRectLoop(90, 60, 12) },
+    { id: 's1', kind: 'sketch', plane: { origin: [0, 0, 22], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'loop', segments: makeRoundedRectLoop(76, 48, 10) },
+    { id: 's2', kind: 'sketch', plane: { origin: [0, 0, 44], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'loop', segments: makeRoundedRectLoop(62, 38, 8) },
+    { id: 'lf', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }, { sketch: 's2' }], smooth: true },
+    { id: 'sh', kind: 'shell', target: 'lf', thickness: 2, open: ['lf.cap0', 'lf.cap1'] },
+  ]));
+  const sh6481 = outputOf(loft6481, 'sh').brep;
+  assert.equal(checkBrep(sh6481, { strict: true }).valid, true);
+  const zs6481 = sh6481.vertices.map(v => v.point[2]);
+  assert.ok(Math.abs(Math.min(...zs6481) - 0) <= 1e-4, `expected flush bottom rim z=0, got ${Math.min(...zs6481)}`);
+  assert.ok(Math.abs(Math.max(...zs6481) - 44) <= 1e-4, `expected flush top rim z=44, got ${Math.max(...zs6481)}`);
+  // Signed rim cap normals (+Z on top rim, -Z on bottom rim)
+  const planarRims = sh6481.faces.filter(f => /_(top|bot)_rim$/.test(f.id));
+  assert.equal(planarRims.length, 2, 'expected top and bottom planar rim faces');
+  const rimZs = planarRims.map(f => {
+    const cps = f.surface.controlPoints;
+    const p00 = cps[0][0];
+    const p10 = cps[cps.length - 1][0];
+    const p01 = cps[0][cps[0].length - 1];
+    const du = [p10[0] - p00[0], p10[1] - p00[1], p10[2] - p00[2]];
+    const dv = [p01[0] - p00[0], p01[1] - p00[1], p01[2] - p00[2]];
+    const nz = du[0] * dv[1] - du[1] * dv[0];
+    const mag = Math.hypot(du[1] * dv[2] - du[2] * dv[1], du[2] * dv[0] - du[0] * dv[2], nz);
+    return (f.sense === 'reversed' ? -1 : 1) * (nz / mag);
+  }).sort((a, b) => a - b);
+  assert.ok(rimZs[0] <= -1 + 1e-6 && rimZs[1] >= 1 - 1e-6, `expected signed rim normals [-1, +1], got ${JSON.stringify(rimZs)}`);
+
+  // Excessive thickness on tapered smooth loft refuses cleanly with WALL_TOO_THIN / PARAMETER
+  assert.throws(
+    () => evaluateCadPart(doc([
+      { id: 's0', kind: 'sketch', plane: { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'loop', segments: makeRoundedRectLoop(40, 24, 6) },
+      { id: 's1', kind: 'sketch', plane: { origin: [0, 0, 20], normal: [0, 0, 1], xAxis: [1, 0, 0] }, profile: 'loop', segments: makeRoundedRectLoop(30, 16, 4) },
+      { id: 'lf', kind: 'loft', sections: [{ sketch: 's0' }, { sketch: 's1' }], smooth: true },
+      { id: 'sh', kind: 'shell', target: 'lf', thickness: 12, open: ['lf.cap0', 'lf.cap1'] },
+    ])),
+    err => err instanceof CadPartError && /WALL_TOO_THIN|OFFSET_FOLDS|no hollow/i.test(err.message),
+  );
+
+  // 2. #6494: rail-revolve dome (`open=['rr.side1']` expanding `rr.side1#1..#4`) shells cleanly with flush `min_z === 0`
+  const xzPlane = { origin: [0, 0, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] };
+  const xyPlane = { origin: [0, 0, 0], normal: [0, 0, 1], xAxis: [1, 0, 0] };
+  const domeProf = [
+    { kind: 'line', start: [0, 0] },
+    { kind: 'nurbs', start: [24, 0], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[24, 0], [24, 14], [12, 26], [0, 26]], weights: [1, 1, 1, 1] },
+    { kind: 'line', start: [0, 26] },
+  ];
+  // Quarter-ellipse rational NURBS loop for rx=24, ry=18
+  const wQ = Math.SQRT1_2;
+  const ellipseSegs = [
+    { kind: 'nurbs', start: [24, 0], degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[24, 0], [24, 18], [0, 18]], weights: [1, wQ, 1] },
+    { kind: 'nurbs', start: [0, 18], degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[0, 18], [-24, 18], [-24, 0]], weights: [1, wQ, 1] },
+    { kind: 'nurbs', start: [-24, 0], degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[-24, 0], [-24, -18], [0, -18]], weights: [1, wQ, 1] },
+    { kind: 'nurbs', start: [0, -18], degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [[0, -18], [24, -18], [24, 0]], weights: [1, wQ, 1] },
+  ];
+  const rr6494 = evaluateCadPart(doc([
+    { id: 'sp', kind: 'sketch', plane: xzPlane, profile: 'loop', segments: domeProf },
+    { id: 'sr', kind: 'sketch', plane: xyPlane, profile: 'loop', segments: ellipseSegs },
+    { id: 'rr', kind: 'rail-revolve', profile: 'sp', rail: 'sr', axis: { origin: [0, 0, 0], direction: [0, 0, 1] } },
+    { id: 'sh', kind: 'shell', target: 'rr', thickness: 2, open: ['rr.side1'] },
+  ]));
+  const sh6494 = outputOf(rr6494, 'sh').brep;
+  assert.equal(checkBrep(sh6494, { strict: true }).valid, true);
+  const minZ6494 = Math.min(...sh6494.vertices.map(v => v.point[2]));
+  assert.ok(Math.abs(minZ6494 - 0) <= 1e-3, `expected flush rail-revolve bottom rim z=0, got ${minZ6494}`);
+
+  // 3. #6503: curved-crown solid + convex top fillet (r=3 > t=2) + bottom-open shell (t=2) succeeds without false WALL_TOO_THIN
+  const crownLoop = [
+    { kind: 'line', start: [-30, 0] },
+    { kind: 'line', start: [30, 0] },
+    { kind: 'nurbs', start: [30, 26], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1], controlPoints: [[30, 26], [10, 34], [-10, 34], [-30, 26]], weights: [1, 1, 1, 1] },
+    { kind: 'line', start: [-30, 26] },
+  ];
+  const crown6503 = evaluateCadPart(doc([
+    { id: 'csk', kind: 'sketch', plane: { origin: [0, -23, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] }, profile: 'loop', segments: crownLoop },
+    { id: 'crown', kind: 'extrude', sketch: 'csk', height: 46 },
+    { id: 'fil', kind: 'fillet', target: 'crown', radius: 3, edges: ['crown.side1|crown.side2', 'crown.side2|crown.side3'] },
+    { id: 'sh', kind: 'shell', target: 'fil', thickness: 2, open: ['crown.side0'] },
+  ]));
+  const sh6503 = outputOf(crown6503, 'sh').brep;
+  assert.equal(checkBrep(sh6503, { strict: true }).valid, true);
+  assert.ok(brepMassProperties(sh6503, 1).volume > 5000);
+});
