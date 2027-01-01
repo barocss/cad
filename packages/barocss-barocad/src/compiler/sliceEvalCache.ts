@@ -642,7 +642,7 @@ export function createSliceEvaluatorContext(
     const { breps, canonicalFaceNames } = collectCanonicalBrepsAndFaces(canonSubDoc);
     const canonComp: CachedCanonicalComponent = { bodies: probeEval.bodies, ...(breps ? { breps } : {}), canonicalFaceNames };
     lruSet(COMPONENT_EVAL_LRU, cacheKey, canonComp);
-    lruSet(SLICE_PROBE_LRU, spec.cacheKey, { ok: true });
+    lruSet(SLICE_PROBE_LRU, cacheKey, { ok: true });
 
     const tempNodes = [...nodes, extraNode];
     const bodies = instantiateComponentBodies(canonComp, spec, tempNodes);
