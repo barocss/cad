@@ -621,26 +621,9 @@ export function createDecompileTransformContext(
   const peekTransformChain = (startIdx: number) => walkTransformChain(startIdx, false);
   const foldTransformChain = (startIdx: number) => walkTransformChain(startIdx, true);
 
-  const unwrapOriginNode = (idx: number): ModelNode | undefined => {
-    let cur = idx;
-    const seen = new Set<number>();
-    while (cur >= 0 && cur < nodes.length && !seen.has(cur)) {
-      const n = nodes[cur];
-      if (!n || (n.kind !== 'translate' && n.kind !== 'rotate') || n.parent.side !== 'solid') return n;
-      seen.add(cur);
-      cur = n.parent.node;
-    }
-    return undefined;
-  };
-
-  const isSeparatePatternAt = (idx: number): boolean => {
-    const origin = unwrapOriginNode(idx);
-    return Boolean(origin && (origin.kind === 'linear-pattern' || origin.kind === 'circular-pattern' || origin.kind === 'curve-body-pattern') && origin.result === 'separate');
-  };
-
   const appearanceSuffixFor = (terminalIdx: number, side: 'solid' | 'negative' | 'positive' | `part${number}` = 'solid'): string => {
     let key = bodyKey({ node: terminalIdx, side }, nodes);
-    if (side === 'solid' && !doc.bodies?.[key] && isSeparatePatternAt(terminalIdx)) {
+    if (side === 'solid' && !doc.bodies?.[key]) {
       const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
       if (doc.bodies?.[p0Key]) key = p0Key;
     }
@@ -660,7 +643,7 @@ export function createDecompileTransformContext(
     let bodyMeta = doc.bodies?.[key];
     let suffixSide: 'solid' | `part${number}` = 'solid';
     let stripPartSuffix = false;
-    if (!bodyMeta?.name && isSeparatePatternAt(terminalIdx)) {
+    if (!bodyMeta?.name) {
       const p0Key = bodyKey({ node: terminalIdx, side: 'part0' }, nodes);
       if (doc.bodies?.[p0Key]) {
         bodyMeta = doc.bodies[p0Key];

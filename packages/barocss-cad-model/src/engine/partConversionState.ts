@@ -149,7 +149,17 @@ export const bodyKeyOf = (outputId: string, nodes?: readonly ModelNode[]) => {
   if (!(k >= 0)) return outputId;
   // (An assembly cut's difference is the body it cuts: the key that body has, engine/ids.ts.)
   if (nodes && m[2] === undefined && isAssemblyCut(nodes[i])) return bodyKeyFor(nodes, i);
-  const originKind = nodes && i >= 0 ? nodes[unwrapSolidTransformNodeIndex(nodes, i)]?.kind : nodes?.[i]?.kind;
+  let originIdx = nodes && i >= 0 ? unwrapSolidTransformNodeIndex(nodes, i) : i;
+  if (nodes && originIdx >= 0) {
+    const seenDiff = new Set<number>();
+    while (originIdx >= 0 && originIdx < nodes.length && !seenDiff.has(originIdx)) {
+      const curNode = nodes[originIdx];
+      if (curNode?.kind !== 'difference' || curNode.parent.side !== 'solid') break;
+      seenDiff.add(originIdx);
+      originIdx = unwrapSolidTransformNodeIndex(nodes, curNode.parent.node);
+    }
+  }
+  const originKind = nodes && originIdx >= 0 ? nodes[originIdx]?.kind : nodes?.[i]?.kind;
   if (m[2] !== undefined && (originKind === 'import' || originKind === 'separate' || originKind === 'unstitch-surface' || originKind === 'mesh' || originKind === 'frame' || originKind === 'linear-pattern' || originKind === 'circular-pattern' || originKind === 'curve-body-pattern' || originKind === 'tab-and-slot' || originKind === 'finger-joint')) return `b${k}_part${m[2]}`;
   return m[2] === undefined ? `b${k}` : `b${k}_${m[2] === '0' ? 'negative' : 'positive'}`;
 };
