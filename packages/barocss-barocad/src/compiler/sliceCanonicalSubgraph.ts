@@ -306,6 +306,13 @@ export function normalizeCanonicalTranslation(canonNodes: ModelNode[]): [number,
   return [sx, sy, sz];
 }
 
+const snapF = (v: number): number => { if (!Number.isFinite(v)) return v; if (Math.abs(v) <= 1e-12) return 0; const q = Math.round(v * 1e12) / 1e12; return Math.abs(q - v) <= 1e-12 ? (Object.is(q, -0) ? 0 : q) : v; };
+const canonicalizeCacheValue = (val: unknown, env?: Readonly<Record<string, number>>): unknown => {
+  if (typeof val === 'number') return snapF(val); if (val === null || typeof val !== 'object') return val; if (Array.isArray(val)) return val.map((x) => canonicalizeCacheValue(x, env));
+  const r = val as Record<string, unknown>, keys = Object.keys(r); if (env && keys.length === 1 && keys[0] === 'parameter' && typeof r.parameter === 'string' && Object.prototype.hasOwnProperty.call(env, r.parameter)) return snapF(env[r.parameter]);
+  const out: Record<string, unknown> = {}; for (const k of keys.sort()) { const kv = r[k]; if (kv !== undefined && !(k === 'made' && kv && typeof kv === 'object' && ((kv as Record<string, unknown>).command === 'emboss' || (kv as Record<string, unknown>).command === 'engrave'))) out[k] = canonicalizeCacheValue(kv, env); } return out;
+};
+
 export function buildCanonicalSubgraph(
   allNodes: readonly ModelNode[],
   sortedIndices: readonly number[],
@@ -421,7 +428,8 @@ export function buildCanonicalSubgraph(
   const canonOrings = collectOringsForNodes(canonNodes, docOrings?.rows);
   const canonRings = collectRingsForNodes(canonNodes, docRings?.rows);
   const canonConnectors = collectConnectorsForNodes(canonNodes, docConnectors?.rows);
-  const cacheKey = (paramParts.length > 0 ? `${JSON.stringify(canonNodes)}|${paramParts.join('&')}` : JSON.stringify(canonNodes))
+  const canonNodesJson = JSON.stringify(canonicalizeCacheValue(canonNodes, paramEnv));
+  const cacheKey = (paramParts.length > 0 ? `${canonNodesJson}|${paramParts.join('&')}` : canonNodesJson)
     + (canonBearings ? `|brg=${JSON.stringify(canonBearings.rows)}` : '') + (canonDrives ? `|drv=${JSON.stringify(canonDrives.rows)}` : '') + (canonOrings ? `|org=${JSON.stringify(canonOrings.rows)}` : '') + (canonRings ? `|rng=${JSON.stringify(canonRings.rows)}` : '') + (canonConnectors ? `|con=${JSON.stringify(canonConnectors.rows)}` : '');
   return {
     sortedIndices, canonNodes, canonParams, cacheKey, actualToCanonId, canonToActualId,
