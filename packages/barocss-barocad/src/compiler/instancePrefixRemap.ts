@@ -3,7 +3,7 @@ import type { BarocadMaterialDef } from '../types.js';
 import { parseBarocadMaterialDef } from './materialPresets.js';
 import { stripCommentWithQuoteCheck } from './parseHelpers.js';
 
-const TOPOLOGY_NODE_REF_RE = /\bn(\d+)(?=\.[A-Za-z0-9_]+)/g;
+const TOPOLOGY_NODE_REF_RE = /\b(n\d+)(?=\.[A-Za-z0-9_]+)/g;
 
 const TOPOLOGY_STRING_FIELDS: ReadonlySet<string> = new Set([
   'face',
@@ -18,34 +18,47 @@ const TOPOLOGY_STRING_FIELDS: ReadonlySet<string> = new Set([
 
 /**
  * Shifts node-index prefixes inside topology ref strings (e.g. `"n1.top"` -> `"n3.top"`,
- * `"n1.side1|n1.top"` -> `"n3.side1|n3.top"`) by `nodeOffset`.
+ * `"n1.side1|n1.top"` -> `"n3.side1|n3.top"`) using either an explicit `oldId -> newId` map
+ * (for non-contiguous serials) or a uniform `nodeOffset`.
  */
-export function rebaseTopologyRefString(raw: string, nodeOffset: number): string {
-  if (nodeOffset === 0 || !raw.includes('n')) return raw;
-  return raw.replace(TOPOLOGY_NODE_REF_RE, (_match, digits: string) => `n${Number(digits) + nodeOffset}`);
+export function rebaseTopologyRefString(
+  raw: string,
+  nodeOffset: number,
+  idMap?: ReadonlyMap<string, string>,
+): string {
+  if ((nodeOffset === 0 && (!idMap || idMap.size === 0)) || !raw.includes('n')) return raw;
+  return raw.replace(TOPOLOGY_NODE_REF_RE, (token) => {
+    const mapped = idMap?.get(token);
+    if (mapped) return mapped;
+    return `n${Number(token.slice(1)) + nodeOffset}`;
+  });
 }
 
 /**
  * Recursively rebases string topology references on a cloned `ModelNode` after `renumber()`.
  * Only rewrites known topology string fields so free-form text labels/IDs are untouched.
  */
-export function rebaseTopologyRefStrings<T>(value: T, nodeOffset: number): T {
-  if (nodeOffset === 0 || value === null || typeof value !== 'object') return value;
+export function rebaseTopologyRefStrings<T>(
+  value: T,
+  nodeOffset: number,
+  idMap?: ReadonlyMap<string, string>,
+): T {
+  if ((nodeOffset === 0 && (!idMap || idMap.size === 0)) || value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) {
-    return value.map((item) => rebaseTopologyRefStrings(item, nodeOffset)) as unknown as T;
+    return value.map((item) => rebaseTopologyRefStrings(item, nodeOffset, idMap)) as unknown as T;
   }
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
     if (TOPOLOGY_STRING_FIELDS.has(k)) {
       if (typeof v === 'string') {
-        out[k] = rebaseTopologyRefString(v, nodeOffset);
+        out[k] = rebaseTopologyRefString(v, nodeOffset, idMap);
       } else if (Array.isArray(v)) {
-        out[k] = v.map((item) => (typeof item === 'string' ? rebaseTopologyRefString(item, nodeOffset) : item));
+        out[k] = v.map((item) => (typeof item === 'string' ? rebaseTopologyRefString(item, nodeOffset, idMap) : item));
       } else {
         out[k] = v;
       }
     } else if (v !== null && typeof v === 'object') {
-      out[k] = rebaseTopologyRefStrings(v, nodeOffset);
+      out[k] = rebaseTopologyRefStrings(v, nodeOffset, idMap);
     } else {
       out[k] = v;
     }
@@ -93,7 +106,7 @@ export interface SubpartMaterialBindings {
   readonly bodyMaterial: Map<string, string>;
 }
 
-const MATERIAL_DECL_RE = /^material\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
+const MATERIAL_DECL_RE = /^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i;
 const PART_DECL_RE = /^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*):$/i;
 const BODY_CMD_RE = /^(?:box|cylinder|sphere|cone|torus|capsule|prism|extrude|revolve|loft|sweep|sheet|gear|rack|spur_gear|helical_gear|bevel_gear|worm|worm_wheel|shaft|bearing|bolt|nut|cam|spring|pipe|strut|retaining_ring|pin|oring)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
 
@@ -120,7 +133,7 @@ function serializeMaterialDef(def: BarocadMaterialDef): string {
   });
 }
 
-const MATERIAL_ATTR_RE = /\bmaterial\s*=\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_]*))/i;
+const MATERIAL_ATTR_RE = /\bmaterial\s*=\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z_][A-Za-z0-9_-]*))/i;
 
 function extractMaterialAttr(raw: string): string | undefined {
   const m = raw.match(MATERIAL_ATTR_RE);
@@ -188,14 +201,12 @@ export function mergeSubpartMaterialDef(
 ): BarocadMaterialDef {
   const sig = serializeMaterialDef(def);
   const existing = materialsMap.get(preferredName);
-  if (!existing) {
-    materialsMap.set(preferredName, def);
-    return def;
-  }
-  if (serializeMaterialDef(existing) === sig) {
+  if (existing && serializeMaterialDef(existing) === sig) {
     return existing;
   }
-  const baseCandidate = `${aliasPrefix}_${preferredName}`.replace(/[^A-Za-z0-9_]/g, '_');
+  // Always namespace imported child materials so subsequent top-level parent `material <name>`
+  // declarations never fail with "Duplicate material name".
+  const baseCandidate = `${aliasPrefix}_${preferredName}`.replace(/[^A-Za-z0-9_-]/g, '_');
   let candidate = baseCandidate;
   let seq = 2;
   while (materialsMap.has(candidate)) {

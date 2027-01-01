@@ -1,5 +1,5 @@
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
-import { renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
+import { featureId, renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import type { BarocadMaterialDef } from '../types.js';
 import {
   assertAllowedKvKeys,
@@ -176,10 +176,16 @@ export function appendRebasedSubpartNodes(
   ctx: SliceEvaluatorContext,
 ): number {
   const baseOffset = ctx.nodes.length;
+  const idMap = new Map<string, string>();
+  for (let idx = 0; idx < srcNodes.length; idx++) {
+    const oldId = featureId(srcNodes, idx);
+    if (oldId) idMap.set(oldId, `n${idx + baseOffset}`);
+  }
   for (const node of srcNodes) {
     const rebased = rebaseTopologyRefStrings(
       renumber(node, (idx) => idx + baseOffset),
       baseOffset,
+      idMap,
     ) as ModelNode & { id?: string };
     if ('id' in rebased) {
       const { id: _droppedId, ...rest } = rebased;
