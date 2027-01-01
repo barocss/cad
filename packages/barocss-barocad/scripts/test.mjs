@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 export const BAROCAD_TEST_WEIGHTS_SEC = Object.freeze({
   'barocad-hardware-drive.test.ts': 85.1,
   'barocad-solid-blends.test.ts': 69.1,
-  'barocad-surface-detail.test.ts': 44.6,
+  'barocad-surface-detail.test.ts': 80.0,
   'barocad-surfacing-subd.test.ts': 40.8,
   'barocad-compiler.test.ts': 35.0,
   'barocad-sketch-curves.test.ts': 29.8,

@@ -477,8 +477,8 @@ test('ALL_TEST_SUITES stays 100% consistent with cad-ci.yml parallel runner ci-p
 
   // Verify the lightweight `test` gate job aggregates all 3 parallel runners with `always()`.
   assert.match(workflow, /\n {2}test:\n {4}needs: \[changes, test-barocad, test-cli, test-sdk\]\n {4}if: "always\(\) && /);
-  // Verify `test-barocad` runs a 2-shard matrix with TEST_CONCURRENCY=2 to avoid 4-way CPU contention.
-  assert.match(workflow, /test-barocad:[\s\S]*?matrix:\n {8}shard: \[1, 2\][\s\S]*?TEST_CONCURRENCY: "2"[\s\S]*?--shard=\$\{\{ matrix\.shard \}\}\/2/);
+  // Verify `test-barocad` runs a 4-shard matrix with TEST_CONCURRENCY=2 to avoid 4-way CPU contention.
+  assert.match(workflow, /test-barocad:[\s\S]*?matrix:\n {8}shard: \[1, 2, 3, 4\][\s\S]*?TEST_CONCURRENCY: "2"[\s\S]*?--shard=\$\{\{ matrix\.shard \}\}\/4/);
 });
 
 test('cad-cli test runner --shard=1/4..4/4 partitions all 77 tests LPT-balanced, disjointly, and completely', () => {
