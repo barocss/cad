@@ -115,6 +115,7 @@ export interface GeometryEmitterState {
   readonly topEdgeSets?: Map<string, EdgeSetBinding>;
   readonly topSketches?: Map<string, SketchRecord>;
   readonly topFailedSketches?: Set<string>;
+  readonly topPlanes?: Map<string, PlaneRecord>;
   readonly params: BarocadParam[];
   readonly checks: BarocadCheckResult[];
   readonly deferredAssemblyChecks?: DeferredAssemblyCheckSpec[];
@@ -195,7 +196,8 @@ export function emitGeometryLines(
   const sketches: Map<string, SketchRecord> = scope.isPartScope ? new Map(topSketches) : topSketches;
   const topFailedSketches = state.topFailedSketches ?? new Set<string>();
   const failedSketches: Set<string> = scope.isPartScope ? new Set(topFailedSketches) : topFailedSketches;
-  const planes = new Map<string, PlaneRecord>();
+  const topPlanes = state.topPlanes ?? new Map<string, PlaneRecord>();
+  const planes: Map<string, PlaneRecord> = scope.isPartScope ? new Map(topPlanes) : topPlanes;
   const localBodies = new Map<string, BodyRecord>();
   const localAnchors = new Map<string, BarocadAnchorSpec>();
   const anchorScope: GeometryScopeSpec = {
@@ -904,7 +906,7 @@ export function emitGeometryLines(
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
-      if (tryEmitSubpartImportStatement(text, env, scope, sliceCtx, localBodies, state.importSession)) {
+      if (tryEmitSubpartImportStatement(text, env, scope, sliceCtx, localBodies, state.importSession, state)) {
         continue;
       }
       if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes)) {
