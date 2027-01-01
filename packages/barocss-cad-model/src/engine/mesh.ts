@@ -509,7 +509,8 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     addedDisplayFace.brepFaceIndices = members.map(id => faceIndexById.get(id)!);
     addedDisplayFace.brepFaceNames = members.map(id => nameOf.get(id) ?? '');
     addedDisplayFace.isMergedDisplayFace = names.length > 1;
-    const originFeatureId = extractOriginFeatureId(addedDisplayFace.brepFaceNames);
+    const ownerFeatureId = /^([a-zA-Z]+\d+(?:_p\d+)?)[_/]/.exec(root)?.[1];
+    const originFeatureId = extractOriginFeatureId(addedDisplayFace.brepFaceNames) ?? ownerFeatureId;
     if (originFeatureId) addedDisplayFace.originFeatureId = originFeatureId;
     const role = classifySemanticRole(addedDisplayFace.brepFaceNames[0] ?? addedDisplayFace.name);
     addedDisplayFace.semanticRole = role;
