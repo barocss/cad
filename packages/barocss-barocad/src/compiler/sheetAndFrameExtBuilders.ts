@@ -29,12 +29,7 @@ import {
 } from './parseHelpers.js';
 import { pickSemanticSheetEdge } from './sheetEdgeFrame.js';
 import { resolveFrameAttachmentFaceName } from './semanticRefHelpers.js';
-import {
-  buildSheetPathFlangeNode,
-  resolveSheetSkinSemanticFace,
-  sheetFaceCandidateInteriorUVs,
-  sheetSkinUVToEnclosureUV,
-} from './sheetFormingHelpers.js';
+import { buildSheetPathFlangeNode, resolveSheetSkinSemanticFace, sheetFaceCandidateInteriorUVs, sheetSkinUVToEnclosureUV } from './sheetFormingHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 
 function parse2DPathPoints(raw: string, env: Readonly<Record<string, number>>, label: string): [number, number][] {

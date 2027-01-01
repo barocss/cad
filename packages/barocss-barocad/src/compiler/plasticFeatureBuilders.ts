@@ -199,20 +199,13 @@ function projectWorldToEnclosureUV(
   world: readonly [number, number, number],
   normal: readonly [number, number, number],
 ): [number, number] {
-  const ax = Math.abs(normal[0]);
-  const ay = Math.abs(normal[1]);
-  const az = Math.abs(normal[2]);
+  const [ax, ay, az] = [Math.abs(normal[0]), Math.abs(normal[1]), Math.abs(normal[2])];
   if (az >= 1 - 1e-6) return [world[0], world[1]];
   if (ax >= 1 - 1e-6) return [world[1], world[2]];
   if (ay >= 1 - 1e-6) return [world[0], world[2]];
   const h = Math.hypot(normal[0], normal[1]);
   const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-  const vAxis: [number, number, number] = [
-    normal[1] * uAxis[2] - normal[2] * uAxis[1],
-    normal[2] * uAxis[0] - normal[0] * uAxis[2],
-    normal[0] * uAxis[1] - normal[1] * uAxis[0],
-  ];
-  return [dot3(world, uAxis), dot3(world, vAxis)];
+  return [dot3(world, uAxis), dot3(world, cross3(normal, uAxis))];
 }
 
 function computeEnclosureFaceBasis(normal: readonly [number, number, number]): {
@@ -220,28 +213,11 @@ function computeEnclosureFaceBasis(normal: readonly [number, number, number]): {
   vAxis: [number, number, number];
   vSign: 1 | -1;
 } {
-  const ax = Math.abs(normal[0]);
-  const ay = Math.abs(normal[1]);
-  const az = Math.abs(normal[2]);
-  let uAxis: [number, number, number];
-  let vAxis: [number, number, number];
-  if (az >= 1 - 1e-6) {
-    uAxis = [1, 0, 0];
-    vAxis = [0, 1, 0];
-  } else if (ax >= 1 - 1e-6) {
-    uAxis = [0, 1, 0];
-    vAxis = [0, 0, 1];
-  } else if (ay >= 1 - 1e-6) {
-    uAxis = [1, 0, 0];
-    vAxis = [0, 0, 1];
-  } else {
-    const h = Math.hypot(normal[0], normal[1]);
-    uAxis = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-    vAxis = normalize3(cross3(normal, uAxis));
-  }
-  const basisY = cross3(normal, uAxis);
-  const vSign: 1 | -1 = dot3(vAxis, basisY) >= 0 ? 1 : -1;
-  return { uAxis, vAxis, vSign };
+  const [ax, ay, az] = [Math.abs(normal[0]), Math.abs(normal[1]), Math.abs(normal[2])];
+  const h = Math.hypot(normal[0], normal[1]);
+  const uAxis: [number, number, number] = az >= 1 - 1e-6 ? [1, 0, 0] : ax >= 1 - 1e-6 ? [0, 1, 0] : ay >= 1 - 1e-6 ? [1, 0, 0] : h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
+  const vAxis: [number, number, number] = az >= 1 - 1e-6 ? [0, 1, 0] : (ax >= 1 - 1e-6 || ay >= 1 - 1e-6) ? [0, 0, 1] : normalize3(cross3(normal, uAxis));
+  return { uAxis, vAxis, vSign: dot3(vAxis, cross3(normal, uAxis)) >= 0 ? 1 : -1 };
 }
 
 function computeFaceAndBodyUVBounds(
