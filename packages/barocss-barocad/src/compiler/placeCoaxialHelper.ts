@@ -197,7 +197,11 @@ export function measureEmittedCoaxialAxis(
   const childPrefix = `${prefix}.`;
   const hostRecords: BodyRecord[] = [];
   for (const [key, rec] of emittedBodies) {
-    if (key === prefix || key.startsWith(childPrefix)) {
+    const matchesKey = key === prefix || key.startsWith(childPrefix);
+    const matchesImportAlias =
+      rec.importAlias !== undefined &&
+      (rec.importAlias === prefix || rec.importAlias.startsWith(childPrefix));
+    if (matchesKey || matchesImportAlias) {
       hostRecords.push(rec);
     }
   }
