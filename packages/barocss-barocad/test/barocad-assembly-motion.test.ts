@@ -3460,6 +3460,93 @@ box right_cap size=[16, 12, 8] at=[0, 30, 0]
   }
 });
 
+test('#6456 explode moves a belt and its wheels as one rigid drive and round-trips across radial/axis/grid modes', () => {
+  const groove = 'groove=[[-1.5, 0], [-0.8, 1.8], [0.8, 1.8], [1.5, 0]]';
+  const baseLines = [
+    'box base size=[200, 140, 10] anchor=base at=[0, 0, -10]',
+    'box tower size=[20, 20, 40] anchor=base at=[70, 50, 0]',
+    'part belt_drive:',
+    `  pulley p1 type=timing pitch=5 offset=0.57 ${groove} teeth=16 w=10 bore=6 at=[-40, 20, 0]`,
+    `  pulley p2 type=timing pitch=5 offset=0.57 ${groove} teeth=24 w=10 bore=6 at=[40, -25, 0]`,
+    '  belt b1 wheels=[p1, p2]',
+    'place belt_drive as bd1 at=[0, 0, 5]',
+  ];
+  const r0 = compileBarocad(baseLines.join('\n'), 'issue-6456-base');
+  assert.equal(r0.ok, true, r0.ok ? '' : r0.errors.join('; '));
+  if (!r0.ok) return;
+  const ev0 = evaluateDoc(r0.doc, 1);
+  assert.equal(ev0.ok, true);
+  if (!ev0.ok) return;
+  const centerOf = (doc: typeof r0.doc, bodies: typeof ev0.bodies, name: string): [number, number, number] => {
+    const b = bodies.find((x) => doc.bodies?.[x.key]?.name === name);
+    assert.ok(b, `missing body named "${name}"`);
+    const { min, max } = b.mesh.bounds;
+    return [0.5 * (min[0] + max[0]), 0.5 * (min[1] + max[1]), 0.5 * (min[2] + max[2])];
+  };
+  const drive = ['bd1.p1', 'bd1.p2', 'bd1.b1'] as const;
+  for (const directive of ['explode radial=true factor=1.6', 'explode axis=x factor=1.8', 'explode grid=true gap=20']) {
+    const src = [...baseLines, directive].join('\n');
+    const r1 = compileBarocad(src, 'issue-6456');
+    assert.equal(r1.ok, true, `${directive}: ${r1.ok ? '' : r1.errors.join('; ')}`);
+    if (!r1.ok) continue;
+    const ev1 = evaluateDoc(r1.doc, 1);
+    assert.equal(ev1.ok, true);
+    if (!ev1.ok) continue;
+    const shiftOf = (name: string) => {
+      const a = centerOf(r0.doc, ev0.bodies, name);
+      const b = centerOf(r1.doc, ev1.bodies, name);
+      return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    };
+    const ref = shiftOf(drive[0]);
+    assert.ok(Math.hypot(ref[0], ref[1], ref[2]) > 1, `${directive}: belt drive did not move (${ref})`);
+    for (const name of drive.slice(1)) {
+      const s = shiftOf(name);
+      assert.ok(Math.hypot(s[0] - ref[0], s[1] - ref[1], s[2] - ref[2]) < 1e-6, `${directive}: ${name} shift ${s} != ${ref}`);
+    }
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, compiled: r1 });
+    assert.equal(rep.ok, true, `${directive}: ${rep.errors.join('; ')}`);
+    assert.ok(rep.roundTripVolRelErr !== null && rep.roundTripVolRelErr <= 1e-6, `${directive}: relErr=${rep.roundTripVolRelErr}`);
+  }
+
+  // Adversarial: from=<wheel> anchors the whole drive, a decal on a wheel follows the drive,
+  // and a drilled (subtract) wheel stays in the rigid group.
+  const variants: readonly { label: string; extra: readonly string[]; directive: string; anchored?: true; members?: readonly string[] }[] = [
+    { label: 'from=wheel radial', extra: [], directive: 'explode radial=true factor=1.6 from=bd1.p1', anchored: true },
+    { label: 'from=wheel axis', extra: [], directive: 'explode axis=x factor=2 from=bd1.p2', anchored: true },
+    { label: 'decal on wheel', extra: ['  engrave p2 text="A" depth=0.15 size=4 face=top at=[0, 8] mode=decal'], directive: 'explode radial=true factor=1.6' },
+    { label: 'drilled wheel', extra: ['  cylinder hole r=2 h=30 axis=z at=[-40, 28, 0]', '  subtract p1 hole'], directive: 'explode radial=true factor=1.6' },
+    {
+      label: 'serpentine shared wheel',
+      extra: [`  pulley p3 type=timing pitch=5 offset=0.57 ${groove} teeth=16 w=10 bore=6 at=[100, 20, 0]`, '  belt b2 wheels=[p2, p3]'],
+      directive: 'explode radial=true factor=1.6',
+      members: [...drive, 'bd1.p3', 'bd1.b2'],
+    },
+  ];
+  for (const v of variants) {
+    const lines = [...baseLines.slice(0, 6), ...v.extra, baseLines[6]];
+    const before = compileBarocad(lines.join('\n'), 'issue-6456-v0');
+    const src = [...lines, v.directive].join('\n');
+    const after = compileBarocad(src, 'issue-6456-v1');
+    assert.equal(before.ok && after.ok, true, `${v.label}: ${after.ok ? '' : after.errors.join('; ')}`);
+    if (!before.ok || !after.ok) continue;
+    const e0 = evaluateDoc(before.doc, 1);
+    const e1 = evaluateDoc(after.doc, 1);
+    if (!e0.ok || !e1.ok) { assert.fail(`${v.label}: evaluateDoc failed`); continue; }
+    const shifts = (v.members ?? drive).map((name) => {
+      const a = centerOf(before.doc, e0.bodies, name);
+      const b = centerOf(after.doc, e1.bodies, name);
+      return [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    });
+    for (const s of shifts.slice(1)) {
+      assert.ok(Math.hypot(s[0] - shifts[0][0], s[1] - shifts[0][1], s[2] - shifts[0][2]) < 1e-6, `${v.label}: drive not rigid ${JSON.stringify(shifts)}`);
+    }
+    // Anchored drive stays put in XY (radial may still apply the global z_ground lift).
+    if (v.anchored) assert.ok(Math.hypot(shifts[0][0], shifts[0][1]) < 1e-6, `${v.label}: anchored drive moved ${shifts[0]}`);
+    const rep = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true, compiled: after });
+    assert.equal(rep.ok, true, `${v.label}: ${rep.errors.join('; ')}`);
+  }
+});
+
 test('explode rejects invalid combinations, out-of-range values, missing anchor, invalid axis, and duplicates', () => {
   const cases: { name: string; src: string; expectRe: RegExp }[] = [
     {
