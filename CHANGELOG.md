@@ -1,3 +1,14 @@
+## 0.5.161 (2027-01-01)
+
+### Fixed
+- **@barocss/barocad**: Exclude merged/crest bead faces when resolving sheet `face=top` (#6444, #6447).
+- **@barocss/barocad**: Unify `analyzeBarocadAssemblyClearance.floatingCount` / `maxAirGapMm` with `check floating_parts` oracle and share decal/intra-frame rules (#6445, #6451).
+- **@barocss/cad**: Emit explicit `[SHELL_GENERAL_FACE_UNSUPPORTED]` refusal code and workaround guidance for variable fillet + multi-thickness shell (#6446, #6452).
+- **@barocss/barocad**: Persist and re-emit top-level `variant` blocks on decompile with deduplicated multi-target `suppress` and prototype-name guards (#6443, #6453).
+
+### Changed
+- **@barocss/cad-model, @barocss/barocad**: Add structured B-Rep face refs (`brepFaceIndices`, `brepFaceNames`, `isMergedDisplayFace`) and semantic metadata (`originFeatureId`, `semanticRole`, `isSynthetic`) to `DisplayFace` with full `sliceMeshRemap` support (#6448 Phase 1 & 2, #6449, #6450).
+
 ## 0.5.160 — 2027-01-01
 
 ### Added
