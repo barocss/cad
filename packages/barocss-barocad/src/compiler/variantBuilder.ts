@@ -649,3 +649,85 @@ export function applyVariantOverrides(
 
   return out;
 }
+
+const VARIANTS_MATERIAL_KEY = 'barocad:variants';
+
+interface SerializedVariantBlock {
+  readonly name: string;
+  readonly lines: readonly string[];
+}
+
+/**
+ * Persists validated top-level `variant <name>:` blocks on `doc.render.materials['barocad:variants']`
+ * so they survive JSON serialization and decompile round-trips (#6443).
+ */
+export function registerCompiledVariants(
+  doc: { render?: { version: number; appearances: Record<string, unknown>; defaultAppearance: unknown; environment: unknown; lights: unknown[]; camera: unknown; materials?: Record<string, string>; scene: string; sceneScale: number; animation: unknown } },
+  variants: ReadonlyMap<string, VariantBlock>,
+): void {
+  if (variants.size === 0) return;
+  const serialized: SerializedVariantBlock[] = [];
+  for (const block of variants.values()) {
+    const bodyLines: string[] = [];
+    for (const ov of block.overrides.values()) bodyLines.push(ov.rawText);
+    for (const sup of block.suppresses.values()) bodyLines.push(sup.rawText);
+    for (const mat of block.materialOverrides.values()) bodyLines.push(mat.rawText);
+    serialized.push({ name: block.name, lines: bodyLines });
+  }
+  const render = doc.render ?? (doc.render = {
+    version: 1,
+    appearances: {},
+    defaultAppearance: { color: '#94a3b8', metallic: 0.15, roughness: 0.45, opacity: 1 },
+    environment: {
+      top: '#1e293b',
+      bottom: '#0f172a',
+      ambient: 0.4,
+      exposure: 1,
+      toneMapping: 'aces',
+      occlusion: true,
+      ground: true,
+      grid: false,
+      edges: false,
+    },
+    lights: [],
+    camera: null,
+    materials: { 'barocad:syntheticRender': 'true' },
+    scene: 'studio',
+    sceneScale: 1,
+    animation: { duration: 1, tracks: {}, turntable: false },
+  });
+  render.materials = {
+    ...(render.materials ?? {}),
+    [VARIANTS_MATERIAL_KEY]: JSON.stringify(serialized),
+  };
+}
+
+/**
+ * Re-emits persisted top-level `variant <name>:` blocks during decompilation (#6443).
+ */
+export function emitDecompiledVariants(
+  doc: { readonly render?: { readonly materials?: Readonly<Record<string, string>> } },
+  lines: string[],
+): void {
+  const raw = doc.render?.materials?.[VARIANTS_MATERIAL_KEY];
+  if (typeof raw !== 'string' || !raw) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) return;
+  for (const item of parsed) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Partial<SerializedVariantBlock>;
+    if (typeof rec.name !== 'string' || !VARIANT_NAME_RE.test(rec.name)) continue;
+    if (!Array.isArray(rec.lines)) continue;
+    lines.push(`variant ${rec.name}:`);
+    for (const ln of rec.lines) {
+      if (typeof ln === 'string' && ln.trim().length > 0 && !/[\r\n]/.test(ln)) {
+        lines.push(`  ${ln.trim()}`);
+      }
+    }
+  }
+}

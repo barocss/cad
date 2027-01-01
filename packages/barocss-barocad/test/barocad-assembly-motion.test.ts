@@ -4882,6 +4882,35 @@ test('decompileStudioDocToBarocad round-trips top-level datum planes/axes and pa
   assert.match(decPoison, /^datum valid_p plane=xy z=4$/m);
 });
 
+test('#6443 decompileStudioDocToBarocad re-emits top-level variant blocks and recompiles with options.variant', () => {
+  const src = [
+    'param h = 10',
+    'variant tall:',
+    '  param h = 25',
+    'part col:',
+    '  sketch sk on xy:',
+    '    rect cx=0 cy=0 w=20 h=20',
+    '  extrude col_body from sk h=h',
+    'place col as col1 at=[0, 0, 0]',
+    'check grounded == true',
+    'check floating_parts == 0',
+  ].join('\n');
+  const res = compileBarocad(src, 'issue-6443', { variant: 'tall' });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+
+  const serialized = JSON.parse(JSON.stringify(res.doc)) as typeof res.doc;
+  const dec = decompileStudioDocToBarocad(serialized);
+  assert.match(dec, /^variant tall:$/m, dec);
+  assert.match(dec, /^ {2}param h = 25$/m, dec);
+
+  const recompiled = compileBarocad(dec, 'issue-6443-rt', { variant: 'tall' });
+  assert.equal(recompiled.ok, true, recompiled.ok ? '' : recompiled.errors.join('\n'));
+  if (recompiled.ok) {
+    assert.deepEqual(recompiled.variants, ['tall']);
+  }
+});
+
 test('place multi-constraint supports on+align, on+coaxial+align, tangent, and conflict diagnostics (#6382)', () => {
   const boundsOfName = (res: Extract<ReturnType<typeof compileBarocad>, { ok: true }>, name: string) => {
     const ev = evaluateDoc(res.doc, 1);

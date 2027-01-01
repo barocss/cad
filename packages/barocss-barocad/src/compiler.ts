@@ -58,7 +58,7 @@ import {
   rewriteSketchDatumRefs,
 } from './compiler/datumBuilder.js';
 import { applyExplodeDirective, extractExplodeLines, parseExplodeDirective } from './compiler/explodeBuilder.js';
-import { applyVariantOverrides, extractVariantBlocks } from './compiler/variantBuilder.js';
+import { applyVariantOverrides, extractVariantBlocks, registerCompiledVariants } from './compiler/variantBuilder.js';
 import { hoistAndEvaluateTopLevelParams, registerCompiledSpecVersion } from './compiler/versionAndParamOrder.js';
 import { desugarWithBlocks } from './compiler/withBlockHelper.js';
 import {
@@ -577,6 +577,7 @@ function compileBarocadInternal(
   registerCompiledLetVars(doc, letVars);
   registerCompiledSpecVersion(doc, partitioned.specVersion);
   registerCompiledDatums(doc, datums);
+  registerCompiledVariants(doc, variantBlocks);
   return {
     ok: true,
     ...(partitioned.specVersion ? { specVersion: partitioned.specVersion } : {}),
