@@ -14,13 +14,13 @@ import { fileURLToPath } from 'node:url';
 export const BAROCAD_TEST_WEIGHTS_SEC = Object.freeze({
   'barocad-hardware-drive.test.ts': 85.1,
   'barocad-solid-blends.test.ts': 69.1,
-  'barocad-surface-detail.test.ts': 44.6,
+  'barocad-surface-detail.test.ts': 80.0,
   'barocad-surfacing-subd.test.ts': 40.8,
   'barocad-compiler.test.ts': 35.0,
   'barocad-sketch-curves.test.ts': 29.8,
   'barocad-sheet-frame.test.ts': 26.5,
   'barocad-grammar-validation.test.ts': 10.6,
-  'barocad-assembly-motion.test.ts': 8.6,
+  'barocad-assembly-motion.test.ts': 34.0,
 });
 
 export const DEFAULT_BAROCAD_TEST_WEIGHT_SEC = 15.0;
@@ -166,6 +166,8 @@ async function main() {
       outdir: out,
       outExtension: { '.js': '.mjs' },
       bundle: true,
+      splitting: true,
+      chunkNames: 'chunks/[name]-[hash]',
       platform: 'node',
       format: 'esm',
       target: 'node18',
