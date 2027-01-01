@@ -3,53 +3,23 @@ import { emitProbeAndPush, splitTargetAndAsAlias } from './builderSharedHelpers.
 import type { ConnectorRow, ConnectorSection } from '@barocss/cad';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
-import {
-  assertAllowedKvKeys,
-  dot3,
-  evalAngleExpr,
-  evalLengthExpr,
-  evalScalarExpr,
-  parseAngleVec3,
-  parseIdent,
-  parseKvArgs,
-  parseQuotedString,
-  parseStrictBool,
-  parseVec3,
-  splitTopLevelCommas,
-} from './parseHelpers.js';
+import { assertAllowedKvKeys, dot3, evalAngleExpr, evalLengthExpr, evalScalarExpr, parseAngleVec3, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
 import { resolveCylinderFaceOnTarget, resolveDogboneEdges } from './semanticRefHelpers.js';
 import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
-import {
-  SHELL_OPEN_DIRS,
-  type BodyRecord,
-  type GeometryScopeSpec,
-  type SliceBody,
-  type SliceEvaluatorContext,
-} from './types.js';
+import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SliceBody, type SliceEvaluatorContext } from './types.js';
 
 export type BarocadConnectorRow = ConnectorRow;
 
 export const WAVE7C_DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> = {
-  top: [0, 0, 1],
-  floor: [0, 0, 1],
-  bottom: [0, 0, -1],
-  front: [1, 0, 0],
-  back: [-1, 0, 0],
-  left: [0, 1, 0],
-  right: [0, -1, 0],
+  top: [0, 0, 1], floor: [0, 0, 1], bottom: [0, 0, -1], front: [1, 0, 0], back: [-1, 0, 0], left: [0, 1, 0], right: [0, -1, 0],
 };
 
 export function unquoteStr(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
 }
 
-export function splitPairAndAsAlias(
-  aId: string,
-  bId: string,
-  rawRest: string,
-  construct: string,
-): { rest: string; aliasId: string } {
+export function splitPairAndAsAlias(aId: string, bId: string, rawRest: string, construct: string): { rest: string; aliasId: string } {
   if (aId === bId) throw new Error(`${construct} requires two distinct plates`);
   let rest = rawRest.trim();
   let aliasId = aId;
@@ -61,13 +31,7 @@ export function splitPairAndAsAlias(
   return { rest, aliasId };
 }
 
-export function resolvePlanarTargetFaceWithSlice(
-  ctx: SliceEvaluatorContext,
-  target: BodyRecord,
-  rawFace: string | undefined,
-  targetId: string,
-  construct: string,
-): { body: SliceBody; faceInfo: { name: string; centroid: [number, number, number]; normal?: [number, number, number] } } {
+export function resolvePlanarTargetFaceWithSlice(ctx: SliceEvaluatorContext, target: BodyRecord, rawFace: string | undefined, targetId: string, construct: string): { body: SliceBody; faceInfo: { name: string; centroid: [number, number, number]; normal?: [number, number, number] } } {
   const slice = ctx.evaluateTargetSlice(target.nodeIdx);
   if (!slice.ok) throw new Error(`${construct} failed on "${targetId}": ${slice.errorMessage}`);
   return {
@@ -76,20 +40,11 @@ export function resolvePlanarTargetFaceWithSlice(
   };
 }
 
-export function resolvePlanarTargetFace(
-  ctx: SliceEvaluatorContext,
-  target: BodyRecord,
-  rawFace: string | undefined,
-  targetId: string,
-  construct: string,
-): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
+export function resolvePlanarTargetFace(ctx: SliceEvaluatorContext, target: BodyRecord, rawFace: string | undefined, targetId: string, construct: string): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
   return resolvePlanarTargetFaceWithSlice(ctx, target, rawFace, targetId, construct).faceInfo;
 }
 
-function projectPointToFaceUV(
-  p: readonly [number, number, number],
-  normal?: readonly [number, number, number],
-): [number, number] {
+function projectPointToFaceUV(p: readonly [number, number, number], normal?: readonly [number, number, number]): [number, number] {
   if (!normal) return [p[0], p[1]];
   const ax = Math.abs(normal[0]);
   const ay = Math.abs(normal[1]);
@@ -113,11 +68,7 @@ function defaultFaceCenter2D(face: { centroid: readonly [number, number, number]
   return projectPointToFaceUV(face.centroid, face.normal);
 }
 
-function computePlanarFaceUVBounds(
-  body: SliceBody,
-  faceName: string,
-  normal?: readonly [number, number, number],
-): { minU: number; maxU: number; minV: number; maxV: number } | null {
+function computePlanarFaceUVBounds(body: SliceBody, faceName: string, normal?: readonly [number, number, number]): { minU: number; maxU: number; minV: number; maxV: number } | null {
   const base = faceName.split('#')[0];
   const matchedIndices = new Set<number>();
   for (let i = 0; i < body.mesh.faces.length; i++) {
@@ -144,13 +95,7 @@ function computePlanarFaceUVBounds(
   return { minU, maxU, minV, maxV };
 }
 
-function resolveEnclosureCutoutCenter2D(
-  body: SliceBody,
-  faceInfo: { name: string; centroid: readonly [number, number, number]; normal?: readonly [number, number, number] },
-  rawAt: string | undefined,
-  env: Readonly<Record<string, number>>,
-  label: string,
-): [number, number] {
+function resolveEnclosureCutoutCenter2D(body: SliceBody, faceInfo: { name: string; centroid: readonly [number, number, number]; normal?: readonly [number, number, number] }, rawAt: string | undefined, env: Readonly<Record<string, number>>, label: string): [number, number] {
   const fallback = defaultFaceCenter2D(faceInfo);
   if (rawAt === undefined) return fallback;
   const uv = parseCenter2D(rawAt, env, fallback, label);
@@ -170,12 +115,7 @@ function resolveEnclosureCutoutCenter2D(
 
 export { splitTargetAndAsAlias };
 
-export function parseOptionalAsId(
-  kv: Record<string, string>,
-  fallbackAlias: string,
-  targetId: string,
-  localBodies: ReadonlyMap<string, BodyRecord>,
-): string {
+export function parseOptionalAsId(kv: Record<string, string>, fallbackAlias: string, targetId: string, localBodies: ReadonlyMap<string, BodyRecord>): string {
   if (kv.as !== undefined && fallbackAlias !== targetId) {
     throw new Error('Specify alias either with trailing "as <id>" or "as=<id>", not both');
   }
@@ -198,13 +138,7 @@ export function assertUniqueId(id: string, localBodies: ReadonlyMap<string, Body
   }
 }
 
-export function finalizeTargetModifier(
-  localBodies: Map<string, BodyRecord>,
-  targetId: string,
-  aliasId: string,
-  target: BodyRecord,
-  newNodeIdx: number,
-): void {
+export function finalizeTargetModifier(localBodies: Map<string, BodyRecord>, targetId: string, aliasId: string, target: BodyRecord, newNodeIdx: number): void {
   if (aliasId === targetId) {
     localBodies.set(targetId, { ...target, nodeIdx: newNodeIdx, side: 'solid', loftMeta: undefined });
   } else {
@@ -213,11 +147,7 @@ export function finalizeTargetModifier(
   }
 }
 
-export function parseStrictPositiveLength(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  label: string,
-): number {
+export function parseStrictPositiveLength(raw: string | undefined, env: Readonly<Record<string, number>>, label: string): number {
   if (raw === undefined) throw new Error(`${label} is required`);
   const val = evalLengthExpr(raw, env, label);
   if (!Number.isFinite(val) || val <= 0) {
@@ -226,12 +156,7 @@ export function parseStrictPositiveLength(
   return val;
 }
 
-export function parseNonNegativeLength(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  fallback: number,
-  label: string,
-): number {
+export function parseNonNegativeLength(raw: string | undefined, env: Readonly<Record<string, number>>, fallback: number, label: string): number {
   if (raw === undefined) return fallback;
   const val = evalLengthExpr(raw, env, label);
   if (!Number.isFinite(val) || val < 0) {
@@ -240,14 +165,7 @@ export function parseNonNegativeLength(
   return val;
 }
 
-export function parseStrictIntInRange(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  fallback: number | undefined,
-  min: number,
-  max: number,
-  label: string,
-): number {
+export function parseStrictIntInRange(raw: string | undefined, env: Readonly<Record<string, number>>, fallback: number | undefined, min: number, max: number, label: string): number {
   if (raw === undefined) {
     if (fallback !== undefined) return fallback;
     throw new Error(`${label} is required`);
@@ -263,12 +181,7 @@ export function parseStrictIntInRange(
   return n;
 }
 
-export function parseCenter2D(
-  raw: string | undefined,
-  env: Readonly<Record<string, number>>,
-  fallback: [number, number],
-  label: string,
-): [number, number] {
+export function parseCenter2D(raw: string | undefined, env: Readonly<Record<string, number>>, fallback: [number, number], label: string): [number, number] {
   if (raw === undefined) return fallback;
   const trimmed = raw.trim();
   if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
@@ -288,12 +201,7 @@ export function parseCenter2D(
 
 export { faceCentroidOfMesh };
 
-export function resolvePlanarSemanticFace(
-  body: SliceBody,
-  rawFace: string,
-  targetId: string,
-  construct: string,
-): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
+export function resolvePlanarSemanticFace(body: SliceBody, rawFace: string, targetId: string, construct: string): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
   const cleaned = unquoteStr(rawFace);
   if (isFaceSelectorDsl(cleaned)) {
     const matchedName = evaluateFaceSelectorDsl(body.mesh, cleaned, targetId, construct)[0];
@@ -364,13 +272,7 @@ function parseBoolOpt(raw: string | undefined, fallback: boolean | undefined, la
   return parseStrictBool(raw, label, false);
 }
 
-function parseConnectorSection(
-  shapeRaw: string | undefined,
-  w: number,
-  h: number,
-  r: number | undefined,
-  label: string,
-): ConnectorSection {
+function parseConnectorSection(shapeRaw: string | undefined, w: number, h: number, r: number | undefined, label: string): ConnectorSection {
   const shape = shapeRaw ? unquoteStr(shapeRaw).toLowerCase() : 'stadium';
   if (shape !== 'stadium' && shape !== 'rect' && shape !== 'round') {
     throw new Error(`Invalid ${label} shape "${shapeRaw}" (expected stadium | rect | round)`);
@@ -386,10 +288,7 @@ function parseConnectorSection(
   };
 }
 
-function registerOrVerifyConnectorRow(
-  connectorRowsMap: Map<string, BarocadConnectorRow>,
-  row: BarocadConnectorRow,
-): BarocadConnectorRow {
+function registerOrVerifyConnectorRow(connectorRowsMap: Map<string, BarocadConnectorRow>, row: BarocadConnectorRow): BarocadConnectorRow {
   const existing = connectorRowsMap.get(row.id);
   if (existing) {
     if (JSON.stringify(existing) !== JSON.stringify(row)) {
@@ -413,14 +312,7 @@ const VALID_TAB_AND_SLOT_KEYS = new Set(['edge', 'face', 'len', 'h', 'count', 'p
 /**
  * Compiles Wave 7C enclosure, joinery, and T-slot DSL statements into native `@barocss/cad-model` nodes.
  */
-export function tryEmitEnclosureJoineryStatement(
-  text: string,
-  env: Readonly<Record<string, number>>,
-  scope: GeometryScopeSpec,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-  connectorRowsMap: Map<string, BarocadConnectorRow>,
-): boolean {
+export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, connectorRowsMap: Map<string, BarocadConnectorRow>): boolean {
   let m: RegExpMatchArray | null;
 
   if ((m = text.match(/^cable_grommet\s+(.+)$/i))) {
