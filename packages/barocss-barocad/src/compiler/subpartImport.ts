@@ -1,6 +1,11 @@
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import { featureId, renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
-import type { BarocadMaterialDef } from '../types.js';
+import type { BarocadFlexPipeSpec, BarocadMaterialDef } from '../types.js';
+import type { BarocadBearingRow } from './mechanicalElementBuilders.js';
+import type { BarocadDriveRow } from './driveHardwareBuilders.js';
+import type { BarocadOringRow } from './linkageHardwareBuilders.js';
+import type { BarocadRingRow } from './wave7bMechanicalBuilders.js';
+import type { BarocadConnectorRow } from './enclosureJoineryBuilders.js';
 import {
   assertAllowedKvKeys,
   evalScalarExpr,
@@ -17,7 +22,13 @@ import {
   rebaseTopologyRefStrings,
   type SubpartMaterialBindings,
 } from './instancePrefixRemap.js';
-import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
+import type {
+  BodyRecord,
+  DecalScaleTicksMeta,
+  DecalTextMeta,
+  GeometryScopeSpec,
+  SliceEvaluatorContext,
+} from './types.js';
 
 const subpartMaterialCache = new WeakMap<CachedSubpartBuild, SubpartMaterialBindings>();
 
@@ -27,6 +38,7 @@ export const DEFAULT_MAX_IMPORT_READS = 1024;
 const VALID_IMPORT_KEYS: ReadonlySet<string> = new Set(['params', 'at', 'rot', 'color', 'material']);
 const VALID_CUT_IMPORT_KEYS: ReadonlySet<string> = new Set(['target', 'import', 'at', 'rot', 'params', 'as']);
 const DISJOINT_CUT_RE = /disjoint|does not intersect|no intersection|do not overlap|empty result/i;
+const DECAL_BODY_NAME_RE = /^(?:([A-Za-z_][A-Za-z0-9_.]*)\.)?(__text_decal_|__scale_ticks_)(.+)$/;
 
 export interface CachedImportedBody {
   readonly name: string;
@@ -34,11 +46,32 @@ export interface CachedImportedBody {
   readonly side?: Side;
   readonly color?: string;
   readonly material?: BarocadMaterialDef;
+  readonly faceColors?: Record<string, string>;
+  readonly faceMaterials?: Record<string, string>;
+  readonly partCount?: number;
+  readonly decalOf?: string;
+  readonly decalScaleTicks?: DecalScaleTicksMeta;
+  readonly decalText?: DecalTextMeta;
 }
 
 export interface CachedSubpartBuild {
   readonly nodes: readonly ModelNode[];
   readonly bodies: readonly CachedImportedBody[];
+  readonly bearingRows?: readonly BarocadBearingRow[];
+  readonly driveRows?: readonly BarocadDriveRow[];
+  readonly oringRows?: readonly BarocadOringRow[];
+  readonly ringRows?: readonly BarocadRingRow[];
+  readonly connectorRows?: readonly BarocadConnectorRow[];
+  readonly rawFlexPipes?: readonly BarocadFlexPipeSpec[];
+}
+
+export interface SubpartMetadataSinks {
+  readonly bearingRowsMap: Map<string, BarocadBearingRow>;
+  readonly driveRowsMap: Map<string, BarocadDriveRow>;
+  readonly oringRowsMap: Map<string, BarocadOringRow>;
+  readonly ringRowsMap: Map<string, BarocadRingRow>;
+  readonly connectorRowsMap: Map<string, BarocadConnectorRow>;
+  readonly flexPipesList: BarocadFlexPipeSpec[];
 }
 
 export interface SubpartImportSession {
@@ -140,18 +173,15 @@ export function applyImportParamOverrides(
   const outLines: string[] = [];
   for (const rawLine of lines) {
     let line = rawLine;
-    // Strip/replace string param or let declarations like `param text = "00"` or `let text = "00"`
     const strDecl = line.match(/^(\s*)(?:param|let)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(["'])(?:\\.|[^\\])*\3\s*(?:#.*)?$/i);
     if (strDecl && stringKeys.has(strDecl[2])) {
       continue;
     }
-    // Replace numeric `param <k> = <oldExpr> [min..max] ...` keeping range/type/unit intact
     const numDecl = line.match(/^(\s*param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*)([^\n#]+?)(\s*(?:\[[^\]]*\]|\b(?:type|unit|label)\s*=|#).*)?$/i);
     if (numDecl && numericOverrides.has(numDecl[2])) {
       matchedNumeric.add(numDecl[2]);
       line = `${numDecl[1]}${numericOverrides.get(numDecl[2])}${numDecl[4] ?? ''}`;
     }
-    // Apply string substitutions: `${key}` and `text=key`
     for (const [k, val] of stringKeys) {
       line = line.split(`\${${k}}`).join(val);
       const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -209,26 +239,22 @@ function resolveAndBuildSubpart(
   session: SubpartImportSession,
 ): CachedSubpartBuild {
   const normPath = normalizeImportPath(specifier, session.sourcePath);
-  // 1. Cycle check (checked first so direct/indirect cycles always report exact cycle trace)
   const cycleIdx = session.importStack.indexOf(normPath);
   if (cycleIdx >= 0) {
     const trace = [...session.importStack.slice(cycleIdx), normPath].join(' -> ');
     throw new Error(`Circular import detected: ${trace}`);
   }
-  // 2. Nesting depth guard (separate from flat read budget)
   if (session.importStack.length >= session.maxImportDepth) {
     throw new Error(
       `Import nesting depth exceeded maximum limit of ${session.maxImportDepth} (at "${normPath}")`,
     );
   }
-  // 3. Flat sibling read budget guard
   session.counters.totalReads += 1;
   if (session.counters.totalReads > session.maxImportReads) {
     throw new Error(
       `Import read budget exceeded maximum limit of ${session.maxImportReads} sibling reads (at "${normPath}")`,
     );
   }
-  // 4. Per-compile SiblingSolids cache lookup
   const cacheKey = `${normPath}\0${canonicalParamsKey(overrides)}`;
   const cached = session.cache.get(cacheKey);
   if (cached) return cached;
@@ -255,6 +281,63 @@ function resolveAndBuildSubpart(
   }
 }
 
+function mergeImportedCotsTables(built: CachedSubpartBuild, sinks?: SubpartMetadataSinks, alias?: string): void {
+  if (!sinks) return;
+  const insertRow = <T extends { readonly id: string }>(map: Map<string, T>, row: T): void => {
+    if (!map.has(row.id)) {
+      map.set(row.id, row);
+      return;
+    }
+    if (!alias) return;
+    const namespaced = `${alias}_${row.id}`;
+    if (!map.has(namespaced)) {
+      map.set(namespaced, { ...row, id: namespaced });
+    }
+  };
+  if (built.bearingRows) for (const row of built.bearingRows) insertRow(sinks.bearingRowsMap, row);
+  if (built.driveRows) for (const row of built.driveRows) insertRow(sinks.driveRowsMap, row);
+  if (built.oringRows) for (const row of built.oringRows) insertRow(sinks.oringRowsMap, row);
+  if (built.ringRows) for (const row of built.ringRows) insertRow(sinks.ringRowsMap, row);
+  if (built.connectorRows) for (const row of built.connectorRows) insertRow(sinks.connectorRowsMap, row);
+}
+
+function isImportedDecalBody(b: CachedImportedBody): boolean {
+  return Boolean(b.decalOf || DECAL_BODY_NAME_RE.test(b.name));
+}
+
+function formatImportedDerivedBodyId(
+  alias: string,
+  b: CachedImportedBody,
+  structuralCount: number,
+  totalCount: number,
+): string {
+  const decalMatch = b.name.match(DECAL_BODY_NAME_RE);
+  if (decalMatch) {
+    const [, prefixPart, decalTag, tail] = decalMatch;
+    const cleanPrefix = prefixPart ? `${prefixPart.replace(/[^A-Za-z0-9_]/g, '_')}_` : '';
+    const cleanTail = tail.replace(/[^A-Za-z0-9_]/g, '_');
+    return `${decalTag}${alias}_${cleanPrefix}${cleanTail}`;
+  }
+  if (b.decalOf) {
+    return `__text_decal_${alias}_${b.name.replace(/[^A-Za-z0-9_]/g, '_')}`;
+  }
+  if (structuralCount === 1 || totalCount === 1) {
+    return alias;
+  }
+  return `${alias}_${b.name.replace(/[^A-Za-z0-9_]/g, '_')}`;
+}
+
+function remapImportedEndpointPart(
+  rawPart: string | undefined,
+  alias: string,
+  scopePrefix: string | undefined,
+  origIdToDerivedId: ReadonlyMap<string, string>,
+): string | undefined {
+  if (!rawPart) return undefined;
+  const mapped = origIdToDerivedId.get(rawPart) ?? `${alias}_${rawPart.replace(/[^A-Za-z0-9_]/g, '_')}`;
+  return scopePrefix ? `${scopePrefix}.${mapped}` : mapped;
+}
+
 function aabbDisjoint(
   a: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] },
   b: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] },
@@ -267,8 +350,28 @@ function aabbDisjoint(
   );
 }
 
+function keepStockIntactOnDisjointCut(
+  ctx: SliceEvaluatorContext,
+  savedNodeCount: number,
+  specifier: string,
+  targetId: string,
+  outId: string,
+  at: readonly [number, number, number],
+  reason: string,
+  targetRec: BodyRecord,
+  localBodies: Map<string, BodyRecord>,
+): true {
+  (ctx.nodes as ModelNode[]).length = savedNodeCount;
+  ctx.warnings.push(`cut import "${specifier}" on "${targetId}" at=[${at[0]}, ${at[1]}, ${at[2]}]: ${reason}; keeping stock body intact`);
+  if (outId !== targetId) {
+    targetRec.consumed = true;
+    localBodies.set(outId, { ...targetRec, consumed: false });
+  }
+  return true;
+}
+
 /**
- * Handles `import "<path>" as <alias> ...` and `cut [target=]<bodyId> import="<path>" ...` (#6079).
+ * Handles `import "<path>" as <alias> ...` and `cut [target=]<bodyId> import="<path>" ...` (#6079, #6477, #6512, #6523).
  */
 export function tryEmitSubpartImportStatement(
   text: string,
@@ -277,6 +380,7 @@ export function tryEmitSubpartImportStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   session: SubpartImportSession | undefined,
+  sinks?: SubpartMetadataSinks,
 ): boolean {
   // 1. `import "<path>" as <alias> [params={...}] [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]`
   if (/^import\b/i.test(text)) {
@@ -289,21 +393,27 @@ export function tryEmitSubpartImportStatement(
     if (!specifier) throw new Error(`Invalid import path ${rawPath}`);
     const kv = rest.trim() ? parseKvArgs(rest) : {};
     assertAllowedKvKeys(kv, VALID_IMPORT_KEYS, 'import');
-    if (localBodies.has(alias)) throw new Error(`Duplicate body name "${alias}" in import`);
+    const fullAlias = scope.prefix ? `${scope.prefix}.${alias}` : alias;
+    if (localBodies.has(alias)) {
+      throw new Error(`Duplicate body name "${alias}" in import`);
+    }
     if (!session) throw new Error(`Unknown import "${specifier}" (no import resolver configured)`);
 
     const overrides = kv.params !== undefined ? parseImportParamsBlock(kv.params, env) : {};
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'import at');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'import rot');
+    const hasImportRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
     const look = ctx.resolveAppearance(kv, scope);
     const built = resolveAndBuildSubpart(specifier, overrides, session);
+    mergeImportedCotsTables(built, sinks, fullAlias);
     if (built.bodies.length === 0) {
       ctx.warnings.push(`import "${specifier}" as "${alias}" produced 0 solid bodies`);
       return true;
     }
     const matBindings = subpartMaterialCache.get(built);
+    const structuralCount = built.bodies.reduce((acc, b) => acc + (isImportedDecalBody(b) ? 0 : 1), 0);
     const derivedIds = built.bodies.map((b) =>
-      built.bodies.length === 1 ? alias : `${alias}_${b.name.replace(/[^A-Za-z0-9_]/g, '_')}`,
+      formatImportedDerivedBodyId(alias, b, structuralCount, built.bodies.length),
     );
     const seenDerived = new Set<string>();
     for (const bid of derivedIds) {
@@ -312,7 +422,18 @@ export function tryEmitSubpartImportStatement(
       }
       seenDerived.add(bid);
     }
+
+    const origIdToDerivedId = new Map<string, string>();
+    const origIdToIndex = new Map<string, number>();
+    for (let bi = 0; bi < built.bodies.length; bi++) {
+      origIdToDerivedId.set(built.bodies[bi].name, derivedIds[bi]);
+      origIdToIndex.set(built.bodies[bi].name, bi);
+    }
+
     const baseOffset = appendRebasedSubpartNodes(built.nodes, ctx);
+    const placedIndices = new Array<number>(built.bodies.length);
+    const rebasedIndices = new Array<number>(built.bodies.length);
+    const childMats = new Array<(BarocadMaterialDef | undefined)>(built.bodies.length);
     for (let bi = 0; bi < built.bodies.length; bi++) {
       const b = built.bodies[bi];
       let childMat = b.material;
@@ -323,15 +444,64 @@ export function tryEmitSubpartImportStatement(
           childMat = mergeSubpartMaterialDef(ctx.materialsMap, matKey, rawDef, alias);
         }
       }
+      childMats[bi] = childMat;
       const rebasedIdx = b.nodeIdx + baseOffset;
-      const placedIdx = ctx.applyTransforms(rebasedIdx, rot, at, b.side ?? 'solid');
+      rebasedIndices[bi] = rebasedIdx;
+      placedIndices[bi] = ctx.applyTransforms(rebasedIdx, rot, at, b.side ?? 'solid');
+    }
+
+    for (let bi = 0; bi < built.bodies.length; bi++) {
+      const b = built.bodies[bi];
+      const placedIdx = placedIndices[bi];
+      const rebasedIdx = rebasedIndices[bi];
+      const mappedHostLocalId = b.decalOf ? origIdToDerivedId.get(b.decalOf) : undefined;
+      const fullMappedDecalOf = mappedHostLocalId
+        ? (scope.prefix ? `${scope.prefix}.${mappedHostLocalId}` : mappedHostLocalId)
+        : undefined;
+      const hostBi = b.decalOf ? origIdToIndex.get(b.decalOf) : undefined;
+      const hostPlacedIdx = hostBi !== undefined ? placedIndices[hostBi] : undefined;
+      const decalScaleTicks = b.decalScaleTicks
+        ? (hasImportRot && b.decalScaleTicks.face === 'planar'
+            ? undefined
+            : hasImportRot && b.decalScaleTicks.axis
+              ? { ...b.decalScaleTicks, axis: undefined }
+              : b.decalScaleTicks)
+        : undefined;
+      const decalText = !hasImportRot ? b.decalText : undefined;
+
+      const childMat = childMats[bi];
       localBodies.set(derivedIds[bi], {
         nodeIdx: placedIdx,
         rootIdx: placedIdx,
         side: placedIdx === rebasedIdx ? b.side : 'solid',
         color: kv.color !== undefined ? look.color : (b.color ?? childMat?.base ?? look.color),
         material: kv.material !== undefined ? look.material : (childMat ?? look.material),
+        ...(!hasImportRot && b.faceColors ? { faceColors: { ...b.faceColors } } : {}),
+        ...(!hasImportRot && b.faceMaterials ? { faceMaterials: { ...b.faceMaterials } } : {}),
+        ...(b.partCount ? { partCount: b.partCount } : {}),
+        ...(fullMappedDecalOf ? { decalOf: fullMappedDecalOf } : {}),
+        ...(hostPlacedIdx !== undefined ? { decalTargetNodeIdx: hostPlacedIdx } : {}),
+        ...(decalScaleTicks ? { decalScaleTicks } : {}),
+        ...(decalText ? { decalText } : {}),
+        importAlias: fullAlias,
       });
+    }
+
+    if (sinks && built.rawFlexPipes && built.rawFlexPipes.length > 0) {
+      for (const fp of built.rawFlexPipes) {
+        const mappedLocalId = origIdToDerivedId.get(fp.id);
+        if (!mappedLocalId) continue;
+        const fullId = scope.prefix ? `${scope.prefix}.${mappedLocalId}` : mappedLocalId;
+        const nextPartA = remapImportedEndpointPart(fp.partA, alias, scope.prefix, origIdToDerivedId);
+        const nextPartB = remapImportedEndpointPart(fp.partB, alias, scope.prefix, origIdToDerivedId);
+        sinks.flexPipesList.push({
+          ...fp,
+          id: fullId,
+          nodeIndex: fp.nodeIndex + baseOffset,
+          ...(nextPartA ? { partA: nextPartA } : {}),
+          ...(nextPartB ? { partB: nextPartB } : {}),
+        });
+      }
     }
     return true;
   }
@@ -377,28 +547,25 @@ export function tryEmitSubpartImportStatement(
     const built = resolveAndBuildSubpart(specifier, overrides, session);
     const savedNodeCount = ctx.nodes.length;
 
-    const keepStockIntact = (reason: string): true => {
-      (ctx.nodes as ModelNode[]).length = savedNodeCount;
-      ctx.warnings.push(`cut import "${specifier}" on "${targetId}" at=[${at[0]}, ${at[1]}, ${at[2]}]: ${reason}; keeping stock body intact`);
-      if (outId !== targetId) {
-        targetRec.consumed = true;
-        localBodies.set(outId, { ...targetRec, consumed: false });
-      }
-      return true;
-    };
-
-    if (built.bodies.length === 0) {
-      return keepStockIntact('imported tool solid is empty');
+    const structuralBodies = built.bodies.filter((b) => !isImportedDecalBody(b));
+    const toolPool = structuralBodies.length > 0 ? structuralBodies : built.bodies;
+    if (toolPool.length === 0) {
+      return keepStockIntactOnDisjointCut(
+        ctx, savedNodeCount, specifier, targetId, outId, at, 'imported tool solid is empty', targetRec, localBodies,
+      );
     }
 
     const baseOffset = appendRebasedSubpartNodes(built.nodes, ctx);
-    const toolIndices = built.bodies.map((b) => ctx.applyTransforms(b.nodeIdx + baseOffset, rot, at, b.side ?? 'solid'));
+    const toolIndices = toolPool.map((b) => ctx.applyTransforms(b.nodeIdx + baseOffset, rot, at, b.side ?? 'solid'));
     const combinedToolIdx = reduceBalancedUnion(ctx, toolIndices);
 
     const targetSlice = ctx.evaluateTargetSlice(targetRec.nodeIdx, targetRec.side ?? 'solid');
     const toolSlice = ctx.evaluateTargetSlice(combinedToolIdx, 'solid');
     if (targetSlice.ok && toolSlice.ok && aabbDisjoint(targetSlice.body.mesh.bounds, toolSlice.body.mesh.bounds)) {
-      return keepStockIntact('imported cutting tool does not intersect stock body (disjoint bounds)');
+      return keepStockIntactOnDisjointCut(
+        ctx, savedNodeCount, specifier, targetId, outId, at,
+        'imported cutting tool does not intersect stock body (disjoint bounds)', targetRec, localBodies,
+      );
     }
 
     const diffNode: ModelNode = {
@@ -409,7 +576,10 @@ export function tryEmitSubpartImportStatement(
     const probe = ctx.tryExtraNodeSlice(diffNode);
     if (!probe.ok) {
       if (DISJOINT_CUT_RE.test(probe.errorMessage)) {
-        return keepStockIntact('imported cutting tool does not intersect stock body');
+        return keepStockIntactOnDisjointCut(
+          ctx, savedNodeCount, specifier, targetId, outId, at,
+          'imported cutting tool does not intersect stock body', targetRec, localBodies,
+        );
       }
       throw new Error(`cut import "${specifier}" failed on "${targetId}": ${probe.errorMessage}`);
     }
@@ -421,7 +591,10 @@ export function tryEmitSubpartImportStatement(
       const removedVol = targetSlice.body.volume - probe.body.volume;
       const volTol = Math.max(1e-6, targetSlice.body.volume * 1e-9);
       if (removedVol <= volTol) {
-        return keepStockIntact('imported cutting tool does not intersect stock body (zero volume removed)');
+        return keepStockIntactOnDisjointCut(
+          ctx, savedNodeCount, specifier, targetId, outId, at,
+          'imported cutting tool does not intersect stock body (zero volume removed)', targetRec, localBodies,
+        );
       }
     }
     const nextIdx = ctx.pushNode(diffNode);

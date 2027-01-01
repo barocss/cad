@@ -296,7 +296,7 @@ export function verifyBarocadScript(
 ): BarocadVerificationReport {
   const errors: string[] = [];
   const t0 = nowMs();
-  const compiled = opts?.compiled ?? compileBarocad(source);
+  const compiled = opts?.compiled ?? compileBarocad(source, undefined, opts?.compileOptions);
   const compileMs = opts?.compiled ? 0 : Math.round((nowMs() - t0) * 1000) / 1000;
 
   if (!compiled.ok) {

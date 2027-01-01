@@ -1,3 +1,19 @@
+## 0.5.162 (2027-01-01)
+
+### Added
+- **@barocss/cad-cli**: Add two-pass Reverse-CAD `fitParametersToPicture` and `createFittedPhotoReconstructor` parametric dimension optimizer with Pass 1 silhouette IoU gate and Pass 2 1px RGB/chroma edge refinement (#6566).
+
+### Fixed
+- **@barocss/barocad, @barocss/cad-model**: Preserve culled gear metadata in cutaway views and retain frame member metadata across multi-part boolean cuts (#6497, #6479, #6582).
+- **@barocss/cad-model**: Populate `DisplayFace.originFeatureId` from owning B-Rep face feature IDs on merged boolean faces with structural separator validation (#6461, #6472).
+- **@barocss/barocad**: Normalize decompiled `variant` `suppress`/`override` targets against flattened output so active-variant round-trips recompile cleanly (#6460, #6463).
+- **@barocss/barocad**: Group connected belts and wheels (including shared-wheel belt unions and decal chains) as rigid drives during `explode` (#6456, #6459).
+- **@barocss/barocad**: Suppress fully culled belt wheel nodes during cutaway evaluation to prevent missing `doc.bodies` metadata (#6457, #6458).
+
+### Changed
+- **@barocss/barocad, ci**: Enable esbuild code splitting and expand `test-barocad` to 4 LPT-balanced shards (#6482).
+- **agents**: Add `verify-barocad` skill and lightweight verification playbooks (#6568).
+
 ## 0.5.161 (2027-01-01)
 
 ### Fixed
