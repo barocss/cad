@@ -58,17 +58,6 @@ function isBodyGrounded(body: PreparedAssemblyBodyRef): { valid: boolean; ground
   return { valid: true, grounded: Math.abs(minZ) <= GROUNDED_Z_TOL_MM };
 }
 
-/**
- * Computes connected-component floating part count and Prim MST max air gap (mm)
- * across all prepared assembly bodies using a contact threshold (default `0.25 mm`,
- * matching `measureJoints`'s `air_gap` threshold).
- *
- * A connected component is grounded (NOT floating) if it contains at least one
- * body resting on `z = 0` (`|minZ| <= GROUNDED_Z_TOL_MM`). Multiple independent
- * grounded assemblies therefore report `floatingParts = 0`. Components with no
- * grounded body are counted as floating; if the entire assembly hovers (no
- * grounded body at all), all bodies are counted as floating.
- */
 function finiteBodyAabb(aabb: PreparedAssemblyBodyRef['aabb']): aabb is Aabb3 {
   if (!aabb) return false;
   return (
@@ -88,6 +77,153 @@ function bodyAabbGapMm(
   return Math.hypot(dx, dy, dz);
 }
 
+function linkConnectivityContactPair(adj: number[][], i: number, j: number): void {
+  adj[i].push(j);
+  adj[j].push(i);
+}
+
+function findConnectivityDsuRoot(dsuParent: Int32Array, x: number): number {
+  let r = x;
+  while (dsuParent[r] !== r) r = dsuParent[r];
+  let c = x;
+  while (c !== r) {
+    const nxt = dsuParent[c];
+    dsuParent[c] = r;
+    c = nxt;
+  }
+  return r;
+}
+
+interface ConnectivityDsuTracker {
+  readonly parent: Int32Array;
+  readonly size: Int32Array;
+  readonly grounded: Uint8Array;
+  anyValidZ: boolean;
+  anyGrounded: boolean;
+  groundedTotal: number;
+  maxSize: number;
+}
+
+function mergeConnectivityDsuRoots(dsu: ConnectivityDsuTracker, aIdx: number, bIdx: number): void {
+  let ra = findConnectivityDsuRoot(dsu.parent, aIdx);
+  let rb = findConnectivityDsuRoot(dsu.parent, bIdx);
+  if (ra === rb) return;
+  if (dsu.size[ra] < dsu.size[rb]) {
+    const tmp = ra;
+    ra = rb;
+    rb = tmp;
+  }
+  if (dsu.grounded[ra] && !dsu.grounded[rb]) {
+    dsu.groundedTotal += dsu.size[rb];
+  } else if (!dsu.grounded[ra] && dsu.grounded[rb]) {
+    dsu.groundedTotal += dsu.size[ra];
+  }
+  dsu.parent[rb] = ra;
+  dsu.size[ra] += dsu.size[rb];
+  dsu.grounded[ra] = (dsu.grounded[ra] | dsu.grounded[rb]) as 0 | 1;
+  if (dsu.size[ra] > dsu.maxSize) dsu.maxSize = dsu.size[ra];
+}
+
+function measureConnectivityExactPairMm<TBody extends PreparedAssemblyBodyRef>(
+  bodies: readonly TBody[],
+  n: number,
+  exactDist: Float64Array,
+  unmeasurable: Uint8Array,
+  measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
+  isZeroDistancePair: ((a: TBody, b: TBody) => boolean) | undefined,
+  i: number,
+  j: number,
+): number {
+  const idx = i * n + j;
+  const cached = exactDist[idx];
+  if (cached >= 0) return cached;
+  if (unmeasurable[idx]) return Infinity;
+  if (isZeroDistancePair?.(bodies[i], bodies[j])) {
+    exactDist[idx] = 0;
+    exactDist[j * n + i] = 0;
+    return 0;
+  }
+  const m = measurePairCached(bodies[i], bodies[j]);
+  if (!m) {
+    unmeasurable[idx] = 1;
+    unmeasurable[j * n + i] = 1;
+    return Infinity;
+  }
+  const d = m.interfering ? 0 : m.minClearanceMm;
+  if (!Number.isFinite(d)) {
+    throw new Error(
+      `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
+    );
+  }
+  const clamped = Math.max(0, d);
+  exactDist[idx] = clamped;
+  exactDist[j * n + i] = clamped;
+  return clamped;
+}
+
+function connectivityMstPairLowerBound<TBody extends PreparedAssemblyBodyRef>(
+  bodies: readonly TBody[],
+  n: number,
+  exactDist: Float64Array,
+  unmeasurable: Uint8Array,
+  i: number,
+  j: number,
+): number {
+  const idx = i * n + j;
+  const ex = exactDist[idx];
+  if (ex >= 0) return ex;
+  if (unmeasurable[idx]) return Infinity;
+  return bodyAabbGapMm(bodies[i].aabb, bodies[j].aabb) ?? 0;
+}
+
+function refreshConnectivityMstNodeBounds<TBody extends PreparedAssemblyBodyRef>(
+  bodies: readonly TBody[],
+  n: number,
+  treeNodes: readonly number[],
+  exactDist: Float64Array,
+  unmeasurable: Uint8Array,
+  minExact: Float64Array,
+  minLower: Float64Array,
+  minLowerSrc: Int32Array,
+  v: number,
+): void {
+  let bestEx = Infinity;
+  let bestLo = Infinity;
+  let bestSrc = -1;
+  for (let ti = 0; ti < treeNodes.length; ti++) {
+    const w = treeNodes[ti];
+    const idx = w * n + v;
+    const ex = exactDist[idx];
+    if (ex >= 0) {
+      if (ex < bestEx) bestEx = ex;
+      if (ex < bestLo) {
+        bestLo = ex;
+        bestSrc = w;
+      }
+    } else if (!unmeasurable[idx]) {
+      const lo = bodyAabbGapMm(bodies[w].aabb, bodies[v].aabb) ?? 0;
+      if (lo < bestLo) {
+        bestLo = lo;
+        bestSrc = w;
+      }
+    }
+  }
+  minExact[v] = bestEx;
+  minLower[v] = bestLo;
+  minLowerSrc[v] = bestSrc;
+}
+
+/**
+ * Computes connected-component floating part count and Prim MST max air gap (mm)
+ * across all prepared assembly bodies using a contact threshold (default `0.25 mm`,
+ * matching `measureJoints`'s `air_gap` threshold).
+ *
+ * A connected component is grounded (NOT floating) if it contains at least one
+ * body resting on `z = 0` (`|minZ| <= GROUNDED_Z_TOL_MM`). Multiple independent
+ * grounded assemblies therefore report `floatingParts = 0`. Components with no
+ * grounded body are counted as floating; if the entire assembly hovers (no
+ * grounded body at all), all bodies are counted as floating.
+ */
 export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
   bodies: readonly TBody[],
   measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
@@ -114,38 +250,6 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
   }
 
   const adj: number[][] = Array.from({ length: n }, () => []);
-  const addContactEdge = (i: number, j: number): void => {
-    adj[i].push(j);
-    adj[j].push(i);
-  };
-
-  const measureExactPair = (i: number, j: number): number => {
-    const idx = i * n + j;
-    const cached = exactDist[idx];
-    if (cached >= 0) return cached;
-    if (unmeasurable[idx]) return Infinity;
-    if (isZeroDistancePair?.(bodies[i], bodies[j])) {
-      exactDist[idx] = 0;
-      exactDist[j * n + i] = 0;
-      return 0;
-    }
-    const m = measurePairCached(bodies[i], bodies[j]);
-    if (!m) {
-      unmeasurable[idx] = 1;
-      unmeasurable[j * n + i] = 1;
-      return Infinity;
-    }
-    const d = m.interfering ? 0 : m.minClearanceMm;
-    if (!Number.isFinite(d)) {
-      throw new Error(
-        `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
-      );
-    }
-    const clamped = Math.max(0, d);
-    exactDist[idx] = clamped;
-    exactDist[j * n + i] = clamped;
-    return clamped;
-  };
 
   // Step 1: AABB broadphase cutoff (#6544) — any pair with conservative AABB gap > contactTolMm
   // has true Euclidean surface distance >= boxGap > contactTolMm and cannot form a contact edge.
@@ -161,54 +265,26 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
   }
 
   if (allFiniteAabbs && n >= 24) {
-    const dsuParent = new Int32Array(n);
-    const dsuSize = new Int32Array(n);
-    const dsuGrounded = new Uint8Array(n);
-    let dsuAnyValidZ = false;
-    let dsuAnyGrounded = false;
-    let dsuGroundedTotal = 0;
-    let dsuMaxSize = 1;
+    const dsu: ConnectivityDsuTracker = {
+      parent: new Int32Array(n),
+      size: new Int32Array(n),
+      grounded: new Uint8Array(n),
+      anyValidZ: false,
+      anyGrounded: false,
+      groundedTotal: 0,
+      maxSize: 1,
+    };
     for (let i = 0; i < n; i++) {
-      dsuParent[i] = i;
-      dsuSize[i] = 1;
+      dsu.parent[i] = i;
+      dsu.size[i] = 1;
       const g = isBodyGrounded(bodies[i]);
-      if (g.valid) dsuAnyValidZ = true;
+      if (g.valid) dsu.anyValidZ = true;
       if (g.grounded) {
-        dsuGrounded[i] = 1;
-        dsuAnyGrounded = true;
-        dsuGroundedTotal++;
+        dsu.grounded[i] = 1;
+        dsu.anyGrounded = true;
+        dsu.groundedTotal++;
       }
     }
-    const dsuFind = (x: number): number => {
-      let r = x;
-      while (dsuParent[r] !== r) r = dsuParent[r];
-      let c = x;
-      while (c !== r) {
-        const nxt = dsuParent[c];
-        dsuParent[c] = r;
-        c = nxt;
-      }
-      return r;
-    };
-    const dsuUnion = (aIdx: number, bIdx: number): void => {
-      let ra = dsuFind(aIdx);
-      let rb = dsuFind(bIdx);
-      if (ra === rb) return;
-      if (dsuSize[ra] < dsuSize[rb]) {
-        const tmp = ra;
-        ra = rb;
-        rb = tmp;
-      }
-      if (dsuGrounded[ra] && !dsuGrounded[rb]) {
-        dsuGroundedTotal += dsuSize[rb];
-      } else if (!dsuGrounded[ra] && dsuGrounded[rb]) {
-        dsuGroundedTotal += dsuSize[ra];
-      }
-      dsuParent[rb] = ra;
-      dsuSize[ra] += dsuSize[rb];
-      dsuGrounded[ra] = (dsuGrounded[ra] | dsuGrounded[rb]) as 0 | 1;
-      if (dsuSize[ra] > dsuMaxSize) dsuMaxSize = dsuSize[ra];
-    };
 
     if (isZeroDistancePair) {
       for (let i = 0; i < n; i++) {
@@ -216,8 +292,8 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
           if (isZeroDistancePair(bodies[i], bodies[j])) {
             exactDist[i * n + j] = 0;
             exactDist[j * n + i] = 0;
-            addContactEdge(i, j);
-            dsuUnion(i, j);
+            linkConnectivityContactPair(adj, i, j);
+            mergeConnectivityDsuRoots(dsu, i, j);
           }
         }
       }
@@ -225,8 +301,8 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
     const nearPairs = collectBodyBroadphasePairs(aabbs, Math.max(0, contactTolMm));
     if (!needMaxAirGap && nearPairs.length > 1) {
       nearPairs.sort((p1, p2) => {
-        const g1 = (dsuGrounded[dsuFind(p1[0])] ^ dsuGrounded[dsuFind(p1[1])]);
-        const g2 = (dsuGrounded[dsuFind(p2[0])] ^ dsuGrounded[dsuFind(p2[1])]);
+        const g1 = dsu.grounded[findConnectivityDsuRoot(dsu.parent, p1[0])] ^ dsu.grounded[findConnectivityDsuRoot(dsu.parent, p1[1])];
+        const g2 = dsu.grounded[findConnectivityDsuRoot(dsu.parent, p2[0])] ^ dsu.grounded[findConnectivityDsuRoot(dsu.parent, p2[1])];
         if (g1 !== g2) return g2 - g1;
         const d1 = bodyAabbGapMm(aabbs[p1[0]], aabbs[p1[1]]) ?? 0;
         const d2 = bodyAabbGapMm(aabbs[p2[0]], aabbs[p2[1]]) ?? 0;
@@ -235,22 +311,22 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
     }
     for (let k = 0; k < nearPairs.length; k++) {
       if (!needMaxAirGap) {
-        if (dsuAnyValidZ && dsuAnyGrounded && dsuGroundedTotal === n) break;
-        if (!dsuAnyValidZ && dsuMaxSize === n) break;
+        if (dsu.anyValidZ && dsu.anyGrounded && dsu.groundedTotal === n) break;
+        if (!dsu.anyValidZ && dsu.maxSize === n) break;
       }
       const i = nearPairs[k][0];
       const j = nearPairs[k][1];
       if (exactDist[i * n + j] === 0) continue;
       if (!needMaxAirGap) {
-        const ri = dsuFind(i);
-        const rj = dsuFind(j);
+        const ri = findConnectivityDsuRoot(dsu.parent, i);
+        const rj = findConnectivityDsuRoot(dsu.parent, j);
         if (ri === rj) continue;
-        if (dsuAnyValidZ && dsuAnyGrounded && dsuGrounded[ri] && dsuGrounded[rj]) continue;
+        if (dsu.anyValidZ && dsu.anyGrounded && dsu.grounded[ri] && dsu.grounded[rj]) continue;
       }
-      const d = measureExactPair(i, j);
+      const d = measureConnectivityExactPairMm(bodies, n, exactDist, unmeasurable, measurePairCached, isZeroDistancePair, i, j);
       if (d <= contactTolMm) {
-        addContactEdge(i, j);
-        dsuUnion(i, j);
+        linkConnectivityContactPair(adj, i, j);
+        mergeConnectivityDsuRoots(dsu, i, j);
       }
     }
   } else {
@@ -259,16 +335,16 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
         if (isZeroDistancePair?.(bodies[i], bodies[j])) {
           exactDist[i * n + j] = 0;
           exactDist[j * n + i] = 0;
-          addContactEdge(i, j);
+          linkConnectivityContactPair(adj, i, j);
           continue;
         }
         const boxGap = bodyAabbGapMm(bodies[i].aabb, bodies[j].aabb);
         if (boxGap !== null && boxGap > contactTolMm) {
           continue;
         }
-        const d = measureExactPair(i, j);
+        const d = measureConnectivityExactPairMm(bodies, n, exactDist, unmeasurable, measurePairCached, isZeroDistancePair, i, j);
         if (d <= contactTolMm) {
-          addContactEdge(i, j);
+          linkConnectivityContactPair(adj, i, j);
         }
       }
     }
@@ -319,14 +395,6 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
   // Every pair with boxGap <= contactTolMm was already measured in Step 1, so inside touching
   // components (minExact === 0) zero extra narrowphase calls occur; across disconnected clusters,
   // only cut pairs whose conservative AABB lower bound can beat the current best cut are measured.
-  const pairLowerBound = (i: number, j: number): number => {
-    const idx = i * n + j;
-    const ex = exactDist[idx];
-    if (ex >= 0) return ex;
-    if (unmeasurable[idx]) return Infinity;
-    return bodyAabbGapMm(bodies[i].aabb, bodies[j].aabb) ?? 0;
-  };
-
   const inMst = new Uint8Array(n);
   const treeNodes: number[] = [];
   const minExact = new Float64Array(n).fill(Infinity);
@@ -334,33 +402,6 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
   const minLowerSrc = new Int32Array(n).fill(-1);
   minExact[0] = 0;
   minLower[0] = 0;
-
-  const refreshNodeBounds = (v: number): void => {
-    let bestEx = Infinity;
-    let bestLo = Infinity;
-    let bestSrc = -1;
-    for (let ti = 0; ti < treeNodes.length; ti++) {
-      const w = treeNodes[ti];
-      const idx = w * n + v;
-      const ex = exactDist[idx];
-      if (ex >= 0) {
-        if (ex < bestEx) bestEx = ex;
-        if (ex < bestLo) {
-          bestLo = ex;
-          bestSrc = w;
-        }
-      } else if (!unmeasurable[idx]) {
-        const lo = bodyAabbGapMm(bodies[w].aabb, bodies[v].aabb) ?? 0;
-        if (lo < bestLo) {
-          bestLo = lo;
-          bestSrc = w;
-        }
-      }
-    }
-    minExact[v] = bestEx;
-    minLower[v] = bestLo;
-    minLowerSrc[v] = bestSrc;
-  };
 
   let maxAirGapMm = 0;
   for (let step = 0; step < n; step++) {
@@ -387,8 +428,8 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
       if (src < 0) {
         throw new Error('Disconnected or unmeasurable body pair encountered during max_air_gap check');
       }
-      measureExactPair(src, cand);
-      refreshNodeBounds(cand);
+      measureConnectivityExactPairMm(bodies, n, exactDist, unmeasurable, measurePairCached, isZeroDistancePair, src, cand);
+      refreshConnectivityMstNodeBounds(bodies, n, treeNodes, exactDist, unmeasurable, minExact, minLower, minLowerSrc, cand);
     }
     inMst[u] = 1;
     treeNodes.push(u);
@@ -400,7 +441,7 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
       if (ex >= 0 && ex < minExact[v]) {
         minExact[v] = ex;
       }
-      const lo = pairLowerBound(u, v);
+      const lo = connectivityMstPairLowerBound(bodies, n, exactDist, unmeasurable, u, v);
       if (lo < minLower[v]) {
         minLower[v] = lo;
         minLowerSrc[v] = u;

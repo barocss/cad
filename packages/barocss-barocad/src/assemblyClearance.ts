@@ -4,6 +4,7 @@ import {
   booleanAnalytic,
   brepMassProperties,
   measureMinClearance,
+  type Brep,
   type EvalResult,
 } from '@barocss/cad-model/engine';
 import type { BodyRecord } from './compiler/types.js';
@@ -189,6 +190,33 @@ function isBooleanBudgetError(err: unknown): boolean {
   return /BOOLEAN_BUDGET_EXCEEDED|budget/i.test(msg);
 }
 
+function tryCertifyCurvedClearanceDisjoint(
+  a: PreparedBody,
+  b: PreparedBody,
+  brepA: Brep,
+  brepB: Brep,
+  hasCurved: boolean,
+  touchTol: number,
+  exactBudgetState: ExactBudgetState | undefined,
+): MeasuredPairResult | null {
+  if (!hasCurved) return null;
+  if ((a.bvh?.triCount ?? 0) + (b.bvh?.triCount ?? 0) > 40_000) return null;
+  if (exactBudgetState && exactBudgetState.spentMs + 250 >= exactBudgetState.limitMs) return null;
+  const certT0 = exactBudgetState ? nowMs() : 0;
+  const certRes = measureMinClearance(brepA, brepB, {
+    touchToleranceMm: touchTol,
+    exactCurvedBoolean: true,
+    computeExactVolume: false,
+    segmentsPerQuarter: 12,
+    pairBudgetMs: 1,
+  });
+  if (exactBudgetState) exactBudgetState.spentMs += nowMs() - certT0;
+  if (!certRes.interfering && certRes.exactBooleanChecked && (certRes.exactIntersectionVolumeMm3 ?? 0) === 0) {
+    return { minClearanceMm: Math.max(0, certRes.minClearanceMm), interferenceVolumeMm3: 0, interfering: false };
+  }
+  return null;
+}
+
 function measurePreparedPair(
   a: PreparedBody,
   b: PreparedBody,
@@ -266,27 +294,9 @@ function measurePreparedPair(
   // exact B-Rep intersection directly without re-tessellating high-poly bodies inside measureMinClearance.
   if (bvhProvedOverlap) {
     const hasCurved = brepHasCurvedFace(brepA) || brepHasCurvedFace(brepB);
-    const tryCertifyCurvedClear = (): MeasuredPairResult | null => {
-      if (!hasCurved) return null;
-      if ((a.bvh?.triCount ?? 0) + (b.bvh?.triCount ?? 0) > 40_000) return null;
-      if (exactBudgetState && exactBudgetState.spentMs + 250 >= exactBudgetState.limitMs) return null;
-      const certT0 = exactBudgetState ? nowMs() : 0;
-      const certRes = measureMinClearance(brepA, brepB, {
-        touchToleranceMm: touchTol,
-        exactCurvedBoolean: true,
-        computeExactVolume: false,
-        segmentsPerQuarter: 12,
-        pairBudgetMs: 1,
-      });
-      if (exactBudgetState) exactBudgetState.spentMs += nowMs() - certT0;
-      if (!certRes.interfering && certRes.exactBooleanChecked && (certRes.exactIntersectionVolumeMm3 ?? 0) === 0) {
-        return { minClearanceMm: Math.max(0, certRes.minClearanceMm), interferenceVolumeMm3: 0, interfering: false };
-      }
-      return null;
-    };
     const facePairProduct = brepA.faces.length * brepB.faces.length;
     if (facePairProduct > 4096 && hasCurved) {
-      const certified = tryCertifyCurvedClear();
+      const certified = tryCertifyCurvedClearanceDisjoint(a, b, brepA, brepB, hasCurved, touchTol, exactBudgetState);
       if (certified) return certified;
       if (exactBudgetState) {
         exactBudgetState.deferredCount++;
@@ -321,7 +331,7 @@ function measurePreparedPair(
     } catch (err) {
       if (exactBudgetState) exactBudgetState.spentMs += nowMs() - stage2T0;
       if (isBooleanBudgetError(err)) {
-        const certified = tryCertifyCurvedClear();
+        const certified = tryCertifyCurvedClearanceDisjoint(a, b, brepA, brepB, hasCurved, touchTol, exactBudgetState);
         if (certified) return certified;
         if (exactBudgetState) {
           exactBudgetState.deferredCount++;
@@ -391,6 +401,122 @@ function measurePreparedPair(
   };
 }
 
+interface ClearanceSweepRunContext {
+  readonly bodies: readonly PreparedBody[];
+  readonly excludeIntraFrame: boolean;
+  readonly ignored: ReadonlySet<string>;
+  readonly touchTol: number;
+  readonly tightClearanceMm: number;
+  readonly interferenceVolTol: number;
+  readonly segmentsPerQuarter: number | undefined;
+  readonly effectivePairBudgetMs: number | undefined;
+  readonly explicitPairBudget: boolean;
+  readonly maxDistanceMm: number | undefined;
+  readonly exactBudgetState: ExactBudgetState | undefined;
+  readonly pairMeasureCache: Map<string, AssemblyQueryPairMeasurement>;
+  readonly coplanarPairs: [number, number][];
+  readonly pairs: AssemblyPairClearance[];
+  readonly overlappingPairs: AssemblyPairClearance[];
+  readonly containedPairs: AssemblyPairClearance[];
+  readonly tightClearancePairs: AssemblyPairClearance[];
+  minClearanceMm: number;
+  totalInterferenceVolumeMm3: number;
+  hasInterference: boolean;
+}
+
+function isEligibleAssemblyClearancePair(ctx: ClearanceSweepRunContext, a: PreparedBody, b: PreparedBody): boolean {
+  if (ctx.excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) return false;
+  if (isSurfaceDecalBody(a) || isSurfaceDecalBody(b)) return false;
+  if (ctx.ignored.has(pairSetKey(a.id, b.id)) || ctx.ignored.has(pairSetKey(a.key, b.key))) return false;
+  return true;
+}
+
+function evaluateEligibleAssemblyClearancePair(
+  ctx: ClearanceSweepRunContext,
+  i: number,
+  j: number,
+): AssemblyPairClearance | null {
+  const a = ctx.bodies[i];
+  const b = ctx.bodies[j];
+  if (!isEligibleAssemblyClearancePair(ctx, a, b)) return null;
+  if (aabbGapMm(a.aabb, b.aabb) <= 0.05) ctx.coplanarPairs.push([i, j]);
+  const measured = measurePreparedPair(
+    a,
+    b,
+    ctx.touchTol,
+    ctx.interferenceVolTol,
+    ctx.segmentsPerQuarter,
+    ctx.effectivePairBudgetMs,
+    ctx.maxDistanceMm,
+    ctx.exactBudgetState,
+    ctx.tightClearanceMm,
+    ctx.explicitPairBudget,
+  );
+  if (!measured) return null;
+  ctx.pairMeasureCache.set(pairSetKey(a.key, b.key), measured);
+  let status: BarocadClearanceStatus;
+  let opticalContainmentHint: string | undefined;
+  if (measured.interfering) {
+    const hasMeasuredExactVol =
+      !measured.volumeDeferred && !measured.exactVolumeDeferred && measured.exactVolumeStatus === 'measured';
+    const aVolEnclosed = isVolumetricallyContained(a, b, measured);
+    const bVolEnclosed = isVolumetricallyContained(b, a, measured);
+    const aStrict = a.isTransmissive && aabbStrictlyEncloses(a.aabb, b.aabb, ctx.touchTol) && (!hasMeasuredExactVol || aVolEnclosed);
+    const bStrict = b.isTransmissive && aabbStrictlyEncloses(b.aabb, a.aabb, ctx.touchTol) && (!hasMeasuredExactVol || bVolEnclosed);
+    const aOpticalLiquid = a.transmission >= 0.85 && b.transmission > 0.3 && aVolEnclosed;
+    const bOpticalLiquid = b.transmission >= 0.85 && a.transmission > 0.3 && bVolEnclosed;
+    if (aStrict || bStrict || aOpticalLiquid || bOpticalLiquid) {
+      status = 'contained';
+      const outer = (aStrict || aOpticalLiquid) ? a : b;
+      const inner = (aStrict || aOpticalLiquid) ? b : a;
+      if (aOpticalLiquid || bOpticalLiquid) {
+        opticalContainmentHint = `Solid high-transmission optical body "${outer.id}" encloses transmissive liquid "${inner.id}"; consider shell or hollow_fill for an explicit hollow cavity.`;
+      }
+    } else {
+      status = 'interference';
+    }
+  } else if (measured.minClearanceMm <= ctx.touchTol) {
+    status = 'touching';
+  } else if (measured.minClearanceMm < ctx.tightClearanceMm) {
+    status = 'tight';
+  } else {
+    status = 'clear';
+  }
+  const isDeferred = Boolean(measured.volumeDeferred || measured.exactVolumeDeferred);
+  const isUnmeasured = Boolean(isDeferred || measured.exactVolumeStatus === 'unavailable');
+  const entry: AssemblyPairClearance = {
+    bodyA: a.id,
+    bodyB: b.id,
+    minClearanceMm: measured.minClearanceMm,
+    interferenceVolumeMm3: measured.interferenceVolumeMm3,
+    status,
+    ...(opticalContainmentHint ? { opticalContainmentHint } : {}),
+    ...(measured.volumeDeferred ? { volumeDeferred: true } : {}),
+    ...(isDeferred ? { exactVolumeDeferred: true } : {}),
+    ...(status === 'interference' && measured.exactVolumeStatus ? {
+      exactVolumeStatus: measured.exactVolumeStatus,
+      exactVolumeMm3: isUnmeasured ? null : measured.interferenceVolumeMm3,
+    } : {}),
+  };
+  if (status !== 'contained' && entry.minClearanceMm < ctx.minClearanceMm) {
+    ctx.minClearanceMm = entry.minClearanceMm;
+  }
+  return entry;
+}
+
+function appendClassifiedClearancePairEntry(ctx: ClearanceSweepRunContext, entry: AssemblyPairClearance): void {
+  ctx.pairs.push(entry);
+  if (entry.status === 'interference') {
+    ctx.hasInterference = true;
+    ctx.overlappingPairs.push(entry);
+    ctx.totalInterferenceVolumeMm3 += entry.interferenceVolumeMm3;
+  } else if (entry.status === 'contained') {
+    ctx.containedPairs.push(entry);
+  } else if (entry.status === 'tight') {
+    ctx.tightClearancePairs.push(entry);
+  }
+}
+
 /**
  * Analyzes pairwise minimum Euclidean clearance (mm) and exact Boolean intersection volume (mm³)
  * across all compiled solid/sheet bodies using AABB broadphase and `@barocss/cad` `measureMinClearance`.
@@ -447,103 +573,41 @@ export function analyzeBarocadAssemblyClearance(
     };
   }
 
-  const pairs: AssemblyPairClearance[] = [];
-  const overlappingPairs: AssemblyPairClearance[] = [];
-  const containedPairs: AssemblyPairClearance[] = [];
-  const tightClearancePairs: AssemblyPairClearance[] = [];
-  const pairMeasureCache = new Map<string, AssemblyQueryPairMeasurement>();
-  let minClearanceMm = Infinity;
-  let totalInterferenceVolumeMm3 = 0;
-  let hasInterference = false;
-
   const excludeIntraFrame = options.excludeIntraFrame !== false;
   const effectivePairBudgetMs = pairBudgetMs ?? (bodies.length >= 32 ? 150 : undefined);
   const maxExactBooleanMs = validatePositiveFiniteOption(options.maxExactBooleanMs, 'maxExactBooleanMs');
   const exactBudgetState: ExactBudgetState | undefined = (maxExactBooleanMs !== undefined || bodies.length >= 32)
     ? { limitMs: maxExactBooleanMs ?? 15_000, spentMs: 0, deferredCount: 0, budgetExceeded: false }
     : undefined;
-  const isEligiblePair = (a: PreparedBody, b: PreparedBody): boolean => {
-    if (excludeIntraFrame && a.frameRootIdx !== undefined && a.frameRootIdx === b.frameRootIdx) return false;
-    if (isSurfaceDecalBody(a) || isSurfaceDecalBody(b)) return false;
-    if (ignored.has(pairSetKey(a.id, b.id)) || ignored.has(pairSetKey(a.key, b.key))) return false;
-    return true;
-  };
-  const coplanarPairs: [number, number][] = [];
-  const evaluateEligiblePair = (i: number, j: number): AssemblyPairClearance | null => {
-    const a = bodies[i];
-    const b = bodies[j];
-    if (!isEligiblePair(a, b)) return null;
-    if (aabbGapMm(a.aabb, b.aabb) <= 0.05) coplanarPairs.push([i, j]);
-    const measured = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs, maxDistanceMm, exactBudgetState, tightClearanceMm, pairBudgetMs !== undefined);
-    if (!measured) return null;
-    pairMeasureCache.set(pairSetKey(a.key, b.key), measured);
-    let status: BarocadClearanceStatus;
-    let opticalContainmentHint: string | undefined;
-    if (measured.interfering) {
-      const hasMeasuredExactVol =
-        !measured.volumeDeferred && !measured.exactVolumeDeferred && measured.exactVolumeStatus === 'measured';
-      const aVolEnclosed = isVolumetricallyContained(a, b, measured);
-      const bVolEnclosed = isVolumetricallyContained(b, a, measured);
-      const aStrict = a.isTransmissive && aabbStrictlyEncloses(a.aabb, b.aabb, touchTol) && (!hasMeasuredExactVol || aVolEnclosed);
-      const bStrict = b.isTransmissive && aabbStrictlyEncloses(b.aabb, a.aabb, touchTol) && (!hasMeasuredExactVol || bVolEnclosed);
-      const aOpticalLiquid = a.transmission >= 0.85 && b.transmission > 0.3 && aVolEnclosed;
-      const bOpticalLiquid = b.transmission >= 0.85 && a.transmission > 0.3 && bVolEnclosed;
-      if (aStrict || bStrict || aOpticalLiquid || bOpticalLiquid) {
-        status = 'contained';
-        const outer = (aStrict || aOpticalLiquid) ? a : b;
-        const inner = (aStrict || aOpticalLiquid) ? b : a;
-        if (aOpticalLiquid || bOpticalLiquid) {
-          opticalContainmentHint = `Solid high-transmission optical body "${outer.id}" encloses transmissive liquid "${inner.id}"; consider shell or hollow_fill for an explicit hollow cavity.`;
-        }
-      } else {
-        status = 'interference';
-      }
-    } else if (measured.minClearanceMm <= touchTol) {
-      status = 'touching';
-    } else if (measured.minClearanceMm < tightClearanceMm) {
-      status = 'tight';
-    } else {
-      status = 'clear';
-    }
-    const isDeferred = Boolean(measured.volumeDeferred || measured.exactVolumeDeferred);
-    const isUnmeasured = Boolean(isDeferred || measured.exactVolumeStatus === 'unavailable');
-    const entry: AssemblyPairClearance = {
-      bodyA: a.id,
-      bodyB: b.id,
-      minClearanceMm: measured.minClearanceMm,
-      interferenceVolumeMm3: measured.interferenceVolumeMm3,
-      status,
-      ...(opticalContainmentHint ? { opticalContainmentHint } : {}),
-      ...(measured.volumeDeferred ? { volumeDeferred: true } : {}),
-      ...(isDeferred ? { exactVolumeDeferred: true } : {}),
-      ...(status === 'interference' && measured.exactVolumeStatus ? {
-        exactVolumeStatus: measured.exactVolumeStatus,
-        exactVolumeMm3: isUnmeasured ? null : measured.interferenceVolumeMm3,
-      } : {}),
-    };
-    if (status !== 'contained' && entry.minClearanceMm < minClearanceMm) {
-      minClearanceMm = entry.minClearanceMm;
-    }
-    return entry;
-  };
-  const recordPairEntry = (entry: AssemblyPairClearance): void => {
-    pairs.push(entry);
-    if (entry.status === 'interference') {
-      hasInterference = true;
-      overlappingPairs.push(entry);
-      totalInterferenceVolumeMm3 += entry.interferenceVolumeMm3;
-    } else if (entry.status === 'contained') {
-      containedPairs.push(entry);
-    } else if (entry.status === 'tight') {
-      tightClearancePairs.push(entry);
-    }
+
+  const sweepCtx: ClearanceSweepRunContext = {
+    bodies,
+    excludeIntraFrame,
+    ignored,
+    touchTol,
+    tightClearanceMm,
+    interferenceVolTol,
+    segmentsPerQuarter,
+    effectivePairBudgetMs,
+    explicitPairBudget: pairBudgetMs !== undefined,
+    maxDistanceMm,
+    exactBudgetState,
+    pairMeasureCache: new Map<string, AssemblyQueryPairMeasurement>(),
+    coplanarPairs: [],
+    pairs: [],
+    overlappingPairs: [],
+    containedPairs: [],
+    tightClearancePairs: [],
+    minClearanceMm: Infinity,
+    totalInterferenceVolumeMm3: 0,
+    hasInterference: false,
   };
 
   if (maxDistanceMm !== undefined) {
     const candidatePairs = collectBodyBroadphasePairs(bodies.map((b) => b.aabb), Math.max(maxDistanceMm, touchTol));
     for (let k = 0; k < candidatePairs.length; k++) {
-      const entry = evaluateEligiblePair(candidatePairs[k][0], candidatePairs[k][1]);
-      if (entry) recordPairEntry(entry);
+      const entry = evaluateEligibleAssemblyClearancePair(sweepCtx, candidatePairs[k][0], candidatePairs[k][1]);
+      if (entry) appendClassifiedClearancePairEntry(sweepCtx, entry);
     }
   } else {
     // Default mode (#6485): AABB broadphase + distance-sorted early-exit.
@@ -568,18 +632,18 @@ export function analyzeBarocadAssemblyClearance(
       const { i, j } = nearWithGap[k];
       const flatIdx = i * bodyCount + j;
       visitedFlags[flatIdx] = 1;
-      evaluatedByIndex.set(flatIdx, evaluateEligiblePair(i, j));
+      evaluatedByIndex.set(flatIdx, evaluateEligibleAssemblyClearancePair(sweepCtx, i, j));
     }
 
-    if (minClearanceMm > nearCutoffMm) {
+    if (sweepCtx.minClearanceMm > nearCutoffMm) {
       const farCandidates: { i: number; j: number; gap: number }[] = [];
       for (let i = 0; i < bodyCount; i++) {
         for (let j = i + 1; j < bodyCount; j++) {
           const flatIdx = i * bodyCount + j;
           if (visitedFlags[flatIdx]) continue;
-          if (!isEligiblePair(bodies[i], bodies[j])) continue;
+          if (!isEligibleAssemblyClearancePair(sweepCtx, bodies[i], bodies[j])) continue;
           const gap = aabbGapMm(bodyAabbs[i], bodyAabbs[j]);
-          if (gap < minClearanceMm) {
+          if (gap < sweepCtx.minClearanceMm) {
             farCandidates.push({ i, j, gap });
           }
         }
@@ -587,10 +651,10 @@ export function analyzeBarocadAssemblyClearance(
       farCandidates.sort((x, y) => x.gap - y.gap || x.i - y.i || x.j - y.j);
       for (let k = 0; k < farCandidates.length; k++) {
         const { i, j, gap } = farCandidates[k];
-        if (gap >= minClearanceMm) break; // Certified early-exit: trueClearance >= gap >= minClearanceMm
+        if (gap >= sweepCtx.minClearanceMm) break; // Certified early-exit: trueClearance >= gap >= minClearanceMm
         const flatIdx = i * bodyCount + j;
         visitedFlags[flatIdx] = 1;
-        evaluatedByIndex.set(flatIdx, evaluateEligiblePair(i, j));
+        evaluatedByIndex.set(flatIdx, evaluateEligibleAssemblyClearancePair(sweepCtx, i, j));
       }
     }
 
@@ -598,15 +662,15 @@ export function analyzeBarocadAssemblyClearance(
       for (let j = i + 1; j < bodyCount; j++) {
         const a = bodies[i];
         const b = bodies[j];
-        if (!isEligiblePair(a, b)) continue;
+        if (!isEligibleAssemblyClearancePair(sweepCtx, a, b)) continue;
         const flatIdx = i * bodyCount + j;
         if (visitedFlags[flatIdx]) {
           const entry = evaluatedByIndex.get(flatIdx);
-          if (entry) recordPairEntry(entry);
+          if (entry) appendClassifiedClearancePairEntry(sweepCtx, entry);
         } else {
           const boxGap = aabbGapMm(bodyAabbs[i], bodyAabbs[j]);
-          if (boxGap < minClearanceMm) minClearanceMm = boxGap;
-          recordPairEntry({
+          if (boxGap < sweepCtx.minClearanceMm) sweepCtx.minClearanceMm = boxGap;
+          appendClassifiedClearancePairEntry(sweepCtx, {
             bodyA: a.id,
             bodyB: b.id,
             minClearanceMm: boxGap,
@@ -618,8 +682,8 @@ export function analyzeBarocadAssemblyClearance(
     }
   }
 
-  const coplanarOverlaps = detectCoplanarOverlaps(bodies, coplanarPairs);
-  const deferredPairs = overlappingPairs.filter(
+  const coplanarOverlaps = detectCoplanarOverlaps(bodies, sweepCtx.coplanarPairs);
+  const deferredPairs = sweepCtx.overlappingPairs.filter(
     (p) => p.volumeDeferred || p.exactVolumeDeferred || p.exactVolumeStatus === 'deferred_budget',
   );
   const exactVolumeDeferredCount = Math.max(deferredPairs.length, exactBudgetState?.deferredCount ?? 0);
@@ -634,9 +698,9 @@ export function analyzeBarocadAssemblyClearance(
       `Exact interference volume deferred on ${exactVolumeDeferredCount} colliding pair(s) (complexity cap or budget): ${deferredList}. Reported interferenceVolumeMm3=0 does not imply zero collision.`,
     );
   }
-  const touchingPairs = pairs.filter((p) => p.status === 'touching');
-  const volumetricInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 > 0).length;
-  const unresolvedInterferenceCount = overlappingPairs.filter((p) => p.interferenceVolumeMm3 <= 0).length;
+  const touchingPairs = sweepCtx.pairs.filter((p) => p.status === 'touching');
+  const volumetricInterferenceCount = sweepCtx.overlappingPairs.filter((p) => p.interferenceVolumeMm3 > 0).length;
+  const unresolvedInterferenceCount = sweepCtx.overlappingPairs.filter((p) => p.interferenceVolumeMm3 <= 0).length;
   const connectivity = computeAssemblyConnectivity(
     structuralBodies,
     (a, b) => {
@@ -644,7 +708,7 @@ export function analyzeBarocadAssemblyClearance(
         return { minClearanceMm: 0, interferenceVolumeMm3: 0, interfering: false };
       }
       const k = pairSetKey(a.key, b.key);
-      const cached = pairMeasureCache.get(k);
+      const cached = sweepCtx.pairMeasureCache.get(k);
       if (cached) return cached;
       if (maxDistanceMm !== undefined) {
         const gap = aabbGapMm(a.aabb, b.aabb);
@@ -653,7 +717,7 @@ export function analyzeBarocadAssemblyClearance(
         }
       }
       const m = measurePreparedPair(a, b, touchTol, interferenceVolTol, segmentsPerQuarter, effectivePairBudgetMs);
-      if (m) pairMeasureCache.set(k, m);
+      if (m) sweepCtx.pairMeasureCache.set(k, m);
       return m;
     },
     DEFAULT_CONTACT_TOL_MM,
@@ -665,17 +729,17 @@ export function analyzeBarocadAssemblyClearance(
     },
   );
   return {
-    pairs,
-    overlappingPairs,
+    pairs: sweepCtx.pairs,
+    overlappingPairs: sweepCtx.overlappingPairs,
     touchingPairs,
     touchingCount: touchingPairs.length,
     volumetricInterferenceCount,
     unresolvedInterferenceCount,
-    containedPairs,
-    tightClearancePairs,
-    minClearanceMm: pairs.length === 0 || !Number.isFinite(minClearanceMm) ? null : minClearanceMm,
-    totalInterferenceVolumeMm3,
-    hasInterference,
+    containedPairs: sweepCtx.containedPairs,
+    tightClearancePairs: sweepCtx.tightClearancePairs,
+    minClearanceMm: sweepCtx.pairs.length === 0 || !Number.isFinite(sweepCtx.minClearanceMm) ? null : sweepCtx.minClearanceMm,
+    totalInterferenceVolumeMm3: sweepCtx.totalInterferenceVolumeMm3,
+    hasInterference: sweepCtx.hasInterference,
     floatingCount: connectivity.floatingParts,
     maxAirGapMm: connectivity.maxAirGapMm,
     ...(exactBudgetExceeded ? { exactBudgetExceeded: true } : {}),

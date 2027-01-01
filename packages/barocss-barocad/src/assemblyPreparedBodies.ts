@@ -263,6 +263,122 @@ function resolveEvalBodyConservativeAabb(
   return meshBox;
 }
 
+interface PreparedBodiesLoaderState {
+  readonly doc: StudioDoc;
+  readonly lazyBrepCache: Map<string, Brep | null>;
+  eagerBrepByKey: Map<string, Brep> | null;
+}
+
+function ensureDocEagerBrepMap(state: PreparedBodiesLoaderState): Map<string, Brep> {
+  if (!state.eagerBrepByKey) {
+    const map = new Map<string, Brep>();
+    for (const entry of partBrepsBarocadDocCached(state.doc)) {
+      map.set(entry.key, entry.brep);
+    }
+    state.eagerBrepByKey = map;
+  }
+  return state.eagerBrepByKey;
+}
+
+function resolvePreparedLazyBodyBrep(
+  state: PreparedBodiesLoaderState,
+  key: string,
+  nodeIdx: number | undefined,
+  targetSide: string,
+): Brep | null {
+  if (state.lazyBrepCache.has(key)) return state.lazyBrepCache.get(key)!;
+  if (state.eagerBrepByKey) {
+    const hit = state.eagerBrepByKey.get(key) ?? null;
+    state.lazyBrepCache.set(key, hit);
+    return hit;
+  }
+  let brep: Brep | null = null;
+  if (nodeIdx !== undefined) {
+    brep = extractSingleNodeBrep(state.doc, nodeIdx, targetSide, key);
+  }
+  if (!brep) {
+    brep = ensureDocEagerBrepMap(state).get(key) ?? null;
+  }
+  state.lazyBrepCache.set(key, brep);
+  return brep;
+}
+
+type EvaluatedDocBodyItem = Extract<EvalResult, { ok: true }>['bodies'][number];
+
+function appendLazyPreparedAssemblyBody(
+  out: PreparedBody[],
+  state: PreparedBodiesLoaderState,
+  needNarrowphase: boolean,
+  frameRootByKey: ReadonlyMap<string, number>,
+  bodyAppearances: Readonly<Record<string, { readonly transmission?: number; readonly opacity?: number }>> | undefined,
+  key: string,
+  id: string,
+  evalBody: EvaluatedDocBodyItem,
+): void {
+  const aabb = resolveEvalBodyConservativeAabb(evalBody);
+  if (!aabb) return;
+  const bvh = needNarrowphase ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
+  const volumeMm3 = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
+  const isClosed = volumeMm3 > 0;
+  const frameRootIdx = frameRootByKey.get(key);
+  const nodeIdx = evalBody.ref?.node;
+  const targetSide = evalBody.ref?.side ?? 'solid';
+  const decalOfKey = state.doc.render?.materials?.[`barocad:decal:${key}`];
+  out.push({
+    id,
+    key,
+    ...(nodeIdx !== undefined ? { nodeIdx } : {}),
+    getBrep: () => resolvePreparedLazyBodyBrep(state, key, nodeIdx, targetSide),
+    aabb,
+    bvh,
+    mesh: evalBody.mesh,
+    isClosed,
+    volumeMm3,
+    isTransmissive: isBodyTransmissive(state.doc, key, bodyAppearances),
+    transmission: getBodyTransmission(state.doc, key, bodyAppearances),
+    ...(decalOfKey ? { decalOfKey } : {}),
+    ...(frameRootIdx !== undefined ? { frameRootIdx } : {}),
+  });
+}
+
+function appendEagerPreparedAssemblyBody(
+  out: PreparedBody[],
+  doc: StudioDoc,
+  bodyByKey: ReadonlyMap<string, { readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>,
+  frameRootByKey: ReadonlyMap<string, number>,
+  bodyAppearances: Readonly<Record<string, { readonly transmission?: number; readonly opacity?: number }>> | undefined,
+  key: string,
+  id: string,
+  brep: Brep,
+): void {
+  const evalBody = bodyByKey.get(key);
+  const aabb = resolveConservativeAabb(brep, evalBody);
+  if (!aabb) return;
+  const bvh = evalBody ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
+  let volumeMm3 = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
+  if (volumeMm3 <= 0 && brep.shells.some((s) => s.closed)) {
+    const mpVol = brepMassProperties(brep, 1).volume;
+    if (Number.isFinite(mpVol) && mpVol > 0) volumeMm3 = mpVol;
+  }
+  const isClosed = volumeMm3 > 0;
+  const frameRootIdx = frameRootByKey.get(key);
+  const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
+  out.push({
+    id,
+    key,
+    getBrep: () => brep,
+    aabb,
+    bvh,
+    ...(evalBody ? { mesh: evalBody.mesh } : {}),
+    isClosed,
+    volumeMm3,
+    isTransmissive: isBodyTransmissive(doc, key, bodyAppearances),
+    transmission: getBodyTransmission(doc, key, bodyAppearances),
+    ...(decalOfKey ? { decalOfKey } : {}),
+    ...(frameRootIdx !== undefined ? { frameRootIdx } : {}),
+  });
+}
+
 export function buildPreparedBodiesFromDoc(
   doc: StudioDoc,
   evalRes: EvalResult | undefined,
@@ -272,69 +388,34 @@ export function buildPreparedBodiesFromDoc(
   const lazyBreps = typeof lazyOptions === 'boolean' ? lazyOptions : Boolean(lazyOptions.lazyBreps);
   const needNarrowphase = typeof lazyOptions === 'boolean' ? true : lazyOptions.needNarrowphase !== false;
   const docBodies = doc.bodies ?? {};
-  const lazyBrepCache = new Map<string, Brep | null>();
-  let eagerBrepByKey: Map<string, Brep> | null = null;
-  const ensureEagerBreps = (): Map<string, Brep> => {
-    if (!eagerBrepByKey) {
-      eagerBrepByKey = new Map<string, Brep>();
-      for (const entry of partBrepsBarocadDocCached(doc)) {
-        eagerBrepByKey.set(entry.key, entry.brep);
-      }
-    }
-    return eagerBrepByKey;
+  const loaderState: PreparedBodiesLoaderState = {
+    doc,
+    lazyBrepCache: new Map<string, Brep | null>(),
+    eagerBrepByKey: null,
   };
 
   if ((!needNarrowphase || lazyBreps) && evalRes?.ok && evalRes.bodies.length > 0) {
-    const bodyByKey = new Map<string, (typeof evalRes.bodies)[number]>();
+    const bodyByKey = new Map<string, EvaluatedDocBodyItem>();
     for (const b of evalRes.bodies) bodyByKey.set(b.key, b);
     const frameRootByKey = needNarrowphase
       ? buildFrameRootByBodyKey(doc, [...Object.keys(docBodies), ...bodyByKey.keys()])
       : new Map<string, number>();
     const out: PreparedBody[] = [];
     const seenKeys = new Set<string>();
-    const pushLazy = (key: string, id: string, evalBody: (typeof evalRes.bodies)[number]): void => {
-      const aabb = resolveEvalBodyConservativeAabb(evalBody);
-      if (!aabb) return;
-      const bvh = needNarrowphase ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
-      const volumeMm3 = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
-      const isClosed = volumeMm3 > 0;
-      const frameRootIdx = frameRootByKey.get(key);
-      const nodeIdx = evalBody.ref?.node;
-      const targetSide = evalBody.ref?.side ?? 'solid';
-      const getBrep = (): Brep | null => {
-        if (lazyBrepCache.has(key)) return lazyBrepCache.get(key)!;
-        if (eagerBrepByKey) {
-          const hit = eagerBrepByKey.get(key) ?? null;
-          lazyBrepCache.set(key, hit);
-          return hit;
-        }
-        let brep: Brep | null = null;
-        if (nodeIdx !== undefined) {
-          brep = extractSingleNodeBrep(doc, nodeIdx, targetSide, key);
-        }
-        if (!brep) {
-          brep = ensureEagerBreps().get(key) ?? null;
-        }
-        lazyBrepCache.set(key, brep);
-        return brep;
-      };
-      const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
-      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
-    };
     for (const [key, meta] of Object.entries(docBodies)) {
       const evalBody = bodyByKey.get(key);
       if (!evalBody) continue;
       seenKeys.add(key);
-      pushLazy(key, meta.name || key, evalBody);
+      appendLazyPreparedAssemblyBody(out, loaderState, needNarrowphase, frameRootByKey, bodyAppearances, key, meta.name || key, evalBody);
     }
     for (const [key, evalBody] of bodyByKey) {
       if (seenKeys.has(key)) continue;
-      pushLazy(key, key, evalBody);
+      appendLazyPreparedAssemblyBody(out, loaderState, needNarrowphase, frameRootByKey, bodyAppearances, key, key, evalBody);
     }
     return out;
   }
 
-  const brepByKey = ensureEagerBreps();
+  const brepByKey = ensureDocEagerBrepMap(loaderState);
   const bodyByKey = new Map<string, { readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
   if (evalRes?.ok) {
     for (const b of evalRes.bodies) {
@@ -344,30 +425,15 @@ export function buildPreparedBodiesFromDoc(
   const frameRootByKey = buildFrameRootByBodyKey(doc, [...Object.keys(docBodies), ...brepByKey.keys()]);
   const out: PreparedBody[] = [];
   const seenKeys = new Set<string>();
-  const pushBody = (key: string, id: string, brep: Brep): void => {
-    const evalBody = bodyByKey.get(key);
-    const aabb = resolveConservativeAabb(brep, evalBody);
-    if (!aabb) return;
-    const bvh = evalBody ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
-    let volumeMm3 = typeof evalBody?.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
-    if (volumeMm3 <= 0 && brep.shells.some((s) => s.closed)) {
-      const mpVol = brepMassProperties(brep, 1).volume;
-      if (Number.isFinite(mpVol) && mpVol > 0) volumeMm3 = mpVol;
-    }
-    const isClosed = volumeMm3 > 0;
-    const frameRootIdx = frameRootByKey.get(key);
-    const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
-    out.push({ id, key, getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
-  };
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);
     if (!brep) continue;
     seenKeys.add(key);
-    pushBody(key, meta.name || key, brep);
+    appendEagerPreparedAssemblyBody(out, doc, bodyByKey, frameRootByKey, bodyAppearances, key, meta.name || key, brep);
   }
   for (const [key, brep] of brepByKey) {
     if (seenKeys.has(key)) continue;
-    pushBody(key, key, brep);
+    appendEagerPreparedAssemblyBody(out, doc, bodyByKey, frameRootByKey, bodyAppearances, key, key, brep);
   }
   return out;
 }
