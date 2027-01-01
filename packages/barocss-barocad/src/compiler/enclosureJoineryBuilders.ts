@@ -19,6 +19,7 @@ import {
 } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
 import { resolveCylinderFaceOnTarget, resolveDogboneEdges } from './semanticRefHelpers.js';
+import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
 import {
   SHELL_OPEN_DIRS,
   type BodyRecord,
@@ -60,6 +61,21 @@ export function splitPairAndAsAlias(
   return { rest, aliasId };
 }
 
+export function resolvePlanarTargetFaceWithSlice(
+  ctx: SliceEvaluatorContext,
+  target: BodyRecord,
+  rawFace: string | undefined,
+  targetId: string,
+  construct: string,
+): { body: SliceBody; faceInfo: { name: string; centroid: [number, number, number]; normal?: [number, number, number] } } {
+  const slice = ctx.evaluateTargetSlice(target.nodeIdx);
+  if (!slice.ok) throw new Error(`${construct} failed on "${targetId}": ${slice.errorMessage}`);
+  return {
+    body: slice.body,
+    faceInfo: resolvePlanarSemanticFace(slice.body, rawFace ?? 'top', targetId, construct),
+  };
+}
+
 export function resolvePlanarTargetFace(
   ctx: SliceEvaluatorContext,
   target: BodyRecord,
@@ -67,31 +83,89 @@ export function resolvePlanarTargetFace(
   targetId: string,
   construct: string,
 ): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
-  const slice = ctx.evaluateTargetSlice(target.nodeIdx);
-  if (!slice.ok) throw new Error(`${construct} failed on "${targetId}": ${slice.errorMessage}`);
-  return resolvePlanarSemanticFace(slice.body, rawFace ?? 'top', targetId, construct);
+  return resolvePlanarTargetFaceWithSlice(ctx, target, rawFace, targetId, construct).faceInfo;
+}
+
+function projectPointToFaceUV(
+  p: readonly [number, number, number],
+  normal?: readonly [number, number, number],
+): [number, number] {
+  if (!normal) return [p[0], p[1]];
+  const ax = Math.abs(normal[0]);
+  const ay = Math.abs(normal[1]);
+  const az = Math.abs(normal[2]);
+  if (ax > 1 - 1e-6) return [p[1], p[2]];
+  if (ay > 1 - 1e-6) return [p[0], p[2]];
+  if (az > 1 - 1e-6) return [p[0], p[1]];
+  const h = Math.hypot(normal[0], normal[1]);
+  const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
+  const vAxis: [number, number, number] = [
+    normal[1] * uAxis[2] - normal[2] * uAxis[1],
+    normal[2] * uAxis[0] - normal[0] * uAxis[2],
+    normal[0] * uAxis[1] - normal[1] * uAxis[0],
+  ];
+  const d = p[0] * normal[0] + p[1] * normal[1] + p[2] * normal[2];
+  const rel: [number, number, number] = [p[0] - normal[0] * d, p[1] - normal[1] * d, p[2] - normal[2] * d];
+  return [dot3(rel, uAxis), dot3(rel, vAxis)];
 }
 
 function defaultFaceCenter2D(face: { centroid: readonly [number, number, number]; normal?: readonly [number, number, number] }): [number, number] {
-  const c = face.centroid;
-  const n = face.normal;
-  if (!n) return [c[0], c[1]];
-  const ax = Math.abs(n[0]);
-  const ay = Math.abs(n[1]);
-  const az = Math.abs(n[2]);
-  if (ax > 1 - 1e-6) return [c[1], c[2]];
-  if (ay > 1 - 1e-6) return [c[0], c[2]];
-  if (az > 1 - 1e-6) return [c[0], c[1]];
-  const h = Math.hypot(n[0], n[1]);
-  const uAxis: [number, number, number] = h > 1e-9 ? [-n[1] / h, n[0] / h, 0] : [1, 0, 0];
-  const vAxis: [number, number, number] = [
-    n[1] * uAxis[2] - n[2] * uAxis[1],
-    n[2] * uAxis[0] - n[0] * uAxis[2],
-    n[0] * uAxis[1] - n[1] * uAxis[0],
+  return projectPointToFaceUV(face.centroid, face.normal);
+}
+
+function computePlanarFaceUVBounds(
+  body: SliceBody,
+  faceName: string,
+  normal?: readonly [number, number, number],
+): { minU: number; maxU: number; minV: number; maxV: number } | null {
+  const base = faceName.split('#')[0];
+  const matchedIndices = new Set<number>();
+  for (let i = 0; i < body.mesh.faces.length; i++) {
+    const nm = body.mesh.faces[i].name;
+    if (nm && (nm === faceName || nm.split('#')[0] === base)) matchedIndices.add(i);
+  }
+  if (matchedIndices.size === 0) return null;
+  const pos = body.mesh.positions;
+  const fids = body.mesh.faceOfVertex;
+  let minU = Infinity;
+  let maxU = -Infinity;
+  let minV = Infinity;
+  let maxV = -Infinity;
+  const vCount = Math.floor(pos.length / 3);
+  for (let vi = 0; vi < vCount; vi++) {
+    if (fids && !matchedIndices.has(fids[vi])) continue;
+    const [u, v] = projectPointToFaceUV([pos[vi * 3], pos[vi * 3 + 1], pos[vi * 3 + 2]], normal);
+    if (u < minU) minU = u;
+    if (u > maxU) maxU = u;
+    if (v < minV) minV = v;
+    if (v > maxV) maxV = v;
+  }
+  if (!Number.isFinite(minU) || !Number.isFinite(minV)) return null;
+  return { minU, maxU, minV, maxV };
+}
+
+function resolveEnclosureCutoutCenter2D(
+  body: SliceBody,
+  faceInfo: { name: string; centroid: readonly [number, number, number]; normal?: readonly [number, number, number] },
+  rawAt: string | undefined,
+  env: Readonly<Record<string, number>>,
+  label: string,
+): [number, number] {
+  const fallback = defaultFaceCenter2D(faceInfo);
+  if (rawAt === undefined) return fallback;
+  const uv = parseCenter2D(rawAt, env, fallback, label);
+  const bounds = computePlanarFaceUVBounds(body, faceInfo.name, faceInfo.normal);
+  if (!bounds) return uv;
+  const eps = 1e-4;
+  const inBounds = (u: number, v: number): boolean =>
+    u >= bounds.minU - eps && u <= bounds.maxU + eps && v >= bounds.minV - eps && v <= bounds.maxV + eps;
+  if (inBounds(uv[0], uv[1])) return uv;
+  const shifted: [number, number] = [
+    Number((fallback[0] + uv[0]).toFixed(6)),
+    Number((fallback[1] + uv[1]).toFixed(6)),
   ];
-  const d = c[0] * n[0] + c[1] * n[1] + c[2] * n[2];
-  const rel: [number, number, number] = [c[0] - n[0] * d, c[1] - n[1] * d, c[2] - n[2] * d];
-  return [dot3(rel, uAxis), dot3(rel, vAxis)];
+  if (inBounds(shifted[0], shifted[1])) return shifted;
+  return uv;
 }
 
 export { splitTargetAndAsAlias };
@@ -221,6 +295,10 @@ export function resolvePlanarSemanticFace(
   construct: string,
 ): { name: string; centroid: [number, number, number]; normal?: [number, number, number] } {
   const cleaned = unquoteStr(rawFace);
+  if (isFaceSelectorDsl(cleaned)) {
+    const matchedName = evaluateFaceSelectorDsl(body.mesh, cleaned, targetId, construct)[0];
+    return resolvePlanarSemanticFace(body, matchedName, targetId, construct);
+  }
   const lower = cleaned.toLowerCase();
   const dirVec = WAVE7C_DIR_VECTORS[lower] ?? SHELL_OPEN_DIRS[lower] ?? SHEET_DIR_VECTORS[lower];
   if (dirVec) {
@@ -364,8 +442,8 @@ export function tryEmitEnclosureJoineryStatement(
     const collarWall = kv.collar_wall !== undefined ? parseStrictPositiveLength(kv.collar_wall, env, 'cable_grommet collar_wall') : undefined;
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'cable_grommet depth') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'cable_grommet angle') : undefined;
-    const faceInfo = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'cable_grommet');
-    const center = parseCenter2D(kv.at, env, defaultFaceCenter2D(faceInfo), 'cable_grommet at');
+    const { body: cgBody, faceInfo } = resolvePlanarTargetFaceWithSlice(ctx, target, kv.face, targetId, 'cable_grommet');
+    const center = resolveEnclosureCutoutCenter2D(cgBody, faceInfo, kv.at, env, 'cable_grommet at');
     const face = faceInfo.name;
     const node: ModelNode = {
       kind: 'cable-grommet',
@@ -430,19 +508,55 @@ export function tryEmitEnclosureJoineryStatement(
     });
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`connector_opening failed on "${targetId}": ${slice.errorMessage}`);
-    const faceInfo = resolvePlanarSemanticFace(slice.body, kv.face ?? 'top', targetId, 'connector_opening');
-    const center = kv.at !== undefined
-      ? parseVec3(kv.at, env, faceInfo.centroid, 'length', 'connector_opening at')
-      : faceInfo.centroid;
     const rotation = kv.rot !== undefined ? evalAngleExpr(kv.rot, env, 'connector_opening rot') : undefined;
-    const node: ModelNode = {
+    const buildConnNode = (fInfo: { name: string; centroid: [number, number, number] }): ModelNode => ({
       kind: 'connector-opening',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
-      face: faceInfo.name,
+      face: fInfo.name,
       row: rowId,
-      center,
+      center: kv.at !== undefined
+        ? parseVec3(kv.at, env, fInfo.centroid, 'length', 'connector_opening at')
+        : fInfo.centroid,
       ...(rotation !== undefined ? { rotation } : {}),
-    };
+    });
+    let node: ModelNode;
+    if (kv.face !== undefined) {
+      const faceInfo = resolvePlanarSemanticFace(slice.body, kv.face, targetId, 'connector_opening');
+      node = buildConnNode(faceInfo);
+    } else {
+      // Default to 'top' when solid, but automatically fall back to the largest planar side/bottom wall
+      // when 'top' is an open shell rim whose centroid cuts 0 mm^3 (#6542).
+      const topInfo = (() => {
+        try { return resolvePlanarSemanticFace(slice.body, 'top', targetId, 'connector_opening'); } catch { return null; }
+      })();
+      let chosenNode: ModelNode | undefined;
+      if (topInfo) {
+        const topNode = buildConnNode(topInfo);
+        if (ctx.tryExtraNodeSlice(topNode).ok) chosenNode = topNode;
+      }
+      if (!chosenNode) {
+        const wallCandidates: Array<{ info: { name: string; centroid: [number, number, number] }; area: number }> = [];
+        for (const dir of ['front', 'back', 'right', 'left', 'bottom'] as const) {
+          try {
+            const info = resolvePlanarSemanticFace(slice.body, dir, targetId, 'connector_opening');
+            if (wallCandidates.some((c) => c.info.name === info.name)) continue;
+            const df = slice.body.mesh.faces.find((f) => f.name === info.name);
+            wallCandidates.push({ info, area: df?.area ?? 0 });
+          } catch {
+            // candidate direction absent on target solid
+          }
+        }
+        wallCandidates.sort((a, b) => b.area - a.area);
+        for (const cand of wallCandidates) {
+          const candNode = buildConnNode(cand.info);
+          if (ctx.tryExtraNodeSlice(candNode).ok) {
+            chosenNode = candNode;
+            break;
+          }
+        }
+      }
+      node = chosenNode ?? buildConnNode(topInfo ?? resolvePlanarSemanticFace(slice.body, 'top', targetId, 'connector_opening'));
+    }
     const idx = emitProbeAndPush(ctx, node, 'connector_opening');
     finalizeTargetModifier(localBodies, targetId, outId, target, idx);
     return true;
@@ -505,8 +619,9 @@ export function tryEmitEnclosureJoineryStatement(
     const mountHoleSpacing = kv.mount_spacing !== undefined ? parseStrictPositiveLength(kv.mount_spacing, env, 'panel_cutout mount_spacing') : undefined;
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'panel_cutout depth') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'panel_cutout angle') : undefined;
-    const center = parseCenter2D(kv.at, env, [0, 0], 'panel_cutout at');
-    const face = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'panel_cutout').name;
+    const { body: pcBody, faceInfo: pcFaceInfo } = resolvePlanarTargetFaceWithSlice(ctx, target, kv.face, targetId, 'panel_cutout');
+    const center = resolveEnclosureCutoutCenter2D(pcBody, pcFaceInfo, kv.at, env, 'panel_cutout at');
+    const face = pcFaceInfo.name;
     const node: ModelNode = {
       kind: 'panel-cutout',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -547,8 +662,9 @@ export function tryEmitEnclosureJoineryStatement(
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'keyhole_slot depth') : undefined;
     const ledgeThickness = kv.ledge !== undefined ? parseStrictPositiveLength(kv.ledge, env, 'keyhole_slot ledge') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'keyhole_slot angle') : undefined;
-    const center = parseCenter2D(kv.at, env, [0, 0], 'keyhole_slot at');
-    const face = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'keyhole_slot').name;
+    const { body: ksBody, faceInfo: ksFaceInfo } = resolvePlanarTargetFaceWithSlice(ctx, target, kv.face, targetId, 'keyhole_slot');
+    const center = resolveEnclosureCutoutCenter2D(ksBody, ksFaceInfo, kv.at, env, 'keyhole_slot at');
+    const face = ksFaceInfo.name;
     const node: ModelNode = {
       kind: 'keyhole-slot',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -585,8 +701,9 @@ export function tryEmitEnclosureJoineryStatement(
     const slotLength = kv.len !== undefined ? parseStrictPositiveLength(kv.len, env, 'captive_nut_slot len') : undefined;
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'captive_nut_slot depth') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'captive_nut_slot angle') : undefined;
-    const center = parseCenter2D(kv.at, env, [0, 0], 'captive_nut_slot at');
-    const face = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'captive_nut_slot').name;
+    const { body: cnsBody, faceInfo: cnsFaceInfo } = resolvePlanarTargetFaceWithSlice(ctx, target, kv.face, targetId, 'captive_nut_slot');
+    const center = resolveEnclosureCutoutCenter2D(cnsBody, cnsFaceInfo, kv.at, env, 'captive_nut_slot at');
+    const face = cnsFaceInfo.name;
     const node: ModelNode = {
       kind: 'captive-nut-slot',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
@@ -624,8 +741,9 @@ export function tryEmitEnclosureJoineryStatement(
     const bridgeWidth = parseStrictPositiveLength(kv.bridge, env, 'living_hinge bridge');
     const depth = kv.depth !== undefined ? parseStrictPositiveLength(kv.depth, env, 'living_hinge depth') : undefined;
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'living_hinge angle') : undefined;
-    const center = parseCenter2D(kv.at, env, [0, 0], 'living_hinge at');
-    const face = resolvePlanarTargetFace(ctx, target, kv.face, targetId, 'living_hinge').name;
+    const { body: lhBody, faceInfo: lhFaceInfo } = resolvePlanarTargetFaceWithSlice(ctx, target, kv.face, targetId, 'living_hinge');
+    const center = resolveEnclosureCutoutCenter2D(lhBody, lhFaceInfo, kv.at, env, 'living_hinge at');
+    const face = lhFaceInfo.name;
     const node: ModelNode = {
       kind: 'living-hinge',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
