@@ -196,7 +196,7 @@ function extractLogicalFaces(body: SliceBody, brep?: Brep): LogicalFaceInfo {
   for (const face of body.mesh.faces) {
     if (!face.name) continue;
     const rawMembers = face.brepFaceNames && face.brepFaceNames.length > 0
-      ? face.brepFaceNames
+      ? face.brepFaceNames.filter(Boolean)
       : face.name.split('+').filter(Boolean);
     if (rawMembers.length === 0) continue;
     const uniqueLogical = [...new Set(rawMembers.map(stripShellSeamSuffix))];

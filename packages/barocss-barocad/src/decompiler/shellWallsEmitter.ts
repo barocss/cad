@@ -27,7 +27,7 @@ function dirOfFaceName(
     const memberNames = face.brepFaceNames && face.brepFaceNames.length > 0
       ? face.brepFaceNames
       : face.name.split('+');
-    const rawMembers = memberNames.map(stripShellSeamSuffix);
+    const rawMembers = [...new Set(memberNames.map(stripShellSeamSuffix).filter(Boolean))];
     if (rawMembers.length === 1 && rawMembers[0] === target) {
       return bestDirForNormal(face.normal);
     }

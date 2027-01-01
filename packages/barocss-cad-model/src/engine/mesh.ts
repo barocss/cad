@@ -476,7 +476,7 @@ export function bodyMesh(brep: Brep, _revision: number, quality = 8, readBoundar
     addFace(b, root, names.length === 1 ? names[0] : members.map(m => nameOf.get(m)!).join('+'), rootKind === 'planar' || flatRegion || flatNurbs ? 'plane' : 'curved', pos, nor, idx);
     const addedDisplayFace = b.faces[b.faces.length - 1];
     addedDisplayFace.brepFaceIndices = members.map(id => faceIndexById.get(id)!);
-    addedDisplayFace.brepFaceNames = members.map(id => nameOf.get(id)!).filter((n): n is string => Boolean(n));
+    addedDisplayFace.brepFaceNames = members.map(id => nameOf.get(id) ?? '');
     addedDisplayFace.isMergedDisplayFace = names.length > 1;
     const radialBore = radialBoreMembers && members.length === 2 && names.length === 1 && names[0].endsWith('.side0') &&
       members.every(id => nameOf.get(id) === names[0] + '#1' || nameOf.get(id) === names[0] + '#2');
