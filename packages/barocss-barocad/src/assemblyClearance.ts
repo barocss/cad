@@ -135,6 +135,7 @@ interface PreparedBody {
   readonly transmission: number;
   readonly decalOfKey?: string;
   readonly frameRootIdx?: number;
+  readonly isHollowContainer?: boolean;
 }
 
 function isSurfaceDecalBody(body: PreparedBody): boolean {
@@ -569,6 +570,31 @@ function buildFrameRootByBodyKey(doc: StudioDoc, candidateKeys: readonly string[
   return map;
 }
 
+function isNodeHollowContainer(nodes: readonly ModelNode[], startIdx: number | undefined): boolean {
+  if (startIdx === undefined || startIdx < 0 || startIdx >= nodes.length) return false;
+  const visited = new Set<number>();
+  let cur = startIdx;
+  while (cur >= 0 && cur < nodes.length && !visited.has(cur)) {
+    visited.add(cur);
+    const n = nodes[cur];
+    if (!n) break;
+    if (n.kind === 'shell') return true;
+    if (
+      n.kind === 'translate' ||
+      n.kind === 'rotate' ||
+      n.kind === 'scale' ||
+      n.kind === 'fillet' ||
+      n.kind === 'chamfer' ||
+      n.kind === 'draft'
+    ) {
+      cur = n.parent.node;
+      continue;
+    }
+    break;
+  }
+  return false;
+}
+
 function extractSingleNodeBrep(doc: StudioDoc, nodeIdx: number, targetSide: string, targetKey: string): Brep | null {
   const nodes = doc.nodes ?? [];
   if (nodeIdx < 0 || nodeIdx >= nodes.length) return null;
@@ -671,7 +697,8 @@ function buildPreparedBodiesFromDoc(
         return brep;
       };
       const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
-      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+      const isHollowContainer = isNodeHollowContainer(doc.nodes ?? [], nodeIdx);
+      out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep, aabb, bvh, mesh: evalBody.mesh, isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}), ...(isHollowContainer ? { isHollowContainer: true } : {}) });
     };
     for (const [key, meta] of Object.entries(docBodies)) {
       const evalBody = bodyByKey.get(key);
@@ -687,7 +714,7 @@ function buildPreparedBodiesFromDoc(
   }
 
   const brepByKey = ensureEagerBreps();
-  const bodyByKey = new Map<string, { readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
+  const bodyByKey = new Map<string, { readonly ref?: { readonly node?: number }; readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
   if (evalRes?.ok) {
     for (const b of evalRes.bodies) {
       bodyByKey.set(b.key, b);
@@ -709,7 +736,9 @@ function buildPreparedBodiesFromDoc(
     const isClosed = volumeMm3 > 0;
     const frameRootIdx = frameRootByKey.get(key);
     const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
-    out.push({ id, key, getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}) });
+    const nodeIdx = evalBody?.ref?.node;
+    const isHollowContainer = isNodeHollowContainer(doc.nodes ?? [], nodeIdx);
+    out.push({ id, key, ...(nodeIdx !== undefined ? { nodeIdx } : {}), getBrep: () => brep, aabb, bvh, ...(evalBody ? { mesh: evalBody.mesh } : {}), isClosed, volumeMm3, isTransmissive: isBodyTransmissive(doc, key, bodyAppearances), transmission: getBodyTransmission(doc, key, bodyAppearances), ...(decalOfKey ? { decalOfKey } : {}), ...(frameRootIdx !== undefined ? { frameRootIdx } : {}), ...(isHollowContainer ? { isHollowContainer: true } : {}) });
   };
   for (const [key, meta] of Object.entries(docBodies)) {
     const brep = brepByKey.get(key);

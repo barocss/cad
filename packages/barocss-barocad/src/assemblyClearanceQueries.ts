@@ -33,6 +33,10 @@ export interface PreparedAssemblyBodyRef {
     readonly maxZ: number;
   };
   readonly mesh?: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> };
+  /** True when the body originates from a hollow `shell` container node (supports open=top & clearance>0 cavity containment). */
+  readonly isHollowContainer?: boolean;
+  /** True for closed volumetric solids; false for zero-volume open reference sheets (`offset_surface`, `surface_patch`). */
+  readonly isClosed?: boolean;
 }
 
 /** Floor/contact Z tolerance (mm) used by `check grounded` (matches joint contact tol). */
@@ -147,11 +151,43 @@ function isBodyGrounded(body: PreparedAssemblyBodyRef): { valid: boolean; ground
  * grounded body are counted as floating; if the entire assembly hovers (no
  * grounded body at all), all bodies are counted as floating.
  */
+const CAVITY_ENCLOSE_TOL_MM = 1e-3;
+
+function enclosesInHollowCavity(outer: PreparedAssemblyBodyRef, inner: PreparedAssemblyBodyRef): boolean {
+  if (!outer.isHollowContainer || !outer.aabb || !inner.aabb) return false;
+  return (
+    outer.aabb.minX < inner.aabb.minX - CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.maxX > inner.aabb.maxX + CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.minY < inner.aabb.minY - CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.maxY > inner.aabb.maxY + CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.minZ < inner.aabb.minZ - CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.maxZ >= inner.aabb.maxZ - CAVITY_ENCLOSE_TOL_MM
+  );
+}
+
+/**
+ * Shared cavity-containment predicate used by both `analyzeBarocadAssemblyClearance`
+ * and `check floating_parts` (`#6543`). Recognizes a non-interfering inner body whose
+ * X/Y/Z extent lies inside a hollow `shell` container (including `open=top` tanks and
+ * `hollow_fill` bodies offset by `clearance > DEFAULT_CONTACT_TOL_MM`).
+ */
+export function isHollowContainedPair(
+  a: PreparedAssemblyBodyRef,
+  b: PreparedAssemblyBodyRef,
+  measured?: AssemblyQueryPairMeasurement | null,
+): boolean {
+  if (measured?.interfering) return false;
+  return enclosesInHollowCavity(a, b) || enclosesInHollowCavity(b, a);
+}
+
 export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
-  bodies: readonly TBody[],
+  rawBodies: readonly TBody[],
   measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
   contactTolMm = DEFAULT_CONTACT_TOL_MM,
 ): AssemblyConnectivityMetrics {
+  const bodies = rawBodies.some((b) => b.isClosed === true)
+    ? rawBodies.filter((b) => b.isClosed !== false)
+    : rawBodies;
   const n = bodies.length;
   if (n === 0) {
     return { floatingParts: 0, maxAirGapMm: 0 };
@@ -177,10 +213,11 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
           `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
         );
       }
-      const clamped = Math.max(0, d);
+      const hollowContained = isHollowContainedPair(bodies[i], bodies[j], m);
+      const clamped = hollowContained ? 0 : Math.max(0, d);
       dist[i][j] = clamped;
       dist[j][i] = clamped;
-      if (clamped <= contactTolMm) {
+      if (clamped <= contactTolMm || hollowContained) {
         adj[i].push(j);
         adj[j].push(i);
       }
