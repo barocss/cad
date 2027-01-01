@@ -2504,3 +2504,67 @@ test('#6461 coplanar boolean merged display faces fall back to owning feature ID
     assert.ok(f.originFeatureId !== 'n1' && f.originFeatureId !== 'n3', `merged face ${f.id} must credit boolean owner, got ${f.originFeatureId}`);
   }
 });
+
+test('#6539 sheet_path_flange from=<sketch> honors corner_r= (and auto-fillets sharp turns) on move/line, rect, polygon, and closed inline paths with exact round-trip', () => {
+  const cases: [string, string][] = [
+    [
+      'open move+line sketch on xz with explicit corner_r=6',
+      [
+        'sketch psk on xz at=[0, 10, 0]:',
+        '  move [0, 0]',
+        '  line [40, 0]',
+        '  line [40, 25]',
+        'sheet_path_flange rail from=psk t=1.5 r=2 width=10 len=16 corner_r=6 side=right',
+      ].join('\n'),
+    ],
+    [
+      'open move+line sketch without explicit corner_r auto-fillets sharp corner',
+      [
+        'sketch psk on xy:',
+        '  move [0, 0]',
+        '  line [45, 0]',
+        '  line [45, 35]',
+        'sheet_path_flange rail from=psk t=1.5 r=2 width=8 len=12 side=right',
+      ].join('\n'),
+    ],
+    [
+      'closed rect sketch with explicit corner_r=6',
+      [
+        'sketch rsk on xy:',
+        '  rect w=40 h=30',
+        'sheet_path_flange rail from=rsk t=1.5 r=2 width=8 len=14 corner_r=6',
+      ].join('\n'),
+    ],
+    [
+      'closed polygon sketch with explicit corner_r=7',
+      [
+        'sketch poly_sk on xy:',
+        '  polygon [[0, 0], [50, 0], [50, 36], [0, 36]]',
+        'sheet_path_flange rim from=poly_sk t=1.5 r=2 width=8 len=12 corner_r=7',
+      ].join('\n'),
+    ],
+    [
+      'closed move+line+close sketch with explicit corner_r=6',
+      [
+        'sketch cl_sk on xy:',
+        '  move [0, 0]',
+        '  line [44, 0]',
+        '  line [44, 32]',
+        '  line [0, 32]',
+        '  close',
+        'sheet_path_flange tray from=cl_sk t=1.5 r=2 width=8 len=12 corner_r=6',
+      ].join('\n'),
+    ],
+    [
+      'closed inline path=[...] closed=true with explicit corner_r=6',
+      'sheet_path_flange box_rim path=[[0, 0], [44, 0], [44, 32], [0, 32]] closed=true t=1.5 r=2 width=8 len=12 corner_r=6',
+    ],
+  ];
+
+  for (const [label, src] of cases) {
+    const res = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(res.ok, true, `sheet_path_flange #6539 [${label}] failed: ${res.errors.join('; ')}`);
+    assert.equal(res.bodyCount, 1, `sheet_path_flange #6539 [${label}] bodyCount`);
+    assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `sheet_path_flange #6539 [${label}] rtErr=${res.roundTripVolRelErr}`);
+  }
+});
