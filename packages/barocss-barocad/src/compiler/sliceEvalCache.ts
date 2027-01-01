@@ -1,491 +1,39 @@
 import { nowMs } from '../sharedHelpers.js';
-import { bodyKey, bodyNodeOf, emptyDoc, prefixDoc, type BodyRef, type ModelNode, type Side, type StudioDoc } from '@barocss/cad-model/doc';
+import { bodyKey, emptyDoc, prefixDoc, type BodyRef, type ModelNode, type Side, type StudioDoc } from '@barocss/cad-model/doc';
 import { evaluateDoc, partBreps, type Brep, type EvalResult } from '@barocss/cad-model/engine';
 import type { BarocadMaterialDef, BarocadSkippedBlend } from '../types.js';
 import { formatKernelEvalError, parseColor, parseIdent } from './parseHelpers.js';
 import { collectBearingsForNodes, collectDrivesForNodes, collectOringsForNodes, getUpstreamNodeRefs, remapNodeRefs } from './pathAndSweepBuilders.js';
 import { collectRingsForNodes } from './wave7bMechanicalBuilders.js';
 import { collectConnectorsForNodes } from './sheetAndFrameExtBuilders.js';
-import { remapBrepComponent, remapSliceBody, renameFaceAtom, renameNodePersistentRefs } from './sliceMeshRemap.js';
+import { renameNodePersistentRefs } from './sliceMeshRemap.js';
+import {
+  COMPONENT_EVAL_LRU,
+  SLICE_PROBE_LRU,
+  buildCanonicalSubgraph,
+  collectBrepDataByBodyKey,
+  collectCanonicalBrepsAndFaces,
+  collectReferencedParams,
+  collectUpstreamIndicesInNodes,
+  ensureComponentMassesHydrated,
+  evaluateCanonicalSpecToCache,
+  evaluateProbeDocDeferred,
+  filterConsumedReplaceFaceSheets,
+  instantiateComponentBodies,
+  instantiateComponentBreps,
+  lookupKnownActualFacesForParent,
+  lruGet,
+  lruSet,
+  normalizeCanonicalTranslation,
+  normalizeEvaluatedBodiesToCanonical,
+  partitionDocumentSpecs,
+  type CachedCanonicalComponent,
+  type CanonicalSubgraphSpec,
+} from './sliceCanonicalSubgraph.js';
 import {
   GRAZING_MICRO_SHIFTS_MM, GRAZING_SUBTRACT_ERROR_RE,
   type NodeOriginRecord, type SliceBody, type SliceEvaluatorContext, type SliceResult,
 } from './types.js';
-
-const MAX_STRUCTURAL_CACHE_ENTRIES = 512;
-
-interface CachedCanonicalBrep {
-  readonly refNode: number;
-  readonly side: Side;
-  readonly brep: Brep;
-}
-
-interface CachedCanonicalComponent {
-  readonly bodies: readonly SliceBody[];
-  readonly breps?: readonly CachedCanonicalBrep[];
-  readonly canonicalFaceNames?: ReadonlySet<string>;
-}
-
-const COMPONENT_EVAL_LRU = new Map<string, CachedCanonicalComponent>();
-const SLICE_PROBE_LRU = new Map<string, { readonly ok: true } | { readonly ok: false; readonly errorMessage: string }>();
-
-function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
-  const hit = cache.get(key);
-  if (hit !== undefined) {
-    cache.delete(key);
-    cache.set(key, hit);
-  }
-  return hit;
-}
-
-function lruSet<V>(cache: Map<string, V>, key: string, val: V): void {
-  if (cache.has(key)) cache.delete(key);
-  cache.set(key, val);
-  while (cache.size > MAX_STRUCTURAL_CACHE_ENTRIES) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
-}
-
-function collectBrepDataByBodyKey(doc: StudioDoc): {
-  readonly facesByKey: Map<string, Set<string>>;
-  readonly brepByKey: Map<string, Brep>;
-} {
-  const facesByKey = new Map<string, Set<string>>();
-  const brepByKey = new Map<string, Brep>();
-  try {
-    for (const entry of partBreps(doc)) {
-      brepByKey.set(entry.key, entry.brep);
-      let set = facesByKey.get(entry.key);
-      if (!set) { set = new Set<string>(); facesByKey.set(entry.key, set); }
-      for (const f of entry.brep.faces) if (f.name) set.add(f.name);
-    }
-  } catch { /* Non-B-Rep fallback bodies carry no kernel Brep snapshot. */ }
-  return { facesByKey, brepByKey };
-}
-
-function collectCanonicalBrepsAndFaces(doc: StudioDoc): {
-  readonly breps?: readonly CachedCanonicalBrep[];
-  readonly canonicalFaceNames: Set<string>;
-} {
-  const canonicalFaceNames = new Set<string>();
-  const breps: CachedCanonicalBrep[] = [];
-  let complete = true;
-  try {
-    const entries = partBreps(doc);
-    for (const entry of entries) {
-      for (const f of entry.brep.faces) if (f.name) canonicalFaceNames.add(f.name);
-      const ref = bodyNodeOf(doc.nodes, entry.key);
-      if (ref) {
-        breps.push({ refNode: ref.node, side: ref.side as Side, brep: entry.brep });
-      } else {
-        complete = false;
-      }
-    }
-    return { ...(complete && breps.length > 0 ? { breps } : {}), canonicalFaceNames };
-  } catch {
-    return { canonicalFaceNames };
-  }
-}
-
-function collectExprParams(
-  expr: string,
-  paramEnv: Readonly<Record<string, number>>,
-  out: Set<string>,
-  boundVar?: string,
-): void {
-  const re = /\b[A-Za-z_][A-Za-z0-9_]*\b/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(expr)) !== null) {
-    const ident = m[0];
-    if (ident === boundVar) continue;
-    if (Object.prototype.hasOwnProperty.call(paramEnv, ident)) {
-      out.add(ident);
-    }
-  }
-}
-
-function collectReferencedParams(
-  value: unknown,
-  paramEnv: Readonly<Record<string, number>>,
-  out: Set<string>,
-): void {
-  if (!value || typeof value !== 'object') return;
-  if (Array.isArray(value)) {
-    for (const item of value) collectReferencedParams(item, paramEnv, out);
-    return;
-  }
-  const rec = value as Record<string, unknown>;
-  if (typeof rec.parameter === 'string' && Object.keys(rec).length === 1) {
-    out.add(rec.parameter);
-    return;
-  }
-  if (typeof rec.expr === 'string' && Object.keys(rec).length === 1) {
-    collectExprParams(rec.expr, paramEnv, out);
-    return;
-  }
-  if (
-    rec.kind === 'sketch' &&
-    rec.profile === 'equation-curve' &&
-    (rec.mode === 'parametric' || rec.mode === 'explicit')
-  ) {
-    const boundVar = rec.mode === 'parametric' ? 't' : 'x';
-    if (typeof rec.xExpr === 'string') collectExprParams(rec.xExpr, paramEnv, out, boundVar);
-    if (typeof rec.yExpr === 'string') collectExprParams(rec.yExpr, paramEnv, out, boundVar);
-  }
-  for (const v of Object.values(rec)) collectReferencedParams(v, paramEnv, out);
-}
-
-function collectUpstreamIndicesInNodes(allNodes: readonly ModelNode[], rootIdx: number): number[] {
-  const visited = new Set<number>();
-  const stack: number[] = [rootIdx];
-  while (stack.length > 0) {
-    const idx = stack.pop()!;
-    if (idx < 0 || idx >= allNodes.length || visited.has(idx)) continue;
-    visited.add(idx);
-    for (const ref of getUpstreamNodeRefs(allNodes[idx])) {
-      if (!visited.has(ref)) stack.push(ref);
-    }
-  }
-  return [...visited].sort((a, b) => a - b);
-}
-
-function lookupKnownActualFacesForParent(
-  allNodes: readonly ModelNode[],
-  parentActualIdx: number,
-  paramEnv: Readonly<Record<string, number>>,
-  docBearings?: StudioDoc['bearings'],
-  docDrives?: StudioDoc['drives'],
-  docOrings?: StudioDoc['orings'],
-  docRings?: StudioDoc['rings'],
-  docConnectors?: StudioDoc['connectors'],
-): ReadonlySet<string> | undefined {
-  if (parentActualIdx < 0 || parentActualIdx >= allNodes.length) return undefined;
-  const parentSorted = collectUpstreamIndicesInNodes(allNodes, parentActualIdx);
-  if (parentSorted.length === 0) return undefined;
-  const parentSpec = buildCanonicalSubgraph(
-    allNodes,
-    parentSorted,
-    paramEnv,
-    true,
-    docBearings,
-    docDrives,
-    docOrings,
-    docRings,
-    docConnectors,
-  );
-  const cached = COMPONENT_EVAL_LRU.get(parentSpec.cacheKey);
-  if (!cached?.canonicalFaceNames || cached.canonicalFaceNames.size === 0) return undefined;
-  const actualFaces = new Set<string>();
-  for (const fn of cached.canonicalFaceNames) {
-    actualFaces.add(renameFaceAtom(fn, parentSpec.canonToActualId));
-  }
-  return actualFaces;
-}
-
-interface CanonicalSubgraphSpec {
-  readonly sortedIndices: readonly number[];
-  readonly canonNodes: ModelNode[];
-  readonly canonParams: Record<string, number>;
-  readonly canonBearings?: StudioDoc['bearings'];
-  readonly canonDrives?: StudioDoc['drives'];
-  readonly canonOrings?: StudioDoc['orings'];
-  readonly canonRings?: StudioDoc['rings'];
-  readonly canonConnectors?: StudioDoc['connectors'];
-  readonly cacheKey: string;
-  readonly actualToCanonId: Map<string, string>;
-  readonly canonToActualId: Map<string, string>;
-  readonly terminalShift?: {
-    readonly translateCanonIdx: number;
-    readonly parentCanonIdx: number;
-    readonly offset: [number, number, number];
-  };
-}
-
-function buildCanonicalSubgraph(
-  allNodes: readonly ModelNode[],
-  sortedIndices: readonly number[],
-  paramEnv: Readonly<Record<string, number>>,
-  allowTerminalTranslateFactor: boolean,
-  docBearings?: StudioDoc['bearings'],
-  docDrives?: StudioDoc['drives'],
-  docOrings?: StudioDoc['orings'],
-  docRings?: StudioDoc['rings'],
-  docConnectors?: StudioDoc['connectors'],
-): CanonicalSubgraphSpec {
-  let effectiveIndices = sortedIndices;
-  let terminalShift: CanonicalSubgraphSpec['terminalShift'];
-
-  if (allowTerminalTranslateFactor && sortedIndices.length >= 2) {
-    const lastActualIdx = sortedIndices[sortedIndices.length - 1];
-    const lastNode = allNodes[lastActualIdx];
-    if (
-      lastNode?.kind === 'translate' &&
-      !lastNode.suppressed &&
-      !lastNode.made &&
-      lastNode.parent.side === 'solid' &&
-      typeof lastNode.offset[0] === 'number' &&
-      typeof lastNode.offset[1] === 'number' &&
-      typeof lastNode.offset[2] === 'number' &&
-      Number.isFinite(lastNode.offset[0]) &&
-      Number.isFinite(lastNode.offset[1]) &&
-      Number.isFinite(lastNode.offset[2])
-    ) {
-      const parentActualIdx = lastNode.parent.node;
-      const parentPos = sortedIndices.indexOf(parentActualIdx);
-      const parentNode = allNodes[parentActualIdx];
-      if (parentPos >= 0 && parentNode?.kind !== 'linear-pattern') {
-        // Verify no other unconsumed solid sink exists in sortedIndices[:-1]
-        const consumedInBase = new Set<number>();
-        for (let k = 0; k < sortedIndices.length - 1; k++) {
-          const n = allNodes[sortedIndices[k]];
-          for (const u of getUpstreamNodeRefs(n)) consumedInBase.add(u);
-        }
-        let otherSolidSinks = 0;
-        for (let k = 0; k < sortedIndices.length - 1; k++) {
-          const idx = sortedIndices[k];
-          if (idx === parentActualIdx) continue;
-          if (allNodes[idx].kind !== 'sketch' && !consumedInBase.has(idx)) {
-            otherSolidSinks++;
-          }
-        }
-        if (otherSolidSinks === 0) {
-          effectiveIndices = sortedIndices.slice(0, -1);
-          terminalShift = {
-            translateCanonIdx: effectiveIndices.length,
-            parentCanonIdx: parentPos,
-            offset: [lastNode.offset[0], lastNode.offset[1], lastNode.offset[2]],
-          };
-        }
-      }
-    }
-  }
-
-  const oldToNew = new Map<number, number>();
-  const actualToCanonId = new Map<string, string>();
-  const canonToActualId = new Map<string, string>();
-
-  for (let j = 0; j < effectiveIndices.length; j++) {
-    const oldIdx = effectiveIndices[j];
-    oldToNew.set(oldIdx, j);
-    const actualId = allNodes[oldIdx]?.id ?? `n${oldIdx}`;
-    const canonId = `n${j}`;
-    actualToCanonId.set(actualId, canonId);
-    canonToActualId.set(canonId, actualId);
-  }
-  if (terminalShift) {
-    const trActualIdx = sortedIndices[sortedIndices.length - 1];
-    const trActualId = allNodes[trActualIdx]?.id ?? `n${trActualIdx}`;
-    const trCanonId = `n${terminalShift.translateCanonIdx}`;
-    actualToCanonId.set(trActualId, trCanonId);
-    canonToActualId.set(trCanonId, trActualId);
-  }
-
-  const canonNodes: ModelNode[] = [];
-  for (let j = 0; j < effectiveIndices.length; j++) {
-    const oldIdx = effectiveIndices[j];
-    const origNode = allNodes[oldIdx];
-    const knownParentFaces =
-      origNode.kind === 'fillet' || origNode.kind === 'chamfer' || origNode.kind === 'offset-surface'
-        ? lookupKnownActualFacesForParent(allNodes, origNode.parent.node, paramEnv, docBearings, docDrives, docOrings, docRings, docConnectors)
-        : undefined;
-    const remapped = renameNodePersistentRefs(
-      remapNodeRefs(origNode, oldToNew),
-      actualToCanonId,
-      knownParentFaces,
-    );
-    canonNodes.push({ ...(remapped as Record<string, unknown>), id: `n${j}` } as ModelNode);
-  }
-
-  const refParams = new Set<string>();
-  collectReferencedParams(canonNodes, paramEnv, refParams);
-  const canonParams: Record<string, number> = {};
-  const paramParts: string[] = [];
-  if (refParams.size > 0) {
-    for (const k of [...refParams].sort()) {
-      if (Object.prototype.hasOwnProperty.call(paramEnv, k)) {
-        canonParams[k] = paramEnv[k];
-        paramParts.push(`${k}=${paramEnv[k]}`);
-      }
-    }
-  }
-
-  const canonBearings = collectBearingsForNodes(canonNodes, docBearings?.rows);
-  const canonDrives = collectDrivesForNodes(canonNodes, docDrives?.rows);
-  const canonOrings = collectOringsForNodes(canonNodes, docOrings?.rows);
-  const canonRings = collectRingsForNodes(canonNodes, docRings?.rows);
-  const canonConnectors = collectConnectorsForNodes(canonNodes, docConnectors?.rows);
-  const cacheKey = (paramParts.length > 0 ? `${JSON.stringify(canonNodes)}|${paramParts.join('&')}` : JSON.stringify(canonNodes))
-    + (canonBearings ? `|brg=${JSON.stringify(canonBearings.rows)}` : '') + (canonDrives ? `|drv=${JSON.stringify(canonDrives.rows)}` : '') + (canonOrings ? `|org=${JSON.stringify(canonOrings.rows)}` : '') + (canonRings ? `|rng=${JSON.stringify(canonRings.rows)}` : '') + (canonConnectors ? `|con=${JSON.stringify(canonConnectors.rows)}` : '');
-  return {
-    sortedIndices, canonNodes, canonParams, cacheKey, actualToCanonId, canonToActualId,
-    ...(canonBearings ? { canonBearings } : {}), ...(canonDrives ? { canonDrives } : {}), ...(canonOrings ? { canonOrings } : {}), ...(canonRings ? { canonRings } : {}), ...(canonConnectors ? { canonConnectors } : {}), ...(terminalShift ? { terminalShift } : {}),
-  };
-}
-
-function instantiateComponentBodies(cached: CachedCanonicalComponent, spec: CanonicalSubgraphSpec, docNodes: readonly ModelNode[]): SliceBody[] {
-  const effectiveIndices = spec.terminalShift ? spec.sortedIndices.slice(0, -1) : spec.sortedIndices;
-  return cached.bodies.map((cb) => {
-    const canonNodeIdx = cb.ref?.node;
-    const side: Side = cb.ref?.side ?? 'solid';
-    if (spec.terminalShift && canonNodeIdx === spec.terminalShift.parentCanonIdx) {
-      const trActualIdx = spec.sortedIndices[spec.sortedIndices.length - 1];
-      return remapSliceBody(cb, spec.canonToActualId, { node: trActualIdx, side }, docNodes, spec.terminalShift.offset, cached.canonicalFaceNames);
-    }
-    const actualIdx = canonNodeIdx !== undefined ? effectiveIndices[canonNodeIdx] : undefined;
-    return remapSliceBody(cb, spec.canonToActualId, actualIdx !== undefined ? { node: actualIdx, side } : undefined, docNodes, undefined, cached.canonicalFaceNames);
-  });
-}
-
-function instantiateComponentBreps(
-  cached: CachedCanonicalComponent,
-  spec: CanonicalSubgraphSpec,
-  docNodes: readonly ModelNode[],
-): { readonly key: string; readonly refNode: number; readonly brep: Brep }[] | null {
-  if (!cached.breps || cached.breps.length === 0) return null;
-  const effectiveIndices = spec.terminalShift ? spec.sortedIndices.slice(0, -1) : spec.sortedIndices;
-  const out: { readonly key: string; readonly refNode: number; readonly brep: Brep }[] = [];
-  for (const cb of cached.breps) {
-    if (spec.terminalShift && cb.refNode === spec.terminalShift.parentCanonIdx) {
-      const trActualIdx = spec.sortedIndices[spec.sortedIndices.length - 1];
-      out.push({
-        key: bodyKey({ node: trActualIdx, side: cb.side }, docNodes),
-        refNode: trActualIdx,
-        brep: remapBrepComponent(cb.brep, spec.canonToActualId, spec.terminalShift.offset, cached.canonicalFaceNames),
-      });
-    } else {
-      const actualIdx = effectiveIndices[cb.refNode];
-      if (actualIdx === undefined) return null;
-      out.push({
-        key: bodyKey({ node: actualIdx, side: cb.side }, docNodes),
-        refNode: actualIdx,
-        brep: remapBrepComponent(cb.brep, spec.canonToActualId, undefined, cached.canonicalFaceNames),
-      });
-    }
-  }
-  return out;
-}
-
-function normalizeEvaluatedBodiesToCanonical(
-  bodies: readonly SliceBody[],
-  spec: CanonicalSubgraphSpec,
-  actualNodeToCanonIdx: ReadonlyMap<number, number>,
-  actualFaceNames: ReadonlySet<string>,
-  actualBrepsByKey?: ReadonlyMap<string, Brep>,
-): CachedCanonicalComponent {
-  const canonicalFaceNames = new Set<string>();
-  for (const fn of actualFaceNames) canonicalFaceNames.add(renameFaceAtom(fn, spec.actualToCanonId));
-  const canonBreps: CachedCanonicalBrep[] = [];
-  let brepsComplete = Boolean(actualBrepsByKey && actualBrepsByKey.size > 0);
-  const canonBodies = bodies.map((b) => {
-    const actualIdx = b.ref?.node;
-    const side: Side = b.ref?.side ?? 'solid';
-    const rawBrep = actualBrepsByKey?.get(b.key);
-    if (spec.terminalShift && actualIdx === spec.sortedIndices[spec.sortedIndices.length - 1]) {
-      const negOffset: [number, number, number] = [-spec.terminalShift.offset[0], -spec.terminalShift.offset[1], -spec.terminalShift.offset[2]];
-      if (rawBrep) {
-        canonBreps.push({
-          refNode: spec.terminalShift.parentCanonIdx,
-          side,
-          brep: remapBrepComponent(rawBrep, spec.actualToCanonId, negOffset, actualFaceNames),
-        });
-      } else {
-        brepsComplete = false;
-      }
-      return remapSliceBody(b, spec.actualToCanonId, { node: spec.terminalShift.parentCanonIdx, side }, spec.canonNodes, negOffset, actualFaceNames);
-    }
-    const canonIdx = actualIdx !== undefined ? actualNodeToCanonIdx.get(actualIdx) : undefined;
-    if (rawBrep && canonIdx !== undefined) {
-      canonBreps.push({
-        refNode: canonIdx,
-        side,
-        brep: remapBrepComponent(rawBrep, spec.actualToCanonId, undefined, actualFaceNames),
-      });
-    } else {
-      brepsComplete = false;
-    }
-    return remapSliceBody(b, spec.actualToCanonId, canonIdx !== undefined ? { node: canonIdx, side } : undefined, spec.canonNodes, undefined, actualFaceNames);
-  });
-  return { bodies: canonBodies, ...(brepsComplete && canonBreps.length > 0 ? { breps: canonBreps } : {}), canonicalFaceNames };
-}
-
-/**
- * Evaluates a BaroCAD-compiled `StudioDoc` by partitioning its independent node DAG components
- * and reusing structurally identical components from `COMPONENT_EVAL_LRU` (#5553).
- */
-/**
- * Excludes tool sheets consumed by `replace-face` (`consume=true` default, #5866)
- * from evaluated body output without mutating cached component arrays.
- */
-function filterConsumedReplaceFaceSheets(doc: StudioDoc, res: EvalResult): EvalResult {
-  if (!res.ok || !doc.bodies || Object.keys(doc.bodies).length === 0) return res;
-  const sheetNodes = new Set<number>();
-  for (const node of doc.nodes) {
-    if (node.kind === 'replace-face' && node.sheet) sheetNodes.add(node.sheet.node);
-  }
-  if (sheetNodes.size === 0) return res;
-  const filtered = res.bodies.filter(
-    (b) => !(b.ref !== undefined && sheetNodes.has(b.ref.node) && !doc.bodies![b.key]),
-  );
-  return filtered.length === res.bodies.length ? res : { ...res, bodies: filtered };
-}
-
-function partitionDocumentSpecs(doc: StudioDoc): CanonicalSubgraphSpec[] {
-  const n = doc.nodes.length;
-  const parent = new Int32Array(n);
-  for (let i = 0; i < n; i++) parent[i] = i;
-  const find = (x: number): number => {
-    let r = x;
-    while (parent[r] !== r) r = parent[r];
-    let c = x;
-    while (c !== r) {
-      const nxt = parent[c];
-      parent[c] = r;
-      c = nxt;
-    }
-    return r;
-  };
-  for (let i = 0; i < n; i++) {
-    for (const u of getUpstreamNodeRefs(doc.nodes[i])) {
-      if (u >= 0 && u < n) {
-        const ri = find(i);
-        const ru = find(u);
-        if (ri !== ru) parent[Math.max(ri, ru)] = Math.min(ri, ru);
-      }
-    }
-  }
-  const groups = new Map<number, number[]>();
-  for (let i = 0; i < n; i++) {
-    const r = find(i);
-    let arr = groups.get(r);
-    if (!arr) { arr = []; groups.set(r, arr); }
-    arr.push(i);
-  }
-  const specs: CanonicalSubgraphSpec[] = [];
-  for (const indices of groups.values()) {
-    if (!indices.some((idx) => doc.nodes[idx].kind !== 'sketch')) continue;
-    specs.push(buildCanonicalSubgraph(doc.nodes, indices, doc.parameters ?? {}, true, doc.bearings, doc.drives, doc.orings, doc.rings, doc.connectors));
-  }
-  return specs;
-}
-
-function evaluateCanonicalSpecToCache(sp: CanonicalSubgraphSpec): { readonly ok: true; readonly entry: CachedCanonicalComponent } | { readonly ok: false; readonly evalResult: EvalResult } {
-  const canonSubDoc = prefixDoc(
-    { ...emptyDoc(), parameters: sp.canonParams, nodes: sp.canonNodes, ...(sp.canonBearings ? { bearings: sp.canonBearings } : {}), ...(sp.canonDrives ? { drives: sp.canonDrives } : {}), ...(sp.canonOrings ? { orings: sp.canonOrings } : {}), ...(sp.canonRings ? { rings: sp.canonRings } : {}), ...(sp.canonConnectors ? { connectors: sp.canonConnectors } : {}) },
-    sp.canonNodes.length,
-  );
-  const missRes = evaluateDoc(canonSubDoc, 1);
-  if (!missRes.ok) {
-    const feat = (missRes.error as { feature?: unknown })?.feature;
-    const mapped = typeof feat === 'string' ? sp.canonToActualId.get(feat) : undefined;
-    return { ok: false, evalResult: mapped ? { ...missRes, error: { ...missRes.error, feature: mapped } } : missRes };
-  }
-  const { breps, canonicalFaceNames } = collectCanonicalBrepsAndFaces(canonSubDoc);
-  const entry: CachedCanonicalComponent = { bodies: missRes.bodies, ...(breps ? { breps } : {}), canonicalFaceNames };
-  lruSet(COMPONENT_EVAL_LRU, sp.cacheKey, entry);
-  return { ok: true, entry };
-}
 
 export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   const t0 = nowMs();
@@ -512,6 +60,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
   if (hitCount === specs.length) {
     const allBodies: SliceBody[] = [];
     for (let c = 0; c < specs.length; c++) {
+      ensureComponentMassesHydrated(hits[c]!);
       allBodies.push(...instantiateComponentBodies(hits[c]!, specs[c], doc.nodes));
     }
     allBodies.sort((a, b) => (a.ref?.node ?? 0) - (b.ref?.node ?? 0));
@@ -595,6 +144,7 @@ export function evaluateBarocadDocCached(doc: StudioDoc): EvalResult {
         wallTime: (nowMs() - t0) / 1000,
       };
     }
+    ensureComponentMassesHydrated(cached);
     allBodies.push(...instantiateComponentBodies(cached, specs[c], doc.nodes));
   }
   allBodies.sort((a, b) => (a.ref?.node ?? 0) - (b.ref?.node ?? 0));
@@ -708,14 +258,34 @@ export function createSliceEvaluatorContext(
   const setCurrentOrigin = (origin: NodeOriginRecord | undefined): void => {
     currentOrigin = origin;
   };
+  let pendingPromotableProbe: {
+    readonly expectedIdx: number;
+    readonly extraNode: ModelNode;
+    readonly extraNodeJson: string;
+    readonly body: SliceBody;
+  } | undefined;
+
+  const sliceCache = new Map<string, SliceResult>();
+
   const pushNode = (node: ModelNode): number => {
+    const promotable = pendingPromotableProbe;
+    pendingPromotableProbe = undefined;
     nodes.push(node);
     const idx = nodes.length - 1;
     if (currentOrigin) nodeOrigins.set(idx, currentOrigin);
+    if (
+      promotable
+      && promotable.expectedIdx === idx
+      && (promotable.extraNode === node || JSON.stringify(node) === promotable.extraNodeJson)
+    ) {
+      const expectedKey = bodyKey({ node: idx, side: 'solid' }, nodes);
+      const promotedBody = promotable.body.key === expectedKey
+        ? promotable.body
+        : { ...promotable.body, key: expectedKey, ref: { node: idx, side: 'solid' as const } };
+      sliceCache.set(`${idx}:solid`, { ok: true, body: promotedBody });
+    }
     return idx;
   };
-
-  const sliceCache = new Map<string, SliceResult>();
 
   const collectUpstreamSorted = (rootIndices: readonly number[], extraNode?: ModelNode): number[] => {
     const visited = new Set<number>();
@@ -762,6 +332,126 @@ export function createSliceEvaluatorContext(
     return { subDoc, targetIdx, targetKey };
   };
 
+  interface PreparedExtraPrefix {
+    readonly nodesLen: number;
+    readonly refsKey: string;
+    readonly extraIdx: number;
+    readonly prefixSorted: readonly number[];
+    readonly sortedWithExtra: readonly number[];
+    readonly oldToNew: Map<number, number>;
+    readonly actualToCanonId: Map<string, string>;
+    readonly canonToActualId: Map<string, string>;
+    readonly prefixCanonNodes: readonly ModelNode[];
+    readonly prefixJsonHead: string;
+    readonly prefixRefParams: ReadonlySet<string>;
+    readonly knownFacesByParentIdx: Map<number, ReadonlySet<string> | undefined>;
+    readonly prefixSliceNodes: readonly ModelNode[];
+    seededParamSig: string | null;
+    failedProbeCount: number;
+  }
+
+  let cachedExtraPrefix: PreparedExtraPrefix | null = null;
+  const hasAnyCatalogues = (): boolean => Boolean(
+    (bearingRowsMap && bearingRowsMap.size > 0)
+    || (driveRowsMap && driveRowsMap.size > 0)
+    || (oringRowsMap && oringRowsMap.size > 0)
+    || (ringRowsMap && ringRowsMap.size > 0)
+    || (connectorRowsMap && connectorRowsMap.size > 0),
+  );
+
+  const getOrPrepareExtraPrefix = (extraNode: ModelNode): PreparedExtraPrefix => {
+    const extraIdx = nodes.length;
+    const directRefs = getUpstreamNodeRefs(extraNode);
+    const refsKey = `${directRefs.join(',')}|${extraNode.id ?? ''}`;
+    if (
+      cachedExtraPrefix
+      && cachedExtraPrefix.nodesLen === extraIdx
+      && cachedExtraPrefix.refsKey === refsKey
+      && cachedExtraPrefix.prefixSorted.every((idx, k) => nodes[idx] === cachedExtraPrefix!.prefixSliceNodes[k])
+    ) {
+      return cachedExtraPrefix;
+    }
+
+    const prefixSorted = collectUpstreamSorted([], extraNode);
+    const sortedWithExtra = [...prefixSorted, extraIdx];
+    const prefixSliceNodes = prefixSorted.map((idx) => nodes[idx]);
+    const docBearings = hasAnyCatalogues() ? collectBearingsForNodes(prefixSliceNodes, bearingRowsMap) : undefined;
+    const docDrives = hasAnyCatalogues() ? collectDrivesForNodes(prefixSliceNodes, driveRowsMap) : undefined;
+    const docOrings = hasAnyCatalogues() ? collectOringsForNodes(prefixSliceNodes, oringRowsMap) : undefined;
+    const docRings = hasAnyCatalogues() ? collectRingsForNodes(prefixSliceNodes, ringRowsMap) : undefined;
+    const docConnectors = hasAnyCatalogues() ? collectConnectorsForNodes(prefixSliceNodes, connectorRowsMap) : undefined;
+
+    const oldToNew = new Map<number, number>();
+    const actualToCanonId = new Map<string, string>();
+    const canonToActualId = new Map<string, string>();
+    for (let j = 0; j < prefixSorted.length; j++) {
+      const oldIdx = prefixSorted[j];
+      oldToNew.set(oldIdx, j);
+      const actualId = nodes[oldIdx]?.id ?? `n${oldIdx}`;
+      const canonId = `n${j}`;
+      actualToCanonId.set(actualId, canonId);
+      canonToActualId.set(canonId, actualId);
+    }
+    const extraActualId = extraNode.id ?? `n${extraIdx}`;
+    const extraCanonId = `n${prefixSorted.length}`;
+    oldToNew.set(extraIdx, prefixSorted.length);
+    actualToCanonId.set(extraActualId, extraCanonId);
+    canonToActualId.set(extraCanonId, extraActualId);
+
+    const knownFacesByParentIdx = new Map<number, ReadonlySet<string> | undefined>();
+    const lookupParentFacesCached = (parentActualIdx: number): ReadonlySet<string> | undefined => {
+      if (knownFacesByParentIdx.has(parentActualIdx)) {
+        return knownFacesByParentIdx.get(parentActualIdx);
+      }
+      const res = lookupKnownActualFacesForParent(
+        nodes, parentActualIdx, paramEnv,
+        docBearings, docDrives, docOrings, docRings, docConnectors,
+      );
+      knownFacesByParentIdx.set(parentActualIdx, res);
+      return res;
+    };
+
+    const prefixCanonNodes: ModelNode[] = [];
+    for (let j = 0; j < prefixSorted.length; j++) {
+      const origNode = nodes[prefixSorted[j]];
+      const knownParentFaces =
+        origNode.kind === 'fillet' || origNode.kind === 'chamfer' || origNode.kind === 'offset-surface'
+          ? lookupParentFacesCached(origNode.parent.node)
+          : undefined;
+      const remapped = renameNodePersistentRefs(
+        remapNodeRefs(origNode, oldToNew),
+        actualToCanonId,
+        knownParentFaces,
+      );
+      prefixCanonNodes.push({ ...(remapped as Record<string, unknown>), id: `n${j}` } as ModelNode);
+    }
+
+    const prefixRefParams = new Set<string>();
+    collectReferencedParams(prefixCanonNodes, paramEnv, prefixRefParams);
+    const prefixJsonHead = prefixCanonNodes.length === 0
+      ? '['
+      : `${JSON.stringify(prefixCanonNodes).slice(0, -1)},`;
+
+    cachedExtraPrefix = {
+      nodesLen: extraIdx,
+      refsKey,
+      extraIdx,
+      prefixSorted,
+      sortedWithExtra,
+      oldToNew,
+      actualToCanonId,
+      canonToActualId,
+      prefixCanonNodes,
+      prefixJsonHead,
+      prefixRefParams,
+      knownFacesByParentIdx,
+      prefixSliceNodes,
+      seededParamSig: null,
+      failedProbeCount: 0,
+    };
+    return cachedExtraPrefix;
+  };
+
   const evaluateCanonicalSlice = (
     sorted: readonly number[],
     targetOldIdx: number,
@@ -769,7 +459,17 @@ export function createSliceEvaluatorContext(
     side: Side = 'solid',
   ): SliceResult => {
     const sliceNodes = sorted.map((idx) => tempNodes[idx]);
-    const spec = buildCanonicalSubgraph(tempNodes, sorted, paramEnv, true, collectBearingsForNodes(sliceNodes, bearingRowsMap), collectDrivesForNodes(sliceNodes, driveRowsMap), collectOringsForNodes(sliceNodes, oringRowsMap), collectRingsForNodes(sliceNodes, ringRowsMap), collectConnectorsForNodes(sliceNodes, connectorRowsMap));
+    const spec = buildCanonicalSubgraph(
+      tempNodes,
+      sorted,
+      paramEnv,
+      true,
+      hasAnyCatalogues() ? collectBearingsForNodes(sliceNodes, bearingRowsMap) : undefined,
+      hasAnyCatalogues() ? collectDrivesForNodes(sliceNodes, driveRowsMap) : undefined,
+      hasAnyCatalogues() ? collectOringsForNodes(sliceNodes, oringRowsMap) : undefined,
+      hasAnyCatalogues() ? collectRingsForNodes(sliceNodes, ringRowsMap) : undefined,
+      hasAnyCatalogues() ? collectConnectorsForNodes(sliceNodes, connectorRowsMap) : undefined,
+    );
     const cachedProbe = lruGet(SLICE_PROBE_LRU, spec.cacheKey);
     if (cachedProbe) {
       if (!cachedProbe.ok) return cachedProbe;
@@ -786,7 +486,7 @@ export function createSliceEvaluatorContext(
       { ...emptyDoc(), parameters: spec.canonParams, nodes: spec.canonNodes, ...(spec.canonBearings ? { bearings: spec.canonBearings } : {}), ...(spec.canonDrives ? { drives: spec.canonDrives } : {}), ...(spec.canonOrings ? { orings: spec.canonOrings } : {}), ...(spec.canonRings ? { rings: spec.canonRings } : {}), ...(spec.canonConnectors ? { connectors: spec.canonConnectors } : {}) },
       spec.canonNodes.length,
     );
-    const probeEval = evaluateDoc(canonSubDoc, 1);
+    const probeEval = evaluateProbeDocDeferred(canonSubDoc);
     if (!probeEval.ok) {
       const fail: SliceResult = { ok: false, errorMessage: formatKernelEvalError(probeEval.error) };
       lruSet(SLICE_PROBE_LRU, spec.cacheKey, fail);
@@ -822,10 +522,142 @@ export function createSliceEvaluatorContext(
   };
 
   const tryExtraNodeSlice = (extraNode: ModelNode): SliceResult => {
+    pendingPromotableProbe = undefined;
     const extraIdx = nodes.length;
-    const sorted = [...collectUpstreamSorted([], extraNode), extraIdx];
+    if (extraNode.kind === 'translate' || hasAnyCatalogues()) {
+      const sorted = [...collectUpstreamSorted([], extraNode), extraIdx];
+      const tempNodes = [...nodes, extraNode];
+      const fallbackRes = evaluateCanonicalSlice(sorted, extraIdx, tempNodes);
+      if (fallbackRes.ok) {
+        pendingPromotableProbe = {
+          expectedIdx: extraIdx,
+          extraNode,
+          extraNodeJson: JSON.stringify(extraNode),
+          body: fallbackRes.body,
+        };
+      }
+      return fallbackRes;
+    }
+
+    const prep = getOrPrepareExtraPrefix(extraNode);
+    const m = prep.prefixCanonNodes.length;
+    let knownParentFaces: ReadonlySet<string> | undefined;
+    if (extraNode.kind === 'fillet' || extraNode.kind === 'chamfer' || extraNode.kind === 'offset-surface') {
+      const pIdx = extraNode.parent.node;
+      if (prep.knownFacesByParentIdx.has(pIdx)) {
+        knownParentFaces = prep.knownFacesByParentIdx.get(pIdx);
+      } else {
+        knownParentFaces = lookupKnownActualFacesForParent(nodes, pIdx, paramEnv);
+        prep.knownFacesByParentIdx.set(pIdx, knownParentFaces);
+      }
+    }
+    const remappedExtra = renameNodePersistentRefs(
+      remapNodeRefs(extraNode, prep.oldToNew),
+      prep.actualToCanonId,
+      knownParentFaces,
+    );
+    const canonExtra = { ...(remappedExtra as Record<string, unknown>), id: `n${m}` } as ModelNode;
+
+    const extraParams = new Set<string>(prep.prefixRefParams);
+    collectReferencedParams(canonExtra, paramEnv, extraParams);
+    const canonParams: Record<string, number> = {};
+    const paramParts: string[] = [];
+    if (extraParams.size > 0) {
+      for (const k of [...extraParams].sort()) {
+        if (Object.prototype.hasOwnProperty.call(paramEnv, k)) {
+          canonParams[k] = paramEnv[k];
+          paramParts.push(`${k}=${paramEnv[k]}`);
+        }
+      }
+    }
+    const paramSig = paramParts.join('&');
+    const canonNodes = [...prep.prefixCanonNodes, canonExtra];
+    const originShift = normalizeCanonicalTranslation(canonNodes);
+    const nodesJson = originShift
+      ? JSON.stringify(canonNodes)
+      : `${prep.prefixJsonHead}${JSON.stringify(canonExtra)}]`;
+    const cacheKey = paramParts.length > 0 ? `${nodesJson}|${paramSig}` : nodesJson;
+    const spec: CanonicalSubgraphSpec = {
+      sortedIndices: prep.sortedWithExtra,
+      canonNodes,
+      canonParams,
+      cacheKey,
+      actualToCanonId: prep.actualToCanonId,
+      canonToActualId: prep.canonToActualId,
+      ...(originShift ? { originShift } : {}),
+    };
+
+    const cachedProbe = lruGet(SLICE_PROBE_LRU, cacheKey);
+    if (cachedProbe) {
+      if (!cachedProbe.ok) return cachedProbe;
+      const compCached = lruGet(COMPONENT_EVAL_LRU, cacheKey);
+      if (compCached) {
+        const tempNodes = [...nodes, extraNode];
+        const bodies = instantiateComponentBodies(compCached, spec, tempNodes);
+        const expectedKey = bodyKey({ node: extraIdx, side: 'solid' }, tempNodes);
+        const hitBody = bodies.find((b) => b.key === expectedKey) ?? bodies[0];
+        if (hitBody) {
+          pendingPromotableProbe = {
+            expectedIdx: extraIdx,
+            extraNode,
+            extraNodeJson: JSON.stringify(extraNode),
+            body: hitBody,
+          };
+          return { ok: true, body: hitBody };
+        }
+      }
+    }
+
+    // Only materialize the M-node parent snapshot seed once a probe on this prefix has failed
+    // and triggered a multi-probe fallback loop (#6484). 1-shot passing probes evaluate canonSubDoc
+    // directly without double-tessellating the M-node prefix, and still seed probeSeedRing for followers.
+    if (m >= 2 && prep.failedProbeCount > 0 && prep.seededParamSig !== paramSig) {
+      const prefixCanonDoc: StudioDoc = {
+        ...emptyDoc(),
+        parameters: canonParams,
+        nodes: canonNodes.slice(0, m),
+      };
+      evaluateProbeDocDeferred(prefixCanonDoc);
+      prep.seededParamSig = paramSig;
+    }
+
+    const canonSubDoc: StudioDoc = {
+      ...emptyDoc(),
+      parameters: canonParams,
+      nodes: canonNodes,
+    };
+    const probeEval = evaluateProbeDocDeferred(canonSubDoc);
+    if (!probeEval.ok) {
+      prep.failedProbeCount++;
+      const fail: SliceResult = { ok: false, errorMessage: formatKernelEvalError(probeEval.error) };
+      lruSet(SLICE_PROBE_LRU, cacheKey, fail);
+      return fail;
+    }
+    if (probeEval.bodies.length === 0) {
+      const emptyFail: SliceResult = { ok: false, errorMessage: 'Operation produced 0 solid bodies' };
+      lruSet(SLICE_PROBE_LRU, cacheKey, emptyFail);
+      return emptyFail;
+    }
+
+    const { breps, canonicalFaceNames } = collectCanonicalBrepsAndFaces(canonSubDoc);
+    const canonComp: CachedCanonicalComponent = { bodies: probeEval.bodies, ...(breps ? { breps } : {}), canonicalFaceNames };
+    lruSet(COMPONENT_EVAL_LRU, cacheKey, canonComp);
+    lruSet(SLICE_PROBE_LRU, spec.cacheKey, { ok: true });
+
     const tempNodes = [...nodes, extraNode];
-    return evaluateCanonicalSlice(sorted, extraIdx, tempNodes);
+    const bodies = instantiateComponentBodies(canonComp, spec, tempNodes);
+    const expectedKey = bodyKey({ node: extraIdx, side: 'solid' }, tempNodes);
+    const targetBody = bodies.find((b) => b.key === expectedKey) ?? bodies[0];
+    if (!targetBody) {
+      return { ok: false, errorMessage: 'Target body produced 0 solid bodies' };
+    }
+    pendingPromotableProbe = {
+      expectedIdx: extraIdx,
+      extraNode,
+      extraNodeJson: JSON.stringify(extraNode),
+      body: targetBody,
+    };
+    return { ok: true, body: targetBody };
   };
 
   const isWatertightSliceBody = (body: SliceBody): boolean =>
@@ -876,6 +708,7 @@ export function createSliceEvaluatorContext(
             return diffIdx;
           }
           nodes.pop();
+          cachedExtraPrefix = null;
         }
       }
     }
