@@ -4319,6 +4319,31 @@ test('cutaway quadrant round-trip preserves clipped decal geometry, topology, an
   }
 });
 
+test('#6457 cutaway quadrant suppresses fully-culled belt pulley without missing doc.bodies metadata', () => {
+  const src = [
+    'box base size=[200, 140, 10] anchor=base at=[0, 0, -10]',
+    'part belt_drive:',
+    '  pulley p1 type=timing pitch=5 offset=0.57 groove=[[-1.5, 0], [-0.8, 1.8], [0.8, 1.8], [1.5, 0]] teeth=16 w=10 bore=6 at=[-40, 20, 0]',
+    '  pulley p2 type=timing pitch=5 offset=0.57 groove=[[-1.5, 0], [-0.8, 1.8], [0.8, 1.8], [1.5, 0]] teeth=16 w=10 bore=6 at=[40, -25, 0]',
+    '  belt b1 wheels=[p1, p2]',
+    'place belt_drive as bd1',
+    'cutaway quadrant=[+x, -y] offset=[0, 0]',
+  ].join('\n');
+  const compiled = compileBarocad(src, 'issue-6457', { strictChecks: false });
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const docBodyKeys = new Set(Object.keys(compiled.doc.bodies ?? {}));
+  assert.equal(compiled.evalResult?.ok, true);
+  if (compiled.evalResult?.ok) {
+    for (const b of compiled.evalResult.bodies) {
+      assert.equal(docBodyKeys.has(b.key), true, `missing doc.bodies metadata for "${b.key}"`);
+    }
+    assert.equal(compiled.evalResult.bodies.length, 3, 'expected base + p1 + cut belt (p2 culled)');
+  }
+  const rep = verifyBarocadScript(src, { strictBrep: true, compiled });
+  assert.equal(rep.ok, true, rep.errors.join('; '));
+});
+
 test('mirror across declared plane datums supports xy/xz/yz offsets, variant overrides, and rejects invalid usages (#6370)', () => {
   // Exact non-zero offsets on yz, xz, xy plane datums
   const cases = [
