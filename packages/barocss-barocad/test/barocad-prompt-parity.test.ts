@@ -2215,6 +2215,12 @@ test('DSL Phase 19: lintScript sub-block allowlists (BAROCAD_SUBCOMMAND_KEYS), C
     'tube t od=20 id=10 h=30 anchor=base axis=z',
     'box b size=[20,20,20]\npaint_face b face=top side=+z color="#ff0000"',
     'subd_box sb size=[20,20,20]\nsubd_crease sb edges=[[0,1]] weight=0.8',
+    'sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2 r=2\nflange sh edge=front len=20 angle=90 position=material-inside',
+    'sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2 r=2\nflange sh edge=front len=20 angle=90 position=material-outside',
+    'frame f path=[[0,0,0],[100,0,0],[100,60,0]] profile=i-beam size=[20,12] web=2 flange=3 corner=mitre',
+    'pulley p type=timing-belt pitch=2 offset=0.254 groove=[[0,0],[0.5,0.75],[1,0]] teeth=20 w=6',
+    'pulley p type=v-belt angle=34 datum_w=10 above=2 below=6 spacing=12 edge=6 d=60 bore=12',
+    'pulley p type=flat-belt belt_w=20 thickness=2 d=60 w=24 bore=12',
   ]) {
     const res = lintScript(okScript);
     assert.equal(res.ok, true, `expected lint ok for "${okScript}", got ${JSON.stringify(res.issues)}`);
@@ -2227,6 +2233,8 @@ test('DSL Phase 19: lintScript sub-block allowlists (BAROCAD_SUBCOMMAND_KEYS), C
     'sketch s on xy:\n  hole circle r=3 bogus=1',
     'sketch s on xy:\n  hole_pattern circular count=4 r=10 circle r=2 bogus=1',
     'sketch s on xy:\n  hole:\n    arc to=[10,0] r=5 bogus=1',
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  fillet v=0 r=2 bogus=1',
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  chamfer v=0 d=2 bogus=1',
     'render:\n  camera iso pos=[1,2,3] bogus=1',
     'render:\n  section z offset=5 bogus=1',
     'tour main:\n  step "Hero":\n    camera iso bogus=1',

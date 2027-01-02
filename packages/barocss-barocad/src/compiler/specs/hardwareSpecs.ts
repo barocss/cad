@@ -73,7 +73,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
       ...HARDWARE_AXIS_PLACE_KEYS,
     ],
     aliases: { n: 'teeth', diameter: 'd', width: 'w' },
-    enums: { type: ['timing', 'v', 'flat'], axis: ['x', 'y', 'z'] },
+    enums: { type: ['timing', 'timing-belt', 'v', 'v-belt', 'flat', 'flat-belt'], axis: ['x', 'y', 'z'] },
   },
   belt: {
     name: 'belt',

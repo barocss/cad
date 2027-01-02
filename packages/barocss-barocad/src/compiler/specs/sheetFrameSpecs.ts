@@ -7,8 +7,8 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     keys: ['path', 'segments', 'profile', 'size', 'od', 'wall', 'flange', 'web', 'r', 'corner', 'tee', 'gap', 'closed', ...SOLID_COMMON_KEYS],
     aliases: { d: 'od', t: 'wall' },
     enums: {
-      profile: ['rect', 'round', 'ibeam', 'channel', 'angle'],
-      corner: ['miter', 'butt', 'cope', 'none'],
+      profile: ['rect', 'round', 'ibeam', 'i-beam', 'channel', 'angle'],
+      corner: ['miter', 'mitre', 'butt', 'cope', 'none'],
       tee: ['butt', 'cope', 'none'],
     },
     example: 'frame f path=[[0,0,0],[100,0,0],[100,60,0]] profile=rect size=[20,20] wall=2',
@@ -106,7 +106,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     aliases: { length: 'len', bend_r: 'r' },
     enums: {
       dir: ['up', 'down'],
-      position: ['inside', 'outside', 'bend-outside'],
+      position: ['inside', 'material-inside', 'outside', 'material-outside', 'bend-outside'],
       measure: ['outer', 'inner', 'tangent'],
     },
     example: 'sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2 r=2\nflange sh edge=front len=20 angle=90 dir=up',
