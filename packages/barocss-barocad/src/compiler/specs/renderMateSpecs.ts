@@ -17,6 +17,7 @@ export const RENDER_MATE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     name: 'cutaway',
     domain: 'render_mate',
     keys: ['plane', 'offset', 'keep', 'quadrant', 'exclude'],
+    enums: { keep: ['positive', 'negative'] },
     example: 'box b size=[20,20,20]\ncutaway plane=x offset=0 keep=positive',
   },
   explode: {

@@ -210,6 +210,23 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
       'brush_dir', 'mapping', 'transmission', 'ior', 'film', 'alpha_cutout', 'open_area',
     ],
     aliases: { color: 'base', metallic: 'metalness' },
+    enums: {
+      preset: [
+        'titanium_satin', 'stainless_brushed', 'aluminum_champagne', 'aluminum_anodized_black',
+        'gunmetal_satin', 'chrome_mirror', 'brass_turned', 'brass_knurl', 'copper_turned',
+        'wire_mesh_steel', 'cast_iron', 'cast_aluminum', 'walnut_oiled', 'oak_natural',
+        'carbon_twill_gloss', 'leather_cognac', 'rubber_matte', 'ceramic_ivory',
+        'borosilicate_glass', 'sapphire_crystal', 'acrylic_frosted',
+      ],
+      finish: [
+        'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain',
+        'bead_blasted', 'straight_knurl', 'wire_mesh', 'wood_grain',
+        'cast', 'sand-cast', 'machined', 'turned', 'brushed', 'blasted',
+      ],
+      finish_axis: ['x', 'y', 'z'],
+      brush_dir: ['u', 'v'],
+      mapping: ['triplanar', 'radial', 'axis'],
+    },
     example: 'material steel preset=stainless_brushed\nbox b size=[20,20,20] material=steel',
   },
   anchor: {
