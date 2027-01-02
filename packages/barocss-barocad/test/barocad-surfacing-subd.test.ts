@@ -161,18 +161,35 @@ test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/ca
     const vB = twinSurface.evalResult.bodies[1].volume ?? 0;
     assert.ok(vA > 100 && Math.abs(vA - vB) < 1e-3, `twin surface_loft LRU mismatch: ${vA} vs ${vB}`);
   }
+  // Valid 4-station closed torus-ring surface_loft (sections rotated 90 deg around ring loop, matching #2379 / #6581).
   const closedLoft = compileBarocad([
+    'sketch l1 on xz at=[30, 0, 0]:',
+    '  rect w=10 h=10',
+    'sketch l2 on yz at=[0, 30, 0]:',
+    '  rect w=10 h=10',
+    'sketch l3 on xz at=[-30, 0, 0]:',
+    '  rect w=10 h=10',
+    'sketch l4 on yz at=[0, -30, 0]:',
+    '  rect w=10 h=10',
+    'surface_loft ring_s from [l1, l2, l3, l4] smooth=true closed=true',
+  ].join('\n'));
+  assert.equal(closedLoft.ok, true, closedLoft.ok ? '' : closedLoft.errors.join('; '));
+  if (closedLoft.ok) {
+    assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
+  }
+  // Congruent parallel XY rectangles looped back on themselves have zero enclosed signed volume and must be refused (#6581).
+  const foldedZeroVolLoft = compileBarocad([
     'sketch l1 on xy at=[0, 0, 0]:',
     '  rect w=20 h=10',
     'sketch l2 on xy at=[0, 15, 15]:',
     '  rect w=20 h=10',
     'sketch l3 on xy at=[0, 0, 30]:',
     '  rect w=20 h=10',
-    'surface_loft ring_s from [l1, l2, l3] smooth=true closed=true',
+    'surface_loft ring_fold from [l1, l2, l3] smooth=true closed=true',
   ].join('\n'));
-  assert.equal(closedLoft.ok, true, closedLoft.ok ? '' : closedLoft.errors.join('; '));
-  if (closedLoft.ok) {
-    assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
+  assert.equal(foldedZeroVolLoft.ok, false);
+  if (!foldedZeroVolLoft.ok) {
+    assert.match(foldedZeroVolLoft.errors.join('; '), /SELF_INTERSECTION/);
   }
 
   // #5628: (1) subd_box level=3 (steps=3) convergence, strict B-Rep, and exact round-trip
