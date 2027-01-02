@@ -19,21 +19,32 @@ function bestDirForNormal(normal: readonly [number, number, number]): string | u
 function dirOfFaceName(
   parentBody: ReturnType<typeof evaluateNodeParentBodyCached>,
   faceName: string,
+  allowCurved = false,
 ): string | undefined {
   if (!parentBody) return undefined;
   const target = stripShellSeamSuffix(faceName);
   for (const face of parentBody.mesh.faces) {
     if (!face.name || !face.normal) continue;
+    if (face.nativeFaces && face.nativeFaces.length > 0) {
+      const exactNative = face.nativeFaces.find((nf) => nf.name === faceName);
+      if (exactNative) {
+        if (!allowCurved && exactNative.kind !== 'plane') return undefined;
+        return exactNative.normal ? bestDirForNormal(exactNative.normal) : undefined;
+      }
+      const baseMatches = face.nativeFaces.filter((nf) => stripShellSeamSuffix(nf.name) === target);
+      if (baseMatches.length > 0) {
+        const planar = baseMatches.find((nf) => nf.kind === 'plane');
+        const chosen = planar ?? (allowCurved ? baseMatches[0] : undefined);
+        return chosen?.normal ? bestDirForNormal(chosen.normal) : undefined;
+      }
+    }
     const memberNames = face.brepFaceNames && face.brepFaceNames.length > 0
       ? face.brepFaceNames
       : face.name.split('+');
     const rawMembers = [...new Set(memberNames.map(stripShellSeamSuffix).filter(Boolean))];
     if (rawMembers.length === 1 && rawMembers[0] === target) {
+      if (!allowCurved && face.kind !== 'plane') return undefined;
       return bestDirForNormal(face.normal);
-    }
-    if (face.nativeFaces) {
-      const m = face.nativeFaces.find((nf) => stripShellSeamSuffix(nf.name) === target);
-      if (m?.normal) return bestDirForNormal(m.normal);
     }
   }
   return undefined;
@@ -78,7 +89,7 @@ export function emitShellWallsLine(
 
   const openDirs: string[] = [];
   for (const faceName of openNames) {
-    const bestDir = dirOfFaceName(parentBody, faceName);
+    const bestDir = dirOfFaceName(parentBody, faceName, true);
     if (bestDir && !openDirs.includes(bestDir)) openDirs.push(bestDir);
   }
   const openArg = openDirs.length === 0

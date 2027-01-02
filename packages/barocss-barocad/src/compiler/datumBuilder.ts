@@ -11,13 +11,13 @@ import type {
   BarocadDatumPlaneSpec,
   BarocadDatumSpec,
 } from '../types.js';
-import type { ScopedMateLine, SourceLine } from './types.js';
+import type { ScopedMateLine, SourceLine, TourBlock } from './types.js';
 
 const DATUM_LINE_RE = /^datum\b/i;
 const DATUM_HEADER_RE = /^datum\s+(\S+)(?:\s+(.*))?$/i;
 const DATUM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SKETCH_ON_RE = /^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
-const SECTION_LINE_RE = /^section\s+([^\s]+)(.*)$/i;
+const SECTION_LINE_RE = /^section(?:\s*=\s*|\s+)([^\s]+)(.*)$/i;
 const CUTAWAY_PLANE_RE = /(\bplane\s*=\s*)([^\s]+)/i;
 const MATE_AXIS_RE = /(\baxis\s*=\s*)([^\s]+)/i;
 const MIRROR_PLANE_RE = /^(mirror\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:from\s+)?[A-Za-z_][A-Za-z0-9_]*\s+(?:across|plane=)\s*)([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
@@ -429,13 +429,11 @@ export function rewriteCutawayDatumRefs(
   return out;
 }
 
-/**
- * Rewrites `render:` `section <datum> ...` lines to `section <axis> offset=<mm> ...`.
- */
-export function rewriteRenderSectionDatumRefs(
+function rewriteSectionDatumLines(
   lines: readonly SourceLine[],
   datums: ReadonlyMap<string, BarocadDatumSpec>,
   errors: string[],
+  contextLabel: string,
 ): SourceLine[] {
   if (datums.size === 0) return [...lines];
   const out: SourceLine[] = [];
@@ -452,14 +450,14 @@ export function rewriteRenderSectionDatumRefs(
       continue;
     }
     if (datum.kind !== 'plane') {
-      errors.push(`Line ${line.lineNo}: render section "${target}" requires a plane datum, got axis datum`);
+      errors.push(`Line ${line.lineNo}: ${contextLabel} "${target}" requires a plane datum, got axis datum`);
       out.push(line);
       continue;
     }
     const tail = sm[2];
     const kv = parseKvArgs(tail);
     if (kv.offset !== undefined) {
-      errors.push(`Line ${line.lineNo}: render section "${target}" cannot also specify offset=`);
+      errors.push(`Line ${line.lineNo}: ${contextLabel} "${target}" cannot also specify offset=`);
       out.push(line);
       continue;
     }
@@ -470,6 +468,32 @@ export function rewriteRenderSectionDatumRefs(
     });
   }
   return out;
+}
+
+/**
+ * Rewrites `render:` `section <datum> ...` lines to `section <axis> offset=<mm> ...`.
+ */
+export function rewriteRenderSectionDatumRefs(
+  lines: readonly SourceLine[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): SourceLine[] {
+  return rewriteSectionDatumLines(lines, datums, errors, 'render section');
+}
+
+/**
+ * Rewrites `tour` `step` `section <datum> ...` lines to `section <axis> offset=<mm> ...` (#6541).
+ */
+export function rewriteTourSectionDatumRefs(
+  tourBlocks: readonly TourBlock[],
+  datums: ReadonlyMap<string, BarocadDatumSpec>,
+  errors: string[],
+): TourBlock[] {
+  if (datums.size === 0 || tourBlocks.length === 0) return [...tourBlocks];
+  return tourBlocks.map((block) => ({
+    ...block,
+    bodyLines: rewriteSectionDatumLines(block.bodyLines, datums, errors, 'tour step section'),
+  }));
 }
 
 /**

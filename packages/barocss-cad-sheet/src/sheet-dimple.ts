@@ -17,7 +17,7 @@ import {
   resolveSheetSkinPair,
   revolveSectionPatch,
   ruledArcCylinderSurface,
-  sampleFace2DContains,
+  inspectFace2DContainment,
   to2D,
   to3D,
   VertexPool,
@@ -183,8 +183,28 @@ export function buildSheetDimple(input: SheetDimpleInput): SheetDimpleResult {
     }
   }
   const margin = Math.max(0.25, T * 0.25);
-  if (!sampleFace2DContains(targetBrep, pair.face, pair.frame, footprintSamples, margin)) {
-    fail('GEOMETRY', 'dimple footprint extends outside the selected sheet face or too close to a bend/edge');
+  const fpReport = inspectFace2DContainment(targetBrep, pair.face, pair.frame, footprintSamples, margin);
+  if (!fpReport.ok) {
+    const centerReport = inspectFace2DContainment(targetBrep, pair.face, pair.frame, [footprintSamples[0]], margin);
+    const centerAvail = Math.min(centerReport.minOuterClearanceMM, centerReport.minHoleClearanceMM);
+    const maxRecommendedSize = Number.isFinite(centerAvail) ? Math.max(0, 2 * (centerAvail - margin)) : 0;
+    const isHoleViolation = fpReport.violation === 'inside-hole' || fpReport.violation === 'hole-margin';
+    const worstClearance = isHoleViolation ? fpReport.minHoleClearanceMM : fpReport.minOuterClearanceMM;
+    const kindDesc =
+      fpReport.violation === 'inside-hole'
+        ? 'overlaps an interior cutout/louver opening'
+        : fpReport.violation === 'hole-margin'
+          ? 'within margin of an interior cutout/louver opening'
+          : fpReport.violation === 'outside-outer'
+            ? 'protrudes past outer face/bend boundary'
+            : 'within margin of outer face/bend boundary';
+    const sizeHint = maxRecommendedSize > 0.5
+      ? `; max size at current at=[u,v] is ~${maxRecommendedSize.toFixed(2)} mm or move at=[u,v] to a clear region`
+      : '; move at=[u,v] to a clear region away from cutouts and bends';
+    fail(
+      'GEOMETRY',
+      `dimple footprint extends outside the selected sheet face or too close to a bend/edge (${kindDesc}: clearance ${worstClearance.toFixed(2)} mm < required ${margin.toFixed(2)} mm${sizeHint})`,
+    );
   }
 
   const vPool = new VertexPool(`${id}_dv`, 1e-6);

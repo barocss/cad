@@ -4,6 +4,7 @@ import { BrepError, type Brep, type BrepFace } from '../brep/brep-core.js';
 import { booleanAnalytic, faceGeometry } from '../brep/analytic-boolean.js';
 import { brepEnclosingBounds } from '../brep/brep-enclosing-bounds.js';
 import { circleOf, tessellateBrep, type BrepMesh } from '../brep/brep-tessellate.js';
+import { pointTriangleDistSqScalar } from '../mesh/morton-lbvh.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { brepMassProperties, brepSurfaceArea } from '../brep/solid-mass.js';
 import { withOperationDeadline } from '../core/cancel.js';
@@ -977,6 +978,10 @@ function shellBoundsOf(prep: PreparedMesh): readonly TriAabb[] {
   return prep.shellBounds;
 }
 
+let _aaDualStackA = new Int32Array(256);
+let _aaDualStackB = new Int32Array(256);
+let _aaDualBusy = false;
+
 function dualBvhMinDistance(
   prepA: PreparedMesh,
   prepB: PreparedMesh,
@@ -995,88 +1000,158 @@ function dualBvhMinDistance(
   const IB = prepB.mesh.indices;
   const bvhA = prepA.bvh;
   const bvhB = prepB.bvh;
+  const boundsA = prepA.triBounds;
+  const boundsB = prepB.triBounds;
+  const planeTol = Math.max(touchTol, 1e-5);
+  const planeTolSq = planeTol * planeTol;
+  const crossTol = 1e-4;
   let bestSq = initBestSq;
   let bestA: Point = initBestA;
   let bestB: Point = initBestB;
   let strictCrossing = false;
   let crossingPairSagitta = Infinity;
   if (bvhA.nodeCount > 0 && bvhB.nodeCount > 0) {
-    const stackA = [0];
-    const stackB = [0];
-    while (stackA.length > 0 && !strictCrossing) {
-      const nA = stackA.pop()!;
-      const nB = stackB.pop()!;
-      const nodeD2 = bvhNodeDistSq(bvhA, nA, bvhB, nB);
-      if (nodeD2 > bestSq && !(aabbOverlap && nodeD2 <= 1e-12)) continue;
-      if (!aabbOverlap && nodeD2 >= bestSq) continue;
+    const borrowed = !_aaDualBusy;
+    _aaDualBusy = true;
+    let stackA = borrowed ? _aaDualStackA : new Int32Array(256);
+    let stackB = borrowed ? _aaDualStackB : new Int32Array(256);
+    try {
+      let sp = 0;
+      stackA[sp] = 0;
+      stackB[sp] = 0;
+      sp++;
+      while (sp > 0 && !strictCrossing) {
+        sp--;
+        const nA = stackA[sp];
+        const nB = stackB[sp];
+        const nodeD2 = bvhNodeDistSq(bvhA, nA, bvhB, nB);
+        if (nodeD2 > bestSq && !(aabbOverlap && nodeD2 <= 1e-12)) continue;
+        if (!aabbOverlap && nodeD2 >= bestSq) continue;
 
-      const cntA = bvhA.countOrNegRight[nA];
-      const cntB = bvhB.countOrNegRight[nB];
-      if (cntA > 0 && cntB > 0) {
-        const startA = bvhA.leftOrStart[nA];
-        const startB = bvhB.leftOrStart[nB];
-        for (let ka = startA; ka < startA + cntA && !strictCrossing; ka++) {
-          const ta = bvhA.triOrder[ka];
-          const ba = prepA.triBounds[ta];
-          const ia0 = IA[3 * ta] * 3, ia1 = IA[3 * ta + 1] * 3, ia2 = IA[3 * ta + 2] * 3;
-          const a0: Point = [PA[ia0], PA[ia0 + 1], PA[ia0 + 2]];
-          const a1: Point = [PA[ia1], PA[ia1 + 1], PA[ia1 + 2]];
-          const a2: Point = [PA[ia2], PA[ia2 + 1], PA[ia2 + 2]];
-          const sagA = prepA.triSagitta[ta];
+        const cntA = bvhA.countOrNegRight[nA];
+        const cntB = bvhB.countOrNegRight[nB];
+        if (cntA > 0 && cntB > 0) {
+          const startA = bvhA.leftOrStart[nA];
+          const startB = bvhB.leftOrStart[nB];
+          const endA = startA + cntA;
+          const endB = startB + cntB;
+          for (let ka = startA; ka < endA && !strictCrossing; ka++) {
+            const ta = bvhA.triOrder[ka];
+            const ba = boundsA[ta];
+            const baMinX = ba.minX, baMinY = ba.minY, baMinZ = ba.minZ;
+            const baMaxX = ba.maxX, baMaxY = ba.maxY, baMaxZ = ba.maxZ;
+            const t3a = 3 * ta;
+            const ia0 = IA[t3a] * 3, ia1 = IA[t3a + 1] * 3, ia2 = IA[t3a + 2] * 3;
+            const a0x = PA[ia0], a0y = PA[ia0 + 1], a0z = PA[ia0 + 2];
+            const a1x = PA[ia1], a1y = PA[ia1 + 1], a1z = PA[ia1 + 2];
+            const a2x = PA[ia2], a2y = PA[ia2 + 1], a2z = PA[ia2 + 2];
+            const ae1x = a1x - a0x, ae1y = a1y - a0y, ae1z = a1z - a0z;
+            const ae2x = a2x - a0x, ae2y = a2y - a0y, ae2z = a2z - a0z;
+            const anx = ae1y * ae2z - ae1z * ae2y;
+            const any = ae1z * ae2x - ae1x * ae2z;
+            const anz = ae1x * ae2y - ae1y * ae2x;
+            const anLenSq = anx * anx + any * any + anz * anz;
+            const sagA = prepA.triSagitta[ta];
 
-          for (let kb = startB; kb < startB + cntB; kb++) {
-            const tb = bvhB.triOrder[kb];
-            if (skipTriPair && skipTriPair(ta, tb)) continue;
-            const bb = prepB.triBounds[tb];
-            const boxD2 = aabbDistSq(ba, bb);
-            if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
-            const ib0 = IB[3 * tb] * 3, ib1 = IB[3 * tb + 1] * 3, ib2 = IB[3 * tb + 2] * 3;
-            const b0: Point = [PB[ib0], PB[ib0 + 1], PB[ib0 + 2]];
-            const b1: Point = [PB[ib1], PB[ib1 + 1], PB[ib1 + 2]];
-            const b2: Point = [PB[ib2], PB[ib2 + 1], PB[ib2 + 2]];
+            for (let kb = startB; kb < endB; kb++) {
+              const tb = bvhB.triOrder[kb];
+              if (skipTriPair && skipTriPair(ta, tb)) continue;
+              const bb = boundsB[tb];
+              const dxB = baMinX > bb.maxX ? baMinX - bb.maxX : (bb.minX > baMaxX ? bb.minX - baMaxX : 0);
+              const dyB = baMinY > bb.maxY ? baMinY - bb.maxY : (bb.minY > baMaxY ? bb.minY - baMaxY : 0);
+              const dzB = baMinZ > bb.maxZ ? baMinZ - bb.maxZ : (bb.minZ > baMaxZ ? bb.minZ - baMaxZ : 0);
+              const boxD2 = dxB * dxB + dyB * dyB + dzB * dzB;
+              if (boxD2 >= bestSq && !(aabbOverlap && boxD2 <= 1e-12)) continue;
 
-            const res = trianglePairDistance(a0, a1, a2, b0, b1, b2, touchTol);
-            if (res.strictCrossing) {
-              if (ignoreCrossing) continue;
-              strictCrossing = true;
-              crossingPairSagitta = sagA + prepB.triSagitta[tb];
-              bestSq = 0;
-              bestA = res.ptA;
-              bestB = res.ptB;
-              break;
+              const t3b = 3 * tb;
+              const ib0 = IB[t3b] * 3, ib1 = IB[t3b + 1] * 3, ib2 = IB[t3b + 2] * 3;
+              const b0x = PB[ib0], b0y = PB[ib0 + 1], b0z = PB[ib0 + 2];
+              const b1x = PB[ib1], b1y = PB[ib1 + 1], b1z = PB[ib1 + 2];
+              const b2x = PB[ib2], b2y = PB[ib2 + 1], b2z = PB[ib2 + 2];
+              const be1x = b1x - b0x, be1y = b1y - b0y, be1z = b1z - b0z;
+              const be2x = b2x - b0x, be2y = b2y - b0y, be2z = b2z - b0z;
+              const bnx = be1y * be2z - be1z * be2y;
+              const bny = be1z * be2x - be1x * be2z;
+              const bnz = be1x * be2y - be1y * be2x;
+              const bnLenSq = bnx * bnx + bny * bny + bnz * bnz;
+
+              if (
+                !ignoreCrossing && (
+                  segCrossesTriInteriorScalar(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, be1x, be1y, be1z, be2x, be2y, be2z, bnx, bny, bnz, bnLenSq, planeTolSq, crossTol) ||
+                  segCrossesTriInteriorScalar(a1x, a1y, a1z, a2x, a2y, a2z, b0x, b0y, b0z, be1x, be1y, be1z, be2x, be2y, be2z, bnx, bny, bnz, bnLenSq, planeTolSq, crossTol) ||
+                  segCrossesTriInteriorScalar(a2x, a2y, a2z, a0x, a0y, a0z, b0x, b0y, b0z, be1x, be1y, be1z, be2x, be2y, be2z, bnx, bny, bnz, bnLenSq, planeTolSq, crossTol) ||
+                  segCrossesTriInteriorScalar(b0x, b0y, b0z, b1x, b1y, b1z, a0x, a0y, a0z, ae1x, ae1y, ae1z, ae2x, ae2y, ae2z, anx, any, anz, anLenSq, planeTolSq, crossTol) ||
+                  segCrossesTriInteriorScalar(b1x, b1y, b1z, b2x, b2y, b2z, a0x, a0y, a0z, ae1x, ae1y, ae1z, ae2x, ae2y, ae2z, anx, any, anz, anLenSq, planeTolSq, crossTol) ||
+                  segCrossesTriInteriorScalar(b2x, b2y, b2z, b0x, b0y, b0z, a0x, a0y, a0z, ae1x, ae1y, ae1z, ae2x, ae2y, ae2z, anx, any, anz, anLenSq, planeTolSq, crossTol)
+                )
+              ) {
+                strictCrossing = true;
+                crossingPairSagitta = sagA + prepB.triSagitta[tb];
+                bestSq = 0;
+                const hit: Point = [_tpdHitX, _tpdHitY, _tpdHitZ];
+                bestA = hit;
+                bestB = hit;
+                break;
+              }
+
+              const pairBest = trianglePairDistSqScalar(
+                a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z,
+                b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z,
+              );
+              if (pairBest < bestSq) {
+                const candA: Point = [_tpdAX, _tpdAY, _tpdAZ];
+                const candB: Point = [_tpdBX, _tpdBY, _tpdBZ];
+                if (!acceptCandidate || acceptCandidate(ta, tb, candA, candB)) {
+                  bestSq = pairBest;
+                  bestA = candA;
+                  bestB = candB;
+                }
+              }
             }
-            if (res.distSq < bestSq && (!acceptCandidate || acceptCandidate(ta, tb, res.ptA, res.ptB))) {
-              bestSq = res.distSq;
-              bestA = res.ptA;
-              bestB = res.ptB;
+          }
+        } else {
+          if (sp + 2 > stackA.length) {
+            const cap = stackA.length * 2;
+            const nSA = new Int32Array(cap);
+            const nSB = new Int32Array(cap);
+            nSA.set(stackA);
+            nSB.set(stackB);
+            stackA = nSA;
+            stackB = nSB;
+            if (borrowed) {
+              _aaDualStackA = nSA;
+              _aaDualStackB = nSB;
+            }
+          }
+          if (cntB > 0 || (cntA === 0 && (bvhA.maxX[nA] - bvhA.minX[nA] + bvhA.maxY[nA] - bvhA.minY[nA] + bvhA.maxZ[nA] - bvhA.minZ[nA]) >= (bvhB.maxX[nB] - bvhB.minX[nB] + bvhB.maxY[nB] - bvhB.minY[nB] + bvhB.maxZ[nB] - bvhB.minZ[nB]))) {
+            const leftA = bvhA.leftOrStart[nA];
+            const rightA = -cntA;
+            const dL = bvhNodeDistSq(bvhA, leftA, bvhB, nB);
+            const dR = bvhNodeDistSq(bvhA, rightA, bvhB, nB);
+            if (dL <= dR) {
+              if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA[sp] = rightA; stackB[sp] = nB; sp++; }
+              if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA[sp] = leftA; stackB[sp] = nB; sp++; }
+            } else {
+              if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA[sp] = leftA; stackB[sp] = nB; sp++; }
+              if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA[sp] = rightA; stackB[sp] = nB; sp++; }
+            }
+          } else {
+            const leftB = bvhB.leftOrStart[nB];
+            const rightB = -cntB;
+            const dL = bvhNodeDistSq(bvhA, nA, bvhB, leftB);
+            const dR = bvhNodeDistSq(bvhA, nA, bvhB, rightB);
+            if (dL <= dR) {
+              if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA[sp] = nA; stackB[sp] = rightB; sp++; }
+              if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA[sp] = nA; stackB[sp] = leftB; sp++; }
+            } else {
+              if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA[sp] = nA; stackB[sp] = leftB; sp++; }
+              if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA[sp] = nA; stackB[sp] = rightB; sp++; }
             }
           }
         }
-      } else if (cntB > 0 || (cntA === 0 && (bvhA.maxX[nA] - bvhA.minX[nA] + bvhA.maxY[nA] - bvhA.minY[nA] + bvhA.maxZ[nA] - bvhA.minZ[nA]) >= (bvhB.maxX[nB] - bvhB.minX[nB] + bvhB.maxY[nB] - bvhB.minY[nB] + bvhB.maxZ[nB] - bvhB.minZ[nB]))) {
-        const leftA = bvhA.leftOrStart[nA];
-        const rightA = -cntA;
-        const dL = bvhNodeDistSq(bvhA, leftA, bvhB, nB);
-        const dR = bvhNodeDistSq(bvhA, rightA, bvhB, nB);
-        if (dL <= dR) {
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
-        } else {
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(leftA); stackB.push(nB); }
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(rightA); stackB.push(nB); }
-        }
-      } else {
-        const leftB = bvhB.leftOrStart[nB];
-        const rightB = -cntB;
-        const dL = bvhNodeDistSq(bvhA, nA, bvhB, leftB);
-        const dR = bvhNodeDistSq(bvhA, nA, bvhB, rightB);
-        if (dL <= dR) {
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
-        } else {
-          if (dL <= bestSq || (aabbOverlap && dL <= 1e-12)) { stackA.push(nA); stackB.push(leftB); }
-          if (dR <= bestSq || (aabbOverlap && dR <= 1e-12)) { stackA.push(nA); stackB.push(rightB); }
-        }
       }
+    } finally {
+      if (borrowed) _aaDualBusy = false;
     }
   }
   return { bestSq, bestA, bestB, strictCrossing, crossingPairSagitta };
@@ -1510,6 +1585,221 @@ function segmentIntersectsTriangle(
   return addScaled(p0, dir, t);
 }
 
+let _tpdHitX = 0, _tpdHitY = 0, _tpdHitZ = 0;
+let _tpdAX = 0, _tpdAY = 0, _tpdAZ = 0;
+let _tpdBX = 0, _tpdBY = 0, _tpdBZ = 0;
+let _ptcX = 0, _ptcY = 0, _ptcZ = 0;
+let _sscAX = 0, _sscAY = 0, _sscAZ = 0;
+let _sscBX = 0, _sscBY = 0, _sscBZ = 0;
+
+function pointTriClosestScalar(
+  px: number, py: number, pz: number,
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+): number {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) {
+    _ptcX = ax; _ptcY = ay; _ptcZ = az;
+    return apx * apx + apy * apy + apz * apz;
+  }
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) {
+    _ptcX = bx; _ptcY = by; _ptcZ = bz;
+    return bpx * bpx + bpy * bpy + bpz * bpz;
+  }
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const denom = d1 - d3;
+    const v = denom !== 0 ? d1 / denom : 0;
+    _ptcX = ax + v * abx; _ptcY = ay + v * aby; _ptcZ = az + v * abz;
+    const dx = px - _ptcX, dy = py - _ptcY, dz = pz - _ptcZ;
+    return dx * dx + dy * dy + dz * dz;
+  }
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) {
+    _ptcX = cx; _ptcY = cy; _ptcZ = cz;
+    return cpx * cpx + cpy * cpy + cpz * cpz;
+  }
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const denom = d2 - d6;
+    const w = denom !== 0 ? d2 / denom : 0;
+    _ptcX = ax + w * acx; _ptcY = ay + w * acy; _ptcZ = az + w * acz;
+    const dx = px - _ptcX, dy = py - _ptcY, dz = pz - _ptcZ;
+    return dx * dx + dy * dy + dz * dz;
+  }
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) {
+    const num = d4 - d3;
+    const denom = num + (d5 - d6);
+    const w = denom !== 0 ? num / denom : 0;
+    _ptcX = bx + w * (cx - bx); _ptcY = by + w * (cy - by); _ptcZ = bz + w * (cz - bz);
+    const dx = px - _ptcX, dy = py - _ptcY, dz = pz - _ptcZ;
+    return dx * dx + dy * dy + dz * dz;
+  }
+  const sum = va + vb + vc;
+  if (sum === 0 || !Number.isFinite(sum)) {
+    _ptcX = ax; _ptcY = ay; _ptcZ = az;
+    return apx * apx + apy * apy + apz * apz;
+  }
+  const inv = 1 / sum;
+  const v = vb * inv, w = vc * inv;
+  _ptcX = ax + abx * v + acx * w;
+  _ptcY = ay + aby * v + acy * w;
+  _ptcZ = az + abz * v + acz * w;
+  const dx = px - _ptcX, dy = py - _ptcY, dz = pz - _ptcZ;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function segSegClosestScalar(
+  p1x: number, p1y: number, p1z: number, q1x: number, q1y: number, q1z: number,
+  p2x: number, p2y: number, p2z: number, q2x: number, q2y: number, q2z: number,
+): number {
+  const d1x = q1x - p1x, d1y = q1y - p1y, d1z = q1z - p1z;
+  const d2x = q2x - p2x, d2y = q2y - p2y, d2z = q2z - p2z;
+  const rx = p1x - p2x, ry = p1y - p2y, rz = p1z - p2z;
+  const a = d1x * d1x + d1y * d1y + d1z * d1z;
+  const e = d2x * d2x + d2y * d2y + d2z * d2z;
+  const f = d2x * rx + d2y * ry + d2z * rz;
+  let s = 0, t = 0;
+  if (a <= 1e-24 && e <= 1e-24) {
+    _sscAX = p1x; _sscAY = p1y; _sscAZ = p1z;
+    _sscBX = p2x; _sscBY = p2y; _sscBZ = p2z;
+    return rx * rx + ry * ry + rz * rz;
+  }
+  if (a <= 1e-24) {
+    t = f / e;
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+  } else {
+    const c = d1x * rx + d1y * ry + d1z * rz;
+    if (e <= 1e-24) {
+      s = -c / a;
+      if (s < 0) s = 0; else if (s > 1) s = 1;
+    } else {
+      const b = d1x * d2x + d1y * d2y + d1z * d2z;
+      const denom = a * e - b * b;
+      if (denom > 1e-24) {
+        s = (b * f - c * e) / denom;
+        if (s < 0) s = 0; else if (s > 1) s = 1;
+      }
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = -c / a;
+        if (s < 0) s = 0; else if (s > 1) s = 1;
+      } else if (t > 1) {
+        t = 1;
+        s = (b - c) / a;
+        if (s < 0) s = 0; else if (s > 1) s = 1;
+      }
+    }
+  }
+  _sscAX = p1x + d1x * s; _sscAY = p1y + d1y * s; _sscAZ = p1z + d1z * s;
+  _sscBX = p2x + d2x * t; _sscBY = p2y + d2y * t; _sscBZ = p2z + d2z * t;
+  const dx = _sscAX - _sscBX, dy = _sscAY - _sscBY, dz = _sscAZ - _sscBZ;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+function segCrossesTriInteriorScalar(
+  p0x: number, p0y: number, p0z: number,
+  p1x: number, p1y: number, p1z: number,
+  ax: number, ay: number, az: number,
+  e1x: number, e1y: number, e1z: number,
+  e2x: number, e2y: number, e2z: number,
+  nx: number, ny: number, nz: number,
+  nLenSq: number,
+  planeTolSq: number,
+  tol: number,
+): boolean {
+  if (!(nLenSq > 1e-28)) return false;
+  const raw0 = (p0x - ax) * nx + (p0y - ay) * ny + (p0z - az) * nz;
+  const raw1 = (p1x - ax) * nx + (p1y - ay) * ny + (p1z - az) * nz;
+  if (raw0 * raw1 >= 0) return false;
+  const tolSqN = planeTolSq * nLenSq;
+  if (raw0 * raw0 <= tolSqN || raw1 * raw1 <= tolSqN) return false;
+  const dirX = p1x - p0x, dirY = p1y - p0y, dirZ = p1z - p0z;
+  const dirLenSq = dirX * dirX + dirY * dirY + dirZ * dirZ;
+  if (!(dirLenSq > 1e-28)) return false;
+  const pvecX = dirY * e2z - dirZ * e2y;
+  const pvecY = dirZ * e2x - dirX * e2z;
+  const pvecZ = dirX * e2y - dirY * e2x;
+  const det = e1x * pvecX + e1y * pvecY + e1z * pvecZ;
+  if (det * det <= 1e-14 * dirLenSq * nLenSq) return false;
+  const invDet = 1 / det;
+  const tx = p0x - ax, ty = p0y - ay, tz = p0z - az;
+  const u = (tx * pvecX + ty * pvecY + tz * pvecZ) * invDet;
+  if (u < tol || u > 1 - tol) return false;
+  const qvecX = ty * e1z - tz * e1y;
+  const qvecY = tz * e1x - tx * e1z;
+  const qvecZ = tx * e1y - ty * e1x;
+  const v = (dirX * qvecX + dirY * qvecY + dirZ * qvecZ) * invDet;
+  if (v < tol || u + v > 1 - tol) return false;
+  const t = (e2x * qvecX + e2y * qvecY + e2z * qvecZ) * invDet;
+  if (t < tol || t > 1 - tol) return false;
+  _tpdHitX = p0x + dirX * t;
+  _tpdHitY = p0y + dirY * t;
+  _tpdHitZ = p0z + dirZ * t;
+  return true;
+}
+
+function trianglePairDistSqScalar(
+  a0x: number, a0y: number, a0z: number,
+  a1x: number, a1y: number, a1z: number,
+  a2x: number, a2y: number, a2z: number,
+  b0x: number, b0y: number, b0z: number,
+  b1x: number, b1y: number, b1z: number,
+  b2x: number, b2y: number, b2z: number,
+): number {
+  let best = pointTriClosestScalar(a0x, a0y, a0z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z);
+  let wAx = a0x, wAy = a0y, wAz = a0z, wBx = _ptcX, wBy = _ptcY, wBz = _ptcZ;
+
+  let d2 = pointTriClosestScalar(a1x, a1y, a1z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z);
+  if (d2 < best) { best = d2; wAx = a1x; wAy = a1y; wAz = a1z; wBx = _ptcX; wBy = _ptcY; wBz = _ptcZ; }
+  d2 = pointTriClosestScalar(a2x, a2y, a2z, b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z);
+  if (d2 < best) { best = d2; wAx = a2x; wAy = a2y; wAz = a2z; wBx = _ptcX; wBy = _ptcY; wBz = _ptcZ; }
+
+  d2 = pointTriClosestScalar(b0x, b0y, b0z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z);
+  if (d2 < best) { best = d2; wAx = _ptcX; wAy = _ptcY; wAz = _ptcZ; wBx = b0x; wBy = b0y; wBz = b0z; }
+  d2 = pointTriClosestScalar(b1x, b1y, b1z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z);
+  if (d2 < best) { best = d2; wAx = _ptcX; wAy = _ptcY; wAz = _ptcZ; wBx = b1x; wBy = b1y; wBz = b1z; }
+  d2 = pointTriClosestScalar(b2x, b2y, b2z, a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z);
+  if (d2 < best) { best = d2; wAx = _ptcX; wAy = _ptcY; wAz = _ptcZ; wBx = b2x; wBy = b2y; wBz = b2z; }
+
+  d2 = segSegClosestScalar(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, b1x, b1y, b1z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+  d2 = segSegClosestScalar(a0x, a0y, a0z, a1x, a1y, a1z, b1x, b1y, b1z, b2x, b2y, b2z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+  d2 = segSegClosestScalar(a0x, a0y, a0z, a1x, a1y, a1z, b2x, b2y, b2z, b0x, b0y, b0z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+
+  d2 = segSegClosestScalar(a1x, a1y, a1z, a2x, a2y, a2z, b0x, b0y, b0z, b1x, b1y, b1z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+  d2 = segSegClosestScalar(a1x, a1y, a1z, a2x, a2y, a2z, b1x, b1y, b1z, b2x, b2y, b2z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+  d2 = segSegClosestScalar(a1x, a1y, a1z, a2x, a2y, a2z, b2x, b2y, b2z, b0x, b0y, b0z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+
+  d2 = segSegClosestScalar(a2x, a2y, a2z, a0x, a0y, a0z, b0x, b0y, b0z, b1x, b1y, b1z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+  d2 = segSegClosestScalar(a2x, a2y, a2z, a0x, a0y, a0z, b1x, b1y, b1z, b2x, b2y, b2z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+  d2 = segSegClosestScalar(a2x, a2y, a2z, a0x, a0y, a0z, b2x, b2y, b2z, b0x, b0y, b0z);
+  if (d2 < best) { best = d2; wAx = _sscAX; wAy = _sscAY; wAz = _sscAZ; wBx = _sscBX; wBy = _sscBY; wBz = _sscBZ; }
+
+  _tpdAX = wAx; _tpdAY = wAy; _tpdAZ = wAz;
+  _tpdBX = wBx; _tpdBY = wBy; _tpdBZ = wBz;
+  return best;
+}
+
 function trianglePairDistance(
   a0: Point,
   a1: Point,
@@ -1519,55 +1809,39 @@ function trianglePairDistance(
   b2: Point,
   touchTol = 0,
 ): { readonly distSq: number; readonly ptA: Point; readonly ptB: Point; readonly strictCrossing: boolean } {
-  const vertsA: readonly Point[] = [a0, a1, a2];
-  const vertsB: readonly Point[] = [b0, b1, b2];
-  const edgesA: readonly (readonly [Point, Point])[] = [[a0, a1], [a1, a2], [a2, a0]];
-  const edgesB: readonly (readonly [Point, Point])[] = [[b0, b1], [b1, b2], [b2, b0]];
-
-  // Strict interior crossing check (true interpenetration, ignoring flush face touches within touchTol):
+  const a0x = a0[0], a0y = a0[1], a0z = a0[2];
+  const a1x = a1[0], a1y = a1[1], a1z = a1[2];
+  const a2x = a2[0], a2y = a2[1], a2z = a2[2];
+  const b0x = b0[0], b0y = b0[1], b0z = b0[2];
+  const b1x = b1[0], b1y = b1[1], b1z = b1[2];
+  const b2x = b2[0], b2y = b2[1], b2z = b2[2];
+  const ae1x = a1x - a0x, ae1y = a1y - a0y, ae1z = a1z - a0z;
+  const ae2x = a2x - a0x, ae2y = a2y - a0y, ae2z = a2z - a0z;
+  const anx = ae1y * ae2z - ae1z * ae2y, any = ae1z * ae2x - ae1x * ae2z, anz = ae1x * ae2y - ae1y * ae2x;
+  const anLenSq = anx * anx + any * any + anz * anz;
+  const be1x = b1x - b0x, be1y = b1y - b0y, be1z = b1z - b0z;
+  const be2x = b2x - b0x, be2y = b2y - b0y, be2z = b2z - b0z;
+  const bnx = be1y * be2z - be1z * be2y, bny = be1z * be2x - be1x * be2z, bnz = be1x * be2y - be1y * be2x;
+  const bnLenSq = bnx * bnx + bny * bny + bnz * bnz;
+  const planeTol = Math.max(touchTol, 1e-5);
+  const planeTolSq = planeTol * planeTol;
   const crossTol = 1e-4;
-  for (const [e0, e1] of edgesA) {
-    const hit = segmentIntersectsTriangle(e0, e1, b0, b1, b2, crossTol, touchTol);
-    if (hit) return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
+  if (
+    segCrossesTriInteriorScalar(a0x, a0y, a0z, a1x, a1y, a1z, b0x, b0y, b0z, be1x, be1y, be1z, be2x, be2y, be2z, bnx, bny, bnz, bnLenSq, planeTolSq, crossTol) ||
+    segCrossesTriInteriorScalar(a1x, a1y, a1z, a2x, a2y, a2z, b0x, b0y, b0z, be1x, be1y, be1z, be2x, be2y, be2z, bnx, bny, bnz, bnLenSq, planeTolSq, crossTol) ||
+    segCrossesTriInteriorScalar(a2x, a2y, a2z, a0x, a0y, a0z, b0x, b0y, b0z, be1x, be1y, be1z, be2x, be2y, be2z, bnx, bny, bnz, bnLenSq, planeTolSq, crossTol) ||
+    segCrossesTriInteriorScalar(b0x, b0y, b0z, b1x, b1y, b1z, a0x, a0y, a0z, ae1x, ae1y, ae1z, ae2x, ae2y, ae2z, anx, any, anz, anLenSq, planeTolSq, crossTol) ||
+    segCrossesTriInteriorScalar(b1x, b1y, b1z, b2x, b2y, b2z, a0x, a0y, a0z, ae1x, ae1y, ae1z, ae2x, ae2y, ae2z, anx, any, anz, anLenSq, planeTolSq, crossTol) ||
+    segCrossesTriInteriorScalar(b2x, b2y, b2z, b0x, b0y, b0z, a0x, a0y, a0z, ae1x, ae1y, ae1z, ae2x, ae2y, ae2z, anx, any, anz, anLenSq, planeTolSq, crossTol)
+  ) {
+    const hit: Point = [_tpdHitX, _tpdHitY, _tpdHitZ];
+    return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
   }
-  for (const [e0, e1] of edgesB) {
-    const hit = segmentIntersectsTriangle(e0, e1, a0, a1, a2, crossTol, touchTol);
-    if (hit) return { distSq: 0, ptA: hit, ptB: hit, strictCrossing: true };
-  }
-
-  let bestSq = Infinity;
-  let ptA: Point = a0;
-  let ptB: Point = b0;
-
-  for (const v of vertsA) {
-    const q = closestPointOnTriangle(v, b0, b1, b2);
-    const d2 = distSqPt(v, q);
-    if (d2 < bestSq) {
-      bestSq = d2;
-      ptA = v;
-      ptB = q;
-    }
-  }
-  for (const v of vertsB) {
-    const q = closestPointOnTriangle(v, a0, a1, a2);
-    const d2 = distSqPt(q, v);
-    if (d2 < bestSq) {
-      bestSq = d2;
-      ptA = q;
-      ptB = v;
-    }
-  }
-  for (const [ea0, ea1] of edgesA) {
-    for (const [eb0, eb1] of edgesB) {
-      const [c1, c2, d2] = closestPointsOnSegments(ea0, ea1, eb0, eb1);
-      if (d2 < bestSq) {
-        bestSq = d2;
-        ptA = c1;
-        ptB = c2;
-      }
-    }
-  }
-  return { distSq: bestSq, ptA, ptB, strictCrossing: false };
+  const distSq = trianglePairDistSqScalar(
+    a0x, a0y, a0z, a1x, a1y, a1z, a2x, a2y, a2z,
+    b0x, b0y, b0z, b1x, b1y, b1z, b2x, b2y, b2z,
+  );
+  return { distSq, ptA: [_tpdAX, _tpdAY, _tpdAZ], ptB: [_tpdBX, _tpdBY, _tpdBZ], strictCrossing: false };
 }
 
 function hasTriangleWithinMarginBvh(pt: Point, prep: PreparedMesh, marginMm: number): boolean {
@@ -1596,13 +1870,12 @@ function hasTriangleWithinMarginBvh(pt: Point, prep: PreparedMesh, marginMm: num
           pz < tb.minZ - marginMm || pz > tb.maxZ + marginMm
         ) continue;
         const i0 = I[3 * t] * 3, i1 = I[3 * t + 1] * 3, i2 = I[3 * t + 2] * 3;
-        const q = closestPointOnTriangle(
-          pt,
-          [P[i0], P[i0 + 1], P[i0 + 2]],
-          [P[i1], P[i1 + 1], P[i1 + 2]],
-          [P[i2], P[i2 + 1], P[i2 + 2]],
-        );
-        if (distSqPt(pt, q) <= marginSq) return true;
+        if (pointTriangleDistSqScalar(
+          px, py, pz,
+          P[i0], P[i0 + 1], P[i0 + 2],
+          P[i1], P[i1 + 1], P[i1 + 2],
+          P[i2], P[i2 + 1], P[i2 + 2],
+        ) <= marginSq) return true;
       }
     } else {
       stack.push(bvh.leftOrStart[n], -cnt);

@@ -5,6 +5,7 @@ import {
   type EdgeGeomInfo,
 } from '../compiler/precisionEdgeMatchers.js';
 import { canonicalEdgeKey } from '../compiler/edgeKeyMatching.js';
+import { splitTopLevelComparison } from '../compiler/paramAndFormulaDeclarations.js';
 
 export type AxisPlane = 'xy' | 'xz' | 'yz';
 export type MirrorPlaneSpec =
@@ -50,7 +51,7 @@ export function getEnvLetDecls(env: object): readonly CompiledLetDecl[] {
   return envLetDeclsMap.get(env) ?? [];
 }
 
-function ensureRenderMaterials(doc: StudioDoc): Record<string, string> {
+function persistRenderMetaEntry(doc: StudioDoc, key: string, value: string): void {
   if (!doc.render) {
     doc.render = {
       version: 1,
@@ -78,7 +79,7 @@ function ensureRenderMaterials(doc: StudioDoc): Record<string, string> {
   if (!doc.render.materials) {
     doc.render.materials = {};
   }
-  return doc.render.materials;
+  doc.render.materials[key] = value;
 }
 
 /**
@@ -90,8 +91,7 @@ export function registerCompiledLetDecls(
   letDecls: readonly CompiledLetDecl[],
 ): void {
   if (letDecls.length === 0) return;
-  const mats = ensureRenderMaterials(doc);
-  mats[LET_DECLS_KEY] = JSON.stringify(letDecls);
+  persistRenderMetaEntry(doc, LET_DECLS_KEY, JSON.stringify(letDecls));
 }
 
 /**
@@ -103,8 +103,12 @@ export function registerCompiledRawChecks(
   checks: readonly CompiledRawCheck[],
 ): void {
   if (checks.length === 0) return;
-  const mats = ensureRenderMaterials(doc);
-  mats[RAW_CHECKS_KEY] = JSON.stringify(checks);
+  persistRenderMetaEntry(doc, RAW_CHECKS_KEY, JSON.stringify(checks));
+}
+
+function hasUserFnCall(s: string): boolean {
+  const m = s.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g) ?? [];
+  return m.some((tok) => !BUILTIN_CHECK_IDENTS.has(tok.replace(/\s*\($/, '').toLowerCase()));
 }
 
 const VALID_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -133,6 +137,7 @@ export function emitDecompiledLetDecls(
     const rec = item as { name?: unknown; expr?: unknown };
     if (typeof rec.name !== 'string' || !VALID_IDENT_RE.test(rec.name)) continue;
     if (typeof rec.expr !== 'string' || rec.expr.trim().length === 0) continue;
+    if (hasUserFnCall(rec.expr)) continue;
     if (doc.parameters && Object.hasOwn(doc.parameters, rec.name)) continue;
     declLines.push(`let ${rec.name} = ${rec.expr.trim()}`);
     emittedNames.add(rec.name);
@@ -188,25 +193,6 @@ const BUILTIN_CHECK_IDENTS = new Set([
   'grounded',
 ]);
 
-function splitCheckComparison(expr: string): [string, string, string] | null {
-  let depth = 0;
-  for (let i = 0; i < expr.length; i++) {
-    const ch = expr[i];
-    if (ch === '(' || ch === '[') depth++;
-    else if (ch === ')' || ch === ']') depth--;
-    else if (depth === 0) {
-      const two = expr.slice(i, i + 2);
-      if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
-        return [expr.slice(0, i).trim(), two, expr.slice(i + 2).trim()];
-      }
-      if (ch === '<' || ch === '>') {
-        return [expr.slice(0, i).trim(), ch, expr.slice(i + 1).trim()];
-      }
-    }
-  }
-  return null;
-}
-
 function allSymbolicIdentsDeclared(
   side: string,
   declaredVars: ReadonlySet<string>,
@@ -244,6 +230,9 @@ export function restoreSymbolicCheckLines(
     return;
   }
   if (!Array.isArray(parsed) || parsed.length === 0) return;
+  if (parsed.some((r) => typeof (r as { expr?: unknown })?.expr === 'string' && hasUserFnCall((r as { expr: string }).expr))) {
+    return;
+  }
 
   const declaredVars = new Set<string>([
     ...Object.keys(doc.parameters ?? {}),
@@ -259,16 +248,17 @@ export function restoreSymbolicCheckLines(
     const rawRec = parsed[k] as { expr?: unknown };
     if (typeof rawRec?.expr !== 'string') continue;
     const rawExpr = rawRec.expr.trim();
-    const rawCmp = splitCheckComparison(rawExpr);
+    const rawCmp = splitTopLevelComparison(rawExpr);
     const curLine = lines[checkIndices[k]];
     const curExpr = curLine.slice('check '.length).trim();
-    const curCmp = splitCheckComparison(curExpr);
+    const curCmp = splitTopLevelComparison(curExpr);
     if (!rawCmp || !curCmp) continue;
     const [rawLhs, rawOp, rawRhs] = rawCmp;
     const [curLhs, curOp, curRhs] = curCmp;
     if (rawOp !== curOp) continue;
-    const nextLhs = allSymbolicIdentsDeclared(rawLhs, declaredVars) ? rawLhs : curLhs;
-    const nextRhs = allSymbolicIdentsDeclared(rawRhs, declaredVars) ? rawRhs : curRhs;
+    const isPureNum = (s: string): boolean => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(s.trim());
+    const nextLhs = isPureNum(curLhs) && !hasUserFnCall(rawLhs) && allSymbolicIdentsDeclared(rawLhs, declaredVars) ? rawLhs : curLhs;
+    const nextRhs = isPureNum(curRhs) && !hasUserFnCall(rawRhs) && allSymbolicIdentsDeclared(rawRhs, declaredVars) ? rawRhs : curRhs;
     lines[checkIndices[k]] = `check ${nextLhs} ${curOp} ${nextRhs}`;
   }
 }
@@ -302,6 +292,7 @@ export function isIdentitySharedTransform(
 export function isValidOpenFilletedPathStructure(
   segs: readonly { readonly kind: string }[],
 ): boolean {
+  if (segs.length === 1 && segs[0].kind === 'arc') return true;
   if (segs.length < 3) return false;
   if (segs[0].kind !== 'line' || segs[segs.length - 1].kind !== 'line') return false;
   for (let i = 0; i < segs.length - 1; i++) {

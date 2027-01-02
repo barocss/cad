@@ -24,7 +24,7 @@ import {
   type ChamferProfileSpec,
   type EdgeSetBinding,
 } from './precisionEdgeSelectors.js';
-import { applySelectiveEdgeFinishFallback } from './selectiveEdgeFinish.js';
+import { executeEdgeFinishBatch } from './selectiveEdgeFinish.js';
 import { buildVariableFilletBatches, parseFilletRadiusSpec, type FilletRadiusSpec, type FilletRadiusStation } from './variableFilletHelper.js';
 import { buildOffsetAnalyticSectionSketch } from './sketchBuilders.js';
 import {
@@ -904,65 +904,28 @@ export function tryEmitBodyModifierStatement(
               }
             : buildChamferNode(parentNodeIdx, parentSide, edges, chamferProfile!, batch.flip)
         );
-        let activeEdges = batch.edges;
-        let edgeNode = makeEdgeNode(curNodeIdx, curSide, activeEdges);
-        let tryRes = ctx.tryExtraNodeSlice(edgeNode);
-        if (!tryRes.ok && !explicitEdgeKeys && !resolved.isPrecision && (edgeFilter === 'all' || edgeFilter === 'outer' || edgeFilter === 'vertical')) {
-          let stripped = 0;
-          while (!tryRes.ok && /\[TANGENT_FACES\]/i.test(tryRes.errorMessage) && activeEdges.length > 0 && stripped < batch.edges.length) {
-            const tm = tryRes.errorMessage.match(/\[TANGENT_FACES\]\s+edge\s+([^\s:]+):/i);
-            if (!tm) break;
-            const badKey = tm[1].trim();
-            const nextEdges = activeEdges.filter((e) => e !== badKey);
-            if (nextEdges.length === activeEdges.length) break;
-            activeEdges = nextEdges;
-            stripped++;
-            if (activeEdges.length === 0) break;
-            edgeNode = makeEdgeNode(curNodeIdx, curSide, activeEdges);
-            tryRes = ctx.tryExtraNodeSlice(edgeNode);
-          }
-        }
-        const efLabel = explicitEdgeKeys ? 'explicit' : edgeFilter;
-        if (activeEdges.length === 0) {
-          const msg = `edges=${edgeFilter} matched only tangent seam edges`;
-          recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter: efLabel, status: 'skipped', appliedCount: 0, skippedCount: batch.edges.length, totalCount: batch.edges.length, reason: msg, shellThickness: target.shellThickness });
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${msg})`);
-        } else if (tryRes.ok) {
-          curNodeIdx = ctx.pushNode(edgeNode);
-          curSide = 'solid';
+        const batchRes = executeEdgeFinishBatch({
+          ctx,
+          lineNo,
+          op,
+          targetId,
+          val,
+          hasRadii: Boolean(batch.radii),
+          batchEdges: batch.edges,
+          explicitEdgeKeys: Boolean(explicitEdgeKeys),
+          isPrecision: resolved.isPrecision,
+          isStrictG2,
+          edgeFilter,
+          shellThickness: target.shellThickness,
+          mesh: slice.body.mesh,
+          curNodeIdx,
+          curSide,
+          makeEdgeNode,
+        });
+        if (batchRes.committed) {
+          curNodeIdx = batchRes.nodeIdx;
+          curSide = batchRes.side;
           anyCommitted = true;
-        } else if (isStrictG2) {
-          throw new Error(`fillet G2 failed on "${targetId}": ${tryRes.errorMessage}`);
-        } else if (
-          !explicitEdgeKeys
-          && activeEdges.length > 1
-          && !(op === 'fillet' && edgeFilter === 'all' && /\[RADIUS_EXCEEDS_FACE\]/.test(tryRes.errorMessage))
-        ) {
-          const fallback = applySelectiveEdgeFinishFallback(
-            ctx,
-            curNodeIdx,
-            curSide,
-            slice.body.mesh,
-            activeEdges,
-            edgeFilter,
-            makeEdgeNode,
-          );
-          if (fallback.committed) {
-            curNodeIdx = fallback.nodeIdx;
-            curSide = 'solid';
-            anyCommitted = true;
-            if (fallback.skippedCount > 0) {
-              const detail = fallback.firstSkipError ?? tryRes.errorMessage;
-              const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter, status: 'partial', appliedCount: fallback.appliedCount, skippedCount: fallback.skippedCount, totalCount: activeEdges.length, reason: detail, shellThickness: target.shellThickness });
-              ctx.warnings.push(`Line ${lineNo}: partially applied ${op} on "${targetId}" (${fallback.appliedCount}/${activeEdges.length} edges; skipped ${fallback.skippedCount}: ${detail}${shHint})`);
-            }
-          } else {
-            const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter, status: 'skipped', appliedCount: 0, skippedCount: activeEdges.length, totalCount: activeEdges.length, reason: tryRes.errorMessage, shellThickness: target.shellThickness });
-            ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage}${shHint})`);
-          }
-        } else {
-          const shHint = recordSkippedBlend(ctx, { line: lineNo, op, bodyId: targetId, requestedValue: val, edgeFilter: efLabel, status: 'skipped', appliedCount: 0, skippedCount: activeEdges.length, totalCount: activeEdges.length, reason: tryRes.errorMessage, shellThickness: target.shellThickness });
-          ctx.warnings.push(`Line ${lineNo}: skipped ${op} on "${targetId}" (${tryRes.errorMessage}${shHint})`);
         }
       }
       if (anyCommitted) {

@@ -44,29 +44,8 @@ import {
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
 import { formatExactNurbsCurveSpec } from './decompiler/sketchWave1Emitter.js';
-import {
-  SHELL_DIR_NAMES,
-  createDecompileTransformContext,
-  cross3,
-  detectPlaneSpec,
-  detectRevolveAxis,
-  dot3,
-  fmtNum,
-  fmtVec3,
-  isAxisAlignedNormal,
-  isZeroVec3,
-  numDim,
-  rotateVec3,
-  formatSketchOpTransformSuffix,
-  transformSuffix,
-  tryFoldMirroredMultiBody,
-} from './decompiler/transformFolding.js';
-import {
-  emitDecompiledLetDecls,
-  resolveDecompiledMirrorAcrossArg,
-  restoreSymbolicCheckLines,
-  tryFormatUniqueNearEdgeArg,
-} from './decompiler/fixedPointDatumHelpers.js';
+import { SHELL_DIR_NAMES, createDecompileTransformContext, cross3, detectPlaneSpec, detectRevolveAxis, dot3, fmtNum, fmtVec3, isAxisAlignedNormal, isZeroVec3, numDim, rotateVec3, formatSketchOpTransformSuffix, transformSuffix, tryFoldMirroredMultiBody } from './decompiler/transformFolding.js';
+import { emitDecompiledLetDecls, resolveDecompiledMirrorAcrossArg, restoreSymbolicCheckLines, tryFormatUniqueNearEdgeArg } from './decompiler/fixedPointDatumHelpers.js';
 
 function formatExplicitEdgeListArg(edges: readonly string[]): string {
   return ` edges=[${edges.map((e) => JSON.stringify(e)).join(', ')}]`;
