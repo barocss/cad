@@ -35,7 +35,7 @@ export type ExprNode =
   | { readonly kind: 'list'; readonly items: readonly ExprNode[] }
   | { readonly kind: 'index'; readonly target: ExprNode; readonly index: ExprNode }
   | { readonly kind: 'call'; readonly callee: string; readonly args: readonly ExprNode[] }
-  | { readonly kind: 'unit'; readonly operand: ExprNode; readonly unit: string };
+  | { readonly kind: 'unit'; readonly operand: ExprNode; readonly unit: string; readonly power?: ExprNode };
 
 export interface ExprIdentifierRefs {
   readonly vars: ReadonlySet<string>;
@@ -326,6 +326,16 @@ function parseExprPostfix(st: ExprParseState): ExprNode {
     !(st.tokens[st.pos + 1]?.kind === 'op' && st.tokens[st.pos + 1]?.value === '(')
   ) {
     const unit = String(st.tokens[st.pos++].value);
+    // Compound unit powers such as `57.6 mm^2`, `10 cm^2`, `2 cm^3`, `10 mm^-1` bind `^`
+    // to the unit itself (`cur * (1 <unit>)^exp`), whereas `(10 cm)^2` parenthesizes the
+    // scalar+unit before `^` so `(10 cm)^2 = 10000` (#6710).
+    if (st.tokens[st.pos]?.kind === 'op' && st.tokens[st.pos].value === '^') {
+      st.pos++;
+      if (++st.depth > 64) throw new Error('Expression nesting too deep');
+      const power = parseExprUnary(st);
+      st.depth--;
+      return { kind: 'unit', operand: cur, unit, power };
+    }
     return { kind: 'unit', operand: cur, unit };
   }
   return cur;
@@ -406,8 +416,11 @@ function freezeExprTree(root: ExprNode): ExprNode {
     if (Object.isFrozen(n)) continue;
     switch (n.kind) {
       case 'unary':
+        stack.push(n.operand);
+        break;
       case 'unit':
         stack.push(n.operand);
+        if (n.power) stack.push(n.power);
         break;
       case 'binary':
         stack.push(n.left, n.right);
@@ -483,8 +496,11 @@ export function collectExprIdentifiers(node: ExprNode): ExprIdentifierRefs {
         vars.add(n.name);
         break;
       case 'unary':
+        stack.push(n.operand);
+        break;
       case 'unit':
         stack.push(n.operand);
+        if (n.power) stack.push(n.power);
         break;
       case 'binary':
         stack.push(n.right, n.left);

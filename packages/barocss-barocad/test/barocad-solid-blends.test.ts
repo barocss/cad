@@ -1924,6 +1924,50 @@ hollow_fill fluid tank=res_tank wall=2.5 fill_ratio=0.6 clearance=0.5
     assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm >= 0.95, `expected ~1.0 mm gap from explicit wall=4 over t=3, got ${clr.minClearanceMm}`);
   }
 
+  // 3c. #6701: cylindrical shell + crush_rib / boss / rib + hollow_fill preserves cylinder cavity, carves internal protrusions cleanly (0 mm^3 interference), passes strict B-Rep & 3-stage RT fixed-point
+  for (const [label, extra] of [
+    ['cyl_crush_rib', 'crush_rib pod h=0.6 w=1.0 len=10 count=4 face=inner'],
+    ['cyl_boss', 'boss pod od=6 id=3 h=8 at=[0,0] face=floor'],
+    ['cyl_rib', 'rib pod from=[-10,0] to=[10,0] t=1.5 h=6 face=floor'],
+  ] as const) {
+    const src = `cylinder pod r=14 h=18 anchor=base\nshell pod t=2.0 open=top\n${extra}\nhollow_fill gel tank=pod wall=2.0 fill_ratio=0.65 clearance=0.15`;
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `[#6701 ${label}] compile failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    const clr = analyzeBarocadAssemblyClearance(res);
+    assert.equal(clr.hasInterference, false, `[#6701 ${label}] interference: ${JSON.stringify(clr.overlappingPairs)}`);
+    assert.equal(clr.totalInterferenceVolumeMm3, 0, `[#6701 ${label}] non-zero interference: ${clr.totalInterferenceVolumeMm3}`);
+    const gelBody = res.evalResult!.bodies.find((b) => res.doc.bodies?.[b.key]?.name === 'gel');
+    assert.ok(gelBody && typeof gelBody.volume === 'number' && gelBody.volume > 3500 && gelBody.volume < 3930, `[#6701 ${label}] expected carved cylinder vol < 3928.44, got ${gelBody?.volume}`);
+    const vr = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(vr.ok, true, `[#6701 ${label}] strictBrep/RT failed: ${vr.errors.join('; ')}`);
+  }
+  // Non-aliased zero-offset translate tool with its own appearance in `difference(keepTool: false)` must be consumed (no ghost body)
+  const ghostCheckDoc = {
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [-10, -10], max: [10, 10], plane: { origin: [0, 0, -10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      { kind: 'sketch', profile: 'rectangle', min: [0, -5], max: [10, 5], plane: { origin: [0, 0, -5], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { kind: 'extrude', sketch: 2, height: 10 },
+      { kind: 'translate', parent: { node: 3, side: 'solid' }, offset: [0, 0, 0] },
+      { kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 4, side: 'solid' }, keepTool: false },
+      { kind: 'sketch', profile: 'rectangle', min: [12, -2.5], max: [17, 2.5], plane: { origin: [0, 0, -2.5], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { kind: 'extrude', sketch: 6, height: 5 },
+      { kind: 'union', left: { node: 3, side: 'solid' }, right: { node: 7, side: 'solid' } },
+    ],
+    bodies: {
+      b4: { name: 'b_colored', color: '#ff0000' },
+      b5: { name: 'res' },
+      b8: { name: 'u' },
+    },
+  };
+  const ghostDec = decompileStudioDocToBarocad(ghostCheckDoc as never);
+  const ghostRe = compileBarocad(ghostDec);
+  assert.equal(ghostRe.ok, true, ghostRe.ok ? '' : ghostRe.errors.join('; '));
+  if (ghostRe.ok) {
+    assert.equal(ghostRe.evalResult!.bodies.length, 2, `expected 2 bodies (no ghost b_colored), got ${ghostRe.evalResult!.bodies.length}:\n${ghostDec}`);
+  }
+
   // 4. Vertical cylindrical sight-glass tank + hollow_fill matches exact closed-form cylinder volume.
   const cylSrc = `
 material sight_glass base="#e0f2fe" transmission=0.8 ior=1.5

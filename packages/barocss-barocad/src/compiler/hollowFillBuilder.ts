@@ -102,6 +102,7 @@ interface TankFrameInfo {
   readonly scaleFactor: number;
   readonly hasMirror: boolean;
   readonly hasNonUniformScale: boolean;
+  readonly hasCavityProtrusion: boolean;
   readonly isUpright: boolean;
   readonly isPureZRotation: boolean;
   readonly isVerticalCylinder: boolean;
@@ -124,6 +125,16 @@ function scaleFactorsOf(n: Extract<ModelNode, { kind: 'scale' }>): {
   return { sx, sy, sz, uniform, maxScale: Math.max(sx, sy, sz) };
 }
 
+function isCavityProtrusionNode(n: ModelNode): boolean {
+  return (
+    n.kind === 'crush-rib' ||
+    n.kind === 'mounting-boss' ||
+    n.kind === 'rib' ||
+    n.kind === 'snap-fit' ||
+    n.kind === 'lip-groove'
+  );
+}
+
 function nextTankAncestorNode(n: ModelNode): number | null {
   if (
     n.kind === 'fillet' ||
@@ -132,7 +143,20 @@ function nextTankAncestorNode(n: ModelNode): number | null {
     n.kind === 'rotate' ||
     n.kind === 'hole' ||
     n.kind === 'difference' ||
-    n.kind === 'rib'
+    n.kind === 'rib' ||
+    n.kind === 'crush-rib' ||
+    n.kind === 'mounting-boss' ||
+    n.kind === 'snap-fit' ||
+    n.kind === 'lip-groove' ||
+    n.kind === 'vent' ||
+    n.kind === 'cable-grommet' ||
+    n.kind === 'panel-cutout' ||
+    n.kind === 'keyhole-slot' ||
+    n.kind === 'captive-nut-slot' ||
+    n.kind === 'living-hinge' ||
+    n.kind === 'dogbone' ||
+    n.kind === 'text-relief' ||
+    n.kind === 'rectangular-relief'
   ) {
     return n.parent.node;
   }
@@ -161,18 +185,36 @@ function analyzeTankFrame(
   let scaleFactor = 1;
   let hasMirror = false;
   let hasNonUniformScale = false;
+  let hasCavityProtrusion = false;
+  let sawShell = false;
   let isPureZRotation = true;
   while (cur >= 0 && cur < nodes.length && !visited.has(cur)) {
     visited.add(cur);
     const n = nodes[cur];
+    if (n.kind === 'shell' || n.kind === 'shell-walls') {
+      sawShell = true;
+      cur = n.parent.node;
+      continue;
+    }
+    if (isCavityProtrusionNode(n)) {
+      if (!sawShell) hasCavityProtrusion = true;
+      cur = (n as { parent: { node: number } }).parent.node;
+      continue;
+    }
     if (
-      n.kind === 'shell' ||
-      n.kind === 'shell-walls' ||
       n.kind === 'fillet' ||
       n.kind === 'chamfer' ||
       n.kind === 'hole' ||
       n.kind === 'difference' ||
-      n.kind === 'rib'
+      n.kind === 'vent' ||
+      n.kind === 'cable-grommet' ||
+      n.kind === 'panel-cutout' ||
+      n.kind === 'keyhole-slot' ||
+      n.kind === 'captive-nut-slot' ||
+      n.kind === 'living-hinge' ||
+      n.kind === 'dogbone' ||
+      n.kind === 'text-relief' ||
+      n.kind === 'rectangular-relief'
     ) {
       cur = n.parent.node;
       continue;
@@ -273,6 +315,7 @@ function analyzeTankFrame(
         scaleFactor,
         hasMirror,
         hasNonUniformScale,
+        hasCavityProtrusion,
         isUpright,
         isPureZRotation,
         isVerticalCylinder,
@@ -294,6 +337,7 @@ function analyzeTankFrame(
       scaleFactor: 1,
       hasMirror,
       hasNonUniformScale,
+      hasCavityProtrusion,
       isUpright: true,
       isPureZRotation: true,
       isVerticalCylinder: false,
@@ -595,9 +639,23 @@ export function emitHollowFillStatement(
     if (!probe.ok) {
       throw new Error(`hollow_fill failed to clip "${tankId}" at z=${zWater.toFixed(2)} mm: ${probe.errorMessage}`);
     }
-    const splitIdx = ctx.pushNode(splitNode);
+    let outIdx = ctx.pushNode(splitNode);
+    let outSide: 'solid' | 'negative' = 'negative';
+    if (frame.hasCavityProtrusion) {
+      const carveNode: ModelNode = {
+        kind: 'difference',
+        parent: { node: outIdx, side: outSide },
+        tool: { node: tankRec.nodeIdx, side: tankRec.side ?? 'solid' },
+        keepTool: true,
+      };
+      const carveProbe = ctx.tryExtraNodeSlice(carveNode);
+      if (carveProbe.ok) {
+        outIdx = ctx.pushNode(carveNode);
+        outSide = 'solid';
+      }
+    }
     const look = ctx.resolveAppearance(kv, scope);
-    localBodies.set(id, { nodeIdx: splitIdx, rootIdx: extIdx, side: 'negative', color: look.color, material: look.material });
+    localBodies.set(id, { nodeIdx: outIdx, rootIdx: extIdx, side: outSide, color: look.color, material: look.material });
     return;
   }
 
@@ -697,9 +755,21 @@ export function emitHollowFillStatement(
     }
   }
 
-  const finalIdx = useLocalFrame
+  let finalIdx = useLocalFrame
     ? ctx.applyTransforms(localFinalIdx, [0, 0, frame.rotZDeg], [frame.offset[0], frame.offset[1], frame.offset[2]])
     : localFinalIdx;
+  if (frame.hasCavityProtrusion) {
+    const carveNode: ModelNode = {
+      kind: 'difference',
+      parent: { node: finalIdx, side: 'solid' },
+      tool: { node: tankRec.nodeIdx, side: tankRec.side ?? 'solid' },
+      keepTool: true,
+    };
+    const carveProbe = ctx.tryExtraNodeSlice(carveNode);
+    if (carveProbe.ok) {
+      finalIdx = ctx.pushNode(carveNode);
+    }
+  }
   const look = ctx.resolveAppearance(kv, scope);
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: extIdx, color: look.color, material: look.material });
 }
