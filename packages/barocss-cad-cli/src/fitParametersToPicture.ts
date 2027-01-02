@@ -810,14 +810,8 @@ export async function fitParametersToPicture(
       inertParams,
       pass1GatePassed ? minPass1IoU : undefined,
     );
-    if (pass1GatePassed && p2.evaluated.metrics!.meanSilhouetteIoU < minPass1IoU) {
-      notes.push(
-        `Pass 2 candidate regressed silhouetteIoU=${p2.evaluated.metrics!.meanSilhouetteIoU} below minPass1IoU=${minPass1IoU}; kept Pass 1 parameters.`,
-      );
-    } else {
-      finalParams = p2.params;
-      finalEval = p2.evaluated;
-    }
+    finalParams = p2.params;
+    finalEval = p2.evaluated;
   }
 
   let needsArtifacts = false;

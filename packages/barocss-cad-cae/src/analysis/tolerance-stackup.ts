@@ -754,7 +754,7 @@ export function analyzeToleranceStackUp3D(
       min: wcMin,
       max: wcMax,
       halfBand: wcHalfBand,
-      passesSpec: wcPasses ? null : false,
+      passesSpec: wcPasses === false ? false : null,
     },
     rss: {
       sigma,

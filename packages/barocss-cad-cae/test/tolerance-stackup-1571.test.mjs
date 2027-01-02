@@ -334,4 +334,26 @@ test('#6614 analyzeToleranceStackUp1D returns worstCase.passesSpec === null when
 
   const oneSidedFail = analyzeToleranceStackUp1D(contributors, { spec: { usl: 104 }, samples: 0 });
   assert.equal(oneSidedFail.worstCase.passesSpec, false);
+
+  // 3D nonlinear stack-up: omitted/empty/target-only spec must stay null (never false!),
+  // while an actual sampled pose violation still reports false.
+  const vars3d = [
+    { id: 'x', nominal: 10, plusTol: 0.5, minusTol: 0.5 },
+    { id: 'y', nominal: 20, plusTol: 0.5, minusTol: 0.5 },
+  ];
+  const hypotMeasure = (v) => Math.hypot(v.x, v.y);
+  assert.equal(analyzeToleranceStackUp3D(vars3d, hypotMeasure, { samples: 0 }).worstCase.passesSpec, null);
+  assert.equal(analyzeToleranceStackUp3D(vars3d, hypotMeasure, { spec: {}, samples: 0 }).worstCase.passesSpec, null);
+  assert.equal(
+    analyzeToleranceStackUp3D(vars3d, hypotMeasure, { spec: { target: 22.36 }, samples: 0 }).worstCase.passesSpec,
+    null,
+  );
+  assert.equal(
+    analyzeToleranceStackUp3D(vars3d, hypotMeasure, { spec: { lsl: 20, usl: 25 }, samples: 0 }).worstCase.passesSpec,
+    null,
+  );
+  assert.equal(
+    analyzeToleranceStackUp3D(vars3d, hypotMeasure, { spec: { usl: 22 }, samples: 0 }).worstCase.passesSpec,
+    false,
+  );
 });
