@@ -442,3 +442,122 @@ export function resolveRepeatPoints3D(
   }
   return out;
 }
+
+function isNodeReferencedByActiveChild(nodes: readonly ModelNode[], targetIdx: number): boolean {
+  for (let i = targetIdx + 1; i < nodes.length; i++) {
+    const n = nodes[i] as Record<string, unknown> | undefined;
+    if (!n || n.suppressed) continue;
+    for (const key of ['parent', 'tool', 'source', 'body'] as const) {
+      const ref = n[key];
+      if (ref && typeof ref === 'object' && (ref as { node?: unknown }).node === targetIdx) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Unwraps zero-offset identity `translate` wrappers created by `clone` so feature patterns
+ * (`rectangular_feature_pattern`, etc.) attach directly to the underlying hole/cut/boss node
+ * required by `featurePatternTargetProblem`.
+ */
+export function unwrapFeaturePatternCloneParent(
+  targetRec: BodyRecord,
+  ctx: SliceEvaluatorContext,
+): { readonly parent: { readonly node: number; readonly side: NonNullable<BodyRecord['side']> }; readonly bypassed: number[] } {
+  let parent: { node: number; side: NonNullable<BodyRecord['side']> } = { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' };
+  const bypassed: number[] = [];
+  const seen = new Set<number>();
+  while (parent.side === 'solid' && !seen.has(parent.node)) {
+    seen.add(parent.node);
+    const n = ctx.nodes[parent.node];
+    if (
+      n?.kind === 'translate' &&
+      !n.suppressed &&
+      (n.parent.side ?? 'solid') === 'solid' &&
+      typeof n.offset[0] === 'number' && Math.abs(n.offset[0]) <= 1e-12 &&
+      typeof n.offset[1] === 'number' && Math.abs(n.offset[1]) <= 1e-12 &&
+      typeof n.offset[2] === 'number' && Math.abs(n.offset[2]) <= 1e-12
+    ) {
+      bypassed.push(parent.node);
+      parent = { node: n.parent.node, side: 'solid' };
+      continue;
+    }
+    break;
+  }
+  return { parent, bypassed };
+}
+
+/**
+ * Attempts to commit a feature-pattern node into the earliest unreferenced `clone` wrapper slot
+ * on `parentNodeIdx` and shift any unreferenced sibling `clone` `translate` wrappers into the
+ * remaining slots after it, so `parentNodeIdx` stays a valid leaf at the pattern's node index
+ * under `cad-model`'s `featurePatternTargetProblem` without leaving suppressed junk nodes.
+ * Returns the committed node index, or `-1` if no clone slot swap was applicable.
+ */
+export function tryCommitFeaturePatternInCloneSlot(
+  node: ModelNode,
+  parentNodeIdx: number,
+  bypassed: readonly number[],
+  targetId: string,
+  outId: string,
+  targetRec: BodyRecord,
+  ctx: SliceEvaluatorContext,
+  localBodies: Map<string, BodyRecord>,
+): number {
+  if (bypassed.length !== 1) return -1;
+  const bypassedIdx = bypassed[0];
+  if (isNodeReferencedByActiveChild(ctx.nodes, bypassedIdx)) return -1;
+
+  const slots: number[] = [bypassedIdx];
+  const siblings: Array<{ readonly oldIdx: number; readonly node: ModelNode; readonly owners: BodyRecord[] }> = [];
+  for (let k = parentNodeIdx + 1; k < ctx.nodes.length; k++) {
+    if (k === bypassedIdx) continue;
+    const sib = ctx.nodes[k];
+    if (!sib || sib.suppressed || sib.kind !== 'translate') continue;
+    if (sib.parent.node !== parentNodeIdx || (sib.parent.side ?? 'solid') !== 'solid') continue;
+    if (isNodeReferencedByActiveChild(ctx.nodes, k)) return -1;
+    const owners: BodyRecord[] = [];
+    for (const rec of localBodies.values()) {
+      if (!rec.consumed && rec.nodeIdx === k) owners.push(rec);
+    }
+    if (owners.length === 0) return -1;
+    slots.push(k);
+    siblings.push({ oldIdx: k, node: sib, owners });
+  }
+
+  slots.sort((a, b) => a - b);
+  const patternSlot = slots[0];
+  ctx.nodes[patternSlot] = node;
+  ctx.invalidateSliceCache?.(patternSlot);
+
+  for (let s = 0; s < siblings.length; s++) {
+    const destSlot = slots[s + 1];
+    const sib = siblings[s];
+    ctx.nodes[destSlot] = sib.node;
+    ctx.invalidateSliceCache?.(destSlot);
+    if (destSlot !== sib.oldIdx) {
+      for (const rec of sib.owners) rec.nodeIdx = destSlot;
+      for (const rec of localBodies.values()) {
+        if (rec.decalTargetNodeIdx === sib.oldIdx) rec.decalTargetNodeIdx = destSlot;
+      }
+    }
+  }
+
+  if (outId === targetId) {
+    targetRec.nodeIdx = patternSlot;
+    targetRec.side = 'solid';
+    targetRec.loftMeta = undefined;
+  } else {
+    targetRec.consumed = true;
+    localBodies.set(outId, {
+      nodeIdx: patternSlot,
+      rootIdx: patternSlot,
+      consumed: false,
+      color: targetRec.color,
+      material: targetRec.material,
+    });
+  }
+  return patternSlot;
+}

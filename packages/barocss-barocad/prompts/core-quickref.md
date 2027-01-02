@@ -27,5 +27,6 @@ box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y
 sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | torus <id> R=<e> r=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
 fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] [continuity=g1|g2] [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>] | draft <targetId> angle=<deg> [axis=x|y|z]
 chamfer <targetId> {d=<e>|d1=<e>} [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=...] | scale <targetId> [factor=<e>] [x=<e> y=<e> z=<e>] [pivot=origin|center|[px,py,pz]] [as <id>]
-transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] | union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
+transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] | defeature <targetId> [holes=true|<d>] [fillets=true|<r>] [chamfers=true|<w>] [pockets=true|<d>] [bosses=true|<d>] [keep_faces=[...]]
+union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
 check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm

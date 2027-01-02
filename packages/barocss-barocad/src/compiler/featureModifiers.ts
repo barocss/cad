@@ -41,6 +41,7 @@ import {
   warnIfSubtractMissedStock,
 } from './versionAndParamOrder.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
+import { tryEmitDefeatureModifier } from './defeatureBuilder.js';
 import { tryEmitScaleModifier } from './scaleModifierBuilder.js';
 import { compileShellMultiThickness, parseFaceThicknessOverrides } from './shellMultiThickness.js';
 import {
@@ -785,6 +786,7 @@ export function tryEmitBodyModifierStatement(
   }
 
   if (tryEmitScaleModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
+  if (tryEmitDefeatureModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
 
   const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (edgeOpMatch) {

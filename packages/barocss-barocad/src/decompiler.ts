@@ -201,7 +201,7 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
-    if (tryDecompileWave7dNode(node, i, { doc, nodes, params, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, usedIds, nextSketchId: () => `sk_${sketchSeq++}`, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+    if (tryDecompileWave7dNode(node, i, { doc, nodes, params, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, usedIds, nextSketchId: () => `sk_${sketchSeq++}`, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), consumeOrCloneRef: (ref, origId, cIdx, out) => tf.consumeOrCloneRef(ref, origId, cIdx, out), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
     if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), frameState }, lines)) {

@@ -1,5 +1,6 @@
 import { bodyKey, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
+import { resolveSemanticCurvedOrFilletFaces } from '../compiler/semanticRefHelpers.js';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
 
@@ -31,7 +32,7 @@ function findTerminalSideKey(doc: StudioDoc, splitIdx: number, side: 'negative' 
       if (!n || !('parent' in n) || !n.parent) continue;
       if (n.parent.node === curNode && (n.parent.side ?? 'solid') === curSide) {
         if (n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'shell' || n.kind === 'shell-walls' || n.kind === 'hole'
-          || n.kind === 'draft' || n.kind === 'offset-face' || n.kind === 'delete-face'
+          || n.kind === 'draft' || n.kind === 'offset-face' || n.kind === 'delete-face' || n.kind === 'defeature'
           || n.kind === 'translate' || n.kind === 'rotate' || n.kind === 'scale') {
           nexts.push(k);
         }
@@ -125,6 +126,40 @@ function semanticFaceToken(doc: StudioDoc, parentRef: { node: number; side: stri
  * Emits BaroCAD Wave-6C-2 statements for native `@barocss/cad-model` direct-shaping nodes
  * (`split`, `offset-face`, `delete-face`).
  */
+function resolveSemanticKeepFaceToken(
+  doc: StudioDoc,
+  parentRef: { readonly node: number; readonly side: string },
+  faceName: string,
+): string {
+  const planar = semanticFaceToken(doc, parentRef as { node: number; side: string }, faceName);
+  if (planar) return planar;
+  const parentBody = evaluateNodeParentBodyCached(doc, parentRef as BodyRef);
+  if (parentBody) {
+    const face = parentBody.mesh.faces.find((f) => f.name === faceName || f.name?.replace(/#\d+$/, '') === faceName);
+    if (face?.name && face.kind === 'curved') {
+      for (const cand of ['curved', 'outer', 'inner', 'fillet'] as const) {
+        try {
+          const res = resolveSemanticCurvedOrFilletFaces(parentBody, cand, '', 'defeature');
+          if (res.matched && res.names[0] === face.name) return cand;
+        } catch {
+          // try next semantic candidate
+        }
+      }
+    }
+  }
+  return JSON.stringify(faceName);
+}
+
+function formatDefeatureFilter(
+  key: string,
+  val: boolean | { maxDiameter?: number; maxRadius?: number; maxWidth?: number; maxDepth?: number } | undefined,
+): string | undefined {
+  if (val === undefined) return undefined;
+  if (typeof val === 'boolean') return `${key}=${val ? 'true' : 'false'}`;
+  const lim = val.maxDiameter ?? val.maxRadius ?? val.maxWidth ?? val.maxDepth;
+  return lim !== undefined ? `${key}=${fmtNum(lim)}` : `${key}=true`;
+}
+
 export function tryDecompileDirectShapingNode(
   node: ModelNode,
   i: number,
@@ -308,6 +343,40 @@ export function tryDecompileDirectShapingNode(
       if (!isZeroVec3(pv)) parts.push(`pivot=${fmtVec3(pv)}`);
     }
     lines.push(`scale ${effParent} ${parts.join(' ')}${effAsArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
+    return true;
+  }
+
+  if (node.kind === 'defeature') {
+    const hasEnabled = [
+      node.removeHoles,
+      node.removeFillets,
+      node.removeChamfers,
+      node.removePockets,
+      node.removeBosses,
+    ].some((v) => v !== undefined && v !== false);
+    if (!hasEnabled) return false;
+    const parentId = resolveParent(node.parent);
+    if (!parentId) return false;
+    const { outId } = resolveBranchAlias(node.parent.node, i, parentId);
+    const effParent = ctx.consumeOrCloneRef(node.parent, parentId, i, lines);
+    const effAsArg = outId !== effParent ? ` as ${outId}` : '';
+    const parts: string[] = [];
+    for (const [key, val] of [
+      ['holes', node.removeHoles],
+      ['fillets', node.removeFillets],
+      ['chamfers', node.removeChamfers],
+      ['pockets', node.removePockets],
+      ['bosses', node.removeBosses],
+    ] as const) {
+      const f = formatDefeatureFilter(key, val);
+      if (f) parts.push(f);
+    }
+    if (node.keepFaces?.length) {
+      parts.push(`keep_faces=[${node.keepFaces.map((f) => resolveSemanticKeepFaceToken(doc, node.parent, f)).join(', ')}]`);
+    }
+    lines.push(`defeature ${effParent} ${parts.join(' ')}${effAsArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;

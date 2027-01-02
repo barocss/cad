@@ -14,6 +14,7 @@ export interface Wave7dDecompileContext {
   readonly usedIds: Set<string>;
   readonly nextSketchId: () => string;
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
+  readonly consumeOrCloneRef?: (ref: { readonly node: number; readonly side?: string }, origId: string, consumerIdx: number, lines: string[]) => string;
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[]) => void;
 }
 
@@ -164,6 +165,20 @@ export function tryDecompileWave7dNode(
     if (!parentId) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     lines.push(`linear_feature_pattern ${parentId} axis=${node.axis} spacing=${fmtNum(numDim(node.spacing, params))} count=${node.count}${sourceArg(node, ctx)}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
+    return true;
+  }
+
+  if (node.kind === 'rectangular-feature-pattern') {
+    const parentId = resolveBodyId(node.parent.node, ctx);
+    if (!parentId) return false;
+    const { outId } = resolveBranchAlias(node.parent.node, i, parentId);
+    const effParent = ctx.consumeOrCloneRef ? ctx.consumeOrCloneRef(node.parent, parentId, i, lines) : parentId;
+    const effAsArg = outId !== effParent ? ` as ${outId}` : '';
+    lines.push(
+      `rectangular_feature_pattern ${effParent} axis=${node.axis} spacing=${fmtNum(numDim(node.spacing, params))} count=${node.count} axis2=${node.axis2} spacing2=${fmtNum(numDim(node.spacing2, params))} count2=${node.count2}${sourceArg(node, ctx)}${effAsArg}`,
+    );
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;

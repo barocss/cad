@@ -22,6 +22,7 @@ import {
   parseKvArgs,
   parseQuotedString,
 } from './parseHelpers.js';
+import { tokenize, type Token } from '../parser/lexer.js';
 import { recordEnvLetDecl } from '../decompiler/fixedPointDatumHelpers.js';
 
 const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -62,107 +63,145 @@ interface SplitParamRhs {
   readonly kvRaw: string;
 }
 
-function tryExtractTrailingRange(segment: string): {
-  readonly rest: string;
-  readonly rangeRaw?: readonly [string, string];
-} {
-  const trimmed = segment.trim();
-  if (!trimmed.endsWith(']')) {
-    return { rest: trimmed };
+function tryExtractTrailingRangeFromTokens(
+  segment: string,
+  tokens: readonly Token[],
+): { readonly rest: string; readonly rangeRaw?: readonly [string, string] } {
+  const end = tokens.length - 1; // exclude eof
+  if (end < 4 || tokens[end - 1].kind !== 'rbracket') {
+    return { rest: segment.trim() };
   }
   let depth = 0;
-  let quote: '"' | "'" | null = null;
   let openIdx = -1;
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
-    if (quote !== null) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '[') {
-      if (depth === 0) openIdx = i;
-      depth++;
-    } else if (ch === ']') {
+  for (let i = end - 1; i >= 0; i--) {
+    const k = tokens[i].kind;
+    if (k === 'rbracket') depth++;
+    else if (k === 'lbracket') {
       depth--;
+      if (depth === 0) { openIdx = i; break; }
     }
   }
-  if (depth !== 0 || openIdx <= 0) {
-    return { rest: trimmed };
+  if (openIdx <= 0 || tokens[openIdx - 1].kind === 'eq') {
+    return { rest: segment.trim() };
   }
-  const inner = trimmed.slice(openIdx + 1, -1);
-  const dotsIdx = inner.indexOf('..');
-  if (dotsIdx < 0) {
-    return { rest: trimmed };
+  let rangeOpIdx = -1;
+  let innerDepth = 0;
+  for (let i = openIdx + 1; i < end - 1; i++) {
+    const k = tokens[i].kind;
+    if (k === 'lbracket' || k === 'lparen' || k === 'lbrace') innerDepth++;
+    else if (k === 'rbracket' || k === 'rparen' || k === 'rbrace') innerDepth--;
+    else if (innerDepth === 0 && k === 'op' && tokens[i].value === '..') {
+      rangeOpIdx = i;
+      break;
+    }
   }
-  // Ensure `[min..max]` is a standalone range clause (not `key=[...]`)
-  const prefix = trimmed.slice(0, openIdx);
-  if (prefix.trimEnd().endsWith('=')) {
-    return { rest: trimmed };
-  }
+  if (rangeOpIdx < 0) return { rest: segment.trim() };
+  const openCol = tokens[openIdx].col - 1;
+  const closeCol = tokens[end - 1].col - 1;
+  const dotsCol = tokens[rangeOpIdx].col - 1;
   return {
-    rest: prefix.trim(),
-    rangeRaw: [inner.slice(0, dotsIdx).trim(), inner.slice(dotsIdx + 2).trim()],
+    rest: segment.slice(0, openCol).trim(),
+    rangeRaw: [
+      segment.slice(openCol + 1, dotsCol).trim(),
+      segment.slice(dotsCol + 2, closeCol).trim(),
+    ],
   };
 }
 
-export function splitParamRhsSpec(rhsRaw: string): SplitParamRhs {
-  let quote: '"' | "'" | null = null;
-  let parenDepth = 0;
-  let bracketDepth = 0;
-  let kvStart = -1;
+function extractStandaloneRangeFromKvTokens(
+  segment: string,
+  tokens: readonly Token[],
+): { readonly rest: string; readonly rangeRaw?: readonly [string, string] } {
+  const end = tokens.length - 1; // exclude eof
+  let depth = 0;
+  for (let i = 0; i < end; i++) {
+    const k = tokens[i].kind;
+    if (k === 'lparen' || k === 'lbrace') { depth++; continue; }
+    if (k === 'rparen' || k === 'rbrace' || k === 'rbracket') { depth = Math.max(0, depth - 1); continue; }
+    if (k !== 'lbracket') continue;
+    if (depth > 0) { depth++; continue; }
+    // Find matching rbracket
+    let innerDepth = 0;
+    let closeIdx = -1;
+    let rangeOpIdx = -1;
+    for (let j = i + 1; j < end; j++) {
+      const jk = tokens[j].kind;
+      if (jk === 'lbracket' || jk === 'lparen' || jk === 'lbrace') innerDepth++;
+      else if (jk === 'rbracket') {
+        if (innerDepth === 0) { closeIdx = j; break; }
+        innerDepth--;
+      } else if (jk === 'rparen' || jk === 'rbrace') {
+        innerDepth = Math.max(0, innerDepth - 1);
+      } else if (innerDepth === 0 && rangeOpIdx < 0 && jk === 'op' && tokens[j].value === '..') {
+        rangeOpIdx = j;
+      }
+    }
+    if (closeIdx < 0) break;
+    if (rangeOpIdx >= 0 && (i === 0 || tokens[i - 1].kind !== 'eq')) {
+      const openCol = tokens[i].col - 1;
+      const closeCol = tokens[closeIdx].col - 1;
+      const dotsCol = tokens[rangeOpIdx].col - 1;
+      const before = segment.slice(0, openCol).trimEnd();
+      const after = segment.slice(closeCol + 1).trimStart();
+      return {
+        rest: before && after ? `${before} ${after}` : (before || after),
+        rangeRaw: [
+          segment.slice(openCol + 1, dotsCol).trim(),
+          segment.slice(dotsCol + 2, closeCol).trim(),
+        ],
+      };
+    }
+    i = closeIdx;
+  }
+  return { rest: segment.trim() };
+}
 
-  for (let i = 0; i < rhsRaw.length; i++) {
-    const ch = rhsRaw[i];
-    if (quote !== null) {
-      if (ch === '\\') {
-        i++;
-        continue;
-      }
-      if (ch === quote) quote = null;
-      continue;
+export function splitParamRhsSpec(rhsRaw: string): SplitParamRhs {
+  let tokens: readonly Token[];
+  try {
+    tokens = tokenize(rhsRaw);
+  } catch {
+    const m = rhsRaw.match(/\s([A-Za-z_][A-Za-z0-9_]*\s*=(?!=))/);
+    if (m && m.index !== undefined) {
+      return {
+        exprStr: rhsRaw.slice(0, m.index).trim(),
+        kvRaw: rhsRaw.slice(m.index).trim(),
+      };
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (ch === '(') {
-      parenDepth++;
-      continue;
-    }
-    if (ch === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
-      continue;
-    }
-    if (ch === '[') {
-      bracketDepth++;
-      continue;
-    }
-    if (ch === ']') {
-      bracketDepth = Math.max(0, bracketDepth - 1);
-      continue;
-    }
-    if (parenDepth === 0 && bracketDepth === 0 && i > 0 && /\s/.test(rhsRaw[i - 1])) {
-      if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(rhsRaw.slice(i))) {
-        kvStart = i;
-        break;
-      }
+    return { exprStr: rhsRaw.trim(), kvRaw: '' };
+  }
+
+  const end = tokens.length - 1; // exclude eof
+  let depth = 0;
+  let kvTokenIdx = -1;
+  for (let i = 0; i < end; i++) {
+    const k = tokens[i].kind;
+    if (k === 'lparen' || k === 'lbracket' || k === 'lbrace') { depth++; continue; }
+    if (k === 'rparen' || k === 'rbracket' || k === 'rbrace') { depth = Math.max(0, depth - 1); continue; }
+    if (
+      depth === 0 &&
+      i > 0 &&
+      k === 'ident' &&
+      STRICT_IDENT_RE.test(tokens[i].value) &&
+      tokens[i + 1]?.kind === 'eq' &&
+      /\s/.test(rhsRaw[tokens[i].col - 2] ?? '')
+    ) {
+      kvTokenIdx = i;
+      break;
     }
   }
 
-  let preKv = (kvStart >= 0 ? rhsRaw.slice(0, kvStart) : rhsRaw).trim();
-  let kvRaw = kvStart >= 0 ? rhsRaw.slice(kvStart).trim() : '';
+  const kvCharIdx = kvTokenIdx >= 0 ? tokens[kvTokenIdx].col - 1 : -1;
+  let preKv = (kvCharIdx >= 0 ? rhsRaw.slice(0, kvCharIdx) : rhsRaw).trim();
+  let kvRaw = kvCharIdx >= 0 ? rhsRaw.slice(kvCharIdx).trim() : '';
   let rangeRaw: readonly [string, string] | undefined;
 
-  const fromPre = tryExtractTrailingRange(preKv);
+  const fromPre = tryExtractTrailingRangeFromTokens(preKv, tokenize(preKv));
   if (fromPre.rangeRaw) {
     preKv = fromPre.rest;
     rangeRaw = fromPre.rangeRaw;
   } else if (kvRaw) {
-    const fromKv = tryExtractTrailingRange(kvRaw);
+    const fromKv = extractStandaloneRangeFromKvTokens(kvRaw, tokenize(kvRaw));
     if (fromKv.rangeRaw) {
       kvRaw = fromKv.rest;
       rangeRaw = fromKv.rangeRaw;

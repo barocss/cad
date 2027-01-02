@@ -123,6 +123,12 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['factor', 'x', 'y', 'z', 'pivot', 'color', 'material'],
     example: 'box b size=[20,20,20]\nscale b factor=1.5',
   },
+  defeature: {
+    name: 'defeature',
+    domain: 'core',
+    keys: ['holes', 'fillets', 'chamfers', 'pockets', 'bosses', 'keep_faces'],
+    example: 'box b size=[30,30,10]\nhole b d=4 through=true at=[0,0,0] axis=z\ndefeature b holes=6',
+  },
   transform: {
     name: 'transform',
     domain: 'core',
@@ -352,6 +358,13 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['axis', 'spacing', 'count', 'source', 'as'],
     required: ['axis', 'spacing', 'count'],
     example: 'box b size=[60,20,10]\nhole b d=4 through=true at=[-15,0,0] axis=z\nlinear_feature_pattern b axis=x spacing=15 count=3',
+  },
+  rectangular_feature_pattern: {
+    name: 'rectangular_feature_pattern',
+    domain: 'surface_subd',
+    keys: ['axis', 'spacing', 'count', 'axis2', 'spacing2', 'count2', 'source', 'as'],
+    required: ['axis', 'spacing', 'count', 'axis2', 'spacing2', 'count2'],
+    example: 'box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\nrectangular_feature_pattern b axis=x spacing=15 count=3 axis2=y spacing2=20 count2=2',
   },
   circular_feature_pattern: {
     name: 'circular_feature_pattern',
