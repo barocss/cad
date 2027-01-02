@@ -42,6 +42,7 @@ export const WITH_BLOCK_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
   'draft',
   'transform',
   'move',
+  'scale',
   'cut',
   // Enclosure & joinery single-target modifiers
   'cable_grommet',

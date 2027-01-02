@@ -36,6 +36,7 @@ import type {
   BarocadStudySpec,
 } from '../types.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
+import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { ANCHOR_REF_RE, resolvePointRefOrVec3, type AnchorLookupScope } from './anchorHelpers.js';
 import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
@@ -539,49 +540,39 @@ export function parseStudySpecs(
     const errCountBefore = errors.length;
     for (const { lineNo, text } of sb.bodyLines) {
       try {
-        const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)$/i);
-        if (matMatch) {
-          const cand = matMatch[1].toLowerCase() as BarocadStudyMaterial;
-          if (!VALID_STUDY_MATERIALS.has(cand)) {
-            throw new Error(`Invalid study material "${matMatch[1]}" (expected steel | aluminum | pla | abs | titanium | carbon)`);
-          }
+        const stmt = parseStatement(text, lineNo);
+        if (stmt.hasBlockColon || stmt.hasTopLevelComma) throw new Error(`Unrecognized study statement "${text}"`);
+        const cmd = stmt.command.toLowerCase();
+        const kv = statementKvToStrings(stmt);
+        const kvCount = Object.keys(kv).length;
+        if (cmd === 'material' && stmt.positional.length === 1 && kvCount === 0) {
+          const rawMat = valueExprToRaw(stmt.positional[0]);
+          const cand = rawMat.toLowerCase() as BarocadStudyMaterial;
+          if (!VALID_STUDY_MATERIALS.has(cand)) throw new Error(`Invalid study material "${rawMat}" (expected steel | aluminum | pla | abs | titanium | carbon)`);
           material = cand;
           continue;
         }
-        const fixMatch = text.match(/^fix\s+([A-Za-z]+)$/i);
-        if (fixMatch) {
-          const face = fixMatch[1].toLowerCase() as BarocadFaceDirection;
-          if (!VALID_FACE_DIRECTIONS.has(face)) {
-            throw new Error(`Invalid study fix face "${fixMatch[1]}" (expected top | bottom | front | back | left | right)`);
-          }
-          if (loads.some((ld) => ld.on === face)) {
-            throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${face}"`);
-          }
+        if (cmd === 'fix' && stmt.positional.length === 1 && kvCount === 0) {
+          const rawFace = valueExprToRaw(stmt.positional[0]);
+          const face = rawFace.toLowerCase() as BarocadFaceDirection;
+          if (!VALID_FACE_DIRECTIONS.has(face)) throw new Error(`Invalid study fix face "${rawFace}" (expected top | bottom | front | back | left | right)`);
+          if (loads.some((ld) => ld.on === face)) throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${face}"`);
           if (!fixes.includes(face)) fixes.push(face);
           continue;
         }
-        const loadMatch = text.match(/^load\s+(.+?)\s+on\s+([A-Za-z]+)\b(.*)$/i);
-        if (loadMatch) {
-          const [, forceRaw, faceRaw, rest] = loadMatch;
-          const forceN = evalScalarExpr(forceRaw.trim(), env, 'study load force');
-          if (!Number.isFinite(forceN) || forceN <= 0) {
-            throw new Error(`study load requires positive finite forceN, got "${forceRaw.trim()}"`);
-          }
+        if (cmd === 'load' && stmt.positional.length === 3 && stmt.positional[1].kind === 'ident' && stmt.positional[1].name.toLowerCase() === 'on') {
+          const forceRaw = valueExprToRaw(stmt.positional[0]);
+          const faceRaw = valueExprToRaw(stmt.positional[2]);
+          const forceN = evalScalarExpr(forceRaw, env, 'study load force');
+          if (!Number.isFinite(forceN) || forceN <= 0) throw new Error(`study load requires positive finite forceN, got "${forceRaw}"`);
           const on = faceRaw.toLowerCase() as BarocadFaceDirection;
-          if (!VALID_FACE_DIRECTIONS.has(on)) {
-            throw new Error(`Invalid study load face "${faceRaw}" (expected top | bottom | front | back | left | right)`);
-          }
-          if (fixes.includes(on)) {
-            throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${on}"`);
-          }
-          const kv = parseKvArgs(rest);
+          if (!VALID_FACE_DIRECTIONS.has(on)) throw new Error(`Invalid study load face "${faceRaw}" (expected top | bottom | front | back | left | right)`);
+          if (fixes.includes(on)) throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${on}"`);
           assertAllowedKvKeys(kv, VALID_STUDY_LOAD_KEYS, 'study load');
           let dir: readonly [number, number, number] | undefined;
           if (kv.dir !== undefined) {
             const v = parseScalarVec3(kv.dir, env, [0, 0, 0], 'study load dir');
-            if (Math.hypot(v[0], v[1], v[2]) <= 1e-9) {
-              throw new Error('study load dir=[dx,dy,dz] must be non-zero');
-            }
+            if (Math.hypot(v[0], v[1], v[2]) <= 1e-9) throw new Error('study load dir=[dx,dy,dz] must be non-zero');
             dir = v;
           }
           loads.push({ forceN, on, ...(dir ? { dir } : {}) });
@@ -589,7 +580,8 @@ export function parseStudySpecs(
         }
         throw new Error(`Unrecognized study statement "${text}"`);
       } catch (err) {
-        errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+        const msg = err instanceof Error ? err.message : String(err);
+        errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${lineNo}: ${msg}`);
       }
     }
     if (errors.length === errCountBefore && fixes.length === 0 && loads.length === 0) {

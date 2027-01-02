@@ -919,9 +919,10 @@ export function emitGeometryLines(
       }
       throw new Error(`Unrecognized statement "${text}"`);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       pushUniqueStateError(
         state.errors,
-        `Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`,
+        /^Line \d+/i.test(msg) ? msg : `Line ${lineNo}: ${msg}`,
       );
     } finally {
       sliceCtx.setCurrentOrigin?.(undefined);
