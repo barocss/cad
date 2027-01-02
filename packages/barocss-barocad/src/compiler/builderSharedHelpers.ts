@@ -125,7 +125,12 @@ export function splitTargetAndAlias(
   rawHeader: string,
   construct: string,
 ): { targetId: string; trailingAlias: string; rest: string } {
-  const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
+  const trimmed = rawHeader.trimStart();
+  const kvLead = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=/);
+  if (kvLead) {
+    throw new Error(`${construct} requires a target body identifier before "${kvLead[1]}=..."`);
+  }
+  const m = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
   if (!m) throw new Error(`${construct} requires a target body identifier`);
   const targetId = m[1];
   let rest = m[2].trim();

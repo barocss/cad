@@ -3551,6 +3551,49 @@ test('#6344 #6342 #6338 cutaway culled bodies and #6339 #6347 explode decals rou
   assert.equal(v6338.ok, true, `#6338 failed: ${v6338.errors.join('; ')}`);
   assert.equal(v6338.bodyCount, 2);
 
+  // #6497: cutaway fully culling a gear (standalone and meshing pair) must not crash in buildCompiledGearsList
+  const src6497Single = [
+    'box base size=[100, 100, 10] anchor=base',
+    'gear g1 teeth=20 module=2 h=10 bore=8 anchor=base at=[0, 35, 10]',
+    'cutaway plane=y offset=0 keep=negative',
+  ].join('\n');
+  const v6497Single = verifyBarocadScript(src6497Single, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6497Single.ok, true, `#6497 single failed: ${v6497Single.errors.join('; ')}`);
+  assert.equal(v6497Single.bodyCount, 1);
+
+  const src6497Pair = [
+    'box base size=[140, 140, 10] anchor=base',
+    'gear g1 teeth=16 module=2 h=10 bore=6 anchor=base at=[0, -25, 10]',
+    'gear g2 teeth=16 module=2 h=10 bore=6 anchor=base at=[0, 25, 10]',
+    'cutaway plane=y offset=0 keep=negative',
+  ].join('\n');
+  const c6497Pair = compileBarocad(src6497Pair);
+  assert.equal(c6497Pair.ok, true, `#6497 pair compile failed: ${c6497Pair.ok ? '' : c6497Pair.errors.join('; ')}`);
+  if (c6497Pair.ok) {
+    assert.equal(c6497Pair.gears.length, 1);
+    assert.equal(c6497Pair.gears[0].id, 'g1');
+    assert.equal(c6497Pair.gears[0].meshingWith.length, 0);
+  }
+
+  // #6479: cutaway splitting frame+gusset+weld_bead keeps b<k>_part0/part1 doc.bodies metadata & material appearances
+  const src6479 = [
+    'material alu_nat preset=stainless_brushed',
+    'material steel_mach preset=gunmetal_satin',
+    'part housing:',
+    '  box ch size=[100, 60, 20] anchor=base material=alu_nat',
+    'part struct_frame:',
+    '  frame fr path=[[0, 0, 0], [0, 0, 40], [30, 0, 40]] profile=rect size=[10, 10] wall=1.5 material=steel_mach',
+    '  gusset g1 on fr point=1 legs=[12, 12] t=2 clip=3 material=steel_mach',
+    '  weld_bead wb_g on fr gusset=g1 leg=1.2 material=alu_nat',
+    'place housing at=[0, 0, 0]',
+    'place struct_frame at=[0, 0, 0]',
+    'cutaway quadrant=[+x, -y] offset=[0, 0]',
+  ].join('\n');
+  const v6479 = verifyBarocadScript(src6479, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6479.ok, true, `#6479 failed: ${v6479.errors.join('; ')}`);
+  assert.equal(v6479.bodyCount, 5);
+  assert.equal(v6479.roundTripVolRelErr, 0);
+
   // #6347 & #6339: explode remaps barocad:decal:<decalKey> -> hostKey; decompile must preserve textDecal body & appearance
   for (const [label, explodeLine] of [
     ['#6347 explode grid', 'explode grid=true z_ground=true gap=22'],

@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { renderPictureView } from '@barocss/cad-agent/views';
 import { emptyDoc } from '@barocss/cad-model/engine/doc';
+import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
+import { withParameters } from '@barocss/cad-model/engine/parameters';
+import {
+  DEFAULT_PASS1_MIN_SILHOUETTE_IOU,
+  FIT_PARAMETERS_SCHEMA,
+  createFittedPhotoReconstructor,
+  fitParametersToPicture,
+} from '../src/fitParametersToPicture.ts';
+import { detectImageFormat } from '../src/imageCodec.ts';
 import {
   PHOTO_TO_PART_CORPUS_CASE_IDS,
   PHOTO_TO_PART_CORPUS_SCHEMA,
@@ -299,5 +312,234 @@ describe('evaluatePhotoToPartCorpus (#4824)', () => {
         (err: unknown) => err instanceof RangeError && /forbidden prototype-polluting key/.test(err.message),
       );
     }
+  });
+});
+
+describe('fitParametersToPicture Reverse-CAD parameter fitter', () => {
+  it('converges Pass 1 outer silhouette blockout and Pass 2 inner hole 1px edges from perturbed initial guesses and emits diff + edge overlay PNGs', async () => {
+    const plateSpec = getBuiltInPhotoToPartCorpusCases().find(c => c.id === 'simple-mounting-plate')!;
+    const refPhoto = await renderCorpusReferencePhotoPng(plateSpec, 160);
+    const perturbedDoc = withParameters(plateSpec.buildReferenceParametricDoc(), {
+      plate_wid: 30,
+      plate_thk: 15,
+      hole_r: 2.5,
+    });
+
+    const dir = mkdtempSync(join(tmpdir(), 'barocss-fit-params-plate-'));
+    try {
+      const diffPath = join(dir, 'plate-diff.png');
+      const overlayPath = join(dir, 'plate-edge-overlay.png');
+
+      const report = await fitParametersToPicture(perturbedDoc, {
+        referenceBytes: refPhoto.bytes,
+        view: plateSpec.view,
+        renderSize: 160,
+        diffOut: diffPath,
+        edgeOverlayOut: overlayPath,
+        parameters: [
+          { name: 'plate_wid', min: 24, max: 56, initial: 30, pass: 1, minStepMm: 0.25 },
+          { name: 'plate_thk', min: 6, max: 22, initial: 15, pass: 1, minStepMm: 0.25 },
+          { name: 'hole_r', min: 2, max: 6, initial: 2.5, pass: 2, minStepMm: 0.25 },
+        ],
+      });
+
+      assert.equal(report.schema, FIT_PARAMETERS_SCHEMA);
+      assert.equal(report.ok, true);
+      assert.equal(report.pass1GatePassed, true);
+      assert.equal(report.pass2Executed, true);
+      assert.equal(report.completed, true);
+      assert.equal(report.blocker, undefined);
+      assert.equal(report.minPass1IoU, DEFAULT_PASS1_MIN_SILHOUETTE_IOU);
+      assert.match(report.revision, /^[a-f0-9]{16}$/);
+      assert.match(report.digest, /^[a-f0-9]{64}$/);
+
+      assert.ok(
+        report.finalMetrics.meanSilhouetteIoU > report.initialMetrics.meanSilhouetteIoU,
+        `expected silhouetteIoU improvement (${report.initialMetrics.meanSilhouetteIoU} -> ${report.finalMetrics.meanSilhouetteIoU})`,
+      );
+      assert.ok(
+        report.finalMetrics.meanSilhouetteIoU >= 0.96,
+        `expected final silhouetteIoU >= 0.96, got ${report.finalMetrics.meanSilhouetteIoU}`,
+      );
+      assert.ok(
+        report.finalMetrics.pass2Loss < report.pass1Metrics.pass2Loss,
+        `expected Pass 2 to reduce inner-edge pass2Loss (${report.pass1Metrics.pass2Loss} -> ${report.finalMetrics.pass2Loss})`,
+      );
+      assert.ok(Math.abs(report.fittedParameters.plate_wid - 40) <= 1.0, `plate_wid=${report.fittedParameters.plate_wid}`);
+      assert.ok(Math.abs(report.fittedParameters.plate_thk - 10) <= 1.0, `plate_thk=${report.fittedParameters.plate_thk}`);
+      assert.ok(Math.abs(report.fittedParameters.hole_r - 4) <= 0.5, `hole_r=${report.fittedParameters.hole_r}`);
+
+      assert.equal(existsSync(diffPath), true);
+      assert.equal(existsSync(overlayPath), true);
+      assert.equal(detectImageFormat(readFileSync(diffPath)), 'png');
+      assert.equal(detectImageFormat(readFileSync(overlayPath)), 'png');
+      assert.match(report.views[0]!.diffImageSha256 ?? '', /^[a-f0-9]{64}$/);
+      assert.match(report.views[0]!.edgeOverlaySha256 ?? '', /^[a-f0-9]{64}$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('recovers 5 perturbed parameters across multi-view (front + top) projections and passes createFittedPhotoReconstructor history propagation', async () => {
+    const flangeSpec = getBuiltInPhotoToPartCorpusCases().find(c => c.id === 'bracket-stepped-flange')!;
+    const gtDoc = flangeSpec.buildGroundTruthDoc();
+    const gtEv = evaluateDoc(gtDoc, 0, 8, false);
+    assert.equal(gtEv.ok, true);
+    if (!gtEv.ok) return;
+
+    const renderSize = 128;
+    const padding = Math.max(12, Math.round(renderSize * 0.06));
+    const frontRef = await renderPictureView(gtDoc, gtEv.bodies, { view: 'front', size: renderSize, padding });
+    const topRef = await renderPictureView(gtDoc, gtEv.bodies, { view: 'top', size: renderSize, padding });
+    assert.ok(typeof frontRef !== 'string' && typeof topRef !== 'string');
+
+    const perturbedFlange = withParameters(flangeSpec.buildReferenceParametricDoc(), {
+      base_d: 58,
+      base_h: 12,
+      boss_total_h: 18,
+      boss_r: 14,
+      bore_r: 4,
+    });
+
+    const multiFitted = await fitParametersToPicture(perturbedFlange, {
+      renderSize,
+      padding,
+      views: [
+        { id: 'front', view: 'front', referenceBytes: frontRef.png, weight: 1 },
+        { id: 'top', view: 'top', referenceBytes: topRef.png, weight: 1 },
+      ],
+      parameters: [
+        { name: 'base_d', min: 46, max: 62, initial: 58, pass: 1, minStepMm: 0.5 },
+        { name: 'base_h', min: 5, max: 13, initial: 12, pass: 1, minStepMm: 0.5 },
+        { name: 'boss_total_h', min: 15, max: 31, initial: 18, pass: 1, minStepMm: 0.5 },
+        { name: 'boss_r', min: 12, max: 20, initial: 14, pass: 1, minStepMm: 0.5 },
+        { name: 'bore_r', min: 3, max: 11, initial: 4, pass: 2, minStepMm: 0.5 },
+      ],
+    });
+
+    assert.equal(multiFitted.completed, true);
+    assert.equal(multiFitted.views.length, 2);
+    assert.ok(multiFitted.finalMetrics.meanSilhouetteIoU >= 0.97, `meanIoU=${multiFitted.finalMetrics.meanSilhouetteIoU}`);
+    assert.ok(multiFitted.finalMetrics.meanWithin2PxRatio >= 0.95, `within2Px=${multiFitted.finalMetrics.meanWithin2PxRatio}`);
+    assert.ok(Math.abs(multiFitted.fittedParameters.base_d - 50) <= 1.0);
+    assert.ok(Math.abs(multiFitted.fittedParameters.base_h - 8) <= 1.0);
+    assert.ok(Math.abs(multiFitted.fittedParameters.boss_total_h - 22) <= 1.0);
+    assert.ok(Math.abs(multiFitted.fittedParameters.boss_r - 18) <= 1.0);
+    assert.ok(Math.abs(multiFitted.fittedParameters.bore_r - 7) <= 1.0);
+
+    // Plug createFittedPhotoReconstructor directly into runPhotoToPartCorpus and verify downstream history-edit propagation
+    const reconstructor = createFittedPhotoReconstructor(spec => {
+      if (spec.id === 'simple-mounting-plate') {
+        return {
+          doc: withParameters(spec.buildReferenceParametricDoc(), { plate_wid: 32, plate_thk: 14, hole_r: 2.5 }),
+          parameters: [
+            { name: 'plate_wid', min: 24, max: 56, initial: 32, pass: 1, minStepMm: 0.25 },
+            { name: 'plate_thk', min: 6, max: 22, initial: 14, pass: 1, minStepMm: 0.1 },
+            { name: 'hole_r', min: 2, max: 6, initial: 2.5, pass: 2, minStepMm: 0.25 },
+          ],
+        };
+      }
+      return {
+        doc: withParameters(spec.buildReferenceParametricDoc(), { base_d: 58, boss_total_h: 18, boss_r: 14, bore_r: 4 }),
+        parameters: [
+          { name: 'base_d', min: 46, max: 62, initial: 58, pass: 1, minStepMm: 0.25 },
+          { name: 'boss_total_h', min: 14, max: 30, initial: 18, pass: 1, minStepMm: 0.1 },
+          { name: 'boss_r', min: 12, max: 20, initial: 14, pass: 1, minStepMm: 0.25 },
+          { name: 'bore_r', min: 3, max: 11, initial: 4, pass: 2, minStepMm: 0.25 },
+        ],
+      };
+    });
+
+    const corpusReport = await runPhotoToPartCorpus({
+      caseIds: ['simple-mounting-plate', 'bracket-stepped-flange'],
+      renderSize: 160,
+      reconstructCase: reconstructor,
+    });
+    assert.equal(corpusReport.evaluation.total, 2);
+    assert.equal(corpusReport.evaluation.completed, 2);
+    for (const c of corpusReport.cases) {
+      assert.equal(c.completed, true, `${c.caseId} failed: ${JSON.stringify(c.bottleneckNotes)}`);
+      assert.equal(c.historyEdit.propagated, true);
+    }
+  });
+
+  it('rejects topology-breaking candidate probes safely, fails closed when Pass 1 silhouette gate cannot be met, and blocks prototype pollution', async () => {
+    const lBracketSpec = getBuiltInPhotoToPartCorpusCases().find(c => c.id === 'simple-l-bracket')!;
+    const gtLDoc = lBracketSpec.buildGroundTruthDoc();
+    const gtLEv = evaluateDoc(gtLDoc, 0, 8, false);
+    assert.equal(gtLEv.ok, true);
+    if (!gtLEv.ok) return;
+
+    const topLPhoto = await renderPictureView(gtLDoc, gtLEv.bodies, { view: 'top', size: 128, padding: 12 });
+    assert.ok(typeof topLPhoto !== 'string');
+
+    // 1. Wide upper bound (max=75 > leg_x=60) forces +step probe (43 + 32 = 75) into a self-intersecting L-polygon,
+    // which must be rejected cleanly via checkDocument/evaluateDoc while still converging to wall_t = 12.
+    const wideBoundResult = await fitParametersToPicture(
+      withParameters(lBracketSpec.buildReferenceParametricDoc(), { wall_t: 43 }),
+      {
+        referenceBytes: topLPhoto.png,
+        view: 'top',
+        renderSize: 128,
+        padding: 12,
+        parameters: [
+          { name: 'wall_t', min: 11, max: 75, initial: 43, pass: 1, initialStepFraction: 0.5, minStepMm: 0.5 },
+        ],
+      },
+    );
+    assert.ok(
+      wideBoundResult.rejectedInvalidCandidates >= 1,
+      `expected >= 1 rejected self-intersecting candidate, got ${wideBoundResult.rejectedInvalidCandidates}`,
+    );
+    assert.equal(wideBoundResult.completed, true);
+    assert.ok(Math.abs(wideBoundResult.fittedParameters.wall_t - 12) <= 0.5, `wall_t=${wideBoundResult.fittedParameters.wall_t}`);
+
+    // 2. Solid un-notched block against L-bracket top silhouette (~0.38 max IoU < 0.85) MUST fail closed at Pass 1 gate without running Pass 2
+    const solidBlock = emptyDoc();
+    solidBlock.parameters = { w: 45, d: 45, h: 10 };
+    solidBlock.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'w' }, { parameter: 'd' }] },
+      { kind: 'extrude', sketch: 0, height: { parameter: 'h' } },
+    ];
+    const gateFailReport = await fitParametersToPicture(solidBlock, {
+      referenceBytes: topLPhoto.png,
+      view: 'top',
+      renderSize: 128,
+      padding: 12,
+      minPass1IoU: 0.85,
+      parameters: [
+        { name: 'w', min: 30, max: 70, initial: 45, pass: 1, minStepMm: 2 },
+        { name: 'd', min: 30, max: 70, initial: 45, pass: 1, minStepMm: 2 },
+        { name: 'h', min: 5, max: 20, initial: 10, pass: 2, minStepMm: 2 },
+      ],
+    });
+    assert.equal(gateFailReport.pass1GatePassed, false);
+    assert.equal(gateFailReport.pass2Executed, false);
+    assert.equal(gateFailReport.completed, false);
+    assert.ok(gateFailReport.blocker === 'visual_mismatch' || gateFailReport.blocker === 'dimension_estimation');
+    assert.equal(gateFailReport.fittedParameters.h, 10, 'Pass 2 parameter must remain untouched when Pass 1 gate fails');
+
+    // 3. Input validation & prototype-pollution refusals
+    await assert.rejects(
+      () =>
+        fitParametersToPicture(solidBlock, {
+          referenceBytes: topLPhoto.png,
+          parameters: [{ name: 'missing_param', min: 1, max: 10 }],
+        }),
+      /does not exist in doc\.parameters/,
+    );
+    await assert.rejects(
+      () =>
+        fitParametersToPicture(solidBlock, {
+          referenceBytes: topLPhoto.png,
+          parameters: [{ name: 'w', min: 50, max: 20 }],
+        }),
+      /min < max/,
+    );
+    const poisonedOpts = JSON.parse('{"__proto__":{"polluted":1},"parameters":[{"name":"w","min":10,"max":50}]}');
+    await assert.rejects(
+      () => fitParametersToPicture(solidBlock, poisonedOpts),
+      /forbidden prototype-polluting key/,
+    );
   });
 });
