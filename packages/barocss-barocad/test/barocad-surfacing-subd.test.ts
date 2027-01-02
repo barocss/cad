@@ -2652,3 +2652,101 @@ test('#6678: surface_extrude and surface_revolve preserve path corner_r fillets 
   if (!offPlane.ok) assert.match(offPlane.errors.join('; '), /must lie on the sketch plane/);
 });
 
+test('#6707: replace_face consume=true consumes the tool sheet at kernel/evaluateDoc level and exports watertight STL', async () => {
+  const { evaluateDoc, partBreps, stlFor } = await import('@barocss/cad-model/engine/evaluate');
+
+  const consumedSrc = [
+    'box blk size=[56, 40, 22] anchor=base',
+    'sketch sl0 on xz at=[0, -24, 0]:',
+    '  spline [[-32, 20], [0, 26], [32, 19]] closed=false',
+    'sketch sl1 on xz at=[0, 24, 0]:',
+    '  spline [[-32, 18], [0, 24], [32, 21]] closed=false',
+    'surface_loft cap_surf from [sl0, sl1] smooth=true',
+    'replace_face blk face=top sheet=cap_surf consume=true',
+  ].join('\n');
+
+  const compiled = compileBarocad(consumedSrc, 't6707');
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+
+  // Direct evaluateDoc and partBreps must see ONLY the watertight solid (1 body), never the consumed open sheet
+  const ev = evaluateDoc(compiled.doc, 0, 8, false);
+  assert.equal(ev.ok, true);
+  if (ev.ok) {
+    assert.equal(ev.bodies.length, 1);
+    const stlBytes = stlFor(compiled.doc, ev.bodies[0].key);
+    assert.ok(stlBytes && stlBytes.byteLength > 84, 'expected stlFor to produce binary STL');
+    const triCount = new DataView(stlBytes!.buffer, stlBytes!.byteOffset, stlBytes!.byteLength).getUint32(80, true);
+    assert.ok(triCount >= 20, `expected solid STL triangles, got ${triCount}`);
+  }
+  const breps = partBreps(compiled.doc);
+  assert.equal(breps.length, 1);
+  assert.equal(breps[0].brep.bodies[0].kind, 'solid');
+
+  // 3-stage fixed-point round-trip preserves single watertight solid
+  const fp = verifyBarocadRoundTripFixedPoint(consumedSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+
+  // consume=false keeps the sheet active and reusable by a second replace_face(..., consume=true)
+  const reusedSrc = [
+    'box blk1 size=[24, 24, 22] anchor=base at=[-16, 0, 0]',
+    'box blk2 size=[24, 24, 22] anchor=base at=[16, 0, 0]',
+    'sketch sl0 on xz at=[0, -24, 0]:',
+    '  spline [[-36, 20], [0, 26], [36, 19]] closed=false',
+    'sketch sl1 on xz at=[0, 24, 0]:',
+    '  spline [[-36, 18], [0, 24], [36, 21]] closed=false',
+    'surface_loft cap_surf from [sl0, sl1] smooth=true',
+    'replace_face blk1 face=top sheet=cap_surf consume=false',
+    'replace_face blk2 face=top sheet=cap_surf consume=true',
+  ].join('\n');
+  const reused = compileBarocad(reusedSrc, 't6707_reuse');
+  assert.equal(reused.ok, true, reused.ok ? '' : reused.errors.join('; '));
+  if (reused.ok) {
+    const evReused = evaluateDoc(reused.doc, 0, 8, false);
+    assert.equal(evReused.ok, true);
+    if (evReused.ok) assert.equal(evReused.bodies.length, 2);
+    const dsl = decompileStudioDocToBarocad(reused.doc);
+    assert.match(dsl, /replace_face blk1 .*consume=false/);
+    const fpReused = verifyBarocadRoundTripFixedPoint(reusedSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+    assert.equal(fpReused.ok, true, fpReused.errors.join('; '));
+  }
+
+  // Studio-authored StudioDoc with no doc.bodies and omitted consume (kernel default keep-sheet -> 2 bodies)
+  // must decompile with consume=false and recompile to 2 bodies without silently dropping the sheet.
+  const { emptyDoc, withNode } = await import('@barocss/cad-model/engine/doc');
+  let studioDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-28, -20], max: [28, 20] });
+  studioDoc = withNode(studioDoc, { kind: 'extrude', sketch: 0, height: 22 });
+  studioDoc = withNode(studioDoc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    points: [[-32, 20], [0, 26], [32, 19]],
+    plane: { origin: [0, -24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+  });
+  studioDoc = withNode(studioDoc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    points: [[-32, 18], [0, 24], [32, 21]],
+    plane: { origin: [0, 24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+  });
+  studioDoc = withNode(studioDoc, { kind: 'surface-loft', version: 1, sections: [2, 3], smooth: true });
+  studioDoc = withNode(studioDoc, {
+    kind: 'replace-face',
+    parent: { node: 1, side: 'solid' },
+    faces: ['n1.top'],
+    sheet: { node: 4, side: 'solid' },
+    sigs: { 'n1.top': { k: 'plane', p: [0, 0, 22], d: [0, 0, 1], s: 56 * 40, n: 1 } },
+  });
+  const evStudio = evaluateDoc(studioDoc, 0, 8, false);
+  assert.equal(evStudio.ok, true);
+  if (evStudio.ok) assert.equal(evStudio.bodies.length, 2);
+  const studioDsl = decompileStudioDocToBarocad(studioDoc);
+  assert.match(studioDsl, /replace_face .*consume=false/);
+  const recompiledStudio = compileBarocad(studioDsl, 't6707_studio_rt');
+  assert.equal(recompiledStudio.ok, true, recompiledStudio.ok ? '' : recompiledStudio.errors.join('; '));
+  if (recompiledStudio.ok) {
+    assert.equal(recompiledStudio.evalResult!.bodies.length, 2);
+  }
+});
+

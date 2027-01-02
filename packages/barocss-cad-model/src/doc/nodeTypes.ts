@@ -159,8 +159,8 @@ export interface OffsetPlaneRef {
 export type OffsetFaceNode = { kind: 'offset-face'; parent: BodyRef; faces: [string] } &
   ({ distance: number; target?: never } | { target: OffsetPlaneRef; distance?: never });
 export type ReplaceFaceNode =
-  | { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef; sheet?: never }
-  | { kind: 'replace-face'; parent: BodyRef; faces: [string]; sheet: BodyRef; target?: never };
+  | { kind: 'replace-face'; parent: BodyRef; faces: [string]; target: OffsetPlaneRef; sheet?: never; consume?: never }
+  | { kind: 'replace-face'; parent: BodyRef; faces: [string]; sheet: BodyRef; consume?: boolean; target?: never };
 export type DeleteFaceNode = {
   kind: 'delete-face';
   parent: BodyRef;
