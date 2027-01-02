@@ -764,7 +764,13 @@ export function resolveStatementForLine(line: {
   readonly text: string;
   readonly ast?: Statement;
 }): Statement {
-  if (line.ast && line.ast.parseError === undefined && line.ast.rawLine === line.text) {
+  if (
+    line.ast &&
+    line.ast.parseError === undefined &&
+    line.ast.rawLine === line.text &&
+    line.ast.line === line.lineNo &&
+    line.ast.indent === line.indent
+  ) {
     return line.ast;
   }
   return parseStatement(line.text, line.lineNo, line.indent);

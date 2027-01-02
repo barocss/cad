@@ -2,8 +2,8 @@ import type { BarocadAnchorSpec, BarocadInstanceSpec, BarocadMaterialDef } from 
 import { parseAnchorLine, resolvePlaceAtPoint, transformAnchor, type SubPlaceAnchorFrame } from './anchorHelpers.js';
 import {
   collectPlacedPartNames, eulerXYZToMat3,
-  evalAngleExpr, evalScalarExpr, mat3ToEulerXYZ, mulMat3, mulMat3Vec3, parseAngleVec3, parseColor,
-  parseIdent, parseVec3,
+  evalAngleExpr, evalScalarExpr, mat3ToEulerXYZ, mulMat3, mulMat3Vec3, parseAngleVec3,
+  parseVec3,
   type NestedPlacementEntry, type NestedRepeatBlock,
 } from './parseHelpers.js';
 import {
@@ -19,7 +19,7 @@ import {
   type PartitionedBarocadSource,
 } from './programPartition.js';
 import type {
-  GeometryScopeSpec, PartTemplate, PlaceStatement, PlacementEntry, ScopeTransformFrame, ScopedMateLine,
+  GeometryScopeSpec, PlaceStatement, ScopeTransformFrame,
   SourceLine, SubassemblyTemplate,
 } from './types.js';
 
