@@ -20,16 +20,11 @@ export interface SyntaxOrBooleanDiagnostic {
   };
 }
 
+import { isSingleTransposition } from './diagnosticSimilarity.js';
+
 const LINE_COL_PREFIX_RE = /^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?(?:Col\s+\d+:\s*)?/i;
 const ARRAY_SYNTAX_RE = /Unterminated\s+[^\n]*(?:\[|array)|\bpolygon\b|\[/i;
 const BOOLEAN_CANDIDATES: readonly string[] = ['true', 'false'];
-
-function isSingleTransposition(a: string, b: string): boolean {
-  if (a.length !== b.length || a.length < 2) return false;
-  const diffs: number[] = [];
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diffs.push(i);
-  return diffs.length === 2 && diffs[1] === diffs[0] + 1 && a[diffs[0]] === b[diffs[1]] && a[diffs[1]] === b[diffs[0]];
-}
 
 /**
  * Matches pure lexer/parser syntax errors (unrecognized statements, invalid identifiers,

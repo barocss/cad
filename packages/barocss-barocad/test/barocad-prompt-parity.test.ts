@@ -35,6 +35,7 @@ import {
   ParseError,
   buildCommandKeySet,
   classifyBarocadError,
+  classifyBarocadWarning,
   collectExprIdentifiers,
   compileBarocad,
   decompileStudioDocToBarocad,
@@ -45,11 +46,14 @@ import {
   formatScript,
   formatStatement,
   formatValueExpr,
+  levenshteinDistance,
   lintScript,
   parse,
   parseExpr,
   parseStatement,
   parseWithRecovery,
+  preflightScript,
+  repairScript,
   resolveStatementForLine,
   statementKvToStrings,
   stripLineComment,
@@ -2284,4 +2288,121 @@ test('DSL Phase 19: lintScript sub-block allowlists (BAROCAD_SUBCOMMAND_KEYS), C
   assert.equal(evaluateBarocadExpr('1.e2mm', {}), 100);
   assert.equal(evaluateBarocadExpr('1.E2cm', {}), 1000);
   assert.throws(() => parseExpr('1.e2foo'), /Invalid number/);
+});
+
+test('DSL Phase 20: deterministic zero-LLM repairScript / preflightScript & slimmed diagnostics.ts', () => {
+  // 1. Top-level modeling key typos + case-fix + sub-block key typos (2-space & tab indent) + enum value typos
+  const broken = [
+    '# Mounting housing with typos',
+    'param wall = 2 tyep=length',
+    'sketch base on xy:',
+    '  rect widht=60 h=40',
+    '\thole_pattern circular count=4 r=12 circle raduis=2',
+    'extrude body from base depth=20',
+    'shell body thicknes=wall open=top  # keep trailing comment',
+    'bolt fast1 size="M6" len=18 haed=socet',
+    'pulley p1 type=v-blet angle=34 datum_w=10 above=2 below=6 spacing=12 edge=6 d=60 bore=12',
+    'frame f1 path=[[0,0,0],[80,0,0],[80,50,0]] profile=i-baem size=[20,12] web=2 flange=3 corner=mitre',
+    'render:',
+    '  section z offste=5',
+    'tour main:',
+    '  step "Hero":',
+    '    camera iso tagret=[0,0,0]',
+  ].join('\n');
+
+  const rep = repairScript(broken);
+  assert.equal(rep.ok, true, `expected repairScript ok, remaining: ${JSON.stringify(rep.remainingIssues)}`);
+  assert.equal(rep.changed, true);
+  assert.equal(rep.fixes.length, 10, `expected 10 repairs, got ${rep.fixes.length}: ${JSON.stringify(rep.fixes)}`);
+  assert.match(rep.source, /^# Mounting housing with typos/m, 'must preserve header comments');
+  assert.match(rep.source, /# keep trailing comment/, 'must preserve trailing comments');
+  assert.match(rep.source, /\btype=length\b/);
+  assert.ok(rep.source.includes('\n  rect width=60 h=40\n'));
+  assert.ok(rep.source.includes('\n\thole_pattern circular count=4 r=12 circle radius=2\n'));
+  assert.match(rep.source, /\bshell body thickness=wall open=top\b/);
+  // Two-pass chained repair: `haed=socet` -> `head=socket`
+  assert.match(rep.source, /\bbolt fast1 size="M6" len=18 head=socket\b/);
+  // Hyphenated expr enum repair
+  assert.match(rep.source, /\btype=v-belt\b/);
+  assert.match(rep.source, /\bprofile=i-beam\b/);
+  assert.ok(rep.source.includes('\n  section z offset=5\n'));
+  assert.ok(rep.source.includes('\n    camera iso target=[0,0,0]'));
+
+  // 2. Quoted enum value preserves original quotes & CRLF line endings stay intact
+  const quotedCrlf = 'bolt b1 size="M6" len=20 head="socet"\r\nbox bx size=[20,20,20]';
+  const quotedRep = repairScript(quotedCrlf);
+  assert.equal(quotedRep.ok, true);
+  assert.equal(quotedRep.source, 'bolt b1 size="M6" len=20 head="socket"\r\nbox bx size=[20,20,20]');
+
+  // Case-only key fix (`Thickness=2` -> `thickness=2`)
+  const caseRep = repairScript('box b size=[20,20,20]\nshell b Thickness=2 open=top');
+  assert.equal(caseRep.ok, true);
+  assert.match(caseRep.source, /\bshell b thickness=2 open=top\b/);
+
+  // 3. End-to-end compile verification: broken script fails compileBarocad, repaired script compiles cleanly
+  const brokenModel = 'box housing size=[50,40,25]\nshell housing thicknes=2.5 open=top\nbolt m5 size="M5" len=16 haed=socet at=[0,0,25]';
+  assert.equal(compileBarocad(brokenModel).ok, false);
+  const fixedModel = repairScript(brokenModel);
+  assert.equal(fixedModel.ok, true, JSON.stringify(fixedModel.remainingIssues));
+  const compiled = compileBarocad(fixedModel.source);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+
+  // 4. Adversarial safety guards — NEVER make unsafe or ambiguous guesses
+  // 4a. Short unknown key (len <= 2) is never rewritten
+  const shortKey = repairScript('box b size=[10,10,10] z=5');
+  assert.equal(shortKey.ok, false);
+  assert.equal(shortKey.changed, false);
+  assert.equal(shortKey.fixes.length, 0);
+
+  // 4b. Duplicate-key collision guard: `r=3 raduis=2` must NOT rename `raduis` to `radius` (alias of `r`)
+  const dupGuard = repairScript('box b size=[20,20,20]\nfillet b r=3 raduis=2');
+  assert.equal(dupGuard.ok, false);
+  assert.equal(dupGuard.changed, false);
+  assert.equal(dupGuard.fixes.length, 0);
+
+  // 4c. Multi-typo collision guard: two typos mapping to the same canonical key refuse both
+  const multiCollision = repairScript('box b size=[20,20,20]\nshell b thicknes=2 thikness=3 open=top');
+  assert.equal(multiCollision.ok, false);
+  assert.equal(multiCollision.changed, false);
+  assert.equal(multiCollision.fixes.length, 0);
+
+  // 4d. Digit-only or `_axis` semantic substitution guard (`g3` / `size_z` / `d1` vs `d2`)
+  const digitGuard = repairScript('sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  chamfer v=0 d1=2 d3=2');
+  assert.equal(digitGuard.ok, false);
+  assert.equal(digitGuard.changed, false);
+
+  // 4e. Already-clean script returns untouched verbatim source (`changed === false`)
+  const cleanSrc = '# untouched\nbox b size=[10, 20, 30]\n';
+  const cleanRep = repairScript(cleanSrc);
+  assert.equal(cleanRep.ok, true);
+  assert.equal(cleanRep.changed, false);
+  assert.equal(cleanRep.source, cleanSrc);
+
+  // 4f. Syntax error passes through safely without mutating
+  const brokenSyntax = 'box b size=[10, 20';
+  const syntaxRep = repairScript(brokenSyntax);
+  assert.equal(syntaxRep.ok, false);
+  assert.equal(syntaxRep.changed, false);
+  assert.equal(syntaxRep.remainingIssues[0]?.kind, 'lex_error');
+
+  // 5. preflightScript: lint-only vs autoRepair + includeFormatted + canonicalize
+  const pfLintOnly = preflightScript('box b size=[20,20,20]\nshell b thicknes=2 open=top');
+  assert.equal(pfLintOnly.ok, false);
+  assert.equal(pfLintOnly.changed, false);
+  assert.equal(pfLintOnly.fixes.length, 0);
+
+  const pfAuto = preflightScript('box b size=[20,20,20]\nshell b thicknes=2 open=top', {
+    autoRepair: true,
+    includeFormatted: true,
+  });
+  assert.equal(pfAuto.ok, true);
+  assert.equal(pfAuto.changed, true);
+  assert.equal(pfAuto.fixes.length, 1);
+  assert.equal(pfAuto.issues.length, 0);
+  assert.equal(pfAuto.formatted, 'box b size=[20, 20, 20]\nshell b thickness=2 open=top');
+
+  // 6. Verify slimmed diagnostics.ts preserves warning/error classification and levenshteinDistance
+  assert.equal(levenshteinDistance('thicknes', 'thickness'), 1);
+  assert.equal(classifyBarocadWarning('Check failed: clearance >= 1').kind, 'check_failed');
+  assert.equal(classifyBarocadError('Line 2: Unknown option "thicknes" (allowed: thickness, t, open)').kind, 'unknown_parameter');
 });

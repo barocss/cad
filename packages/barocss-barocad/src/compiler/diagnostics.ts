@@ -13,465 +13,46 @@ import {
   isGeometryRefusalSignal,
   REDUCE_PARAM_ORDER,
 } from './diagnosticGeometryRefusal.js';
+import {
+  extractLineAndStatement,
+  INFO_NOTICE_RE,
+  isSingleTransposition,
+  levenshteinDistance,
+  parseCouldNotFindRef,
+  parseInlineCandidates,
+  rankClosestIdentifiers,
+  suggestClosestIdentifier,
+} from './diagnosticSimilarity.js';
 import { matchInvalidBooleanDiagnostic, matchSyntaxDiagnostic } from './diagnosticsSyntaxRules.js';
+import type {
+  BarocadBrokenRefKind,
+  BarocadDiagnostic,
+  BarocadErrorContext,
+} from './diagnosticTypes.js';
 
-export type BarocadDiagnosticKind =
-  | 'unknown_parameter'
-  | 'unknown_reference'
-  | 'invalid_params'
-  | 'geometry_refused'
-  | 'interference_detected'
-  | 'coplanar_overlap'
-  | 'motion_no_op'
-  | 'geometry_clamped'
-  | 'check_failed'
-  | 'roundtrip_mismatch'
-  | 'syntax_error'
-  | 'unsupported'
-  | 'info';
-
-export interface BarocadCoplanarOverlapDiagnostic {
-  readonly bodies: readonly [string, string];
-  readonly plane: { readonly axis: 'x' | 'y' | 'z' | 'custom'; readonly offset: number };
-  readonly areaMm2: number;
-}
-
-export type BarocadDiagnosticSeverity = 'error' | 'warning' | 'info';
-
-export type BarocadBrokenRefKind =
-  | 'face'
-  | 'edge'
-  | 'anchor'
-  | 'body'
-  | 'sketch'
-  | 'material'
-  | 'part'
-  | 'subassembly'
-  | 'plane'
-  | 'identifier';
-
-export interface BarocadBrokenReference {
-  readonly refKind: BarocadBrokenRefKind;
-  readonly missingRef: string;
-  readonly featureKind?: string;
-  readonly targetBody?: string;
-  readonly candidates: readonly string[];
-}
-
-export type BarocadRemediationAction =
-  | 'replace_parameter'
-  | 'replace_reference'
-  | 'reduce_50'
-  | 'adjust_value'
-  | 'check_syntax';
-
-export interface BarocadRemediation {
-  readonly action: BarocadRemediationAction;
-  readonly parameter?: string;
-  readonly suggestedParameter?: string;
-  readonly suggestedReference?: string;
-  readonly suggestedValue?: number;
-  readonly candidates?: readonly string[];
-  readonly hint: string;
-}
-
-export interface BarocadDiagnostic {
-  readonly kind: BarocadDiagnosticKind;
-  readonly severity?: BarocadDiagnosticSeverity;
-  readonly message: string;
-  readonly line?: number;
-  readonly statement?: string;
-  readonly kernelCode?: string;
-  readonly kernelDiagnostic?: KernelDiagnostic;
-  readonly brokenRef?: BarocadBrokenReference;
-  readonly coplanarOverlap?: BarocadCoplanarOverlapDiagnostic;
-  readonly remediation?: BarocadRemediation;
-}
-
-export interface BarocadErrorContext {
-  readonly source?: string;
-  readonly line?: number;
-  readonly statement?: string;
-  readonly allowedKeys?: readonly string[];
-  readonly candidates?: readonly string[];
-  readonly kernelError?: unknown;
-}
-
-function lexicalCmp(a: string, b: string): number {
-  return a < b ? -1 : a > b ? 1 : 0;
-}
-
-/** Deterministic Levenshtein edit distance between two strings. */
-export function levenshteinDistance(a: string, b: string): number {
-  if (a === b) return 0;
-  if (a.length === 0) return b.length;
-  if (b.length === 0) return a.length;
-  const prev = new Int32Array(b.length + 1);
-  const curr = new Int32Array(b.length + 1);
-  for (let j = 0; j <= b.length; j++) prev[j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    curr[0] = i;
-    const ca = a.charCodeAt(i - 1);
-    for (let j = 1; j <= b.length; j++) {
-      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
-      const del = prev[j] + 1;
-      const ins = curr[j - 1] + 1;
-      const sub = prev[j - 1] + cost;
-      curr[j] = del < ins ? (del < sub ? del : sub) : (ins < sub ? ins : sub);
-    }
-    for (let j = 0; j <= b.length; j++) prev[j] = curr[j];
-  }
-  return prev[b.length];
-}
-
-/**
- * Returns up to `limit` closest unique candidate identifiers within `maxDist`
- * edit distance (case-insensitive distance, deterministic lexical tie-break).
- */
-export function rankClosestIdentifiers(
-  input: string,
-  allowed: Iterable<string>,
-  maxDist = 3,
-  limit = 3,
-): string[] {
-  const needle = input.trim().toLowerCase();
-  if (!needle || !(maxDist >= 0) || limit <= 0) return [];
-  const seen = new Set<string>();
-  const scored: { name: string; tier: number; dist: number; exactCase: boolean }[] = [];
-  for (const raw of allowed) {
-    if (typeof raw !== 'string' || raw.length === 0 || seen.has(raw)) continue;
-    seen.add(raw);
-    const lower = raw.toLowerCase();
-    const dist = levenshteinDistance(needle, lower);
-    const isPrefix = maxDist >= 1 && needle.length >= 3 && lower.startsWith(needle) && lower.length > needle.length;
-    if (dist === 0) {
-      scored.push({ name: raw, tier: 0, dist: 0, exactCase: raw === input.trim() });
-    } else if (isPrefix) {
-      scored.push({ name: raw, tier: 1, dist: lower.length - needle.length, exactCase: raw === input.trim() });
-    } else if (dist <= maxDist) {
-      scored.push({ name: raw, tier: 2, dist, exactCase: raw === input.trim() });
-    }
-  }
-  scored.sort((a, b) =>
-    (a.tier - b.tier)
-    || (a.dist - b.dist)
-    || (a.exactCase === b.exactCase ? 0 : a.exactCase ? -1 : 1)
-    || lexicalCmp(a.name, b.name));
-  return scored.slice(0, limit).map((s) => s.name);
-}
-
-/**
- * Suggests the single closest matching identifier from `allowed` within `maxDist`
- * edits, or `undefined` when no candidate is close enough.
- */
-export function suggestClosestIdentifier(
-  input: string,
-  allowed: Iterable<string>,
-  maxDist = 3,
-): string | undefined {
-  return rankClosestIdentifiers(input, allowed, maxDist, 1)[0];
-}
-
-function extractLineAndStatement(
-  message: string,
-  context?: BarocadErrorContext,
-): { line?: number; statement?: string } {
-  let line = context?.line;
-  if (line === undefined) {
-    const m = message.match(/\bLine\s+(\d+)\b/i);
-    if (m) {
-      const parsed = Number(m[1]);
-      if (Number.isInteger(parsed) && parsed >= 1) line = parsed;
-    }
-  }
-  let statement = context?.statement;
-  if (statement === undefined && line !== undefined && context?.source) {
-    const lines = context.source.split(/\r?\n/);
-    if (line >= 1 && line <= lines.length) {
-      const text = lines[line - 1].trim();
-      if (text.length > 0) statement = text;
-    }
-  }
-  return {
-    ...(line !== undefined ? { line } : {}),
-    ...(statement !== undefined ? { statement } : {}),
-  };
-}
+export type {
+  BarocadBrokenRefKind,
+  BarocadBrokenReference,
+  BarocadCoplanarOverlapDiagnostic,
+  BarocadDiagnostic,
+  BarocadDiagnosticKind,
+  BarocadDiagnosticSeverity,
+  BarocadErrorContext,
+  BarocadRemediation,
+  BarocadRemediationAction,
+} from './diagnosticTypes.js';
+export {
+  levenshteinDistance,
+  rankClosestIdentifiers,
+  suggestClosestIdentifier,
+} from './diagnosticSimilarity.js';
+export { classifyBarocadWarning } from './diagnosticsWarningRules.js';
 
 function extractInvalidParamName(message: string, statement?: string): string | undefined {
   const fromMsg = message.match(/\b(?:requires positive|Invalid|parameter|option)\s+(?:[a-z]+\s+)?([a-z_][a-z0-9_]*)\b/i);
   if (fromMsg && REDUCE_PARAM_ORDER.includes(fromMsg[1].toLowerCase())) return fromMsg[1].toLowerCase();
   const neg = statement?.match(/(?:^|[\s,(])([a-z_][a-z0-9_]*)\s*=\s*-\d+(?:\.\d+)?/i);
   return neg ? neg[1] : undefined;
-}
-
-function parseInlineCandidates(msg: string): string[] {
-  const m = msg.match(/\bcandidates:\s*([^;)]+)/i);
-  return m ? m[1].split(',').map((s) => s.trim()).filter(Boolean) : [];
-}
-
-function parseCouldNotFindRef(msg: string): {
-  featureKind: string;
-  refKind: 'face' | 'edge';
-  missingRef: string;
-  targetBody: string;
-  candidates: string[];
-  suggestedReference?: string;
-} | null {
-  const m = msg.match(/^(?:Line\s+\d+:\s*)?([A-Za-z_][A-Za-z0-9_ -]*?)\s*:?\s+could not find (?:(?:cylindrical\s+)?(?:bore\s+or\s+shaft\s+|bore\s+|shaft\s+)?)?(face|edge) "([^"]+)" on "([^"]+)"/i);
-  if (!m) return null;
-  const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
-  const inlineCands = parseInlineCandidates(msg);
-  const suggestedReference = dymMatch?.[1];
-  const candidates = inlineCands.length > 0 ? inlineCands : (suggestedReference ? [suggestedReference] : []);
-  return {
-    featureKind: m[1].trim(),
-    refKind: m[2].toLowerCase() as 'face' | 'edge',
-    missingRef: m[3],
-    targetBody: m[4],
-    candidates,
-    ...(suggestedReference ? { suggestedReference } : {}),
-  };
-}
-
-function parseSkippedBrokenRef(msg: string): {
-  featureKind: string;
-  refKind: 'face' | 'edge';
-  missingRef: string;
-  targetBody: string;
-  candidates: string[];
-  suggestedReference?: string;
-  ambiguous: boolean;
-} | null {
-  const m = msg.match(/\bskipped\s+([A-Za-z_][A-Za-z0-9_-]*)\s+(?:(?:face|edge)\s+"[^"]+"\s+)?on\s+"([^"]+)"\s*\((missing|ambiguous)\s+(face|edge)\s+"([^"]+)"/i);
-  if (!m) return null;
-  const dymMatch = msg.match(/did you mean\s+"([^"]+)"/i);
-  const inlineCands = parseInlineCandidates(msg);
-  const suggestedReference = dymMatch?.[1];
-  const candidates = inlineCands.length > 0 ? inlineCands : (suggestedReference ? [suggestedReference] : []);
-  return {
-    featureKind: m[1],
-    targetBody: m[2],
-    ambiguous: m[3].toLowerCase() === 'ambiguous',
-    refKind: m[4].toLowerCase() as 'face' | 'edge',
-    missingRef: m[5],
-    candidates,
-    ...(suggestedReference ? { suggestedReference } : {}),
-  };
-}
-
-const INFO_NOTICE_RE = /^(?:Static (?:pairwise assembly|base)|Motion pairwise assembly) clearance skipped\b|^Motion sweep clean-stroke ratio\b|^cut import ".*" keeping stock body intact$|^import ".*" produced 0 solid bodies$/i;
-
-/**
- * Classifies a non-fatal BaroCAD compiler or verifier warning without ever falling
- * back to `syntax_error` / `check_syntax`.
- */
-export function classifyBarocadWarning(
-  message: string,
-  context?: BarocadErrorContext,
-): BarocadDiagnostic {
-  const msg = String(message ?? '');
-  const loc = extractLineAndStatement(msg, context);
-
-  // 1. Pure informational notices (skipped clearance checks, motion sweep ratio).
-  if (INFO_NOTICE_RE.test(msg)) {
-    return {
-      kind: 'info',
-      severity: 'info',
-      message: msg,
-      ...loc,
-    };
-  }
-
-  // 1b. Same-facing coplanar overlap (z-fighting) warnings — check before generic interference/overlap rules.
-  const coplanarMatch = msg.match(
-    /^Coplanar overlap(?:\s*\(z-fighting\))?\s+between\s+"([^"]+)"\s+and\s+"([^"]+)"\s+on\s+plane\s+(x|y|z|custom)=([+-]?\d+(?:\.\d+)?)\s*\((\d+(?:\.\d+)?)\s*mm\^?2(?:,\s*\d+\s*facets?)?\)/i,
-  );
-  if (coplanarMatch) {
-    const [, bodyA, bodyB, axisRaw, offRaw, areaRaw] = coplanarMatch;
-    return {
-      kind: 'coplanar_overlap',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      coplanarOverlap: {
-        bodies: [bodyA, bodyB],
-        plane: { axis: axisRaw.toLowerCase() as 'x' | 'y' | 'z' | 'custom', offset: Number(offRaw) },
-        areaMm2: Number(areaRaw),
-      },
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Union coplanar bodies or offset one face by >= 0.1 mm to eliminate z-fighting.',
-      },
-    };
-  }
-
-  // 2. Assembly clearance / motion interference warnings.
-  if (/\b(?:Assembly clearance detected\b.*\boverlapping\b|interference\b)/i.test(msg)) {
-    const pairsPart = msg.match(/(?:mm\^?3(?:\s*\([^:]+\))?):\s*(.+?)\.?$/i)?.[1]?.trim();
-    return {
-      kind: 'interference_detected',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: pairsPart
-          ? `Separate or union overlapping pair(s): ${pairsPart}.`
-          : 'Separate overlapping parts or increase clearance between mating bodies.',
-      },
-    };
-  }
-
-  // 2b. Unbound / no-op motion sweep parameters or empty motion sweep.
-  const noOpMatch = msg.match(/^Motion sweep for param "([^"]+)" produced zero geometric change/i);
-  if (noOpMatch) {
-    const param = noOpMatch[1];
-    return {
-      kind: 'motion_no_op',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: param,
-        hint: `Bind param "${param}" to geometry or a mate, or remove it from the motion sweep.`,
-      },
-    };
-  }
-  if (/^Motion sweep found 0 sweepable parameters\b/i.test(msg)) {
-    return {
-      kind: 'motion_no_op',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Add a [min..max] range to a kinematic param or declare mate revolute|slider limits=[min, max].',
-      },
-    };
-  }
-
-  // 3. Auto-clamped geometry warnings (e.g. `pipe ... bend_r ... clamped to ...`).
-  if (/\b(?:emboss|engrave)\s+text\s+"[^"]+".*(?:overflows|extends past|targets a non-planar surface)\b/i.test(msg)) {
-    const sizeMatch = msg.match(/\bsize<=([0-9.]+)/i);
-    return {
-      kind: 'geometry_clamped',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'size',
-        hint: sizeMatch
-          ? `Reduce text size to <= ${sizeMatch[1]} mm, adjust at=[u,v], or target a wider face.`
-          : 'Reduce text size, adjust at=[u,v], or target a wider face.',
-      },
-    };
-  }
-  if (/\brecovered straight edge\s+"[^"]+"\s+via linear overrun\b/i.test(msg)) {
-    const midMatch = msg.match(/recommended midpoint\s+\[([^\]]+)\]/i);
-    return {
-      kind: 'geometry_clamped',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        parameter: 'edges',
-        hint: midMatch
-          ? `Update edges=near(...) coordinate to the recommended edge midpoint [${midMatch[1]}].`
-          : 'Update edges=near(...) coordinate to lie directly on the target edge.',
-      },
-    };
-  }
-  if (/\b(?:clamped to|exceeds segment limit)\b/i.test(msg)) {
-    const clampedParam = msg.match(/\b(bend_r|corner_r)\b/i)?.[1]?.toLowerCase();
-    return {
-      kind: 'geometry_clamped',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        ...(clampedParam ? { parameter: clampedParam } : {}),
-        hint: 'Reduce the requested bend/corner radius or lengthen adjacent segments to avoid clamping.',
-      },
-    };
-  }
-
-  // 3a. Unknown or ambiguous `render: isolate` body target (#6000).
-  const isolateMissing = msg.match(/^render:\s*isolate target\s+"([^"]+)"\s+(matched no body|is ambiguous)/i);
-  if (isolateMissing) {
-    const missingRef = isolateMissing[1];
-    const candMatch = msg.match(/\(candidates:\s*([^)]+)\)/i);
-    const candidates = candMatch
-      ? candMatch[1].split(',').map((s) => s.trim()).filter(Boolean)
-      : [];
-    return {
-      kind: 'unknown_reference',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'replace_reference',
-        ...(candidates.length > 0 ? { candidates } : {}),
-        hint: candidates.length > 0
-          ? `Replace render: isolate "${missingRef}" with an existing body or part ID (e.g. ${candidates[0]}).`
-          : `Check that render: isolate "${missingRef}" matches an emitted body or part ID.`,
-      },
-    };
-  }
-
-  // 3b. Broken or ambiguous face/edge reference warnings from skipped modifiers.
-  const skippedRef = parseSkippedBrokenRef(msg);
-  if (skippedRef) {
-    const hint = skippedRef.ambiguous
-      ? `Disambiguate ${skippedRef.refKind} "${skippedRef.missingRef}" on "${skippedRef.targetBody}" using one of the surviving candidates.`
-      : skippedRef.suggestedReference
-        ? `Replace missing ${skippedRef.refKind} "${skippedRef.missingRef}" with "${skippedRef.suggestedReference}".`
-        : `Update missing ${skippedRef.refKind} "${skippedRef.missingRef}" on "${skippedRef.targetBody}" using a surviving candidate.`;
-    return {
-      kind: 'unknown_reference',
-      severity: 'warning',
-      message: msg,
-      ...loc,
-      brokenRef: {
-        refKind: skippedRef.refKind,
-        missingRef: skippedRef.missingRef,
-        featureKind: skippedRef.featureKind,
-        targetBody: skippedRef.targetBody,
-        candidates: skippedRef.candidates,
-      },
-      remediation: {
-        action: 'replace_reference',
-        ...(skippedRef.suggestedReference ? { suggestedReference: skippedRef.suggestedReference } : {}),
-        ...(skippedRef.candidates.length > 0 ? { candidates: skippedRef.candidates } : {}),
-        hint,
-      },
-    };
-  }
-
-  // 3c. Failed design `check` constraint warnings (#5922) & quantitative cut-miss warnings (#6080).
-  if (/^Check failed:\s*/i.test(msg)) {
-    return { kind: 'check_failed', severity: 'warning', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Adjust part dimensions or placement so the design check constraint passes.' } };
-  }
-  if (/\bCut miss warning:/i.test(msg)) {
-    return { kind: 'geometry_clamped', severity: 'warning', message: msg, ...loc, remediation: { action: 'adjust_value', hint: 'Shift the cutting tool or hole coordinates by the reported bbox delta so it intersects the stock body.' } };
-  }
-
-  // 4. Known non-fatal geometry skip / partial-application warnings (fillet/chamfer/shell).
-  if (/\b(?:skipped|partially applied)\s+(?:fillet|chamfer|shell)\b|\[TANGENT_FACES\]|\bmeet tangentially\b/i.test(msg)) {
-    return buildGeometryRefusedDiagnostic(msg, loc, 'warning');
-  }
-
-  // 5. Safe default for all other warnings: never emit syntax_error / check_syntax.
-  return {
-    kind: 'info',
-    severity: 'warning',
-    message: msg,
-    ...loc,
-  };
 }
 
 /**
@@ -842,12 +423,6 @@ function classifyBarocadErrorCore(
       const badVal = invalidEnumMatch[2];
       const badLower = badVal.toLowerCase();
       const enumMaxDist = badVal.length <= 3 ? 1 : 2;
-      const isSingleTransposition = (a: string, b: string): boolean => {
-        if (a.length !== b.length || a.length < 2) return false;
-        const diffs: number[] = [];
-        for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) diffs.push(i);
-        return diffs.length === 2 && diffs[1] === diffs[0] + 1 && a[diffs[0]] === b[diffs[1]] && a[diffs[1]] === b[diffs[0]];
-      };
       const suggested = badVal
         ? (suggestClosestIdentifier(badVal, candidates, enumMaxDist)
           ?? candidates.find((c) => isSingleTransposition(badLower, c.toLowerCase())))

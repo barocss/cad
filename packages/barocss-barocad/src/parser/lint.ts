@@ -46,7 +46,7 @@ export interface LintResult {
   readonly issues: readonly LintIssue[];
 }
 
-type LintBlockContext =
+export type LintBlockContext =
   | 'modeling'
   | 'sketch'
   | 'render'
@@ -54,6 +54,15 @@ type LintBlockContext =
   | 'tour_step'
   | 'study'
   | 'variant';
+
+export interface StatementSchemaContext {
+  readonly displayCmd: string;
+  readonly allowed: ReadonlySet<string>;
+  readonly aliases?: Readonly<Record<string, string>>;
+  readonly enums?: Readonly<Record<string, readonly string[]>>;
+  readonly argsToCheck: readonly StatementArg[];
+  readonly required?: readonly string[];
+}
 
 interface SemanticScope {
   readonly templates: ReadonlySet<string>;
@@ -122,7 +131,7 @@ const SKETCH_CONSUMER_VERBS: ReadonlySet<string> = new Set([
   'sheet',
 ]);
 
-function extractStaticEnumValue(expr: ValueExpr): string | null {
+export function extractStaticEnumValue(expr: ValueExpr): string | null {
   switch (expr.kind) {
     case 'ident':
       return expr.name;
@@ -247,12 +256,12 @@ export function validateStatement(stmt: Statement): LintIssue[] {
   return issues;
 }
 
-function validateSketchSubStatement(stmt: Statement, out: LintIssue[]): void {
+function resolveSketchSchemaContext(stmt: Statement): StatementSchemaContext | null {
   const lowerCmd = stmt.command.toLowerCase();
 
   if (lowerCmd === 'hole_pattern') {
     const modePos = stmt.positional[0];
-    if (modePos?.kind !== 'ident') return;
+    if (modePos?.kind !== 'ident') return null;
     const modeLower = modePos.name.toLowerCase();
     const patKey =
       modeLower === 'circular'
@@ -260,9 +269,9 @@ function validateSketchSubStatement(stmt: Statement, out: LintIssue[]): void {
         : modeLower === 'linear'
           ? 'sketch:lin_hole_pat'
           : undefined;
-    if (!patKey) return;
+    if (!patKey) return null;
     const patAllowed = getSubcommandKeySet(patKey);
-    if (!patAllowed) return;
+    if (!patAllowed) return null;
 
     const merged = new Set<string>(patAllowed);
     let foundShape = false;
@@ -277,9 +286,8 @@ function validateSketchSubStatement(stmt: Statement, out: LintIssue[]): void {
         }
       }
     }
-    if (!foundShape) return;
-    validateArgsAgainstKeySet(stmt, stmt.args, merged, stmt.command, out);
-    return;
+    if (!foundShape) return null;
+    return { displayCmd: stmt.command, allowed: merged, argsToCheck: stmt.args };
   }
 
   if (SKETCH_SHAPE_WRAPPERS.has(lowerCmd)) {
@@ -288,43 +296,40 @@ function validateSketchSubStatement(stmt: Statement, out: LintIssue[]): void {
       const innerSpecKey = SKETCH_SUBCMD_SPEC_KEY[inner.name.toLowerCase()];
       const innerSet = innerSpecKey ? getSubcommandKeySet(innerSpecKey) : undefined;
       if (innerSet) {
-        validateArgsAgainstKeySet(stmt, stmt.args, innerSet, `${stmt.command} ${inner.name}`, out);
+        return { displayCmd: `${stmt.command} ${inner.name}`, allowed: innerSet, argsToCheck: stmt.args };
       }
     }
-    return;
+    return null;
   }
 
   const specKey = SKETCH_SUBCMD_SPEC_KEY[lowerCmd];
-  if (!specKey) return;
+  if (!specKey) return null;
   const allowed = getSubcommandKeySet(specKey);
-  if (!allowed) return;
-  validateArgsAgainstKeySet(stmt, stmt.args, allowed, stmt.command, out);
+  if (!allowed) return null;
+  return { displayCmd: stmt.command, allowed, argsToCheck: stmt.args };
 }
 
-function validateModelingSubcommandHeader(stmt: Statement, out: LintIssue[]): boolean {
+function resolveModelingSubcommandSchemaContext(stmt: Statement): StatementSchemaContext | 'handled_no_schema' | null {
   const lowerCmd = stmt.command.toLowerCase();
 
   if (lowerCmd === 'sketch') {
     const allowed = getSubcommandKeySet('sketch:header');
-    if (allowed) validateArgsAgainstKeySet(stmt, stmt.args, allowed, stmt.command, out);
-    return true;
+    return allowed ? { displayCmd: stmt.command, allowed, argsToCheck: stmt.args } : 'handled_no_schema';
   }
   if (lowerCmd === 'part') {
     const allowed = getSubcommandKeySet('template:part');
-    if (allowed) validateArgsAgainstKeySet(stmt, stmt.args, allowed, stmt.command, out);
-    return true;
+    return allowed ? { displayCmd: stmt.command, allowed, argsToCheck: stmt.args } : 'handled_no_schema';
   }
   if (lowerCmd === 'subassembly') {
     const allowed = getSubcommandKeySet('template:subassembly');
-    if (allowed) validateArgsAgainstKeySet(stmt, stmt.args, allowed, stmt.command, out);
-    return true;
+    return allowed ? { displayCmd: stmt.command, allowed, argsToCheck: stmt.args } : 'handled_no_schema';
   }
   if (lowerCmd === 'param') {
     const allowed = getSubcommandKeySet('param:options');
-    // Skip args[0] which is `<name> = <default>` binding
     const optionArgs = stmt.args.length > 0 && stmt.args[0].kind === 'kv' ? stmt.args.slice(1) : stmt.args;
-    if (allowed) validateArgsAgainstKeySet(stmt, optionArgs, allowed, stmt.command, out, PARAM_ENUMS);
-    return true;
+    return allowed
+      ? { displayCmd: stmt.command, allowed, enums: PARAM_ENUMS, argsToCheck: optionArgs }
+      : 'handled_no_schema';
   }
   if (lowerCmd === 'pattern') {
     const mode = stmt.positional.find(
@@ -334,17 +339,86 @@ function validateModelingSubcommandHeader(stmt: Statement, out: LintIssue[]): bo
     if (mode) {
       const key = mode.name.toLowerCase() === 'linear' ? 'pattern:linear' : 'pattern:circular';
       const allowed = getSubcommandKeySet(key);
-      if (allowed) validateArgsAgainstKeySet(stmt, stmt.args, allowed, `pattern ${mode.name.toLowerCase()}`, out);
-      return true;
+      return allowed
+        ? { displayCmd: `pattern ${mode.name.toLowerCase()}`, allowed, argsToCheck: stmt.args }
+        : 'handled_no_schema';
     }
-    return true;
+    return 'handled_no_schema';
   }
   if (lowerCmd === 'cut' && Object.prototype.hasOwnProperty.call(stmt.kv, 'import')) {
     const allowed = getSubcommandKeySet('cut:import');
-    if (allowed) validateArgsAgainstKeySet(stmt, stmt.args, allowed, 'cut import', out);
-    return true;
+    return allowed ? { displayCmd: 'cut import', allowed, argsToCheck: stmt.args } : 'handled_no_schema';
   }
-  return false;
+  return null;
+}
+
+/**
+ * Resolves the active option-key allowlist, alias map, and enum schemas for a
+ * parsed statement inside `ctx`. Shared by `lintScript` and `repairScript` so
+ * linting and auto-repair never drift.
+ */
+export function resolveStatementSchemaContext(
+  stmt: Statement,
+  ctx: LintBlockContext,
+): StatementSchemaContext | null {
+  const lowerCmd = stmt.command.toLowerCase();
+
+  if (ctx === 'modeling') {
+    const subCtx = resolveModelingSubcommandSchemaContext(stmt);
+    if (subCtx === 'handled_no_schema') return null;
+    if (subCtx) return subCtx;
+    const spec = getCommandSpec(lowerCmd);
+    if (!spec) return null;
+    return {
+      displayCmd: stmt.command,
+      allowed: buildCommandKeySet(spec),
+      aliases: spec.aliases,
+      enums: spec.enums,
+      required: spec.required,
+      argsToCheck: stmt.args,
+    };
+  }
+  if (ctx === 'sketch') return resolveSketchSchemaContext(stmt);
+  if (ctx === 'render') {
+    const specKey = RENDER_SUBCMD_SPEC_KEY[lowerCmd];
+    const allowed = specKey ? getSubcommandKeySet(specKey) : undefined;
+    return allowed ? { displayCmd: `render:${lowerCmd}`, allowed, argsToCheck: stmt.args } : null;
+  }
+  if (ctx === 'tour_step') {
+    const specKey = TOUR_SUBCMD_SPEC_KEY[lowerCmd];
+    const allowed = specKey ? getSubcommandKeySet(specKey) : undefined;
+    return allowed ? { displayCmd: `tour:${lowerCmd}`, allowed, argsToCheck: stmt.args } : null;
+  }
+  if (ctx === 'study') {
+    if (lowerCmd !== 'load') return null;
+    const allowed = getSubcommandKeySet('study:load');
+    return allowed ? { displayCmd: 'study:load', allowed, argsToCheck: stmt.args } : null;
+  }
+  if (ctx === 'variant') {
+    if (lowerCmd !== 'param') return null;
+    const allowed = getSubcommandKeySet('param:options');
+    const optionArgs = stmt.args.length > 0 && stmt.args[0].kind === 'kv' ? stmt.args.slice(1) : stmt.args;
+    return allowed
+      ? { displayCmd: stmt.command, allowed, enums: PARAM_ENUMS, argsToCheck: optionArgs }
+      : null;
+  }
+  return null;
+}
+
+function validateSketchSubStatement(stmt: Statement, out: LintIssue[]): void {
+  const schemaCtx = resolveSketchSchemaContext(stmt);
+  if (schemaCtx) {
+    validateArgsAgainstKeySet(stmt, schemaCtx.argsToCheck, schemaCtx.allowed, schemaCtx.displayCmd, out, schemaCtx.enums);
+  }
+}
+
+function validateModelingSubcommandHeader(stmt: Statement, out: LintIssue[]): boolean {
+  const schemaCtx = resolveModelingSubcommandSchemaContext(stmt);
+  if (schemaCtx === null) return false;
+  if (schemaCtx !== 'handled_no_schema') {
+    validateArgsAgainstKeySet(stmt, schemaCtx.argsToCheck, schemaCtx.allowed, schemaCtx.displayCmd, out, schemaCtx.enums);
+  }
+  return true;
 }
 
 function checkModelingSemanticRefs(
@@ -396,7 +470,7 @@ function checkModelingSemanticRefs(
   }
 }
 
-function childContextForBlock(parentCtx: LintBlockContext, lowerCmd: string): LintBlockContext {
+export function childContextForBlock(parentCtx: LintBlockContext, lowerCmd: string): LintBlockContext {
   if (parentCtx === 'sketch') return 'sketch';
   if (parentCtx === 'render') return 'render';
   if (parentCtx === 'study') return 'study';
