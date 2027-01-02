@@ -536,6 +536,14 @@ test('DSL Phase 1: tokenizer spans/errors, CAD_ERROR_CODES lookup, and prompts/*
   });
   assert.throws(() => tokenizeBarocadStatement('box b size=[10, 20)', 2), BarocadLexError);
   assert.throws(() => tokenizeBarocad('box @bad'), BarocadLexError);
+  assert.deepEqual(
+    tokenizeBarocad('1.foo').map((t) => [t.kind, t.value]),
+    [['number', '1'], ['dot', '.'], ['ident', 'foo'], ['eof', '']],
+  );
+  assert.deepEqual(
+    tokenizeBarocad('1. + 2').map((t) => [t.kind, t.value]),
+    [['number', '1'], ['dot', '.'], ['op', '+'], ['number', '2'], ['eof', '']],
+  );
 
   // 2. Structured CAD_ERROR_CODES lookup classifies kernel codes without the legacy 30-code regex
   assert.equal(classifyBarocadError('[PERFORATE_PITCH_TOO_SMALL] pitch must exceed hole').kind, 'geometry_refused');

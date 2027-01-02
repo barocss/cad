@@ -105,7 +105,7 @@ function readNumberToken(src: string, start: number, line: number, col: number):
     const ch = src[i];
     if (isDigit(ch)) {
       i++;
-    } else if (ch === '.' && !hasDot && i + 1 < src.length && src[i + 1] !== '.') {
+    } else if (ch === '.' && !hasDot && i + 1 < src.length && isDigit(src[i + 1])) {
       hasDot = true;
       i++;
     } else {
