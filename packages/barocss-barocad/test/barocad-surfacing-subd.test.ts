@@ -2710,5 +2710,43 @@ test('#6707: replace_face consume=true consumes the tool sheet at kernel/evaluat
     const fpReused = verifyBarocadRoundTripFixedPoint(reusedSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
     assert.equal(fpReused.ok, true, fpReused.errors.join('; '));
   }
+
+  // Studio-authored StudioDoc with no doc.bodies and omitted consume (kernel default keep-sheet -> 2 bodies)
+  // must decompile with consume=false and recompile to 2 bodies without silently dropping the sheet.
+  const { emptyDoc, withNode } = await import('@barocss/cad-model/engine/doc');
+  let studioDoc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-28, -20], max: [28, 20] });
+  studioDoc = withNode(studioDoc, { kind: 'extrude', sketch: 0, height: 22 });
+  studioDoc = withNode(studioDoc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    points: [[-32, 20], [0, 26], [32, 19]],
+    plane: { origin: [0, -24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+  });
+  studioDoc = withNode(studioDoc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    points: [[-32, 18], [0, 24], [32, 21]],
+    plane: { origin: [0, 24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+  });
+  studioDoc = withNode(studioDoc, { kind: 'surface-loft', version: 1, sections: [2, 3], smooth: true });
+  studioDoc = withNode(studioDoc, {
+    kind: 'replace-face',
+    parent: { node: 1, side: 'solid' },
+    faces: ['n1.top'],
+    sheet: { node: 4, side: 'solid' },
+    sigs: { 'n1.top': { k: 'plane', p: [0, 0, 22], d: [0, 0, 1], s: 56 * 40, n: 1 } },
+  });
+  const evStudio = evaluateDoc(studioDoc, 0, 8, false);
+  assert.equal(evStudio.ok, true);
+  if (evStudio.ok) assert.equal(evStudio.bodies.length, 2);
+  const studioDsl = decompileStudioDocToBarocad(studioDoc);
+  assert.match(studioDsl, /replace_face .*consume=false/);
+  const recompiledStudio = compileBarocad(studioDsl, 't6707_studio_rt');
+  assert.equal(recompiledStudio.ok, true, recompiledStudio.ok ? '' : recompiledStudio.errors.join('; '));
+  if (recompiledStudio.ok) {
+    assert.equal(recompiledStudio.evalResult!.bodies.length, 2);
+  }
 });
 
