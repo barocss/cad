@@ -13,6 +13,7 @@ function finite(value: number): number {
 // Preallocated scratch buffers for zero-allocation NURBS basisD1 evaluation (#6487).
 let _d1ValuesU = new Float64Array(16);
 let _d1DerivsU = new Float64Array(16);
+let _d1UOwner: object | null = null;
 let _d1LowerU = new Float64Array(16);
 let _d1DlU = new Float64Array(16);
 let _d1DrU = new Float64Array(16);
@@ -192,6 +193,7 @@ function curveD1WithHint(
 ): CurveD1Result {
   const deg = curve.degree, n = curve.controlPoints.length;
   ensureD1Cap(deg);
+  _d1UOwner = null;
   const start = basisD1Into(
     curve.knots, deg, n, parameter, left, right, scale, hintSpan,
     _d1ValuesU, _d1DerivsU, _d1LowerU, _d1DlU, _d1DrU,
@@ -238,6 +240,7 @@ export function evaluateSurfaceD1(surface: Surface, u: number, v: number): Surfa
   const leftV = surface.knotsV[dv], rightV = surface.knotsV[nv];
   const scaleU = Math.max(1, Math.abs(leftU), Math.abs(rightU));
   const scaleV = Math.max(1, Math.abs(leftV), Math.abs(rightV));
+  _d1UOwner = null;
   return surfaceD1WithHint(surface, u, v, constant, leftU, rightU, scaleU, leftV, rightV, scaleV, du, dv, false, 0);
 }
 /** `evaluateSurfaceD1` for one surface, validated once: the same arithmetic, bit for bit (K8, D185). */
@@ -252,10 +255,12 @@ export function surfaceD1Evaluator(surface: Surface): (u: number, v: number) => 
   const scaleV = Math.max(1, Math.abs(leftV), Math.abs(rightV));
   let hintSpanU = du, hintSpanV = dv;
   let lastU = NaN, lastStartU = 0;
+  const owner = {};
   return (u, v) => {
-    const reuseU = u === lastU;
+    const reuseU = _d1UOwner === owner && u === lastU;
     const res = surfaceD1WithHint(surface, u, v, constant, leftU, rightU, scaleU, leftV, rightV, scaleV, hintSpanU, hintSpanV, reuseU, lastStartU);
     if (!reuseU) {
+      _d1UOwner = owner;
       lastU = u;
       lastStartU = _lastSpanU - du;
       hintSpanU = _lastSpanU;
