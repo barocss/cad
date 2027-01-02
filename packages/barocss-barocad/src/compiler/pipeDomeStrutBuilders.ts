@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { assertUniqueBodyId, parseAxisOpt as parsePrincipalAxisOpt } from './builderSharedHelpers.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import type { DocPlane, LoopSegment, SweepCurvePath } from '@barocss/cad-model/doc';
@@ -77,10 +78,12 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   sketches?: ReadonlyMap<string, SketchRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  const boxMatch = text.match(/^box\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (boxMatch) {
-    const [, id, rest] = boxMatch;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
+  if (head.verb === 'box') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_BOX_KEYS, 'box');
@@ -108,9 +111,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const cylMatch = text.match(/^cylinder\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (cylMatch) {
-    const [, id, rest] = cylMatch;
+  if (head.verb === 'cylinder') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_CYLINDER_KEYS, 'cylinder');
@@ -148,9 +149,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const sphereMatch = text.match(/^sphere\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (sphereMatch) {
-    const [, id, rest] = sphereMatch;
+  if (head.verb === 'sphere') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SPHERE_KEYS, 'sphere');
@@ -178,9 +177,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const coneMatch = text.match(/^cone\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (coneMatch) {
-    const [, id, rest] = coneMatch;
+  if (head.verb === 'cone') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_CONE_KEYS, 'cone');
@@ -214,9 +211,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const torusMatch = text.match(/^torus\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (torusMatch) {
-    const [, id, rest] = torusMatch;
+  if (head.verb === 'torus') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_TORUS_KEYS, 'torus');
@@ -247,9 +242,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const strutMatch = text.match(/^strut\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (strutMatch) {
-    const [, id, rest] = strutMatch;
+  if (head.verb === 'strut') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_STRUT_KEYS, 'strut');
@@ -350,9 +343,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const pipeMatch = text.match(/^pipe\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (pipeMatch) {
-    const [, id, rest] = pipeMatch;
+  if (head.verb === 'pipe') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'pipe');
@@ -461,9 +452,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const domeMatch = text.match(/^dome\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (domeMatch) {
-    const [, id, rest] = domeMatch;
+  if (head.verb === 'dome') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_DOME_KEYS, 'dome');
@@ -537,9 +526,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const arcCollarMatch = text.match(/^arc_collar\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (arcCollarMatch) {
-    const [, id, rest] = arcCollarMatch;
+  if (head.verb === 'arc_collar') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_ARC_COLLAR_KEYS, 'arc_collar');
@@ -597,9 +584,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const bellowsMatch = text.match(/^bellows\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (bellowsMatch) {
-    const [, id, rest] = bellowsMatch;
+  if (head.verb === 'bellows') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_BELLOWS_KEYS, 'bellows');
@@ -843,9 +828,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
     return true;
   }
 
-  const helixMatch = text.match(/^helix\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (helixMatch) {
-    const [, id, rest] = helixMatch;
+  if (head.verb === 'helix') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'helix');

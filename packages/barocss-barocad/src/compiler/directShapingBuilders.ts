@@ -1,6 +1,7 @@
 import { splitTargetAndAlias } from './builderSharedHelpers.js';
 import { type ModelNode, type Side, type SweepCurvePath } from '@barocss/cad-model/doc';
 import { signaturesOf, toSig, type Sig } from '@barocss/cad-model/engine';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
 import { resolvePersistentFaceToken } from './edgeKeyMatching.js';
@@ -927,12 +928,23 @@ function emitDeleteFace(rawHeader: string, env: Readonly<Record<string, number>>
   }
 }
 
-export function tryEmitDirectShapingStatement(text: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, sketches: ReadonlyMap<string, SketchRecord> = new Map(), failedSketches: ReadonlySet<string> = new Set(), planes: ReadonlyMap<string, PlaneRecord> = new Map()): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^split_face\s+(.+)$/i))) { emitSplitFace(m[1], env, ctx, localBodies, sketches, failedSketches); return true; }
-  if ((m = text.match(/^paint_face\s+(.+)$/i))) { emitPaintFace(m[1], ctx, localBodies); return true; }
-  if ((m = text.match(/^split\s+(.+)$/i))) { emitSplit(m[1], env, ctx, localBodies, planes); return true; }
-  if ((m = text.match(/^offset_face\s+(.+)$/i))) { emitOffsetFace(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^delete_face\s+(.+)$/i))) { emitDeleteFace(m[1], env, ctx, localBodies); return true; }
-  return false;
+export function tryEmitDirectShapingStatement(
+  text: string,
+  env: Readonly<Record<string, number>>,
+  ctx: SliceEvaluatorContext,
+  localBodies: Map<string, BodyRecord>,
+  sketches: ReadonlyMap<string, SketchRecord> = new Map(),
+  failedSketches: ReadonlySet<string> = new Set(),
+  planes: ReadonlyMap<string, PlaneRecord> = new Map(),
+  head: ParsedCommandHead = parseCommandHead(text),
+): boolean {
+  if (!head.rest) return false;
+  switch (head.verb) {
+    case 'split_face': emitSplitFace(head.rest, env, ctx, localBodies, sketches, failedSketches); return true;
+    case 'paint_face': emitPaintFace(head.rest, ctx, localBodies); return true;
+    case 'split': emitSplit(head.rest, env, ctx, localBodies, planes); return true;
+    case 'offset_face': emitOffsetFace(head.rest, env, ctx, localBodies); return true;
+    case 'delete_face': emitDeleteFace(head.rest, env, ctx, localBodies); return true;
+    default: return false;
+  }
 }

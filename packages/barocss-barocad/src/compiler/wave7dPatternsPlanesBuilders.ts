@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { parseOptNonNegLen, parsePosLen, parseIntInRange } from './builderSharedHelpers.js';
 import {
   bodyNodeOf,
@@ -936,21 +937,24 @@ export function tryEmitWave7dStatement(
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord>,
   planes: Map<string, PlaneRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^linear_feature_pattern\s+(.+)$/i))) { emitLinearFeaturePattern(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^rectangular_feature_pattern\s+(.+)$/i))) { emitRectangularFeaturePattern(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^circular_feature_pattern\s+(.+)$/i))) { emitCircularFeaturePattern(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^fill_feature_pattern\s+(.+)$/i))) { emitFillFeaturePattern(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^curve_feature_pattern\s+(.+)$/i))) { emitCurveFeaturePattern(m[1], env, ctx, localBodies, sketches); return true; }
-  if ((m = text.match(/^curve_body_pattern\s+(.+)$/i))) { emitCurveBodyPattern(m[1], env, ctx, localBodies, sketches); return true; }
-  if ((m = text.match(/^offset_plane\s+(.+)$/i))) { emitOffsetPlane(m[1], env, ctx, localBodies, planes); return true; }
-  if ((m = text.match(/^plane_along_path\s+(.+)$/i))) { emitPlaneAlongPath(m[1], env, ctx, localBodies, sketches, planes); return true; }
-  if ((m = text.match(/^plane_at_angle\s+(.+)$/i))) { emitPlaneAtAngle(m[1], env, ctx, localBodies, sketches, planes); return true; }
-  if ((m = text.match(/^three_point_plane\s+(.+)$/i))) { emitThreePointPlane(m[1], env, ctx, planes); return true; }
-  if ((m = text.match(/^tangent_plane\s+(.+)$/i))) { emitTangentPlane(m[1], env, ctx, localBodies, planes); return true; }
-  if ((m = text.match(/^face_knurl\s+(.+)$/i))) { emitFaceKnurl(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^face_thread\s+(.+)$/i))) { emitFaceThread(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^surface_emboss\s+(.+)$/i))) { emitSurfaceEmboss(m[1], env, ctx, localBodies, sketches); return true; }
-  return false;
+  if (!head.rest) return false;
+  switch (head.verb) {
+    case 'linear_feature_pattern': emitLinearFeaturePattern(head.rest, env, ctx, localBodies); return true;
+    case 'rectangular_feature_pattern': emitRectangularFeaturePattern(head.rest, env, ctx, localBodies); return true;
+    case 'circular_feature_pattern': emitCircularFeaturePattern(head.rest, env, ctx, localBodies); return true;
+    case 'fill_feature_pattern': emitFillFeaturePattern(head.rest, env, ctx, localBodies); return true;
+    case 'curve_feature_pattern': emitCurveFeaturePattern(head.rest, env, ctx, localBodies, sketches); return true;
+    case 'curve_body_pattern': emitCurveBodyPattern(head.rest, env, ctx, localBodies, sketches); return true;
+    case 'offset_plane': emitOffsetPlane(head.rest, env, ctx, localBodies, planes); return true;
+    case 'plane_along_path': emitPlaneAlongPath(head.rest, env, ctx, localBodies, sketches, planes); return true;
+    case 'plane_at_angle': emitPlaneAtAngle(head.rest, env, ctx, localBodies, sketches, planes); return true;
+    case 'three_point_plane': emitThreePointPlane(head.rest, env, ctx, planes); return true;
+    case 'tangent_plane': emitTangentPlane(head.rest, env, ctx, localBodies, planes); return true;
+    case 'face_knurl': emitFaceKnurl(head.rest, env, ctx, localBodies); return true;
+    case 'face_thread': emitFaceThread(head.rest, env, ctx, localBodies); return true;
+    case 'surface_emboss': emitSurfaceEmboss(head.rest, env, ctx, localBodies, sketches); return true;
+    default: return false;
+  }
 }

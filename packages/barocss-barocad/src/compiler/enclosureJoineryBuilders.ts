@@ -1,4 +1,5 @@
 import { faceCentroidOfMesh } from '../sharedHelpers.js';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { emitProbeAndPush, splitTargetAndAsAlias } from './builderSharedHelpers.js';
 import type { ConnectorRow, ConnectorSection } from '@barocss/cad';
 import type { ModelNode } from '@barocss/cad-model/doc';
@@ -312,11 +313,10 @@ const VALID_TAB_AND_SLOT_KEYS = new Set(['edge', 'face', 'len', 'h', 'count', 'p
 /**
  * Compiles Wave 7C enclosure, joinery, and T-slot DSL statements into native `@barocss/cad-model` nodes.
  */
-export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, connectorRowsMap: Map<string, BarocadConnectorRow>): boolean {
-  let m: RegExpMatchArray | null;
-
-  if ((m = text.match(/^cable_grommet\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'cable_grommet');
+export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, connectorRowsMap: Map<string, BarocadConnectorRow>, head: ParsedCommandHead = parseCommandHead(text)): boolean {
+  if (!head.rest) return false;
+  if (head.verb === 'cable_grommet') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'cable_grommet');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in cable_grommet`);
     const kv = parseKvArgs(rest);
@@ -357,8 +357,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^connector_opening\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'connector_opening');
+  if (head.verb === 'connector_opening') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'connector_opening');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in connector_opening`);
     const kv = parseKvArgs(rest);
@@ -454,10 +454,10 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^connector_body\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$/i))) {
-    const id = m[1];
+  if (head.verb === 'connector_body' && head.id !== undefined && head.afterId?.trim()) {
+    const id = head.id;
     assertUniqueId(id, localBodies, 'connector_body');
-    const kv = parseKvArgs(m[2]);
+    const kv = parseKvArgs(head.afterId);
     assertAllowedKvKeys(kv, VALID_CONNECTOR_BODY_KEYS, 'connector_body');
     const openingId = parseIdent(kv.opening);
     if (!openingId) throw new Error('connector_body requires opening=<openingBodyId>');
@@ -492,8 +492,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^panel_cutout\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'panel_cutout');
+  if (head.verb === 'panel_cutout') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'panel_cutout');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in panel_cutout`);
     const kv = parseKvArgs(rest);
@@ -534,8 +534,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^keyhole_slot\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'keyhole_slot');
+  if (head.verb === 'keyhole_slot') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'keyhole_slot');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in keyhole_slot`);
     const kv = parseKvArgs(rest);
@@ -575,8 +575,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^captive_nut_slot\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'captive_nut_slot');
+  if (head.verb === 'captive_nut_slot') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'captive_nut_slot');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in captive_nut_slot`);
     const kv = parseKvArgs(rest);
@@ -615,8 +615,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^living_hinge\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'living_hinge');
+  if (head.verb === 'living_hinge') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'living_hinge');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in living_hinge`);
     const kv = parseKvArgs(rest);
@@ -655,8 +655,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^crush_rib\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'crush_rib');
+  if (head.verb === 'crush_rib') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'crush_rib');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in crush_rib`);
     const kv = parseKvArgs(rest);
@@ -697,8 +697,8 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^dogbone\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'dogbone');
+  if (head.verb === 'dogbone') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'dogbone');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in dogbone`);
     const kv = parseKvArgs(rest);
@@ -742,8 +742,10 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^finger_joint\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, aId, bId, rawRest] = m;
+  if (head.verb === 'finger_joint' && head.id !== undefined && head.id2 !== undefined) {
+    const aId = head.id;
+    const bId = head.id2;
+    const rawRest = head.afterId2 ?? '';
     const { rest, aliasId } = splitPairAndAsAlias(aId, bId, rawRest, 'finger_joint');
     const plateA = localBodies.get(aId);
     const plateB = localBodies.get(bId);
@@ -776,8 +778,10 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if ((m = text.match(/^tab_and_slot\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, aId, bId, rawRest] = m;
+  if (head.verb === 'tab_and_slot' && head.id !== undefined && head.id2 !== undefined) {
+    const aId = head.id;
+    const bId = head.id2;
+    const rawRest = head.afterId2 ?? '';
     const { rest, aliasId } = splitPairAndAsAlias(aId, bId, rawRest, 'tab_and_slot');
     const plateA = localBodies.get(aId);
     const plateB = localBodies.get(bId);
