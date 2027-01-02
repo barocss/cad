@@ -105,3 +105,45 @@ test('the refusals are typed: unknown, misnamed and unbindable parameters, and w
   const boxX = refusal(cases[4][1]) as BarocssError;
   assert.match(boxX.message, /w, d, h/);
 });
+
+test('#6671 #6669: suppressed dead leaf branch off an actively consumed parent does not emit a phantom duplicate body while mid-chain suppression still passes through', () => {
+  const baseNodes: StudioDoc['nodes'] = [
+    { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [10, 10] },
+    { kind: 'extrude', sketch: 0, height: 10 },
+    { kind: 'translate', parent: { node: 1, side: 'solid' }, offset: [0, 0, 0] },
+    { kind: 'translate', parent: { node: 1, side: 'solid' }, offset: [30, 0, 0], suppressed: true },
+  ];
+  const evLeaf = evaluateDoc({ ...part().doc, nodes: baseNodes }, 1);
+  assert.equal(evLeaf.ok, true, !evLeaf.ok ? JSON.stringify(evLeaf.error) : '');
+  if (evLeaf.ok) {
+    assert.deepEqual(evLeaf.bodies.map(b => b.key), ['b2']);
+    assert.ok(Math.abs((evLeaf.bodies[0].volume ?? 0) - 1000) <= 1e-6);
+  }
+
+  // Deep suppressed dead branch (suppressed translate -> suppressed rotate) also vanishes cleanly
+  const evDeep = evaluateDoc({
+    ...part().doc,
+    nodes: [
+      ...baseNodes,
+      { kind: 'rotate', parent: { node: 3, side: 'solid' }, axis: 'z', angle: 45, suppressed: true },
+    ],
+  }, 1);
+  assert.equal(evDeep.ok, true, !evDeep.ok ? JSON.stringify(evDeep.error) : '');
+  if (evDeep.ok) {
+    assert.deepEqual(evDeep.bodies.map(b => b.key), ['b2']);
+  }
+
+  // Mid-chain suppression on a branched sibling whose downstream node is active still passes through
+  const evMid = evaluateDoc({
+    ...part().doc,
+    nodes: [
+      ...baseNodes,
+      { kind: 'translate', parent: { node: 3, side: 'solid' }, offset: [50, 0, 0] },
+    ],
+  }, 1);
+  assert.equal(evMid.ok, true, !evMid.ok ? JSON.stringify(evMid.error) : '');
+  if (evMid.ok) {
+    assert.deepEqual(evMid.bodies.map(b => b.key), ['b2', 'b4']);
+    assert.ok(Math.abs((evMid.bodies[1].centroid?.[0] ?? 0) - 55) <= 1e-6);
+  }
+});

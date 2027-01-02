@@ -360,8 +360,9 @@ export function resolveDecompiledMirrorAcrossArg(
   fmtNum: (v: number) => string,
 ): string {
   const rawPlane = node.plane as MirrorPlaneSpec;
-  if (typeof rawPlane === 'string') return rawPlane;
-  const axisInfo = readAxisPlaneFromObject(rawPlane);
+  const axisInfo = typeof rawPlane === 'string'
+    ? { axisPlane: rawPlane, offset: 0 }
+    : readAxisPlaneFromObject(rawPlane);
   if (!axisInfo) return 'xz';
   const rawDatums = doc.render?.materials?.[DATUMS_KEY];
   if (typeof rawDatums === 'string' && rawDatums) {

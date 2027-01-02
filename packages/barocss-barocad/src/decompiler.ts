@@ -44,8 +44,9 @@ import {
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
 import { formatExactNurbsCurveSpec } from './decompiler/sketchCurveEmitter.js';
-import { SHELL_DIR_NAMES, createDecompileTransformContext, cross3, detectPlaneSpec, detectRevolveAxis, dot3, fmtNum, fmtVec3, isAxisAlignedNormal, isZeroVec3, numDim, rotateVec3, formatSketchOpTransformSuffix, transformSuffix, tryFoldMirroredMultiBody } from './decompiler/transformFolding.js';
-import { emitDecompiledLetDecls, resolveDecompiledMirrorAcrossArg, restoreSymbolicCheckLines, tryFormatUniqueNearEdgeArg } from './decompiler/fixedPointDatumHelpers.js';
+import { SHELL_DIR_NAMES, createDecompileTransformContext, cross3, detectPlaneSpec, detectRevolveAxis, dot3, fmtNum, fmtVec3, isAxisAlignedNormal, isZeroVec3, numDim, rotateVec3, formatSketchOpTransformSuffix, transformSuffix } from './decompiler/transformFolding.js';
+import { emitDecompiledMirrorNode } from './decompiler/mirrorDecompileHelpers.js';
+import { emitDecompiledLetDecls, restoreSymbolicCheckLines, tryFormatUniqueNearEdgeArg } from './decompiler/fixedPointDatumHelpers.js';
 
 function formatExplicitEdgeListArg(edges: readonly string[]): string {
   return ` edges=[${edges.map((e) => JSON.stringify(e)).join(', ')}]`;
@@ -204,7 +205,7 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileFeaturePatternPlaneNode(node, i, { doc, nodes, params, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, usedIds, nextSketchId: () => `sk_${sketchSeq++}`, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), consumeOrCloneRef: (ref, origId, cIdx, out) => tf.consumeOrCloneRef(ref, origId, cIdx, out), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
-    if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), frameState }, lines)) {
+    if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), mirroredCloneSources: tf.mirroredCloneSources, emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), frameState }, lines)) {
       continue;
     }
 
@@ -716,18 +717,7 @@ export function decompileStudioDocToBarocad(
     }
 
     if (node.kind === 'mirror') {
-      const originIdx = tf.mirroredCloneOrigin.get(node.parent.node);
-      const refForLookup = originIdx !== undefined ? { node: originIdx, side: node.parent.side } : node.parent;
-      const parentId = refId(refForLookup);
-      if (!parentId) continue;
-      if (tryFoldMirroredMultiBody(doc, i, node, parentId, tf, lines)) continue;
-      const { terminalIdx, rot, at } = tf.foldTransformChain(i);
-      const { id, suffix } = tf.lookSuffixFor(terminalIdx);
-      bodyIdOfNode.set(i, id);
-      bodyIdOfNode.set(terminalIdx, id);
-      const plane = resolveDecompiledMirrorAcrossArg(doc, node, fmtNum);
-      const keepArg = node.keep === false ? ' keep=false' : '';
-      lines.push(`mirror ${id} from ${parentId} across ${plane}${keepArg}${transformSuffix(rot, at)}${suffix}`);
+      emitDecompiledMirrorNode(doc, i, node, refId, tf, lines);
       continue;
     }
 

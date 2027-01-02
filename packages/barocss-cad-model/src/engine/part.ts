@@ -175,6 +175,82 @@ export function resolveAssociativeSketch(doc: StudioDoc, index: number): SketchN
   return associativeProfile(doc, index, prefix.features);
 }
 
+interface DeadSuppressedBranchState {
+  readonly hasActiveDownstream: ReadonlySet<number>;
+  readonly activelyConsumedRefs: ReadonlySet<string>;
+}
+
+function collectConsumingBodyRefs(node: ModelNode): BodyRef[] {
+  const out: BodyRef[] = [];
+  const pushRef = (val: unknown): void => {
+    if (val && typeof val === 'object' && 'node' in val && 'side' in val && typeof (val as { node: unknown }).node === 'number' && typeof (val as { side: unknown }).side === 'string') {
+      out.push(val as BodyRef);
+    }
+  };
+  const rec = node as unknown as Record<string, unknown>;
+  pushRef(rec.parent);
+  pushRef(rec.left);
+  pushRef(rec.right);
+  pushRef(rec.tool);
+  pushRef(rec.target);
+  pushRef(rec.sheet);
+  pushRef(rec.addTo);
+  if (rec.tool && typeof rec.tool === 'object' && (rec.tool as { kind?: unknown }).kind === 'body') {
+    pushRef((rec.tool as { target?: unknown }).target);
+  }
+  if (Array.isArray(rec.targets)) {
+    for (const item of rec.targets) pushRef(item);
+  }
+  if (Array.isArray(rec.tools)) {
+    for (const item of rec.tools) {
+      if (item && typeof item === 'object' && (item as { kind?: unknown }).kind === 'body') {
+        pushRef((item as { target?: unknown }).target);
+      }
+    }
+  }
+  return out;
+}
+
+function buildDeadSuppressedBranchState(nodes: readonly ModelNode[], limit: number): DeadSuppressedBranchState | null {
+  let hasAnySuppressed = false;
+  for (let i = 0; i < limit; i++) {
+    if (nodes[i]?.suppressed) { hasAnySuppressed = true; break; }
+  }
+  if (!hasAnySuppressed) return null;
+  const hasActiveDownstream = new Set<number>();
+  const stack: number[] = [];
+  for (let i = 0; i < limit; i++) {
+    const n = nodes[i];
+    if (!n || n.suppressed) continue;
+    for (const dep of usesOf(n, nodes)) {
+      if (dep >= 0 && dep < limit && !hasActiveDownstream.has(dep)) {
+        hasActiveDownstream.add(dep);
+        stack.push(dep);
+      }
+    }
+  }
+  while (stack.length > 0) {
+    const cur = stack.pop()!;
+    const n = nodes[cur];
+    if (!n) continue;
+    for (const dep of usesOf(n, nodes)) {
+      if (dep >= 0 && dep < limit && !hasActiveDownstream.has(dep)) {
+        hasActiveDownstream.add(dep);
+        stack.push(dep);
+      }
+    }
+  }
+  const activelyConsumedRefs = new Set<string>();
+  for (let i = 0; i < limit; i++) {
+    const n = nodes[i];
+    if (!n || (n.suppressed && !hasActiveDownstream.has(i))) continue;
+    for (const br of collectConsumingBodyRefs(n)) {
+      activelyConsumedRefs.add(`${br.node}:${br.side}`);
+    }
+  }
+  return { hasActiveDownstream, activelyConsumedRefs };
+}
+
 export function toPartDocument(doc: StudioDoc): CadPartDocument { return buildPartDocument(doc); }
 
 /** Use the same current floor for edit, drawing and command placement as for native lowering. */
@@ -496,7 +572,19 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
     delete snapshot.routeBundleMember;
     return featuresOf(snapshot, index, CadPartLimits.features - features.length);
   };
+  const deadSuppressedBranch = buildDeadSuppressedBranchState(doc.nodes, limit);
   const pass = (i: number, r: BodyRef) => features.push({ id: id(i), kind: 'translate', target: ref(r), offset: [0, 0, 0] } as CadPartFeature);
+  const passSuppressed = (i: number, r: BodyRef): void => {
+    if (
+      deadSuppressedBranch &&
+      !deadSuppressedBranch.hasActiveDownstream.has(i) &&
+      deadSuppressedBranch.activelyConsumedRefs.has(`${r.node}:${r.side}`)
+    ) {
+      gone.add(i);
+      return;
+    }
+    pass(i, r);
+  };
   const processNode = (node: ModelNode, i: number): void => {
     if (unresolvedDriven.size > 0) {
       for (const pName of collectReferencedParameterNames(node)) {
@@ -513,7 +601,7 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
         ? (rec.parent as BodyRef)
         : undefined;
       if (node.suppressed) {
-        if (parentRef && !gone.has(parentRef.node)) pass(i, parentRef);
+        if (parentRef && !gone.has(parentRef.node)) passSuppressed(i, parentRef);
         else gone.add(i);
         return;
       }
@@ -979,7 +1067,7 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
         const b = node.kind === 'difference' ? node.tool : node.right;
         const ga = gone.has(a.node), gb = gone.has(b.node);
         // (Suppressed, a Boolean keeps its first body as it was.)
-        if (node.suppressed) { if (ga) gone.add(i); else pass(i, a); return; }
+        if (node.suppressed) { if (ga) gone.add(i); else passSuppressed(i, a); return; }
         if (ga && gb) { gone.add(i); return; }
         if (node.kind === 'difference') { if (ga) { gone.add(i); return; } if (gb) { pass(i, a); return; } }
         else if (node.kind === 'intersect') { if (ga || gb) { gone.add(i); return; } }
@@ -991,7 +1079,7 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
         // (A library part added to a body, suppressed or its body gone: the body passes on as it was, or is gone.)
         if (node.addTo) {
           if (gone.has(node.addTo.node)) { gone.add(i); return; }
-          if (node.suppressed) { pass(i, node.addTo); return; }
+          if (node.suppressed) { passSuppressed(i, node.addTo); return; }
           features.push(...featuresOf(node, i, CadPartLimits.features - features.length));
           return;
         }
@@ -1249,7 +1337,7 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
     const parent = (node as { parent: BodyRef }).parent;
     if (gone.has(parent.node)) { gone.add(i); return; }
     if (node.kind === 'trim-surface' && !node.suppressed && node.tool.kind === 'body' && gone.has(node.tool.target.node)) { pass(i, parent); return; }
-    if (node.suppressed) { pass(i, parent); return; }
+    if (node.suppressed) { passSuppressed(i, parent); return; }
     switch (node.kind) {
       case 'hole':
         if (boundaryGone(node.fromObject) || boundaryGone(node.to)) { pass(i, parent); return; }

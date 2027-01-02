@@ -1,5 +1,6 @@
 import type { LoftSection, ModelNode, Side } from '@barocss/cad-model/doc';
-import { parseBooleanAsTail, parseCommandHead, parseMirrorTail, parsePatternTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
+import { parseBooleanAsTail, parseCommandHead, parsePatternTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
+import { tryEmitMirrorModifier } from './mirrorModifierHelper.js';
 import {
   axisPlane,
   clamp,
@@ -214,88 +215,7 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const mirrorTail = head.verb === 'mirror' && head.id !== undefined ? parseMirrorTail(head.afterId ?? '') : null;
-  if (mirrorTail && head.id !== undefined) {
-    const id = head.id;
-    const targetId = mirrorTail.targetId;
-    const plane = mirrorTail.plane;
-    const rest = mirrorTail.rest;
-    const target = localBodies.get(targetId);
-    if (!target) throw new Error(`Unknown body "${targetId}" in mirror`);
-    if (id !== targetId && localBodies.has(id)) {
-      throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-    }
-    const kv = parseKvArgs(rest);
-    assertCommandSpecKeys(kv, 'mirror');
-    const keep = parseStrictBoolOption(kv.keep, 'keep', 'mirror') ?? true;
-    const rawOffset = kv.offset !== undefined
-      ? evalLengthExpr(kv.offset, env, 'mirror offset')
-      : 0;
-    if (!Number.isFinite(rawOffset)) {
-      throw new Error(`mirror offset must be finite, got "${kv.offset}"`);
-    }
-    const offset = Object.is(rawOffset, -0) ? 0 : rawOffset;
-    const mirrorPlane: 'xy' | 'xz' | 'yz' | { origin: [number, number, number]; normal: [number, number, number] } =
-      offset === 0
-        ? plane
-        : plane === 'yz'
-          ? { origin: [offset, 0, 0], normal: [1, 0, 0] }
-          : plane === 'xz'
-            ? { origin: [0, offset, 0], normal: [0, 1, 0] }
-            : { origin: [0, 0, offset], normal: [0, 0, 1] };
-    const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'mirror rot');
-    const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'mirror at');
-    const look = kv.color || kv.material ? ctx.resolveAppearance(kv, scope) : { color: target.color, material: target.material };
-    if (target.partCount && target.partCount > 1 && (!target.side || target.side === 'solid')) {
-      for (let k = 0; k < target.partCount; k++) {
-        const partId = `${id}_${k + 1}`;
-        if (localBodies.has(partId)) {
-          throw new Error(`Duplicate body identifier "${partId}" in the same scope`);
-        }
-      }
-      const srcNode = ctx.nodes[target.nodeIdx];
-      let mirrorParentNodeIdx = target.nodeIdx;
-      if (keep && srcNode && (srcNode.kind === 'linear-pattern' || srcNode.kind === 'circular-pattern' || srcNode.kind === 'curve-body-pattern')) {
-        // Clone the multi-body pattern node so mirroring partK with keep=false never consumes the original parts.
-        const clone = { ...srcNode } as Record<string, unknown>;
-        delete clone.id;
-        mirrorParentNodeIdx = ctx.pushNode(clone as unknown as ModelNode);
-      }
-      for (let k = 0; k < target.partCount; k++) {
-        const mIdx = ctx.pushNode({
-          kind: 'mirror',
-          parent: { node: mirrorParentNodeIdx, side: `part${k}` as const },
-          plane: mirrorPlane,
-          keep: false,
-        });
-        const finalIdx = ctx.applyTransforms(mIdx, rot, at, 'solid');
-        localBodies.set(`${id}_${k + 1}`, {
-          nodeIdx: finalIdx,
-          rootIdx: target.rootIdx,
-          side: 'solid',
-          color: look.color,
-          material: look.material,
-        });
-      }
-      target.consumed = !keep;
-      return true;
-    }
-    const mirrorIdx = ctx.pushNode({
-      kind: 'mirror',
-      parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
-      plane: mirrorPlane,
-      keep,
-    });
-    target.consumed = true;
-    const finalIdx = ctx.applyTransforms(mirrorIdx, rot, at);
-    localBodies.set(id, {
-      nodeIdx: finalIdx,
-      rootIdx: target.rootIdx,
-      color: look.color,
-      material: look.material,
-      ...(target.shellThickness !== undefined ? { shellThickness: target.shellThickness } : {}),
-    });
-    transferDecalHost(localBodies, scope, [targetId], id, finalIdx, true);
+  if (tryEmitMirrorModifier(head, env, scope, ctx, localBodies, transferDecalHost)) {
     return true;
   }
 
