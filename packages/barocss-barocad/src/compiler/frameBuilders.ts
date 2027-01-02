@@ -4,7 +4,6 @@ import { bodyKey, type FrameCorners, type MemberSection, type ModelNode } from '
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
@@ -19,24 +18,6 @@ import {
 } from './parseHelpers.js';
 import { evaluateBarocadDocCached } from './sliceEvalCache.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SliceBody, type SliceEvaluatorContext } from './types.js';
-
-const VALID_GUSSET_KEYS: ReadonlySet<string> = new Set([
-  'point', 'members', 'legs', 't', 'thickness', 'clip', 'offset', 'along', 'color', 'material',
-]);
-const VALID_END_CAP_KEYS: ReadonlySet<string> = new Set([
-  'member', 'end', 'fit', 't', 'thickness', 'color', 'material',
-]);
-const VALID_FRAME_BASE_PLATE_KEYS: ReadonlySet<string> = new Set([
-  'member', 'face', 'center', 'w', 'len', 't', 'thickness', 'r', 'corner_r',
-  'bolts', 'bolt_d', 'margin', 'angle', 'join', 'color', 'material',
-]);
-const VALID_FRAME_CORNER_BRACKET_KEYS: ReadonlySet<string> = new Set([
-  'style', 'leg_len', 'leg_h', 'w', 't', 'gusset_t', 'bolt_d', 'slot_len', 'holes',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_WELD_BEAD_KEYS: ReadonlySet<string> = new Set([
-  'member', 'end', 'gusset', 'cap', 'leg', 'inner', 'color', 'material',
-]);
 
 function unquoteStr(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
@@ -399,7 +380,7 @@ export function tryEmitFrameStatement(
       throw new Error(`gusset cannot attach to transformed frame "${frameId}" (place frame points in world coords without at=/rot=)`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_GUSSET_KEYS, 'gusset');
+    assertCommandSpecKeys(kv, 'gusset');
     if (kv.point === undefined) throw new Error('gusset requires point=<idx>');
     const point = evalScalarExpr(kv.point, env, 'gusset point');
     if (!Number.isInteger(point) || point < 0 || point >= frameNode.points.length) {
@@ -487,7 +468,7 @@ export function tryEmitFrameStatement(
       throw new Error(`end_cap cannot attach to transformed frame "${frameId}" (place frame points in world coords without at=/rot=)`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_END_CAP_KEYS, 'end_cap');
+    assertCommandSpecKeys(kv, 'end_cap');
     if (kv.member === undefined) throw new Error('end_cap requires member=<idx>');
     const member = evalScalarExpr(kv.member, env, 'end_cap member');
     if (!Number.isInteger(member) || member < 0 || member >= frameNode.segments.length) {
@@ -538,7 +519,7 @@ export function tryEmitFrameStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_base_plate`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FRAME_BASE_PLATE_KEYS, 'frame_base_plate');
+    assertCommandSpecKeys(kv, 'frame_base_plate');
     if (kv.t !== undefined && kv.thickness !== undefined) {
       throw new Error('frame_base_plate: specify t or thickness, not both');
     }
@@ -648,7 +629,7 @@ export function tryEmitFrameStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FRAME_CORNER_BRACKET_KEYS, 'frame_corner_bracket');
+    assertCommandSpecKeys(kv, 'frame_corner_bracket');
     const styleRaw = kv.style !== undefined ? unquoteStr(kv.style).toLowerCase() : 'twin-side';
     if (styleRaw !== 'twin-side' && styleRaw !== 'center' && styleRaw !== 'none') {
       throw new Error(`Invalid frame_corner_bracket style "${kv.style}" (expected twin-side | center | none)`);
@@ -737,7 +718,7 @@ export function tryEmitFrameStatement(
       throw new Error(`weld_bead cannot attach to transformed frame "${frameId}" (place frame points in world coords without at=/rot=)`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_WELD_BEAD_KEYS, 'weld_bead');
+    assertCommandSpecKeys(kv, 'weld_bead');
     const hasMember = kv.member !== undefined || kv.end !== undefined;
     const hasGusset = kv.gusset !== undefined;
     const hasCap = kv.cap !== undefined;

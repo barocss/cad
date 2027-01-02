@@ -40,8 +40,8 @@ import {
 } from './sculptingHelpers.js';
 import { splitTopLevelComparison } from '../sharedHelpers.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
+import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   buildSketchPlane,
   cross3,
   diagnoseStatementIdentifierError,
@@ -73,13 +73,6 @@ import { buildEllipseSketchRecord, buildRectSketchRecord, buildSlotSketchRecord,
 import type { AnalyticSectionSpec, BodyRecord, GeometryScopeSpec, LoftShellMeta, PendingGearPrim, PendingRackPrim, PlaneRecord, SketchRecord, SliceEvaluatorContext, SourceLine } from './types.js';
 
 export const MAX_TOTAL_DOC_NODES = 16384;
-
-const VALID_SKETCH_KEYS: ReadonlySet<string> = new Set(['at', 'rot', 'tilt']);
-const VALID_CIRCLE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'cx', 'cy']);
-const VALID_EXTRUDE_KEYS: ReadonlySet<string> = new Set(['depth', 'h', 'height', 'symmetric', 'draft', 'at', 'rot', 'pivot', 'color', 'material']);
-const VALID_REVOLVE_KEYS: ReadonlySet<string> = new Set(['axis', 'angle', 'at', 'rot', 'pivot', 'color', 'material']);
-const VALID_LOFT_KEYS: ReadonlySet<string> = new Set(['smooth', 'closed', 'guide', 'guides', 'start_continuity', 'end_continuity', 'at', 'rot', 'color', 'material']);
-const VALID_SWEEP_KEYS: ReadonlySet<string> = new Set(['profile', 'path', 'guide', 'smooth', 'twist', 'scale', 'at', 'rot', 'color', 'material']);
 
 export interface GeometryEmitterState {
   readonly topEnv: Record<string, number>;
@@ -240,7 +233,7 @@ export function emitGeometryLines(
             sketches.set(activeSketch.id, buildRectSketchRecord(text.replace(/^rect\b/i, ''), env, activeSketch));
           } else if (/^circle\b/i.test(text)) {
             const kv = parseKvArgs(text.replace(/^circle\b/i, ''));
-            assertAllowedKvKeys(kv, VALID_CIRCLE_KEYS, 'circle');
+            assertSubcommandSpecKeys(kv, 'sketch:circle', 'circle');
             const r = kv.r ?? kv.radius
               ? evalLengthExpr((kv.r ?? kv.radius)!, env, 'circle r')
               : kv.d
@@ -434,7 +427,7 @@ export function emitGeometryLines(
         const fallbackPlane: 'xy' | 'xz' | 'yz' = lowerPlane === 'xz' || lowerPlane === 'yz' ? lowerPlane : 'xy';
         try {
           const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
-          assertAllowedKvKeys(kv, VALID_SKETCH_KEYS, 'sketch');
+          assertSubcommandSpecKeys(kv, 'sketch:header', 'sketch');
           const cPlane = resolveSketchPlaneTarget(planeRaw, planes, kv, env);
           if (cPlane) {
             activeSketch = {
@@ -471,7 +464,7 @@ export function emitGeometryLines(
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
         const kv = parseKvArgs(rest);
-        assertAllowedKvKeys(kv, VALID_EXTRUDE_KEYS, 'extrude');
+        assertCommandSpecKeys(kv, 'extrude');
         const symmetric = parseStrictBool(kv.symmetric, 'symmetric', false);
         const depthRaw = kv.depth ?? kv.h ?? kv.height;
         if (depthRaw === undefined) throw new Error('extrude requires depth=<mm>');
@@ -529,7 +522,7 @@ export function emitGeometryLines(
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
         const kv = parseKvArgs(rest);
-        assertAllowedKvKeys(kv, VALID_REVOLVE_KEYS, 'revolve');
+        assertCommandSpecKeys(kv, 'revolve');
         const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'revolve angle') : 360;
         if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
           throw new Error(`revolve angle must be in (0, 360] degrees, got "${kv.angle}"`);
@@ -564,7 +557,7 @@ export function emitGeometryLines(
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
         const kv = parseKvArgs(rest);
-        assertAllowedKvKeys(kv, VALID_LOFT_KEYS, 'loft');
+        assertCommandSpecKeys(kv, 'loft');
         if (kv.guide !== undefined && kv.guides !== undefined) {
           throw new Error('loft: specify either guide or guides, not both');
         }
@@ -787,7 +780,7 @@ export function emitGeometryLines(
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
         const kv = parseKvArgs(rest);
-        assertAllowedKvKeys(kv, VALID_SWEEP_KEYS, 'sweep');
+        assertCommandSpecKeys(kv, 'sweep');
         const explicitSmooth = parseStrictBool(kv.smooth, 'smooth', false);
         const sectionLaw = parseSweepSectionLaw(kv.twist, kv.scale, env);
         const profileId = parseIdent(kv.profile);

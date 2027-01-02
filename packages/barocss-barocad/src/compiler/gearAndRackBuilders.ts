@@ -1,7 +1,7 @@
 import type { LoopSegment } from '@barocss/cad-model/doc';
 import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   clamp,
   evalAngleExpr,
   evalLengthExpr,
@@ -13,14 +13,12 @@ import {
   parseStrictBool,
   parseVec3,
 } from './parseHelpers.js';
-import {
-  VALID_GEAR_KEYS,
-  VALID_RACK_KEYS,
-  type BodyRecord,
-  type GeometryScopeSpec,
-  type PendingGearPrim,
-  type PendingRackPrim,
-  type SliceEvaluatorContext,
+import type {
+  BodyRecord,
+  GeometryScopeSpec,
+  PendingGearPrim,
+  PendingRackPrim,
+  SliceEvaluatorContext,
 } from './types.js';
 
 export function buildInvoluteGearLoopSegments(
@@ -189,7 +187,7 @@ export function tryEmitGearOrRackStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_GEAR_KEYS, 'gear');
+    assertCommandSpecKeys(kv, 'gear');
     const internal = parseStrictBool(kv.internal, 'internal', false);
     const teethExpr = kv.teeth ?? kv.n;
     if (teethExpr === undefined) {
@@ -334,7 +332,7 @@ export function tryEmitGearOrRackStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_RACK_KEYS, 'rack');
+    assertCommandSpecKeys(kv, 'rack');
     const teethExpr = kv.teeth ?? kv.n;
     if (teethExpr === undefined) {
       throw new Error('rack requires teeth=<count>');

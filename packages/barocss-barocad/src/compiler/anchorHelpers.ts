@@ -3,8 +3,8 @@ import { suggestClosestIdentifier } from './diagnostics.js';
 import { cloneEnvWithSymbols, getOrAttachEnvSymbols } from '../expr.js';
 import type { BarocadAnchorSpec, BarocadCalloutSpec } from '../types.js';
 import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   diagnoseStatementIdentifierError,
   eulerXYZToMat3,
   evalLengthExpr,
@@ -19,7 +19,6 @@ import {
 import { reflectVec3, type MirrorPlane } from './placeTransforms.js';
 import type { GeometryScopeSpec } from './types.js';
 
-const VALID_ANCHOR_KEYS: ReadonlySet<string> = new Set(['at', 'dir']);
 export const ANCHOR_REF_RE = /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
 export interface AnchorLookupScope {
@@ -110,7 +109,7 @@ export function parseAnchorLine(
     throw new Error(`Duplicate anchor "${name}" in the same scope`);
   }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_ANCHOR_KEYS, 'anchor');
+  assertCommandSpecKeys(kv, 'anchor');
   if (kv.at === undefined) {
     throw new Error(`anchor "${name}" requires at=[x,y,z]`);
   }
@@ -157,8 +156,6 @@ export function tryEmitAnchorStatement(
   return true;
 }
 
-const VALID_CALLOUT_KEYS: ReadonlySet<string> = new Set(['at', 'offset', 'color']);
-
 /**
  * Parses `callout "<label>" at=[x,y,z]|<anchor> [offset=[dx,dy,dz]] [color="#hex"]` at top level
  * or inside a `part` block, transforming `at` and `offset` through any active `place` SE(3)/mirror.
@@ -179,7 +176,7 @@ export function tryEmitCalloutStatement(
   const rawLabel = quoted.inner.replace(/\\(["'\\])/g, '$1').trim();
   if (!rawLabel) throw new Error('callout label must not be empty');
   const kv = parseKvArgs(quoted.after.trim());
-  assertAllowedKvKeys(kv, VALID_CALLOUT_KEYS, 'callout');
+  assertCommandSpecKeys(kv, 'callout');
   if (kv.at === undefined) throw new Error(`callout "${rawLabel}" requires at=[x,y,z]|<anchor>`);
   const lookup: AnchorLookupScope = { anchors: globalAnchors, localAnchors };
   const localAt = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', `callout "${rawLabel}" at`, lookup);

@@ -1687,3 +1687,55 @@ test('DSL Phase 13: zero text.match() in src/compiler — lexer-backed declarati
   const compiled = compileBarocad(script, undefined, { variant: 'heavy-duty' });
   assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
 });
+
+test('DSL Phase 14: modular specs/*.ts CommandSpec SSoT covers enclosure/sheet/frame/core + fixes hardware anchor/axis drift', () => {
+  assert.ok(Object.keys(BAROCAD_COMMAND_SPECS).length >= 90, `expected >= 90 CommandSpecs, got ${Object.keys(BAROCAD_COMMAND_SPECS).length}`);
+
+  // Enclosure, sheet-metal, frame, and core commands all validate via lintScript
+  for (const okLine of [
+    'vent b pattern=slots w=30 h=20 count=4 face=top',
+    'connector_opening b w=10 h=4 depth=6 face=top',
+    'panel_cutout b d=12 style=double-d flat=10 face=top',
+    'keyhole_slot b head_d=10 neck_w=5 len=12 face=top',
+    'captive_nut_slot b af=8 nut_d=3.5 face=top',
+    'crush_rib b h=0.8 w=1.2 len=8 face=curved',
+    'dogbone b bit_d=4 edges=vertical',
+    'tab_and_slot a b len=8 h=4 count=2',
+    'tslot t path=[[0,0,0],[100,0,0]] size=20',
+    'gusset g on f point=1 legs=[20,20] t=4',
+    'frame_base_plate bp on f w=50 len=50 t=5',
+    'sheet_jog p edge=front offset=15 len=8',
+    'sheet_path_flange pf path=[[0,0],[40,0]] t=1.5 r=2',
+    'mirror m from b across yz keep=true',
+    'anchor pivot at=[0,0,10]',
+    'callout "Top" at=[0,0,10]',
+    'clamp_ring cr id=16 od=24 h=10',
+    'thread s spec="M8" length=12 axis=z',
+  ]) {
+    assert.equal(lintScript(okLine).ok, true, `expected lint ok for "${okLine}"`);
+  }
+
+  for (const badLine of [
+    'vent b w=30 bogus=1',
+    'tslot t path=[[0,0,0],[100,0,0]] size=20 bogus=1',
+    'sheet_jog p edge=front offset=15 bogus=1',
+    'gusset g on f point=1 legs=[20,20] t=4 bogus=1',
+    'dogbone b bit_d=4 bogus=1',
+    // Fixed SSoT drift: bearing/shaft/bolt/nut reject anchor=, rack rejects axis=
+    'bearing b code="608" anchor=base',
+    'shaft s steps=[[10,20]] anchor=base',
+    'bolt b size="M6" length=20 anchor=base',
+    'nut n size="M6" anchor=base',
+    'rack rk teeth=12 module=2 h=10 axis=x',
+  ]) {
+    const res = lintScript(badLine);
+    assert.equal(res.ok, false, `expected lint reject for "${badLine}"`);
+    assert.equal(res.issues[0]?.kind, 'unknown_option');
+  }
+
+  // Missing required key detected without invoking kernel
+  const missingReq = lintScript('dogbone b style=t-bone');
+  assert.equal(missingReq.ok, false);
+  assert.equal(missingReq.issues[0]?.kind, 'missing_required_option');
+  assert.equal(missingReq.issues[0]?.key, 'bit_d');
+});

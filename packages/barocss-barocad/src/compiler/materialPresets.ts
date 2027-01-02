@@ -1,5 +1,6 @@
+import { assertCommandSpecKeys } from './commandSpec.js';
 import type { BarocadFinishBrushDir, BarocadFinishMapping, BarocadMaterialDef, BarocadMaterialFinish } from '../types.js';
-import { assertAllowedKvKeys, evalScalarExpr, parseColor, parseKvArgs } from './parseHelpers.js';
+import { evalScalarExpr, parseColor, parseKvArgs } from './parseHelpers.js';
 
 export type BarocadMaterialPreset = Readonly<Omit<BarocadMaterialDef, 'name'>>;
 
@@ -231,13 +232,6 @@ export function getMaterialPresetImpliedFinish(
 
 const PRESET_LIST = Object.keys(BAROCAD_MATERIAL_PRESETS).join(', ');
 
-const VALID_MATERIAL_KEYS: ReadonlySet<string> = new Set([
-  'preset', 'base', 'color', 'metalness', 'metallic', 'roughness', 'opacity', 'clearcoat', 'clearcoat_roughness',
-  'emissive', 'emissive_strength', 'finish', 'finish_scale', 'finish_strength', 'finish_axis',
-  'brush_dir', 'mapping',
-  'transmission', 'ior', 'film', 'alpha_cutout', 'open_area',
-]);
-
 const VALID_MATERIAL_FINISHES: ReadonlySet<string> = new Set([
   'none', 'carbon_weave', 'brushed_metal', 'cast_grain', 'knurled', 'leather_grain',
   'bead_blasted', 'straight_knurl', 'wire_mesh', 'wood_grain',
@@ -250,7 +244,7 @@ export function parseBarocadMaterialDef(
   env: Readonly<Record<string, number>>,
 ): BarocadMaterialDef {
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_MATERIAL_KEYS, 'material');
+  assertCommandSpecKeys(kv, 'material');
 
   let preset: BarocadMaterialPreset | undefined;
   if (kv.preset !== undefined) {

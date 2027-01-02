@@ -5,7 +5,6 @@ import type { ModelNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { emitHollowFillStatement } from './hollowFillBuilder.js';
 import {
-  assertAllowedKvKeys,
   cross3,
   dot3,
   evalAngleExpr,
@@ -29,10 +28,6 @@ const DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> =
   left: [0, 1, 0],
   right: [0, -1, 0],
 };
-
-const VALID_VENT_KEYS: ReadonlySet<string> = new Set([
-  'pattern', 'w', 'width', 'h', 'height', 'count', 'rib_w', 'spar_w', 'slot_w', 'rim', 'depth', 'angle', 'at', 'face', 'as',
-]);
 
 function parseOptionalAsId(
   kv: Record<string, string>,
@@ -860,7 +855,7 @@ export function tryEmitPlasticFeatureStatement(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in vent`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_VENT_KEYS, 'vent');
+    assertCommandSpecKeys(kv, 'vent');
     const aliasId = parseOptionalAsId(kv, rawAlias, targetId, localBodies);
     const patRaw = (parseQuotedString(kv.pattern) ?? kv.pattern ?? 'slots').trim().toLowerCase();
     let pattern: 'linear' | 'honeycomb' | 'radial' | 'grid';

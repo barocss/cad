@@ -1,8 +1,8 @@
 import { matMul3, type Mat3 } from '../sharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { filterTargetEdges } from './edgeFilterClassification.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   cross3,
   evalLengthExpr,
   evalScalarExpr,
@@ -11,10 +11,6 @@ import {
   parseKvArgs,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
-
-const VALID_HOLLOW_FILL_KEYS: ReadonlySet<string> = new Set([
-  'tank', 'wall', 'fill_ratio', 'clearance', 'corner_r', 'color', 'material',
-]);
 
 type Vec3 = readonly [number, number, number];
 
@@ -258,7 +254,7 @@ export function emitHollowFillStatement(
     throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_HOLLOW_FILL_KEYS, 'hollow_fill');
+  assertCommandSpecKeys(kv, 'hollow_fill');
   const tankId = parseIdent(kv.tank);
   if (!tankId) {
     throw new Error('hollow_fill requires tank=<tankId>');

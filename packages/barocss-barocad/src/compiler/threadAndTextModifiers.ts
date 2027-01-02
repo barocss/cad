@@ -19,10 +19,10 @@ import {
   rotatePlanarTextPlane,
 } from './textArcDecalHelper.js';
 import { applyHostFaceCoordToBounds, findPreviousTextHostCoord } from './textHostFaceHelper.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   VALID_FACE_DIRECTIONS,
   VALID_TEXT_OP_KEYS,
-  VALID_THREAD_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
   type SliceEvaluatorContext,
@@ -624,7 +624,7 @@ export function tryEmitThreadOrTextModifier(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in thread`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_THREAD_KEYS, 'thread');
+    assertCommandSpecKeys(kv, 'thread');
     const spec = kv.spec !== undefined ? resolveThreadSpec(kv.spec, 'thread') : undefined;
     const dRaw = kv.d ?? kv.diameter;
     const d = dRaw !== undefined

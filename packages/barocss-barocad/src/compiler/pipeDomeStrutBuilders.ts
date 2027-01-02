@@ -28,27 +28,13 @@ import {
 } from './pathAndSweepBuilders.js';
 import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
 import {
-  VALID_ARC_COLLAR_KEYS,
   VALID_BELLOWS_KEYS,
-  VALID_DOME_KEYS,
   VALID_STRUT_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
   type SketchRecord,
   type SliceEvaluatorContext,
 } from './types.js';
-
-const VALID_BOX_KEYS: ReadonlySet<string> = new Set(['size', 'anchor', 'at', 'rot', 'color', 'material']);
-const VALID_CYLINDER_KEYS: ReadonlySet<string> = new Set([
-  'r', 'radius', 'd', 'h', 'height', 'depth', 'axis', 'anchor', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SPHERE_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'at', 'rot', 'color', 'material']);
-const VALID_CONE_KEYS: ReadonlySet<string> = new Set([
-  'r1', 'r', 'r2', 'h', 'height', 'axis', 'anchor', 'at', 'rot', 'color', 'material',
-]);
-const VALID_TORUS_KEYS: ReadonlySet<string> = new Set([
-  'R', 'major', 'r', 'minor', 'axis', 'at', 'rot', 'color', 'material',
-]);
 
 function parseAnchorOpt(raw: string | undefined, construct: string): 'center' | 'base' {
   if (raw === undefined) return 'center';
@@ -86,7 +72,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'box') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_BOX_KEYS, 'box');
+    assertCommandSpecKeys(kv, 'box');
     const [w, d, h] = resolvePointRefOrVec3(kv.size, env, [0, 0, 0], 'length', 'box size');
     if (!Number.isFinite(w) || !Number.isFinite(d) || !Number.isFinite(h) || w <= 0 || d <= 0 || h <= 0) {
       throw new Error('box requires positive size=[w,d,h]');
@@ -114,7 +100,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'cylinder') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CYLINDER_KEYS, 'cylinder');
+    assertCommandSpecKeys(kv, 'cylinder');
     const r = kv.r ?? kv.radius
       ? evalLengthExpr((kv.r ?? kv.radius)!, env, 'cylinder radius')
       : kv.d
@@ -152,7 +138,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'sphere') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SPHERE_KEYS, 'sphere');
+    assertCommandSpecKeys(kv, 'sphere');
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('sphere requires positive r');
     const r = evalLengthExpr(rRaw, env, 'sphere radius');
@@ -180,7 +166,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'cone') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CONE_KEYS, 'cone');
+    assertCommandSpecKeys(kv, 'cone');
     const r1Raw = kv.r1 ?? kv.r;
     const hRaw = kv.h ?? kv.height;
     if (r1Raw === undefined || hRaw === undefined) {
@@ -214,7 +200,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'torus') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_TORUS_KEYS, 'torus');
+    assertCommandSpecKeys(kv, 'torus');
     const majorRaw = kv.R ?? kv.major;
     const minorRaw = kv.r ?? kv.minor;
     if (majorRaw === undefined || minorRaw === undefined) throw new Error('torus requires 0 < r < R');
@@ -455,7 +441,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'dome') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_DOME_KEYS, 'dome');
+    assertCommandSpecKeys(kv, 'dome');
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('dome requires positive finite radius r');
     const r = evalLengthExpr(rRaw, env, 'dome radius');
@@ -529,7 +515,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'arc_collar') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_ARC_COLLAR_KEYS, 'arc_collar');
+    assertCommandSpecKeys(kv, 'arc_collar');
     if (kv.r_in === undefined) throw new Error('arc_collar requires r_in=<mm>');
     if (kv.r_out === undefined) throw new Error('arc_collar requires r_out=<mm>');
     const hRaw = kv.h ?? kv.height;
