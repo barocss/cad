@@ -1,7 +1,7 @@
 import type { PictureViewId } from '@barocss/cad-agent/views';
 import type { StudioDoc } from '@barocss/cad-model/engine/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine/evaluate';
-import { withParameters } from '@barocss/cad-model/engine/parameters';
+import { buildParameterUsedByIndex, parameterUsages, withParameters } from '@barocss/cad-model/engine/parameters';
 import { digestOf } from '@barocss/cad-model/util/digest';
 import { revisionOf } from '@barocss/cad-model/util/revision';
 import { checkDocument } from './check.ts';
@@ -165,6 +165,7 @@ interface FitPicInternalViewTarget {
 interface FitPicInternalCandidateEval {
   readonly valid: boolean;
   readonly doc?: StudioDoc;
+  readonly geometryDigest?: string;
   readonly metrics?: FitAggregateMetrics;
   readonly views?: readonly FitViewEvaluationSummary[];
 }
@@ -230,6 +231,7 @@ function fitPicNormalizeParamSpecs(
     throw new RangeError('parameters must be a non-empty array of FitParameterSpec');
   }
   const docParams = doc.parameters ?? {};
+  const usedBy = buildParameterUsedByIndex(doc);
   const seenNames = new Set<string>();
   const normalized: FitPicInternalParamSpec[] = [];
 
@@ -249,6 +251,15 @@ function fitPicNormalizeParamSpecs(
     }
     if (!Object.hasOwn(docParams, s.name)) {
       throw new RangeError(`Parameter "${s.name}" does not exist in doc.parameters`);
+    }
+    const usage = usedBy[s.name];
+    const isReferencedByGeometry =
+      (usage !== undefined && usage.all.some(r => r.kind !== 'parameter')) ||
+      parameterUsages(doc, s.name).length > 0;
+    if (!isReferencedByGeometry) {
+      throw new RangeError(
+        `Parameter "${s.name}" is not referenced by any node in doc.nodes (or derived geometry expression) and cannot be optimized`,
+      );
     }
     seenNames.add(s.name);
 
@@ -357,15 +368,12 @@ function fitPicNormalizeViewTargets(
 async function fitPicEvaluateCandidate(
   ctx: FitPicInternalEvalContext,
   params: Readonly<Record<string, number>>,
-  writeArtifacts = false,
 ): Promise<FitPicInternalCandidateEval> {
   const cacheKey = fitPicBuildCacheKey(ctx.paramNames, params);
-  if (!writeArtifacts) {
-    const hit = ctx.cache.get(cacheKey);
-    if (hit) {
-      ctx.cacheHits++;
-      return hit;
-    }
+  const hit = ctx.cache.get(cacheKey);
+  if (hit) {
+    ctx.cacheHits++;
+    return hit;
   }
 
   ctx.evaluations++;
@@ -413,8 +421,6 @@ async function fitPicEvaluateCandidate(
       ...(target.segmentationMode !== undefined ? { segmentationMode: target.segmentationMode } : {}),
       ...(target.backgroundColor !== undefined ? { backgroundColor: target.backgroundColor } : {}),
       ...(target.mask !== undefined ? { mask: target.mask } : {}),
-      ...(writeArtifacts && target.diffOut ? { diffOut: target.diffOut } : {}),
-      ...(writeArtifacts && target.edgeOverlayOut ? { edgeOverlayOut: target.edgeOverlayOut } : {}),
     });
 
     const w = target.weight;
@@ -443,10 +449,6 @@ async function fitPicEvaluateCandidate(
       within2PxRatio: cmp.metrics.within2PxRatio,
       chromaEdgeChamferPx: cmp.metrics.chromaEdgeChamferPx,
       chromaWithin2PxRatio: cmp.metrics.chromaWithin2PxRatio,
-      ...(cmp.diffOut ? { diffOut: cmp.diffOut } : {}),
-      ...(cmp.diffImageSha256 ? { diffImageSha256: cmp.diffImageSha256 } : {}),
-      ...(cmp.edgeOverlayOut ? { edgeOverlayOut: cmp.edgeOverlayOut } : {}),
-      ...(cmp.edgeOverlaySha256 ? { edgeOverlaySha256: cmp.edgeOverlaySha256 } : {}),
     });
   }
 
@@ -478,9 +480,11 @@ async function fitPicEvaluateCandidate(
   );
 
   const snap = buildDocSnapshot(candDoc);
+  const geometryDigest = snap.bodies.map(b => b.sha256).join('|');
   const evaluated: FitPicInternalCandidateEval = {
     valid: true,
     doc: candDoc,
+    geometryDigest,
     metrics: {
       meanSilhouetteIoU,
       compareError: roundNum(Math.max(0, 1 - meanSilhouetteIoU), 6),
@@ -495,10 +499,56 @@ async function fitPicEvaluateCandidate(
     },
     views: viewSummaries,
   };
-  if (!writeArtifacts) {
-    ctx.cache.set(cacheKey, evaluated);
-  }
+  ctx.cache.set(cacheKey, evaluated);
   return evaluated;
+}
+
+/**
+ * Renders diff / edge-overlay artifact PNGs for the already-selected final candidate
+ * without incrementing `ctx.evaluations`, `ctx.cacheHits`, or mutating the candidate cache.
+ */
+async function fitPicRenderFinalArtifacts(
+  ctx: FitPicInternalEvalContext,
+  finalEval: FitPicInternalCandidateEval,
+): Promise<readonly FitViewEvaluationSummary[]> {
+  const doc = finalEval.doc!;
+  const baseViews = finalEval.views!;
+  const ev = evaluateDoc(doc, 0, 8, false);
+  if (!ev.ok || ev.bodies.length === 0) {
+    return baseViews;
+  }
+
+  const updatedViews: FitViewEvaluationSummary[] = [];
+  for (let i = 0; i < ctx.views.length; i++) {
+    const target = ctx.views[i];
+    const existing = baseViews[i];
+    if (!target.diffOut && !target.edgeOverlayOut) {
+      updatedViews.push(existing);
+      continue;
+    }
+    const cmp = await comparePictureAgainstModel(doc, ev.bodies, {
+      referenceBytes: target.referenceBytes,
+      ...(target.view ? { view: target.view } : {}),
+      ...(target.camera ? { camera: target.camera } : {}),
+      size: ctx.renderSize,
+      padding: ctx.padding,
+      alignMode: target.alignMode,
+      ...(target.threshold !== undefined ? { threshold: target.threshold } : {}),
+      ...(target.segmentationMode !== undefined ? { segmentationMode: target.segmentationMode } : {}),
+      ...(target.backgroundColor !== undefined ? { backgroundColor: target.backgroundColor } : {}),
+      ...(target.mask !== undefined ? { mask: target.mask } : {}),
+      ...(target.diffOut ? { diffOut: target.diffOut } : {}),
+      ...(target.edgeOverlayOut ? { edgeOverlayOut: target.edgeOverlayOut } : {}),
+    });
+    updatedViews.push({
+      ...existing,
+      ...(cmp.diffOut ? { diffOut: cmp.diffOut } : {}),
+      ...(cmp.diffImageSha256 ? { diffImageSha256: cmp.diffImageSha256 } : {}),
+      ...(cmp.edgeOverlayOut ? { edgeOverlayOut: cmp.edgeOverlayOut } : {}),
+      ...(cmp.edgeOverlaySha256 ? { edgeOverlaySha256: cmp.edgeOverlaySha256 } : {}),
+    });
+  }
+  return updatedViews;
 }
 
 function fitPicSelectPassLoss(metrics: FitAggregateMetrics, pass: FitOptimizationPass): number {
@@ -513,9 +563,14 @@ async function fitPicRunHookeJeevesPass(
   pass: FitOptimizationPass,
   maxIterations: number,
   trace: FitIterationTraceEntry[],
+  notes: string[],
+  inertParams: Set<string>,
+  minSilhouetteIoUFloor?: number,
 ): Promise<{ readonly params: Record<string, number>; readonly evaluated: FitPicInternalCandidateEval }> {
   let baseParams: Record<string, number> = { ...startParams };
   let baseEval = startEval;
+  const meetsFloor = (metrics: FitAggregateMetrics): boolean =>
+    minSilhouetteIoUFloor === undefined || metrics.meanSilhouetteIoU >= minSilhouetteIoUFloor;
 
   const steps = new Map<string, number>();
   for (let i = 0; i < activeSpecs.length; i++) {
@@ -531,23 +586,38 @@ async function fitPicRunHookeJeevesPass(
 
     for (let i = 0; i < activeSpecs.length; i++) {
       const spec = activeSpecs[i];
+      if (inertParams.has(spec.name)) continue;
       const step = steps.get(spec.name)!;
       let bestAxisParams = workingParams;
       let bestAxisEval = workingEval;
       let bestAxisLoss = fitPicSelectPassLoss(workingEval.metrics!, pass);
+      let validProbesOnAxis = 0;
+      let geometryChangedOnAxis = 0;
 
       for (const dir of [1, -1] as const) {
         const candVal = fitPicClampParam(workingParams[spec.name] + dir * step, spec.min, spec.max);
         if (Math.abs(candVal - workingParams[spec.name]) < 1e-6) continue;
         const candParams = { ...workingParams, [spec.name]: candVal };
-        const candEval = await fitPicEvaluateCandidate(ctx, candParams, false);
+        const candEval = await fitPicEvaluateCandidate(ctx, candParams);
         if (!candEval.valid || !candEval.metrics) continue;
+        validProbesOnAxis++;
+        if (candEval.geometryDigest !== workingEval.geometryDigest) {
+          geometryChangedOnAxis++;
+        }
+        if (!meetsFloor(candEval.metrics)) continue;
         const candLoss = fitPicSelectPassLoss(candEval.metrics, pass);
         if (candLoss < bestAxisLoss - 1e-6) {
           bestAxisLoss = candLoss;
           bestAxisParams = candParams;
           bestAxisEval = candEval;
         }
+      }
+
+      if (iter === 1 && validProbesOnAxis > 0 && geometryChangedOnAxis === 0) {
+        inertParams.add(spec.name);
+        notes.push(
+          `Parameter "${spec.name}" produced identical geometry digest across step probes in Pass ${pass}; skipped further probes.`,
+        );
       }
 
       if (bestAxisEval !== workingEval) {
@@ -572,10 +642,11 @@ async function fitPicRunHookeJeevesPass(
         }
       }
       if (moved) {
-        const patternEval = await fitPicEvaluateCandidate(ctx, patternParams, false);
+        const patternEval = await fitPicEvaluateCandidate(ctx, patternParams);
         if (
           patternEval.valid &&
           patternEval.metrics &&
+          meetsFloor(patternEval.metrics) &&
           fitPicSelectPassLoss(patternEval.metrics, pass) < fitPicSelectPassLoss(workingEval.metrics!, pass) - 1e-6
         ) {
           workingParams = patternParams;
@@ -589,6 +660,7 @@ async function fitPicRunHookeJeevesPass(
       let anyAboveMin = false;
       for (let i = 0; i < activeSpecs.length; i++) {
         const spec = activeSpecs[i];
+        if (inertParams.has(spec.name)) continue;
         const nextStep = steps.get(spec.name)! * 0.5;
         steps.set(spec.name, nextStep);
         if (nextStep >= spec.minStepMm - 1e-9) anyAboveMin = true;
@@ -682,12 +754,14 @@ export async function fitParametersToPicture(
     rejectedInvalidCandidates: 0,
   };
 
-  const initialEval = await fitPicEvaluateCandidate(ctx, initialParameters, false);
+  const initialEval = await fitPicEvaluateCandidate(ctx, initialParameters);
   if (!initialEval.valid || !initialEval.metrics || !initialEval.doc) {
     throw new RangeError('Initial parameter configuration failed strict B-Rep check or produced 0 solid bodies');
   }
 
   const trace: FitIterationTraceEntry[] = [];
+  const notes: string[] = [];
+  const inertParams = new Set<string>();
   let pass1Params: Record<string, number> = { ...initialParameters };
   let pass1Eval = initialEval;
 
@@ -700,13 +774,14 @@ export async function fitParametersToPicture(
       1,
       maxIterationsPerPass,
       trace,
+      notes,
+      inertParams,
     );
     pass1Params = p1.params;
     pass1Eval = p1.evaluated;
   }
 
   const pass1GatePassed = pass1Eval.metrics!.meanSilhouetteIoU >= minPass1IoU;
-  const notes: string[] = [];
   let blocker: PhotoPartBlocker | undefined;
 
   if (!pass1GatePassed) {
@@ -731,6 +806,9 @@ export async function fitParametersToPicture(
       2,
       maxIterationsPerPass,
       trace,
+      notes,
+      inertParams,
+      pass1GatePassed ? minPass1IoU : undefined,
     );
     finalParams = p2.params;
     finalEval = p2.evaluated;
@@ -743,10 +821,7 @@ export async function fitParametersToPicture(
       break;
     }
   }
-  if (needsArtifacts) {
-    const artEval = await fitPicEvaluateCandidate(ctx, finalParams, true);
-    if (artEval.valid) finalEval = artEval;
-  }
+  const finalViews = needsArtifacts ? await fitPicRenderFinalArtifacts(ctx, finalEval) : finalEval.views!;
 
   const finalGatePassed = finalEval.metrics!.meanSilhouetteIoU >= minPass1IoU;
   if (finalGatePassed) blocker = undefined;
@@ -771,7 +846,7 @@ export async function fitParametersToPicture(
     initialMetrics: initialEval.metrics!,
     pass1Metrics: pass1Eval.metrics!,
     finalMetrics: finalEval.metrics!,
-    views: finalEval.views!,
+    views: finalViews,
     evaluations: ctx.evaluations,
     cacheHits: ctx.cacheHits,
     rejectedInvalidCandidates: ctx.rejectedInvalidCandidates,

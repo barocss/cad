@@ -506,9 +506,11 @@ export function analyzeToleranceStackUp1D(
   if (spec?.lsl !== undefined && spec?.usl !== undefined && spec.lsl > spec.usl) {
     throw new RangeError(`options.spec.lsl (${spec.lsl}) must not exceed options.spec.usl (${spec.usl})`);
   }
-  const wcPasses =
-    (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
-    && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
+  const hasSpecLimits = spec?.lsl !== undefined || spec?.usl !== undefined;
+  const wcPasses: boolean | null = !hasSpecLimits
+    ? null
+    : (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
+      && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
 
   const capability = computeProcessCapability(mean, sigma, spec);
 
@@ -693,9 +695,11 @@ export function analyzeToleranceStackUp3D(
   if (spec?.lsl !== undefined && spec?.usl !== undefined && spec.lsl > spec.usl) {
     throw new RangeError(`options.spec.lsl (${spec.lsl}) must not exceed options.spec.usl (${spec.usl})`);
   }
-  const wcPasses =
-    (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
-    && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
+  const hasSpecLimits = spec?.lsl !== undefined || spec?.usl !== undefined;
+  const wcPasses: boolean | null = !hasSpecLimits
+    ? null
+    : (spec?.lsl === undefined || wcMin >= spec.lsl - 1e-12)
+      && (spec?.usl === undefined || wcMax <= spec.usl + 1e-12);
 
   const capability = computeProcessCapability(rssMean, sigma, spec);
 
@@ -750,7 +754,7 @@ export function analyzeToleranceStackUp3D(
       min: wcMin,
       max: wcMax,
       halfBand: wcHalfBand,
-      passesSpec: wcPasses ? null : false,
+      passesSpec: wcPasses === false ? false : null,
     },
     rss: {
       sigma,
