@@ -28,6 +28,40 @@ export interface PreparedBody {
   readonly transmission: number;
   readonly decalOfKey?: string;
   readonly frameRootIdx?: number;
+  readonly isHollowContainer?: boolean;
+  readonly isOpenSheet?: boolean;
+}
+
+function isNodeHollowContainer(nodes: readonly ModelNode[], startIdx: number | undefined): boolean {
+  if (startIdx === undefined || startIdx < 0 || startIdx >= nodes.length) return false;
+  const visited = new Set<number>();
+  let cur = startIdx;
+  while (cur >= 0 && cur < nodes.length && !visited.has(cur)) {
+    visited.add(cur);
+    const n = nodes[cur];
+    if (!n) break;
+    if (n.kind === 'shell') return true;
+    if (
+      n.kind === 'translate' ||
+      n.kind === 'rotate' ||
+      n.kind === 'scale' ||
+      n.kind === 'fillet' ||
+      n.kind === 'chamfer' ||
+      n.kind === 'draft' ||
+      n.kind === 'mirror' ||
+      n.kind === 'hole' ||
+      n.kind === 'difference'
+    ) {
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'union' || n.kind === 'intersect') {
+      cur = n.left.node;
+      continue;
+    }
+    break;
+  }
+  return false;
 }
 
 export function isSurfaceDecalBody(body: PreparedBody): boolean {
@@ -320,10 +354,12 @@ function appendLazyPreparedAssemblyBody(
   const bvh = needNarrowphase ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
   const volumeMm3 = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
   const isClosed = volumeMm3 > 0;
+  const isOpenSheet = (evalBody as { readonly topology?: { readonly kind?: string } }).topology?.kind === 'sheet';
   const frameRootIdx = frameRootByKey.get(key);
   const nodeIdx = evalBody.ref?.node;
   const targetSide = evalBody.ref?.side ?? 'solid';
   const decalOfKey = state.doc.render?.materials?.[`barocad:decal:${key}`];
+  const isHollowContainer = isNodeHollowContainer(state.doc.nodes ?? [], nodeIdx);
   out.push({
     id,
     key,
@@ -338,13 +374,15 @@ function appendLazyPreparedAssemblyBody(
     transmission: getBodyTransmission(state.doc, key, bodyAppearances),
     ...(decalOfKey ? { decalOfKey } : {}),
     ...(frameRootIdx !== undefined ? { frameRootIdx } : {}),
+    ...(isHollowContainer ? { isHollowContainer: true } : {}),
+    ...(isOpenSheet ? { isOpenSheet: true } : {}),
   });
 }
 
 function appendEagerPreparedAssemblyBody(
   out: PreparedBody[],
   doc: StudioDoc,
-  bodyByKey: ReadonlyMap<string, { readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>,
+  bodyByKey: ReadonlyMap<string, { readonly ref?: { readonly node?: number }; readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>,
   frameRootByKey: ReadonlyMap<string, number>,
   bodyAppearances: Readonly<Record<string, { readonly transmission?: number; readonly opacity?: number }>> | undefined,
   key: string,
@@ -361,11 +399,16 @@ function appendEagerPreparedAssemblyBody(
     if (Number.isFinite(mpVol) && mpVol > 0) volumeMm3 = mpVol;
   }
   const isClosed = volumeMm3 > 0;
+  const isOpenSheet = (evalBody as { readonly topology?: { readonly kind?: string } } | undefined)?.topology?.kind === 'sheet'
+    || (brep.shells.length > 0 && brep.shells.every((s) => !s.closed) && volumeMm3 <= 0);
   const frameRootIdx = frameRootByKey.get(key);
   const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
+  const nodeIdx = evalBody?.ref?.node;
+  const isHollowContainer = isNodeHollowContainer(doc.nodes ?? [], nodeIdx);
   out.push({
     id,
     key,
+    ...(nodeIdx !== undefined ? { nodeIdx } : {}),
     getBrep: () => brep,
     aabb,
     bvh,
@@ -376,6 +419,8 @@ function appendEagerPreparedAssemblyBody(
     transmission: getBodyTransmission(doc, key, bodyAppearances),
     ...(decalOfKey ? { decalOfKey } : {}),
     ...(frameRootIdx !== undefined ? { frameRootIdx } : {}),
+    ...(isHollowContainer ? { isHollowContainer: true } : {}),
+    ...(isOpenSheet ? { isOpenSheet: true } : {}),
   });
 }
 
@@ -416,7 +461,7 @@ export function buildPreparedBodiesFromDoc(
   }
 
   const brepByKey = ensureDocEagerBrepMap(loaderState);
-  const bodyByKey = new Map<string, { readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
+  const bodyByKey = new Map<string, { readonly ref?: { readonly node?: number }; readonly volume?: number | null; readonly mesh: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> } }>();
   if (evalRes?.ok) {
     for (const b of evalRes.bodies) {
       bodyByKey.set(b.key, b);

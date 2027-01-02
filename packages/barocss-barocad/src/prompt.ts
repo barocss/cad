@@ -28,7 +28,7 @@ ${BAROCAD_DOMAIN_PACKS.render_mate}
 [Construction Planes & Sketches]
 datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=, mirror across
 offset_plane <id> from=<xy|xz|yz|planeId|bId> [face=<sel>] offset=<e> [flip=true]
-plane_along_path <id> {path=<sId>|target=<bId> edge=<name>} {t=0..1|distance=<e>} [from_end=true] [flip=true]
+plane_along_path <id> {path=<sId> [seg=<int>]|target=<bId> edge=<name>} {t=0..1|distance=<e>} [from_end=true] [flip=true]
 plane_at_angle <id> {axis=x|y|z|target=<bId> edge=<name>|origin=[...] dir=[...]|path=<sId>} angle=<deg> [ref=...] [flip=true]
 three_point_plane <id> p1=[x,y,z] p2=[x,y,z] p3=[x,y,z] [flip=true]
 tangent_plane <id> on=<bId> face=<name|curved> [angle=<deg>|parallel=<p>] [flip=true]

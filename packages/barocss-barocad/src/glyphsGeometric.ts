@@ -404,6 +404,28 @@ function buildDegreeContour(): GlyphContourDef {
   };
 }
 
+function buildInfinityContour(): GlyphContourDef {
+  // Single non-self-overlapping CCW horizontal figure-8 outer contour with two
+  // non-touching CW inner eye holes (zero 4-way crossings or overlapping strokes).
+  const cy = 0.5;
+  const lc = 0.24;
+  const rc = 0.62;
+  const rOut = 0.22;
+  const rIn = 0.11;
+  const halfSpan = (rc - lc) * 0.5;
+  const pinchDeg = (Math.acos(halfSpan / rOut) * 180) / Math.PI;
+  const outer = ensureWinding(
+    [
+      ...arcPts(lc, cy, rOut, rOut, pinchDeg, 360 - pinchDeg, 14),
+      ...arcPts(rc, cy, rOut, rOut, 180 + pinchDeg, 540 - pinchDeg, 14),
+    ],
+    true,
+  );
+  const leftHole = buildEllipseLoop(lc, cy, rIn, rIn, 12, false);
+  const rightHole = buildEllipseLoop(rc, cy, rIn, rIn, 12, false);
+  return { outer, holes: [leftHole, rightHole] };
+}
+
 export const GEOMETRIC_GLYPHS: Readonly<Record<string, GeometricGlyphDef>> = {
   B: { width: W, segs: [], contours: [buildBContour()] },
   C: { width: W, segs: [], contours: [buildCContour()] },
@@ -425,4 +447,5 @@ export const GEOMETRIC_GLYPHS: Readonly<Record<string, GeometricGlyphDef>> = {
   '9': { width: W, segs: [], contours: [build9Contour()] },
   '°': { width: 0.38, segs: [], contours: [buildDegreeContour()] },
   'Ø': { width: W, segs: [[0.06, 0.08, 0.54, 0.92, 0.82]], contours: [buildOContour()] },
+  '∞': { width: 0.86, segs: [], contours: [buildInfinityContour()] },
 };

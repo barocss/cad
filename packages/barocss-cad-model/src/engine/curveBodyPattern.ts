@@ -291,6 +291,20 @@ export function sketchNodeToCurvePaths(
     if (!curves.length) throw refusal('VALUE', 'Curve pattern: loop sketch has no usable segments.');
     return { curves, referenceNormal: frame.normal };
   }
+  if (node.profile === 'curve') {
+    const curves: RawNurbsPath[] = node.curves.map(cur => ({
+      degree: cur.degree,
+      knots: [...cur.knots],
+      controlPoints: cur.controlPoints.map(cp => [
+        dimVal(cp[0], params),
+        dimVal(cp[1], params),
+        dimVal(cp[2], params),
+      ] as [number, number, number]),
+      weights: [...cur.weights],
+    }));
+    if (!curves.length) throw refusal('VALUE', 'Curve pattern: curve sketch has no usable curves.');
+    return { curves, referenceNormal: frame.normal };
+  }
   if (node.profile === 'equation-curve') {
     const input = node.mode === 'parametric'
       ? { mode: 'parametric' as const, xExpr: node.xExpr, yExpr: node.yExpr, tMin: dimVal(node.tMin!, params), tMax: dimVal(node.tMax!, params), rangeUnit: node.rangeUnit, samples: node.samples, close: node.close }
