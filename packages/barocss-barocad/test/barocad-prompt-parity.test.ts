@@ -35,8 +35,10 @@ import {
   ParseError,
   buildCommandKeySet,
   classifyBarocadError,
+  collectExprIdentifiers,
   compileBarocad,
   decompileStudioDocToBarocad,
+  evaluateBarocadExpr,
   extractBarocadBlock,
   extractKernelErrorInfo,
   formatProgram,
@@ -45,6 +47,7 @@ import {
   formatValueExpr,
   lintScript,
   parse,
+  parseExpr,
   parseStatement,
   parseWithRecovery,
   resolveStatementForLine,
@@ -2090,4 +2093,80 @@ test('DSL Phase 17: single-frontend parseWithRecovery -> partitionProgramAst -> 
   // 4. End-to-end compile parity via single AST frontend
   const compiled = compileBarocad(src);
   assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+});
+
+test('DSL Phase 18: unified expression AST (parseExpr + collectExprIdentifiers) powered by shared parser/lexer.ts', () => {
+  // 1. Typed AST shape, operator precedence, right-associative ^, units, ternary, list indexing, and calls
+  const ast = parseExpr('flag ? (a + b * 2)mm : min(pts[0], c ^ 2 ^ 3)');
+  assert.equal(ast.kind, 'ternary');
+  if (ast.kind === 'ternary') {
+    assert.equal(ast.cond.kind, 'ident');
+    assert.equal(ast.whenTrue.kind, 'unit');
+    assert.equal(ast.whenFalse.kind, 'call');
+    if (ast.whenFalse.kind === 'call') {
+      assert.equal(ast.whenFalse.callee, 'min');
+      assert.equal(ast.whenFalse.args[0].kind, 'index');
+      assert.equal(ast.whenFalse.args[1].kind, 'binary');
+      if (ast.whenFalse.args[1].kind === 'binary') {
+        assert.equal(ast.whenFalse.args[1].op, '^');
+        assert.equal(ast.whenFalse.args[1].right.kind, 'binary'); // right-associative: c ^ (2 ^ 3)
+      }
+    }
+  }
+
+  // 2. collectExprIdentifiers extracts all referenced variables and callees without executing
+  const refs = collectExprIdentifiers(ast);
+  assert.deepEqual([...refs.vars].sort(), ['a', 'b', 'c', 'flag', 'pts']);
+  assert.deepEqual([...refs.calls].sort(), ['min']);
+
+  // 3. LRU parse cache returns identical immutable AST node on repeat calls
+  assert.equal(parseExpr('a + b * 2'), parseExpr('  a + b * 2  '));
+
+  // 4. Exact edge-case rejections matching legacy security & numeric strictness
+  assert.throws(() => parseExpr(''), /Empty expression/);
+  assert.throws(() => parseExpr('   '), /Empty expression/);
+  assert.throws(() => parseExpr('1 # comment'), /Unexpected character "#"/);
+  assert.throws(() => parseExpr('1 // comment'), /Unexpected token "\/"/);
+  assert.throws(() => parseExpr('"hello"'), /Unexpected character/);
+  assert.throws(() => parseExpr('foo$bar + 1'), /Unexpected character "\$"/);
+  assert.throws(() => parseExpr('1.2.3'), /Invalid number/);
+  assert.throws(() => parseExpr('1e'), /Invalid number/);
+  assert.throws(() => parseExpr('1e+'), /Invalid number/);
+  assert.throws(() => parseExpr('1e999'), /Invalid number/);
+  assert.throws(() => parseExpr('1..2'), /Unexpected character/);
+  assert.throws(() => parseExpr('a = 1'), /Unexpected character/);
+  assert.throws(() => parseExpr('{a=1}'), /Unexpected character/);
+  assert.throws(() => parseExpr('[]'), /Empty list literal/);
+  assert.throws(() => parseExpr('('.repeat(70) + '1' + ')'.repeat(70)), /nesting too deep/);
+  assert.throws(() => parseExpr('-'.repeat(100) + '1'), /nesting too deep/);
+
+  // 5. Evaluation parity on units, ^ precedence, short-circuit ternary, and scientific notation
+  assert.equal(evaluateBarocadExpr('2 ^ 3 ^ 2', {}), 512);
+  assert.equal(evaluateBarocadExpr('-2 ^ 2', {}), -4);
+  assert.equal(evaluateBarocadExpr('2 ^ -3', {}), 0.125);
+  assert.equal(evaluateBarocadExpr('1.5e2 + 2.5cm', {}), 175);
+  assert.equal(evaluateBarocadExpr('1 ? 10 : 1 / 0', {}), 10);
+  assert.equal(evaluateBarocadExpr('[10, 20, 30][1]', {}), 20);
+
+  // 6. Critic regression checks: O(1) stack on deep left-assoc chains, trailing decimals, and deep-frozen cache
+  assert.equal(evaluateBarocadExpr('1 + '.repeat(2500) + '1', {}), 2501);
+  assert.throws(() => evaluateBarocadExpr('a' + '[0]'.repeat(2000), { a: 1 }), /Cannot index scalar value/);
+  const deepRefs = collectExprIdentifiers(parseExpr('a + ' + '1 + '.repeat(4500) + 'b'));
+  assert.deepEqual([...deepRefs.vars].sort(), ['a', 'b']);
+
+  assert.equal(evaluateBarocadExpr('1.', {}), 1);
+  assert.equal(evaluateBarocadExpr('1. + 2', {}), 3);
+  assert.equal(evaluateBarocadExpr('1.mm', {}), 1);
+  assert.equal(evaluateBarocadExpr('1.e2', {}), 100);
+  assert.equal(evaluateBarocadExpr('1.E-2', {}), 0.01);
+  assert.throws(() => parseExpr('1.5.'), /Invalid number/);
+  assert.throws(() => parseExpr('1.foo'), /Invalid number/);
+
+  const frozenExpr = parseExpr('min(10 + 5, [1, 2][0])');
+  assert.equal(Object.isFrozen(frozenExpr), true);
+  if (frozenExpr.kind === 'call') {
+    assert.equal(Object.isFrozen(frozenExpr.args), true);
+    assert.equal(Object.isFrozen(frozenExpr.args[0]), true);
+    assert.equal(Object.isFrozen(frozenExpr.args[1]), true);
+  }
 });

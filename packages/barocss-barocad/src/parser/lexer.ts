@@ -47,6 +47,8 @@ export class LexError extends Error {
 export interface LexOptions {
   readonly includeNewlines?: boolean;
   readonly startLine?: number;
+  /** When false, `#` and `//` are not stripped as comments (used by expression parsing). Defaults to true. */
+  readonly stripComments?: boolean;
 }
 
 function isIdentStart(ch: string): boolean {
@@ -136,6 +138,7 @@ function readNumberToken(src: string, start: number, line: number, col: number):
  */
 export function tokenize(source: string, options?: LexOptions): Token[] {
   const includeNewlines = options?.includeNewlines === true;
+  const stripComments = options?.stripComments !== false;
   const tokens: Token[] = [];
   let line = options?.startLine ?? 1;
   let col = 1;
@@ -156,7 +159,7 @@ export function tokenize(source: string, options?: LexOptions): Token[] {
       col = 1;
       continue;
     }
-    if (ch === '#' || (ch === '/' && source[i + 1] === '/')) {
+    if (stripComments && (ch === '#' || (ch === '/' && source[i + 1] === '/'))) {
       while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
         i++;
         col++;
