@@ -1,7 +1,7 @@
 [Powertrain, Bearings, Hardware & Piping] (solids: [at=...] [rot=...] [color=...] [material=...]; [axis=x|y|z] except rack/belt/retaining_ring/pin/oring/pipe/flex_pipe/helix; [anchor=...] only where shown)
 gear <id> teeth=<N> module=<m> h=<e> [bore=<d> | internal=true [rim=<e>]] [pressure_angle=20] [phase=<deg>] [anchor=base|center|top]
 rack <id> teeth=<N> module=<m> h=<e> [base_h=<e>] [pressure_angle=20] [phase=<mm>]
-internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [profile_shift=<x> helix_angle=<deg> hand=left|right]
+internal_gear <id> teeth=<N> module=<m> face=<e> {rim=<outer_diam>|rim_t=<wall>} [anchor=base|center|top] [profile_shift=<x> helix_angle=<deg> hand=left|right]
   [cutter_teeth=<N> cutter_shift=<x> cutter_tip_r=<e> reduction=<e>] [pressure_angle=20]
 bevel_gear <id> teeth=<N> mate_teeth=<M> module=<m> [face=<e>] [bore=<e>] [pressure_angle=20] [shaft_angle=90] [mate=<gId>]
 worm_wheel <id> teeth=<N> module=<m> starts=<1..4> [d1=<e>] [hand=right|left] [face=<e>] [bore=<e>]
@@ -12,7 +12,7 @@ sprocket <id> teeth=<N> tip=<e> w=<e> [pitch=<e> roller=<e> [inner_w=<e>] [plate
 pulley <id> [type=timing pitch=<e> offset=<e> groove=[[x,d],...] teeth=<N> w=<e> |
   type=v angle=<deg> datum_w=<e> above=<e> below=<e> spacing=<e> edge=<e> d=<e> [grooves=<N>] |
   type=flat belt_w=<e> thickness=<e> d=<e> w=<e> [crown=<e>] | row="<id>"] [bore=<e>]
-belt <id> wheels=[<w1>,<w2>] [rounding=whole|even]
+belt <id> wheels=[<w1>,<w2>] [rounding=whole|even]  # rounding= is for sprocket chain drives only
 coupling <id> bore=[d1,d2] od=<e> len=<e> [step=<e>] [type="..." part_number="..." supplier="..."]
 keyway <targetId> w=<e> depth=<e> [t2=<e>] [face=...] [angle=<deg>] [as <id>]
 spring <id> [type=compression|extension|torsion] wire=<e> d=<e> coils=<N> [pitch=<e>|free_len=<e>] [hand=right|left]

@@ -229,6 +229,8 @@ function buildInternalGear(kv: Kv, env: Env): (u: { from?: number; rotation?: nu
     throw new Error(`internal_gear module must be in (0, 100] mm (got ${modRaw})`);
   }
   const faceWidth = reqLen(kv, 'face', env, 'internal_gear');
+  const anchor = parseEnum(kv.anchor, ['base', 'center', 'top'] as const, 'center', 'internal_gear anchor');
+  const zAnchorOffset = anchor === 'center' ? -faceWidth / 2 : anchor === 'top' ? -faceWidth : 0;
   const rimKeys = ['rim', 'od', 'rim_t'].filter((k) => kv[k] !== undefined);
   if (rimKeys.length === 0) throw new Error('internal_gear requires rim=<od> (or od=<od> or rim_t=<wall>)');
   if (rimKeys.length > 1) throw new Error(`internal_gear cannot combine ${rimKeys.join(' and ')}`);
@@ -268,22 +270,25 @@ function buildInternalGear(kv: Kv, env: Env): (u: { from?: number; rotation?: nu
     const cutterTipRadius = optLen(kv, 'cutter_tip_r', env, 'internal_gear', false);
     cutter = { teeth: cutterTeeth, ...optNum(cutterShift, 'shift'), ...optNum(cutterTipRadius, 'tipRadius') };
   }
-  return (_u, at, rot, uprightOnly) => ({
-    kind: 'internal-gear',
-    module: mod,
-    ...(helical ? { helixAngle, hand: hand ?? 'right' } : {}),
-    teeth,
-    faceWidth,
-    rim,
-    ...optNum(pressureAngle, 'pressureAngle'),
-    ...optNum(profileShift, 'profileShift'),
-    ...(thicknessReduction !== undefined && thicknessReduction > 0 ? { thicknessReduction } : {}),
-    center: uprightOnly ? [at[0], at[1]] : [0, 0],
-    ...(uprightOnly && Math.abs(at[2]) > 1e-9 ? { from: at[2] } : {}),
-    ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),
-    generator: cutter ? 'internal-gear@1' : 'internal-gear@0',
-    ...(cutter ? { cutter } : {}),
-  });
+  return (_u, at, rot, uprightOnly) => {
+    const zFrom = uprightOnly ? at[2] + zAnchorOffset : zAnchorOffset;
+    return {
+      kind: 'internal-gear',
+      module: mod,
+      ...(helical ? { helixAngle, hand: hand ?? 'right' } : {}),
+      teeth,
+      faceWidth,
+      rim,
+      ...optNum(pressureAngle, 'pressureAngle'),
+      ...optNum(profileShift, 'profileShift'),
+      ...(thicknessReduction !== undefined && thicknessReduction > 0 ? { thicknessReduction } : {}),
+      center: uprightOnly ? [at[0], at[1]] : [0, 0],
+      ...(Math.abs(zFrom) > 1e-9 ? { from: zFrom } : {}),
+      ...(uprightOnly && Math.abs(rot[2]) > 1e-9 ? { rotation: rot[2] } : {}),
+      generator: cutter ? 'internal-gear@1' : 'internal-gear@0',
+      ...(cutter ? { cutter } : {}),
+    };
+  };
 }
 
 const RETAINING_HARDWARE_VERBS: ReadonlySet<string> = new Set([

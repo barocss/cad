@@ -22,10 +22,11 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'hardware',
     keys: [
       'teeth', 'module', 'face', 'rim', 'od', 'rim_t', 'helix_angle', 'hand',
-      'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r',
+      'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r', 'anchor',
       ...HARDWARE_AXIS_PLACE_KEYS,
     ],
     aliases: { n: 'teeth', m: 'module' },
+    enums: { hand: ['right', 'left'], axis: ['x', 'y', 'z'], anchor: ['base', 'center', 'top'] },
   },
   bevel_gear: {
     name: 'bevel_gear',

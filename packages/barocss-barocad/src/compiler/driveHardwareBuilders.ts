@@ -214,7 +214,10 @@ function emitSprocket(
       throw new Error('sprocket plate_h must be positive');
     }
     const source = kv.source !== undefined ? unquote(kv.source) : undefined;
-    const rowId = kv.row !== undefined ? unquote(kv.row) : `chain_${id}`;
+    const srcSuffix = hashRowSrc(source);
+    const rowId = kv.row !== undefined
+      ? unquote(kv.row)
+      : `chain_p${fmtRowNum(pitch)}_r${fmtRowNum(rollerDiameter)}${innerWidth !== undefined ? `_iw${fmtRowNum(innerWidth)}` : ''}${plateHeight !== undefined ? `_ph${fmtRowNum(plateHeight)}` : ''}${srcSuffix}`;
     row = registerOrVerifyDriveRow(driveRowsMap, {
       kind: 'chain',
       id: rowId,
