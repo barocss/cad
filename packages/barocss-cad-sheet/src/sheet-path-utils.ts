@@ -363,14 +363,22 @@ export function sampleEdgesPoints(uses: readonly { readonly edge: string }[], ed
   return pts;
 }
 
-/** Check if a planar B-rep face contains all sampled 2D points cleanly inside its outer loop and outside holes. */
-export function sampleFace2DContains(
+export interface Face2DContainmentReport {
+  readonly ok: boolean;
+  readonly violation?: 'no-outer-loop' | 'outside-outer' | 'outer-margin' | 'inside-hole' | 'hole-margin';
+  readonly minOuterClearanceMM: number;
+  readonly minHoleClearanceMM: number;
+  readonly minMarginMM: number;
+}
+
+/** Inspect 2D footprint containment against a planar B-rep face's outer boundary and inner cutout/louver holes. */
+export function inspectFace2DContainment(
   brep: Brep,
   face: BrepFace,
   frame: Frame3D,
   samples: readonly XY[],
   minMargin: number,
-): boolean {
+): Face2DContainmentReport {
   const edges = new Map(brep.edges.map(e => [e.id, e]));
   const coedges = new Map(brep.coedges.map(c => [c.id, c]));
   const loops = new Map(brep.loops.map(l => [l.id, l]));
@@ -393,7 +401,15 @@ export function sampleFace2DContains(
   };
 
   const outerId = face.loops.find(id => loops.get(id)?.kind === 'outer');
-  if (!outerId) return false;
+  if (!outerId) {
+    return {
+      ok: false,
+      violation: 'no-outer-loop',
+      minOuterClearanceMM: -Infinity,
+      minHoleClearanceMM: Infinity,
+      minMarginMM: minMargin,
+    };
+  }
   const outerPoly = sampleLoopPoly(outerId);
   const holePolys = face.loops.filter(id => loops.get(id)?.kind === 'inner').map(sampleLoopPoly);
 
@@ -420,14 +436,45 @@ export function sampleFace2DContains(
     return best;
   };
 
+  let minOuterClearanceMM = Infinity;
+  let minHoleClearanceMM = Infinity;
   for (const pt of samples) {
-    if (!pointInPoly(pt, outerPoly)) return false;
-    if (distPointToPoly(pt, outerPoly) < minMargin) return false;
+    const inOuter = pointInPoly(pt, outerPoly);
+    const dOuter = distPointToPoly(pt, outerPoly);
+    const cOuter = inOuter ? dOuter : -dOuter;
+    if (cOuter < minOuterClearanceMM) minOuterClearanceMM = cOuter;
     for (const h of holePolys) {
-      if (pointInPoly(pt, h) || distPointToPoly(pt, h) < minMargin) return false;
+      const inHole = pointInPoly(pt, h);
+      const dHole = distPointToPoly(pt, h);
+      const cHole = inHole ? -dHole : dHole;
+      if (cHole < minHoleClearanceMM) minHoleClearanceMM = cHole;
     }
   }
-  return true;
+
+  let violation: Face2DContainmentReport['violation'];
+  if (minOuterClearanceMM < 0) violation = 'outside-outer';
+  else if (minHoleClearanceMM < 0) violation = 'inside-hole';
+  else if (minOuterClearanceMM < minMargin) violation = 'outer-margin';
+  else if (minHoleClearanceMM < minMargin) violation = 'hole-margin';
+
+  return {
+    ok: violation === undefined,
+    ...(violation ? { violation } : {}),
+    minOuterClearanceMM,
+    minHoleClearanceMM,
+    minMarginMM: minMargin,
+  };
+}
+
+/** Check if a planar B-rep face contains all sampled 2D points cleanly inside its outer loop and outside holes. */
+export function sampleFace2DContains(
+  brep: Brep,
+  face: BrepFace,
+  frame: Frame3D,
+  samples: readonly XY[],
+  minMargin: number,
+): boolean {
+  return inspectFace2DContainment(brep, face, frame, samples, minMargin).ok;
 }
 
 /**

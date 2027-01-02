@@ -980,6 +980,119 @@ export async function evaluatePreviewAsync(
 export type PartSlot = 'part' | 'check' | 'refs' | 'agent' | 'proposal-display' | 'read' | 'probe';
 /** Another part's bodies on their own (instances: not through the main part's cache). */
 const lastParts = new Map<PartSlot, CadPartSnapshot>();
+const lastPartDocs = new Map<PartSlot, StudioDoc>();
+const PROBE_SEED_RING_LIMIT = 12;
+const probeSeedRing: { readonly doc: StudioDoc; readonly snapshot: CadPartSnapshot }[] = [];
+const frozenJsonMemo = new WeakMap<object, string>();
+
+function getFrozenJson(obj: object): string {
+  let cached = frozenJsonMemo.get(obj);
+  if (cached === undefined) {
+    cached = JSON.stringify(obj);
+    frozenJsonMemo.set(obj, cached);
+  }
+  return cached;
+}
+
+function hasTypedArrayDeep(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false;
+  if (ArrayBuffer.isView(val)) return true;
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      if (hasTypedArrayDeep(val[i])) return true;
+    }
+    return false;
+  }
+  for (const v of Object.values(val as Record<string, unknown>)) {
+    if (hasTypedArrayDeep(v)) return true;
+  }
+  return false;
+}
+
+function rememberProbeSeed(doc: StudioDoc, snapshot: CadPartSnapshot): void {
+  for (let i = probeSeedRing.length - 1; i >= 0; i--) {
+    if (probeSeedRing[i].snapshot === snapshot || probeSeedRing[i].doc.nodes.length === doc.nodes.length) {
+      probeSeedRing.splice(i, 1);
+    }
+  }
+  probeSeedRing.push({ doc, snapshot });
+  while (probeSeedRing.length > PROBE_SEED_RING_LIMIT) {
+    probeSeedRing.shift();
+  }
+}
+
+function findBestProbeSeed(doc: StudioDoc): { snapshot: CadPartSnapshot; doc: StudioDoc; matchedNodes: number } | null {
+  let bestSnapshot: CadPartSnapshot | null = null;
+  let bestDoc: StudioDoc | null = null;
+  let bestMatch = 0;
+
+  const consider = (candDoc: StudioDoc | null | undefined, candSnap: CadPartSnapshot | null | undefined): void => {
+    if (!candDoc || !candSnap) return;
+    const m = matchingPrefixNodeCount(doc, candDoc);
+    if (m > bestMatch) {
+      bestMatch = m;
+      bestSnapshot = candSnap;
+      bestDoc = candDoc;
+    }
+  };
+
+  consider(lastPartDocs.get('probe'), lastParts.get('probe'));
+  for (let i = probeSeedRing.length - 1; i >= 0; i--) {
+    consider(probeSeedRing[i].doc, probeSeedRing[i].snapshot);
+    if (bestMatch === doc.nodes.length) break;
+  }
+  const sKey = structureKeyOf(doc);
+  const exactHit = seedByStructure.get(sKey);
+  if (exactHit) consider(exactHit.doc, exactHit.snapshot);
+  consider(lastDoc, last);
+  if (bestMatch < doc.nodes.length) {
+    for (const [k, entry] of seedByStructure) {
+      if (k === sKey) continue;
+      consider(entry.doc, entry.snapshot);
+      if (bestMatch === doc.nodes.length) break;
+    }
+  }
+  return bestSnapshot && bestDoc && bestMatch > 0
+    ? { snapshot: bestSnapshot, doc: bestDoc, matchedNodes: bestMatch }
+    : null;
+}
+
+function reuseFrozenPrefixFeatures<TPart extends { readonly parameters?: Record<string, number>; readonly features: readonly unknown[] }>(
+  part: TPart,
+  seedSnapshot: CadPartSnapshot,
+): TPart {
+  const seedFeatures = seedSnapshot.document.features;
+  const curFeatures = part.features as { readonly id?: string; readonly kind?: string }[];
+  if (seedFeatures.length === 0 || curFeatures.length === 0) return part;
+  if (JSON.stringify(part.parameters ?? {}) !== getFrozenJson((seedSnapshot.document.parameters ?? {}) as object)) {
+    return part;
+  }
+  for (let i = 0; i < curFeatures.length; i++) {
+    const k = curFeatures[i]?.kind;
+    if (k === 'weld-bead' || k === 'loft') return part;
+  }
+  for (let i = 0; i < seedFeatures.length; i++) {
+    const k = seedFeatures[i]?.kind;
+    if (k === 'weld-bead' || k === 'loft') return part;
+  }
+  const limit = Math.min(curFeatures.length, seedFeatures.length);
+  let matched = 0;
+  for (let i = 0; i < limit; i++) {
+    const cur = curFeatures[i];
+    const seedFeat = seedFeatures[i];
+    if (!cur || !seedFeat || cur.id !== seedFeat.id || cur.kind !== seedFeat.kind) break;
+    if (hasTypedArrayDeep(cur)) break;
+    if (JSON.stringify(cur) !== getFrozenJson(seedFeat as unknown as object)) break;
+    matched++;
+  }
+  if (matched === 0) return part;
+  const merged = part.features.slice();
+  for (let i = 0; i < matched; i++) {
+    merged[i] = seedFeatures[i];
+  }
+  return { ...part, features: merged };
+}
+
 function finalizePartResult(doc: StudioDoc, snapshot: CadPartSnapshot, result: Extract<EvalResult, { ok: true }>, slot: PartSlot, screwWinding?: number): EvalResult {
   if (screwWinding !== undefined) result.checkedScrewWinding = screwWinding;
   if (slot === 'proposal-display' && result.bodies.length === 1) refineBodiesViaRegistry(result.bodies, snapshot, doc, 'smooth-turn', 'screw');
@@ -993,11 +1106,22 @@ export function evaluatePart(doc: StudioDoc, revision: number, quality = 8, slot
     doc = skeletonsNow(doc);
     const slotLast = lastParts.get(slot);
     const snapshot = snapshotForDoc(doc, () => {
+      if (slot === 'probe') {
+        const probeSeed = findBestProbeSeed(doc);
+        const probeOpts = options ? { ...PROFILED, ...options } : PROFILED;
+        return partSnapshot(doc, part => {
+          if (!probeSeed) return evaluateCadPart(part, undefined, probeOpts);
+          const reusedPart = reuseFrozenPrefixFeatures(part, probeSeed.snapshot);
+          return reevaluate(probeSeed.snapshot, { document: reusedPart }, probeOpts);
+        });
+      }
       const seed = slotLast ?? last ?? lastPreview.preview ?? null;
       return partSnapshot(doc, part => seed ? reevaluate(seed, { document: part }, options) : evaluateCadPart(part, undefined, options));
     }, options);
     if (screwWinding !== undefined) requireScrewWindingOutput(doc, snapshot, screwWinding);
     lastParts.set(slot, snapshot);
+    lastPartDocs.set(slot, doc);
+    if (slot === 'probe') { rememberSeed(doc, snapshot); rememberProbeSeed(doc, snapshot); }
     const result = partResult(doc, snapshot, revision, quality, shopRows, t0, options);
     return finalizePartResult(doc, snapshot, result, slot, screwWinding);
   } catch (cause) {
@@ -1238,7 +1362,13 @@ function boxOf(vs: readonly { point: readonly number[] }[], m: readonly number[]
 
 /** The part's bodies as B-reps, keyed as the studio keys them (for exact views: chat/views.ts). */
 export function partBreps(doc: StudioDoc): { key: string; brep: Brep }[] {
-  return snapshotOf(doc).outputs.map(o => ({ key: bodyKeyOf(o.id, doc.nodes), brep: o.brep }));
+  const resolved = skeletonsNow(doc);
+  const key = geometrySnapshotKey(resolved) + pluginEvaluationKeySuffix(resolved);
+  const cached = !bearingContextOf(resolved)
+    ? (partSnapshotCache.get(key) ?? originSnapshots.get(key))
+    : undefined;
+  const snap = cached ?? snapshotForDoc(resolved, () => snapshotOf(resolved));
+  return snap.outputs.map(o => ({ key: bodyKeyOf(o.id, doc.nodes), brep: o.brep }));
 }
 
 /**
@@ -1750,7 +1880,7 @@ const placedKept = new Map<string, { placed: CadPartSnapshot; origin?: CadPartSn
 /** Forget the placed parts' snapshots (tests: an export from nothing to compare the reused one with). */
 export function forgetPlacedOutputs(): void { placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 /** Forget every kept snapshot — the main part's, the previews', the other parts', the placed parts' (tests: an evaluation from nothing, O11's oracle). */
-export function forgetSnapshots(): void { last = null; lastDoc = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
+export function forgetSnapshots(): void { last = null; lastDoc = null; lastPreview.preview = null; lastPreview.section = null; lastParts.clear(); lastPartDocs.clear(); probeSeedRing.length = 0; partSnapshotCache.clear(); seedByStructure.clear(); lastBase = null; lastPlaced = null; placedKept.clear(); originSnapshots.clear(); originSnapshotHits = 0; originSnapshotMisses = 0; }
 const rigidPlacedOutputsCache = new WeakMap<CadPartSnapshot, Map<string, CadPartSnapshot['outputs']>>();
 const RIGID_PLACED_PER_ORIGIN_LIMIT = 32;
 

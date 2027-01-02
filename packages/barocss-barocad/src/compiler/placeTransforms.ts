@@ -1,3 +1,4 @@
+import { measureEmittedTargetStructuralFootprint } from './textHostFaceHelper.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   diagnoseStatementIdentifierError,
@@ -33,6 +34,7 @@ export type MirrorPlane = 'xy' | 'xz' | 'yz';
 export interface Aabb3Tuple {
   readonly min: [number, number, number];
   readonly max: [number, number, number];
+  readonly cornerRadius?: number;
 }
 
 const PLACE_STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -743,6 +745,7 @@ export function emitScopedBodyWithMirror(
         side: 'solid',
         color: rec.color,
         material: rec.material,
+        ...(rec.importAlias ? { importAlias: rec.importAlias } : {}),
         ...(hasInstRot && scope.instanceRot ? { emittedRot: scope.instanceRot } : {}),
         emittedMirror: scope.instanceMirror,
       });
@@ -790,6 +793,7 @@ export function emitScopedBodyWithMirror(
     ...(decalTargetNodeIdx !== undefined ? { decalTargetNodeIdx } : {}),
     ...(decalScaleTicks ? { decalScaleTicks } : {}),
     ...(decalText ? { decalText } : {}),
+    ...(rec.importAlias ? { importAlias: rec.importAlias } : {}),
     ...(hasInstRot && scope.instanceRot ? { emittedRot: scope.instanceRot } : {}),
     ...(scope.instanceMirror ? { emittedMirror: scope.instanceMirror } : {}),
   });
@@ -838,35 +842,8 @@ export function measureEmittedTargetAabb(
   emittedBodies: ReadonlyMap<string, BodyRecord>,
   sliceCtx: SliceEvaluatorContext,
   prefix: string,
-): Aabb3Tuple | null {
-  const childPrefix = `${prefix}.`;
-  const structural: BodyRecord[] = [];
-  const decals: BodyRecord[] = [];
-  for (const [key, rec] of emittedBodies) {
-    if (key !== prefix && !key.startsWith(childPrefix)) continue;
-    if (rec.decalOf || rec.decalTargetNodeIdx !== undefined) {
-      decals.push(rec);
-    } else {
-      structural.push(rec);
-    }
-  }
-  const pool = structural.length > 0 ? structural : decals;
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const rec of pool) {
-    const sliced = sliceCtx.evaluateTargetSlice(rec.nodeIdx, rec.side ?? 'solid');
-    if (!sliced.ok) continue;
-    const box = computeAabbFromSliceBody(sliced.body);
-    if (!box) continue;
-    if (box.min[0] < minX) minX = box.min[0];
-    if (box.min[1] < minY) minY = box.min[1];
-    if (box.min[2] < minZ) minZ = box.min[2];
-    if (box.max[0] > maxX) maxX = box.max[0];
-    if (box.max[1] > maxY) maxY = box.max[1];
-    if (box.max[2] > maxZ) maxZ = box.max[2];
-  }
-  if (!Number.isFinite(minX)) return null;
-  return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
+): (Aabb3Tuple & { readonly cornerRadius?: number }) | null {
+  return measureEmittedTargetStructuralFootprint(emittedBodies, sliceCtx, prefix);
 }
 
 /**
@@ -958,10 +935,11 @@ export function resolvePlaceOnAt(
     const ox = scopeOffset?.[0] ?? 0;
     const oy = scopeOffset?.[1] ?? 0;
     const oz = scopeOffset?.[2] ?? 0;
-    const localTarget: Aabb3Tuple = ox !== 0 || oy !== 0 || oz !== 0
+    const localTarget = ox !== 0 || oy !== 0 || oz !== 0
       ? {
-          min: [targetAabb.min[0] - ox, targetAabb.min[1] - oy, targetAabb.min[2] - oz],
-          max: [targetAabb.max[0] - ox, targetAabb.max[1] - oy, targetAabb.max[2] - oz],
+          min: [targetAabb.min[0] - ox, targetAabb.min[1] - oy, targetAabb.min[2] - oz] as [number, number, number],
+          max: [targetAabb.max[0] - ox, targetAabb.max[1] - oy, targetAabb.max[2] - oz] as [number, number, number],
+          ...(targetAabb.cornerRadius !== undefined ? { cornerRadius: targetAabb.cornerRadius } : {}),
         }
       : targetAabb;
     const explicitAt = pl.atRaw !== undefined ? baseAt : undefined;

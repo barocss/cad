@@ -10,67 +10,131 @@ function finite(value: number): number {
   return value;
 }
 
-/** Local basis and analytic derivatives in ORIGINAL knot units. */
-function basisD1(knots: number[], degree: number, count: number, parameter: number) {
-  const left = knots[degree], right = knots[count];
-  if (!Number.isFinite(parameter) || parameter < left || parameter > right) throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
-  if (parameter > left && parameter < right) {
-    let multiplicity = 0;
-    for (const knot of knots) if (knot === parameter) multiplicity++;
-    if (degree - multiplicity < 1) throw new KernelError('First derivative is not defined at an exact C0 interior knot', { code: 'DERIVATIVE' });
+// Preallocated scratch buffers for zero-allocation NURBS basisD1 evaluation (#6487).
+let _d1ValuesU = new Float64Array(16);
+let _d1DerivsU = new Float64Array(16);
+let _d1UOwner: object | null = null;
+let _d1LowerU = new Float64Array(16);
+let _d1DlU = new Float64Array(16);
+let _d1DrU = new Float64Array(16);
+
+let _d1ValuesV = new Float64Array(16);
+let _d1DerivsV = new Float64Array(16);
+let _d1LowerV = new Float64Array(16);
+let _d1DlV = new Float64Array(16);
+let _d1DrV = new Float64Array(16);
+
+function ensureD1Cap(degree: number): void {
+  const need = degree + 1;
+  if (_d1ValuesU.length < need) {
+    let cap = _d1ValuesU.length;
+    while (cap < need) cap *= 2;
+    _d1ValuesU = new Float64Array(cap);
+    _d1DerivsU = new Float64Array(cap);
+    _d1LowerU = new Float64Array(cap);
+    _d1DlU = new Float64Array(cap);
+    _d1DrU = new Float64Array(cap);
+    _d1ValuesV = new Float64Array(cap);
+    _d1DerivsV = new Float64Array(cap);
+    _d1LowerV = new Float64Array(cap);
+    _d1DlV = new Float64Array(cap);
+    _d1DrV = new Float64Array(cap);
+  }
+}
+
+/** Local basis and analytic derivatives in ORIGINAL knot units into caller-owned TypedArrays (bit-identical IEEE-754 order). */
+function basisD1Into(
+  knots: ArrayLike<number>,
+  degree: number,
+  count: number,
+  parameter: number,
+  left: number,
+  right: number,
+  scale: number,
+  hintSpan: number,
+  values: Float64Array,
+  derivatives: Float64Array,
+  lower: Float64Array,
+  dl: Float64Array,
+  dr: Float64Array,
+): number {
+  if (!Number.isFinite(parameter) || parameter < left || parameter > right) {
+    throw new KernelError('Parameter is outside the knot domain', { code: 'INPUT' });
   }
   let span = count - 1;
   if (parameter !== right) {
-    let low = degree, high = count;
-    while (high - low > 1) {
-      const mid = Math.floor((low + high) / 2);
-      if (knots[mid] <= parameter) low = mid;
-      else high = mid;
+    if (hintSpan >= degree && hintSpan < count && knots[hintSpan] <= parameter && parameter < knots[hintSpan + 1]) {
+      span = hintSpan;
+    } else {
+      let low = degree, high = count;
+      while (high - low > 1) {
+        const mid = (low + high) >> 1;
+        if (knots[mid] <= parameter) low = mid;
+        else high = mid;
+      }
+      span = low;
     }
-    span = low;
+    if (parameter > left && knots[span] === parameter && knots[span - degree + 1] === parameter) {
+      throw new KernelError('First derivative is not defined at an exact C0 interior knot', { code: 'DERIVATIVE' });
+    }
   }
-  // Match the established point evaluator's stabilized distance arithmetic.
-  const scale = Math.max(1, Math.abs(left), Math.abs(right));
-  const distance = (a: number, b: number) => {
-    const delta = a - b;
-    const result = finite(Number.isFinite(delta) ? delta / scale : a / scale - b / scale);
-    if (a !== b && result === 0) throw new KernelError('Derivative knot distance is not representable', { code: 'NUMERICAL' });
-    return result;
-  };
-  const values = Array<number>(degree + 1).fill(0);
-  const dl = Array<number>(degree + 1).fill(0), dr = Array<number>(degree + 1).fill(0);
+
   values[0] = 1;
-  let lower = [1];
+  lower[0] = 1;
   for (let level = 1; level <= degree; level++) {
-    if (level === degree) lower = values.slice(0, level);
-    dl[level] = distance(parameter, knots[span + 1 - level]);
-    dr[level] = distance(knots[span + level], parameter);
+    if (level === degree) {
+      for (let i = 0; i < level; i++) lower[i] = values[i];
+    }
+    const kl = knots[span + 1 - level];
+    const dLeftRaw = parameter - kl;
+    const dLeft = finite(Number.isFinite(dLeftRaw) ? dLeftRaw / scale : parameter / scale - kl / scale);
+    if (parameter !== kl && dLeft === 0) throw new KernelError('Derivative knot distance is not representable', { code: 'NUMERICAL' });
+    dl[level] = dLeft;
+
+    const kr = knots[span + level];
+    const dRightRaw = kr - parameter;
+    const dRight = finite(Number.isFinite(dRightRaw) ? dRightRaw / scale : kr / scale - parameter / scale);
+    if (kr !== parameter && dRight === 0) throw new KernelError('Derivative knot distance is not representable', { code: 'NUMERICAL' });
+    dr[level] = dRight;
+
     let saved = 0;
     for (let index = 0; index < level; index++) {
-      const denominator = finite(dr[index + 1] + dl[level - index]);
+      const drVal = dr[index + 1];
+      const dlVal = dl[level - index];
+      const denominator = finite(drVal + dlVal);
       const previous = values[index];
-      const rf = denominator === 0 ? 0 : finite(dr[index + 1] / denominator);
-      const lf = denominator === 0 ? 0 : finite(dl[level - index] / denominator);
+      const rf = denominator === 0 ? 0 : finite(drVal / denominator);
+      const lf = denominator === 0 ? 0 : finite(dlVal / denominator);
       values[index] = finite(saved + rf * previous);
       saved = finite(lf * previous);
     }
     values[level] = saved;
   }
+
   const start = span - degree;
-  const term = (value: number, a: number, b: number) => {
-    if (a === b || value === 0) return 0;
-    const delta = b - a;
-    // Divide in this order: no overflowing reciprocal or normalized derivative.
-    return finite(Number.isFinite(delta) ? degree * value / delta :
-      (degree * value / scale) / finite(b / scale - a / scale));
-  };
-  const derivatives = values.map((_, index) => {
+  for (let index = 0; index <= degree; index++) {
     const pole = start + index;
-    const first = index === 0 ? 0 : term(lower[index - 1], knots[pole], knots[pole + degree]);
-    const second = index === degree ? 0 : term(lower[index], knots[pole + 1], knots[pole + degree + 1]);
-    return finite(first - second);
-  });
-  return { start, values, derivatives };
+    let first = 0;
+    if (index !== 0) {
+      const val = lower[index - 1];
+      const a = knots[pole], b = knots[pole + degree];
+      if (a !== b && val !== 0) {
+        const delta = b - a;
+        first = finite(Number.isFinite(delta) ? degree * val / delta : (degree * val / scale) / finite(b / scale - a / scale));
+      }
+    }
+    let second = 0;
+    if (index !== degree) {
+      const val = lower[index];
+      const a = knots[pole + 1], b = knots[pole + degree + 1];
+      if (a !== b && val !== 0) {
+        const delta = b - a;
+        second = finite(Number.isFinite(delta) ? degree * val / delta : (degree * val / scale) / finite(b / scale - a / scale));
+      }
+    }
+    derivatives[index] = finite(first - second);
+  }
+  return start;
 }
 
 function add(sum: Point, pole: Point, factor: number) {
@@ -91,66 +155,198 @@ function quotientAxis(sum: Point, weightD1: number, point: Point, weight: number
 /** Endpoints use the interior span; exact C0 knots reject. Zero tangents are valid. */
 export function evaluateCurveD1(curve: Curve, parameter: number): CurveD1Result {
   validateCurve(curve);
-  return curveD1(curve, parameter, constantAxes(curve));
+  const constant = constantAxes(curve);
+  const deg = curve.degree, n = curve.controlPoints.length;
+  const left = curve.knots[deg], right = curve.knots[n];
+  const scale = Math.max(1, Math.abs(left), Math.abs(right));
+  return curveD1WithHint(curve, parameter, constant, left, right, scale, deg);
 }
 /** `evaluateCurveD1` for one curve, validated once: the same arithmetic, bit for bit. */
 export function curveD1Evaluator(curve: Curve): (parameter: number) => CurveD1Result {
   validateCurve(curve);
   const constant = constantAxes(curve);
-  return parameter => curveD1(curve, parameter, constant);
+  const deg = curve.degree, n = curve.controlPoints.length;
+  const left = curve.knots[deg], right = curve.knots[n];
+  const scale = Math.max(1, Math.abs(left), Math.abs(right));
+  let hintSpan = deg;
+  return parameter => {
+    const res = curveD1WithHint(curve, parameter, constant, left, right, scale, hintSpan);
+    hintSpan = _lastSpanU;
+    return res;
+  };
 }
+let _lastSpanU = 0;
+let _lastSpanV = 0;
+
 /** Which coordinates every pole shares (restored exactly, with no derivative). */
 function constantAxes(curve: Curve): boolean[] {
   return [0, 1, 2].map(axis => curve.controlPoints.every(pole => Object.is(pole[axis], curve.controlPoints[0][axis])));
 }
-function curveD1(curve: Curve, parameter: number, constant: readonly boolean[]): CurveD1Result {
-  const basis = basisD1(curve.knots, curve.degree, curve.controlPoints.length, parameter);
-  const sum: Point = [0, 0, 0], sumD1: Point = [0, 0, 0];
+function curveD1WithHint(
+  curve: Curve,
+  parameter: number,
+  constant: readonly boolean[],
+  left: number,
+  right: number,
+  scale: number,
+  hintSpan: number,
+): CurveD1Result {
+  const deg = curve.degree, n = curve.controlPoints.length;
+  ensureD1Cap(deg);
+  _d1UOwner = null;
+  const start = basisD1Into(
+    curve.knots, deg, n, parameter, left, right, scale, hintSpan,
+    _d1ValuesU, _d1DerivsU, _d1LowerU, _d1DlU, _d1DrU,
+  );
+  _lastSpanU = start + deg;
+  let sx = 0, sy = 0, sz = 0;
+  let dx = 0, dy = 0, dz = 0;
   let weight = 0, weightD1 = 0;
-  for (let i = 0; i < basis.values.length; i++) {
-    const pole = basis.start + i;
-    const factor = finite(basis.values[i] * curve.weights[pole]);
-    const dFactor = finite(basis.derivatives[i] * curve.weights[pole]);
-    weight = finite(weight + factor); weightD1 = finite(weightD1 + dFactor);
-    add(sum, curve.controlPoints[pole], factor); add(sumD1, curve.controlPoints[pole], dFactor);
+  const pts = curve.controlPoints;
+  const ws = curve.weights;
+  for (let i = 0; i <= deg; i++) {
+    const pole = start + i;
+    const w = ws[pole];
+    const factor = finite(_d1ValuesU[i] * w);
+    const dFactor = finite(_d1DerivsU[i] * w);
+    weight = finite(weight + factor);
+    weightD1 = finite(weightD1 + dFactor);
+    const p = pts[pole];
+    sx = finite(sx + finite(factor * p[0]));
+    sy = finite(sy + finite(factor * p[1]));
+    sz = finite(sz + finite(factor * p[2]));
+    dx = finite(dx + finite(dFactor * p[0]));
+    dy = finite(dy + finite(dFactor * p[1]));
+    dz = finite(dz + finite(dFactor * p[2]));
   }
-  const point = project(sum, weight), derivative = quotient(sumD1, weightD1, point, weight);
-  // Finish every legacy quotient with its legacy point before restoring constants.
-  for (let axis = 0; axis < 3; axis++) if (constant[axis]) { point[axis] = curve.controlPoints[0][axis]; derivative[axis] = 0; }
+  if (!Number.isFinite(weight) || weight <= 0) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
+  const px = finite(sx / weight), py = finite(sy / weight), pz = finite(sz / weight);
+  const qx = finite(finite(dx - finite(weightD1 * px)) / weight);
+  const qy = finite(finite(dy - finite(weightD1 * py)) / weight);
+  const qz = finite(finite(dz - finite(weightD1 * pz)) / weight);
+  const point: Point = [px, py, pz];
+  const derivative: Point = [qx, qy, qz];
+  for (let axis = 0; axis < 3; axis++) if (constant[axis]) { point[axis] = pts[0][axis]; derivative[axis] = 0; }
   return { point, derivative };
 }
 
 /** Original U/V partials, without normalization or a surface regularity claim. */
 export function evaluateSurfaceD1(surface: Surface, u: number, v: number): SurfaceD1Result {
   validateSurface(surface);
-  return surfaceD1(surface, u, v, surfaceConstantAxes(surface));
+  const constant = surfaceConstantAxes(surface);
+  const du = surface.degreeU, dv = surface.degreeV;
+  const nu = surface.controlPoints.length, nv = surface.controlPoints[0].length;
+  const leftU = surface.knotsU[du], rightU = surface.knotsU[nu];
+  const leftV = surface.knotsV[dv], rightV = surface.knotsV[nv];
+  const scaleU = Math.max(1, Math.abs(leftU), Math.abs(rightU));
+  const scaleV = Math.max(1, Math.abs(leftV), Math.abs(rightV));
+  _d1UOwner = null;
+  return surfaceD1WithHint(surface, u, v, constant, leftU, rightU, scaleU, leftV, rightV, scaleV, du, dv, false, 0);
 }
 /** `evaluateSurfaceD1` for one surface, validated once: the same arithmetic, bit for bit (K8, D185). */
 export function surfaceD1Evaluator(surface: Surface): (u: number, v: number) => SurfaceD1Result {
   validateSurface(surface);
   const constant = surfaceConstantAxes(surface);
-  return (u, v) => surfaceD1(surface, u, v, constant);
+  const du = surface.degreeU, dv = surface.degreeV;
+  const nu = surface.controlPoints.length, nv = surface.controlPoints[0].length;
+  const leftU = surface.knotsU[du], rightU = surface.knotsU[nu];
+  const leftV = surface.knotsV[dv], rightV = surface.knotsV[nv];
+  const scaleU = Math.max(1, Math.abs(leftU), Math.abs(rightU));
+  const scaleV = Math.max(1, Math.abs(leftV), Math.abs(rightV));
+  let hintSpanU = du, hintSpanV = dv;
+  let lastU = NaN, lastStartU = 0;
+  const owner = {};
+  return (u, v) => {
+    const reuseU = _d1UOwner === owner && u === lastU;
+    const res = surfaceD1WithHint(surface, u, v, constant, leftU, rightU, scaleU, leftV, rightV, scaleV, hintSpanU, hintSpanV, reuseU, lastStartU);
+    if (!reuseU) {
+      _d1UOwner = owner;
+      lastU = u;
+      lastStartU = _lastSpanU - du;
+      hintSpanU = _lastSpanU;
+    }
+    hintSpanV = _lastSpanV;
+    return res;
+  };
 }
 /** Which coordinates every pole shares (restored exactly, with no derivative). */
 function surfaceConstantAxes(surface: Surface): boolean[] {
   return [0, 1, 2].map(axis => { const coordinate = surface.controlPoints[0][0][axis]; return surface.controlPoints.every(row => row.every(pole => Object.is(pole[axis], coordinate))); });
 }
-function surfaceD1(surface: Surface, u: number, v: number, constant: readonly boolean[]): SurfaceD1Result {
-  const bu = basisD1(surface.knotsU, surface.degreeU, surface.controlPoints.length, u);
-  const bv = basisD1(surface.knotsV, surface.degreeV, surface.controlPoints[0].length, v);
-  const sum: Point = [0, 0, 0], su: Point = [0, 0, 0], sv: Point = [0, 0, 0];
+function surfaceD1WithHint(
+  surface: Surface,
+  u: number,
+  v: number,
+  constant: readonly boolean[],
+  leftU: number,
+  rightU: number,
+  scaleU: number,
+  leftV: number,
+  rightV: number,
+  scaleV: number,
+  hintSpanU: number,
+  hintSpanV: number,
+  reuseU: boolean,
+  cachedStartU: number,
+): SurfaceD1Result {
+  const degU = surface.degreeU, degV = surface.degreeV;
+  const pts = surface.controlPoints, ws = surface.weights;
+  const nu = pts.length, nv = pts[0].length;
+  ensureD1Cap(degU > degV ? degU : degV);
+  if (!reuseU) _d1UOwner = null;
+  const startU = reuseU ? cachedStartU : basisD1Into(
+    surface.knotsU, degU, nu, u, leftU, rightU, scaleU, hintSpanU,
+    _d1ValuesU, _d1DerivsU, _d1LowerU, _d1DlU, _d1DrU,
+  );
+  if (!reuseU) _lastSpanU = startU + degU;
+  const startV = basisD1Into(
+    surface.knotsV, degV, nv, v, leftV, rightV, scaleV, hintSpanV,
+    _d1ValuesV, _d1DerivsV, _d1LowerV, _d1DlV, _d1DrV,
+  );
+  _lastSpanV = startV + degV;
+  let sx = 0, sy = 0, sz = 0;
+  let sux = 0, suy = 0, suz = 0;
+  let svx = 0, svy = 0, svz = 0;
   let weight = 0, wu = 0, wv = 0;
-  for (let i = 0; i < bu.values.length; i++) for (let j = 0; j < bv.values.length; j++) {
-    const row = bu.start + i, column = bv.start + j, w = surface.weights[row][column];
-    const f = finite(bu.values[i] * bv.values[j] * w);
-    const fu = finite(bu.derivatives[i] * bv.values[j] * w);
-    const fv = finite(bu.values[i] * bv.derivatives[j] * w);
-    weight = finite(weight + f); wu = finite(wu + fu); wv = finite(wv + fv);
-    const pole = surface.controlPoints[row][column];
-    add(sum, pole, f); add(su, pole, fu); add(sv, pole, fv);
+  for (let i = 0; i <= degU; i++) {
+    const row = startU + i;
+    const pRow = pts[row], wRow = ws[row];
+    const buVal = _d1ValuesU[i], buDer = _d1DerivsU[i];
+    for (let j = 0; j <= degV; j++) {
+      const col = startV + j;
+      const w = wRow[col];
+      const bvVal = _d1ValuesV[j], bvDer = _d1DerivsV[j];
+      const f = finite(buVal * bvVal * w);
+      const fu = finite(buDer * bvVal * w);
+      const fv = finite(buVal * bvDer * w);
+      weight = finite(weight + f);
+      wu = finite(wu + fu);
+      wv = finite(wv + fv);
+      const p = pRow[col];
+      const px = p[0], py = p[1], pz = p[2];
+      sx = finite(sx + finite(f * px));
+      sy = finite(sy + finite(f * py));
+      sz = finite(sz + finite(f * pz));
+      sux = finite(sux + finite(fu * px));
+      suy = finite(suy + finite(fu * py));
+      suz = finite(suz + finite(fu * pz));
+      svx = finite(svx + finite(fv * px));
+      svy = finite(svy + finite(fv * py));
+      svz = finite(svz + finite(fv * pz));
+    }
   }
-  const point = project(sum, weight), du = quotient(su, wu, point, weight), dv = quotient(sv, wv, point, weight);
-  for (let axis = 0; axis < 3; axis++) if (constant[axis]) { const coordinate = surface.controlPoints[0][0][axis]; point[axis] = coordinate; du[axis] = 0; dv[axis] = 0; }
+  if (!Number.isFinite(weight) || weight <= 0) throw new KernelError('Rational denominator must be positive and finite', { code: 'NUMERICAL' });
+  const px = finite(sx / weight), py = finite(sy / weight), pz = finite(sz / weight);
+  const dux = finite(finite(sux - finite(wu * px)) / weight);
+  const duy = finite(finite(suy - finite(wu * py)) / weight);
+  const duz = finite(finite(suz - finite(wu * pz)) / weight);
+  const dvx = finite(finite(svx - finite(wv * px)) / weight);
+  const dvy = finite(finite(svy - finite(wv * py)) / weight);
+  const dvz = finite(finite(svz - finite(wv * pz)) / weight);
+  const point: Point = [px, py, pz];
+  const du: Point = [dux, duy, duz];
+  const dv: Point = [dvx, dvy, dvz];
+  for (let axis = 0; axis < 3; axis++) if (constant[axis]) { const coordinate = pts[0][0][axis]; point[axis] = coordinate; du[axis] = 0; dv[axis] = 0; }
   return { point, du, dv };
 }
 

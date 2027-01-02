@@ -4242,3 +4242,32 @@ test('#6399: shaft -> keyway -> bearing preserves shaft metadata with B3-2a/B3-2
     `expected B3-2a/B3-2b total volume parity, got A=${volA}, B=${volB}`,
   );
 });
+
+test('#6563: keyway on stepped shaft or hub with transverse cross-pin/set-screw hole ignores non-axial pin holes and machines axial shaft/bore cleanly', () => {
+  // 1. Stepped shaft with transverse Ø4 pin hole + default keyway (face= omitted) cuts external shaft keyway instead of Ø4 pin hole
+  const shaftSrc = [
+    'part spindle:',
+    '  shaft sh steps=[[24, 16], [20, 36], [16, 14]] grooves=[[2, 18, 2, 24]] holes=[[4, 8, 0]] chamfer=0.8',
+    '  keyway sh w=5 depth=3',
+    'place spindle as sp0',
+  ].join('\n');
+  const explicitOuterSrc = shaftSrc.replace('keyway sh w=5 depth=3', 'keyway sh w=5 depth=3 face=outer');
+  const vDef = verifyBarocadScript(shaftSrc, { strictBrep: true, checkRoundTrip: true });
+  const vExp = verifyBarocadScript(explicitOuterSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vDef.ok, true, `#6563 shaft keyway failed: ${vDef.errors.join('; ')}`);
+  assert.equal(vExp.ok, true, vExp.errors.join('; '));
+  assert.ok(Math.abs(vDef.totalVolumeMm3 - vExp.totalVolumeMm3) <= 1e-6, 'default keyway must match explicit face=outer');
+  assert.equal(vDef.roundTripVolRelErr, 0);
+
+  // 2. Bored hub with BOTH central axial Ø16 bore AND radial Ø4 set-screw hole selects axial bore without false "has 2 bores" error
+  const hubSrc = [
+    'cylinder hub r=22 h=20 anchor=base',
+    'hole hub d=16 through=true at=[0, 0, 20]',
+    'cylinder set_pin r=2 h=26 axis=x at=[0, 0, 10]',
+    'subtract hub set_pin',
+    'keyway hub w=5 depth=2.3',
+  ].join('\n');
+  const vHub = verifyBarocadScript(hubSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vHub.ok, true, `#6563 cross-drilled hub keyway failed: ${vHub.errors.join('; ')}`);
+  assert.ok((vHub.roundTripVolRelErr ?? Infinity) <= 1e-3, `expected <= 1e-3 round-trip vol err, got ${vHub.roundTripVolRelErr}`);
+});

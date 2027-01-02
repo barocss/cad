@@ -694,3 +694,120 @@ test('groupLogicalFaces preserves logical base name for connected multi-patch va
   const openFilletRes = perFaceShell(fil, openFilletWalls, ['f.face']);
   assertStrictSolid(openFilletRes, 1);
 });
+
+test('post-extrude convex bottom fillet (`r <= wall`) supports uniform and uneven per-face shell-walls across rounded-rect, non-convex L/U, and CW profiles (#6506)', async () => {
+  const {
+    makeLShapePolygon2D,
+    makeUShapePolygon2D,
+    makeCwPolygon2D,
+    makeNonFiniteValues,
+  } = await import('./helpers/adversarial-fixtures.mjs');
+
+  // 1. Rounded-rect extrusion (`110 x 70`, `r=8`, `h=35`) + bottom fillet `r=2` + `shell-walls` (`t_side=3`, `floor_t=5` and uniform `t=4`)
+  const roundedRectSegs = [
+    { kind: 'line', start: [8, 0] },
+    { kind: 'line', start: [102, 0] },
+    { kind: 'arc', start: [102, 0], center: [102, 8], direction: 'ccw' },
+    { kind: 'line', start: [110, 8] },
+    { kind: 'line', start: [110, 62] },
+    { kind: 'arc', start: [110, 62], center: [102, 62], direction: 'ccw' },
+    { kind: 'line', start: [102, 70] },
+    { kind: 'line', start: [8, 70] },
+    { kind: 'arc', start: [8, 70], center: [8, 62], direction: 'ccw' },
+    { kind: 'line', start: [0, 62] },
+    { kind: 'line', start: [0, 8] },
+    { kind: 'arc', start: [0, 8], center: [8, 8], direction: 'ccw' },
+  ].filter((_, idx) => idx % 3 !== 1); // 8 alternating line+arc segments
+  const rrectLoop = [
+    { kind: 'line', start: [8, 0] },
+    { kind: 'arc', start: [102, 0], center: [102, 8], direction: 'ccw' },
+    { kind: 'line', start: [110, 8] },
+    { kind: 'arc', start: [110, 62], center: [102, 62], direction: 'ccw' },
+    { kind: 'line', start: [102, 70] },
+    { kind: 'arc', start: [8, 70], center: [8, 62], direction: 'ccw' },
+    { kind: 'line', start: [0, 62] },
+    { kind: 'arc', start: [0, 8], center: [8, 8], direction: 'ccw' },
+  ];
+  void roundedRectSegs;
+  const baseTrayFeatures = [
+    { id: 'sk', kind: 'sketch', profile: 'loop', segments: rrectLoop },
+    { id: 'tray', kind: 'extrude', sketch: 'sk', height: 35 },
+    {
+      id: 'fil',
+      kind: 'fillet',
+      target: 'tray',
+      radius: 2,
+      edges: Array.from({ length: 8 }, (_, k) => `tray.bottom|tray.side${k}`),
+    },
+  ];
+  const filSnap = evalPart(baseTrayFeatures);
+  const filBrep = filSnap.outputs[0].brep;
+  const filVol = brepMassProperties(filBrep, 1).volume;
+  const logicalNames = groupLogicalFaces(filBrep).groups.map(g => g.name);
+  assert.ok(logicalNames.some(n => /^fil\.face#\d+$/.test(n)), `expected indexed fil.face#k groups, got ${logicalNames.join(', ')}`);
+
+  // Non-uniform: side walls = 3 mm (inner corner r = 8 - 3 = 5 mm), floor = 5 mm (cavity depth = 35 - 5 = 30 mm)
+  const unevenWalls = Object.fromEntries(
+    logicalNames.filter(n => n !== 'tray.top').map(n => [n, n === 'tray.bottom' ? 5 : 3]),
+  );
+  const unevenOut = evalPart([
+    ...baseTrayFeatures,
+    { id: 'sh', kind: 'shell-walls', target: 'fil', open: ['tray.top'], walls: unevenWalls },
+  ]).outputs[0];
+  assertStrictSolid(unevenOut, 1);
+  // Exact inner cavity area: 104 * 64 - (4 - pi) * 5^2, height = 30
+  const expectedCavityVol = (104 * 64 - (4 - Math.PI) * 25) * 30;
+  near(brepMassProperties(unevenOut.brep, 1).volume, filVol - expectedCavityVol, 1e-3, 'uneven floor_t=5 rounded-rect filleted tray volume');
+
+  // Verify signed upward normal `[0, 0, +1]` on `sh.floor` at `z = 5`
+  const floorFace = unevenOut.brep.faces.find(f => f.name === 'sh.floor' && f.analytic?.kind === 'plane');
+  assert.ok(floorFace && floorFace.analytic?.kind === 'plane', 'expected sh.floor planar face');
+  const floorGeom = faceGeometry(floorFace);
+  assert.equal(floorGeom.kind, 'plane');
+  assert.ok(floorGeom.n[2] >= 1 - 1e-6, `expected upward sh.floor normal (+Z), got ${floorGeom.n[2]}`);
+  near(floorFace.analytic.origin[2], 5, 1e-6, 'sh.floor elevation z=5');
+
+  // Uniform `t = 4` across all kept faces (including `floor_t = 4`) via `shell-walls`
+  const uniformWalls = Object.fromEntries(logicalNames.filter(n => n !== 'tray.top').map(n => [n, 4]));
+  const uniformOut = evalPart([
+    ...baseTrayFeatures,
+    { id: 'shu', kind: 'shell-walls', target: 'fil', open: ['tray.top'], walls: uniformWalls },
+  ]).outputs[0];
+  assertStrictSolid(uniformOut, 1);
+  const expectedUniformCav = (102 * 62 - (4 - Math.PI) * 16) * 31;
+  near(brepMassProperties(uniformOut.brep, 1).volume, filVol - expectedUniformCav, 1e-3, 'uniform t=4 rounded-rect filleted tray volume');
+
+  // 2. Non-convex L-shape (`makeLShapePolygon2D`, CW-reversed via `makeCwPolygon2D`) & U-shape (`makeUShapePolygon2D`) with bottom fillet + uneven floor_t
+  for (const [tag, poly] of [
+    ['cw_l_shape', makeCwPolygon2D(makeLShapePolygon2D())],
+    ['u_channel', makeUShapePolygon2D()],
+  ]) {
+    const baseFeats = [
+      { id: 'skp', kind: 'sketch', profile: 'polygon', points: poly },
+      { id: 'ext', kind: 'extrude', sketch: 'skp', height: 24 },
+      {
+        id: 'bf',
+        kind: 'fillet',
+        target: 'ext',
+        radius: 1.0,
+        edges: Array.from({ length: poly.length }, (_, k) => `ext.bottom|ext.side${k}`),
+      },
+    ];
+    const bfBrep = evalPart(baseFeats).outputs[0].brep;
+    const gNames = groupLogicalFaces(bfBrep).groups.map(g => g.name);
+    const wMap = Object.fromEntries(gNames.filter(n => n !== 'ext.top').map(n => [n, n === 'ext.bottom' ? 3.0 : 1.5]));
+    const shRes = evalPart([
+      ...baseFeats,
+      { id: `sh_${tag}`, kind: 'shell-walls', target: 'bf', open: ['ext.top'], walls: wMap },
+    ]).outputs[0];
+    assertStrictSolid(shRes, 1);
+  }
+
+  // 3. Non-finite thickness refusal on finished history body
+  for (const bad of makeNonFiniteValues()) {
+    assert.throws(() => evalPart([
+      ...baseTrayFeatures,
+      { id: 'sh_bad', kind: 'shell-walls', target: 'fil', open: ['tray.top'], walls: { ...unevenWalls, 'tray.bottom': bad } },
+    ]));
+  }
+});

@@ -67,3 +67,22 @@ export {
   type PointCloudDisplayOptions,
   type PointCloudDisplayBuffers,
 } from './point-cloud-spatial.js';
+
+export {
+  expandBits10,
+  encodeMorton30,
+  sortMorton30InPlace,
+  buildMortonLbvh,
+  buildMortonLbvhFromBounds,
+  pointTriangleDistSqScalar,
+  kernel12RayTriangle,
+  kernel12RayTriangleFast,
+  countLbvhRayCrossingsKernel12,
+  cleanupTopologyFromFirstNewVert,
+  type MortonLbvh,
+  type MortonLbvhOptions,
+  type Kernel12Provenance,
+  type Kernel12RayResult,
+  type LocalTopologyCleanupOptions,
+  type LocalTopologyCleanupResult,
+} from './morton-lbvh.js';

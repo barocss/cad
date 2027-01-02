@@ -582,6 +582,7 @@ export interface BodyRecord {
   decalTargetNodeIdx?: number;
   decalScaleTicks?: DecalScaleTicksMeta;
   decalText?: DecalTextMeta;
+  importAlias?: string;
   emittedRot?: readonly [number, number, number];
   emittedMirror?: 'xy' | 'xz' | 'yz';
 }

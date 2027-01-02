@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { basename, extname, join, resolve } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'esbuild';
@@ -510,6 +510,30 @@ async function renderWithCpuFallback(core, compiled, bodies, views, width, heigh
   });
 }
 
+export function createFsImportResolver(baseDir) {
+  const rootDir = resolve(baseDir);
+  const realRoot = existsSync(rootDir) ? realpathSync(rootDir) : rootDir;
+  const tryReadUnderRoot = (candidate) => {
+    if (extname(candidate).toLowerCase() !== '.barocad') return undefined;
+    const rel = relative(rootDir, candidate);
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return undefined;
+    if (!existsSync(candidate) || !statSync(candidate).isFile()) return undefined;
+    const realCandidate = realpathSync(candidate);
+    const realRel = relative(realRoot, realCandidate);
+    if (!realRel || realRel.startsWith('..') || isAbsolute(realRel)) return undefined;
+    return readFileSync(realCandidate, 'utf8');
+  };
+  return (specifier, fromFile) => {
+    if (typeof specifier !== 'string' || !specifier.trim()) return undefined;
+    const directHit = tryReadUnderRoot(resolve(rootDir, specifier));
+    if (directHit !== undefined) return directHit;
+    if (typeof fromFile === 'string' && fromFile.trim()) {
+      return tryReadUnderRoot(resolve(rootDir, dirname(fromFile), specifier));
+    }
+    return undefined;
+  };
+}
+
 export async function verifyAndRenderBarocad(options) {
   const absInput = resolve(options.input);
   if (!existsSync(absInput) || !statSync(absInput).isFile()) {
@@ -521,7 +545,24 @@ export async function verifyAndRenderBarocad(options) {
   mkdirSync(outDir, { recursive: true });
 
   const source = readFileSync(absInput, 'utf8');
-  const core = options.core ?? await loadCoreModules();
+  const rawCore = options.core ?? await loadCoreModules();
+  const resolveImport = createFsImportResolver(dirname(absInput));
+  const core = typeof rawCore.compileBarocad === 'function'
+    ? {
+        ...rawCore,
+        compileBarocad: (src, docName, compileOpts) =>
+          rawCore.compileBarocad(src, docName, { resolveImport, ...compileOpts }),
+        ...(typeof rawCore.verifyBarocadScript === 'function'
+          ? {
+              verifyBarocadScript: (src, verifyOpts) =>
+                rawCore.verifyBarocadScript(src, {
+                  ...verifyOpts,
+                  compileOptions: { resolveImport, ...(verifyOpts?.compileOptions ?? {}) },
+                }),
+            }
+          : {}),
+      }
+    : rawCore;
   const warnings = [];
   const errors = [];
 

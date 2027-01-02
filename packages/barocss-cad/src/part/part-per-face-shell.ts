@@ -1,11 +1,15 @@
 // Part-level per-face Shell orchestration beyond unplaced cardinal boxes (#800).
 // Unwraps rigid/uniform-scaled `part.moved` chains to exact local recipes when present (e.g. placed
 // cardinal boxes and placed capsule/revolve stock), otherwise runs `perFaceShell` on the live B-rep.
-import { perFaceShell, groupLogicalFaces } from '../blend/per-face-shell.js';
-import { BrepError } from '../brep/brep-core.js';
-import { type BrepAffine } from '../brep/brep-transform.js';
+import { perFaceShell, perFaceExtrudedPrismHollowBrep, groupLogicalFaces } from '../blend/per-face-shell.js';
+import { BrepError, checkBrepStrict, type Brep } from '../brep/brep-core.js';
+import { withCavities } from '../brep/brep-glue.js';
+import { brepMassProperties } from '../brep/solid-mass.js';
+import { type BrepAffine, transformBrep } from '../brep/brep-transform.js';
+import { type BrokenReferenceExpectedHint } from '../brep/tnp-reference-diagnostics.js';
 import { kernelDiagnosticOf } from '../core/barocss-error.js';
 import { ExtrudedProfileLimits } from '../features/extruded-profile-solid.js';
+import { brepFromPrismatic } from '../features/prismatic-solid.js';
 import type { Point } from '../types.js';
 import { cardinalBoxOf } from '../brep/cardinal-box.js';
 import {
@@ -15,9 +19,11 @@ import {
   threeOrFourOpeningBoxShellWithWalls,
 } from './part-box-shell.js';
 import { checkExpected, expectOf } from './part-expect.js';
-import type { CadPartFeature, Part, Result, Tools } from './part-model.js';
-import { affine, brepOf, movedMass } from './part-runtime.js';
+import { finishEdges } from './part-finish.js';
+import type { CadPartFeature, Part, Result, Solid, Tools } from './part-model.js';
+import { affine, boolean, brepOf, movedMass } from './part-runtime.js';
 import { dot } from '../core/vec3.js';
+import { queryEdges } from '../brep/topology-query.js';
 
 import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
@@ -104,10 +110,120 @@ function translatePerFaceError(cause: unknown, fail: Tools['fail']): never {
  * Evaluate generalized per-face Shell (`shell-walls` with `open: string[]` or `join`).
  * Retains certified cardinal box exactness for moved boxes and exact closed-form mass for revolved parts.
  */
+const pfsLookupWall = (walls: Readonly<Record<string, number>>, faceName: string): number | undefined => {
+  if (walls[faceName] !== undefined) return walls[faceName];
+  return walls[faceName.replace(/#\d+$/, '')];
+};
+
+const pfsMapInnerFace = (at: string, bottomTag: string, topTag: string, n: string): string => {
+  const stripped = n.replace(/#\d+$/, '');
+  if (stripped === bottomTag || n === bottomTag) return `${at}.floor`;
+  if (stripped === topTag || n === topTag) return `${at}.ceiling`;
+  return `${at}.in.${stripped}`;
+};
+
+function tryFinishedHistoryPerFaceShell(
+  part: Part,
+  worldBrep: Brep,
+  walls: Readonly<Record<string, number>>,
+  openList: string[],
+  join: 'sharp' | 'arc' | undefined,
+  minT: number,
+  at: string,
+  fail: Tools['fail'],
+): Solid | null {
+  if (!part.history || part.history.base.slabs.length !== 1) return null;
+  const { base, finishes } = part.history;
+  const baseBrep = brepFromPrismatic(base, { id: `${at}_base` });
+  const baseGroups = groupLogicalFaces(baseBrep).groups;
+  const openSet = new Set(openList);
+
+  const wallValues = Object.values(walls);
+  if (!wallValues.length) return null;
+  const fallbackT = Math.min(...wallValues);
+
+  const baseWalls: Record<string, number> = {};
+  for (const g of baseGroups) {
+    if (openSet.has(g.name)) continue;
+    const w = pfsLookupWall(walls, g.name) ?? (g.faces[0]?.name ? pfsLookupWall(walls, g.faces[0].name) : undefined) ?? fallbackT;
+    baseWalls[g.name] = w;
+  }
+
+  const concaveEdges = new Set(queryEdges(baseBrep).byConvexity('concave').names());
+
+  for (const fin of finishes) {
+    if (fin.kind !== 'fillet' || fin.radii) return null;
+    for (const edgeName of fin.edges) {
+      const parts = edgeName.split('|');
+      if (parts.length !== 2) return null;
+      if (concaveEdges.has(edgeName)) return null;
+      if (parts.some(n => openSet.has(n) || openSet.has(n.replace(/#\d+$/, '')))) {
+        fail('CAPABILITY', `${edgeName} borders an open face: finish the opening's edges after the shell`);
+      }
+      const tA = baseWalls[parts[0]] ?? baseWalls[parts[0].replace(/#\d+$/, '')];
+      const tB = baseWalls[parts[1]] ?? baseWalls[parts[1].replace(/#\d+$/, '')];
+      if (tA === undefined || tB === undefined) return null;
+      // Convex outer fillet of radius r > min(tA, tB) only maps to an equal-radius inner fillet when tA == tB.
+      if (fin.size > Math.min(tA, tB) + 1e-9 && Math.abs(tA - tB) > 1e-9) return null;
+    }
+  }
+
+  const built = perFaceExtrudedPrismHollowBrep(baseBrep, baseWalls, openList, {
+    id: at,
+    join,
+    minimumThicknessMM: minT,
+  });
+  if (!built) return null;
+
+  let hollowPart: Part = { solid: { kind: 'brep', brep: built.hollowBrep } };
+
+  for (const fin of finishes) {
+    const jobs = new Map<number, string[]>();
+    for (const edgeName of fin.edges) {
+      const [pA, pB] = edgeName.split('|');
+      const tEdge = baseWalls[pA] ?? baseWalls[pA.replace(/#\d+$/, '')]!;
+      const innerR = fin.size - tEdge;
+      if (!(innerR > 1e-9)) continue;
+      const key = Math.round(innerR * 1e9) / 1e9;
+      const mappedEdge = [pfsMapInnerFace(at, built.bottomTag, built.topTag, pA), pfsMapInnerFace(at, built.bottomTag, built.topTag, pB)].sort().join('|');
+      jobs.set(key, [...(jobs.get(key) ?? []), mappedEdge]);
+    }
+    let jobIdx = 0;
+    for (const [innerR, edges] of jobs) {
+      const curHollowBrep = brepOf(hollowPart, `${at}_hollow`);
+      const known = new Set(curHollowBrep.edges.map(e => e.name));
+      if (edges.some(e => !known.has(e))) return null;
+      hollowPart = {
+        solid: finishEdges(hollowPart, edges, innerR, 'fillet', `${at}_in_${fin.id}${jobIdx ? `_${jobIdx}` : ''}`, fail),
+      };
+      jobIdx++;
+    }
+  }
+
+  const finalHollowBrep = hollowPart.solid.kind === 'brep'
+    ? transformBrep(hollowPart.solid.brep, { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], offset: [0, 0, 0] }, nm => nm.split(`${at}_in_`).join(`${at}.in.`))
+    : brepOf(hollowPart, `${at}_hollow`);
+
+  const outSolid: Solid = built.closed
+    ? { kind: 'brep', brep: withCavities(worldBrep, finalHollowBrep, { family: 'shell', id: at }) }
+    : boolean(part.solid, { kind: 'brep', brep: finalHollowBrep }, 'difference', at);
+  const outBrep = outSolid.kind === 'brep' ? outSolid.brep : brepOf({ solid: outSolid }, at);
+  if (!checkBrepStrict(outBrep).valid) return null;
+  const vOrig = brepMassProperties(worldBrep, 1).volume;
+  const vOut = brepMassProperties(outBrep, 1).volume;
+  if (!Number.isFinite(vOut) || !(vOut > 1e-6) || !(vOut < vOrig - 1e-6)) return null;
+  return outSolid;
+}
+
 export function perFaceShellOperation(
   part: Part,
   f: ShellWallsFeature,
   t: Tools,
+  uniformFallback?: (
+    tUniform: number,
+    openNames: string[],
+    expect?: ReadonlyMap<string, BrokenReferenceExpectedHint> | null,
+  ) => Result,
 ): () => Result {
   const { fail, at } = t;
   if (f.opening !== undefined || f.secondOpening !== undefined || f.thirdOpening !== undefined || f.fourthOpening !== undefined) {
@@ -182,6 +298,20 @@ export function perFaceShellOperation(
       }
       return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep: solved.brep }, ...(solved.mass ? { mass: solved.mass } : {}) }] };
     } catch (cause) {
+      // Only recover on post-extrude finished bodies (`part.history`) when `worldBrep` face/open names
+      // already passed validation (never overriding SELECTION / INPUT / REFERENCE errors).
+      const cat = cause instanceof BrepError ? (cause.details as { category?: unknown } | undefined)?.category : undefined;
+      if (part.history && !moved && cat !== 'SELECTION' && cat !== 'INPUT' && cat !== 'REFERENCE') {
+        const vals = Object.values(walls);
+        const isUniform = join === undefined && vals.length > 0 && Math.max(...vals) - Math.min(...vals) <= 1e-9;
+        if (isUniform && uniformFallback) {
+          return uniformFallback(vals[0], openList, expect);
+        }
+        const historySolid = tryFinishedHistoryPerFaceShell(part, worldBrep, walls, openList, join, minT, at, fail);
+        if (historySolid) {
+          return { kind: 'solid', parts: [{ solid: historySolid }] };
+        }
+      }
       translatePerFaceError(cause, fail);
     }
   };

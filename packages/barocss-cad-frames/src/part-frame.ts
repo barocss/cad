@@ -1263,30 +1263,68 @@ function planNotch(plan: EndsPlan, notch: FrameNotchReport, PT: MemberPlace, PO:
 
 /** Ends left square at a place. */
 function squareEnds(plan: EndsPlan, list: readonly JointEnd[], p: number): void { for (const e of list) plan.report[e.member].push({ end: endName(e.end), point: p, kind: 'square' }); }
-/** Extract rotationally symmetric circular loops `(center3D, radius)` when every loop of `P` is a full circle (#4307). */
-function circularSectionLoops(P: MemberPlace, at: Point, tol: number): { readonly center: Point; readonly radius: number }[] | null {
-  const circles: { readonly center: Point; readonly radius: number }[] = [];
-  for (const loop of [P.shape.outer, ...P.shape.holes]) {
-    if (!loop.length || !loop.every(g => g.kind === 'arc')) return null;
-    const first = loop[0] as Extract<ProfileSegmentInput, { kind: 'arc' }>;
-    const cx = first.center[0], cy = first.center[1];
-    const r = Math.hypot(first.start[0] - cx, first.start[1] - cy);
-    if (!(r > tol)) return null;
-    for (let i = 1; i < loop.length; i++) {
-      const g = loop[i] as Extract<ProfileSegmentInput, { kind: 'arc' }>;
-      if (Math.hypot(g.center[0] - cx, g.center[1] - cy) > tol) return null;
-      if (Math.abs(Math.hypot(g.start[0] - cx, g.start[1] - cy) - r) > tol) return null;
-    }
-    circles.push({ center: sectionPoint(P.F, cx - P.q[0], cy - P.q[1], at), radius: r });
+/** Detect whether a single closed profile loop is a rotationally invariant full circle `(cx, cy, r)`. */
+function fullCircleOfLoop(loop: readonly ProfileSegmentInput[], tol: number): { readonly cx: number; readonly cy: number; readonly r: number } | null {
+  if (!loop.length || !loop.every(g => g.kind === 'arc')) return null;
+  const first = loop[0] as Extract<ProfileSegmentInput, { kind: 'arc' }>;
+  const dir = first.direction ?? 'ccw';
+  const cx = first.center[0], cy = first.center[1];
+  const r = Math.hypot(first.start[0] - cx, first.start[1] - cy);
+  if (!(r > tol)) return null;
+  for (let i = 1; i < loop.length; i++) {
+    const g = loop[i] as Extract<ProfileSegmentInput, { kind: 'arc' }>;
+    if ((g.direction ?? 'ccw') !== dir) return null;
+    if (Math.hypot(g.center[0] - cx, g.center[1] - cy) > tol) return null;
+    if (Math.abs(Math.hypot(g.start[0] - cx, g.start[1] - cy) - r) > tol) return null;
   }
-  return circles;
+  return { cx, cy, r };
 }
-function sameCircularSections(PA: MemberPlace, PB: MemberPlace, at: Point, m: Point, tol: number): boolean {
-  const cA = circularSectionLoops(PA, at, tol);
-  const cB = circularSectionLoops(PB, at, tol);
-  if (!cA || !cB || cA.length !== cB.length) return false;
-  const reflectedA = cA.map(c => ({ center: add(at, reflect(sub(c.center, at), m)), radius: c.radius }));
-  return reflectedA.every(a => cB.some(b => len(sub(a.center, b.center)) <= tol && Math.abs(a.radius - b.radius) <= tol));
+/**
+ * Partition a section's outer and hole loops into rotationally symmetric full-circle loops `(center3D, radius)`
+ * (whose arbitrary 2D seam start point is invariant under circle rotation/reflection, #4307, #6548) and
+ * discrete vertices of non-circular loops.
+ */
+function partitionMitreSection(
+  P: MemberPlace,
+  at: Point,
+  tol: number,
+): { readonly circles: { readonly center: Point; readonly radius: number }[]; readonly vertices: Point[] } {
+  const circles: { readonly center: Point; readonly radius: number }[] = [];
+  const vertices: Point[] = [];
+  for (const loop of [P.shape.outer, ...P.shape.holes]) {
+    const circ = fullCircleOfLoop(loop, tol);
+    if (circ) {
+      circles.push({ center: sectionPoint(P.F, circ.cx - P.q[0], circ.cy - P.q[1], at), radius: circ.r });
+    } else {
+      for (const g of loop) {
+        vertices.push(sectionPoint(P.F, g.start[0] - P.q[0], g.start[1] - P.q[1], at));
+        if (g.kind === 'arc') vertices.push(sectionPoint(P.F, g.center[0] - P.q[0], g.center[1] - P.q[1], at));
+      }
+    }
+  }
+  return { circles, vertices };
+}
+function sectionsMatchOnMitre(PA: MemberPlace, PB: MemberPlace, at: Point, m: Point, tol: number): boolean {
+  const partA = partitionMitreSection(PA, at, tol);
+  const partB = partitionMitreSection(PB, at, tol);
+  if (partA.circles.length !== partB.circles.length || partA.vertices.length !== partB.vertices.length) return false;
+  const reflectedCirclesA = partA.circles.map(c => ({ center: add(at, reflect(sub(c.center, at), m)), radius: c.radius }));
+  const usedCircleB = new Uint8Array(partB.circles.length);
+  for (const a of reflectedCirclesA) {
+    let matched = -1;
+    for (let j = 0; j < partB.circles.length; j++) {
+      if (usedCircleB[j]) continue;
+      const b = partB.circles[j];
+      if (len(sub(a.center, b.center)) <= tol && Math.abs(a.radius - b.radius) <= tol) {
+        matched = j;
+        break;
+      }
+    }
+    if (matched < 0) return false;
+    usedCircleB[matched] = 1;
+  }
+  const reflectedVertsA = partA.vertices.map(v => add(at, reflect(sub(v, at), m)));
+  return samePoints(reflectedVertsA, partB.vertices, tol) && samePoints(partB.vertices, reflectedVertsA, tol);
 }
 /** A mitre between A (into the point) and B (out of it). */
 function mitre(plan: EndsPlan, A: JointEnd, B: JointEnd, PA: MemberPlace, PB: MemberPlace, inA: Point, inB: Point, at: Point, p: number, fail: Tools['fail']): void {
@@ -1294,7 +1332,7 @@ function mitre(plan: EndsPlan, A: JointEnd, B: JointEnd, PA: MemberPlace, PB: Me
   const vA = sectionVertices(PA, at).map(v => add(at, reflect(sub(v, at), m))), vB = sectionVertices(PB, at);
   const size = Math.max(1, ...vB.map(v => len(sub(v, at))));
   const tol = 1e-9 * size;
-  if (!samePoints(vA, vB, tol) && !sameCircularSections(PA, PB, at, m, tol)) fail('PARAMETER', `[MITRE_SECTIONS_DIFFER] point ${p}: members ${A.member} and ${B.member} would not meet face to face on the mitre (different sections, or turned differently); give a butt`);
+  if (!samePoints(vA, vB, tol) && !sectionsMatchOnMitre(PA, PB, at, m, tol)) fail('PARAMETER', `[MITRE_SECTIONS_DIFFER] point ${p}: members ${A.member} and ${B.member} would not meet face to face on the mitre (different sections, or turned differently); give a butt`);
   const deg = Math.acos(Math.min(1, cos)) * 180 / Math.PI;
   for (const [E, n, P] of [[A, m, PA], [B, scale(m, -1), PB]] as const) {
     const reach = reachOf(P, at);
