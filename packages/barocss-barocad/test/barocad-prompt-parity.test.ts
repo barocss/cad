@@ -1120,3 +1120,99 @@ test('DSL Phase 7: lexer-backed parseKvArgs, parseRenderSpec/parseMateSpecs AST,
   assert.equal(lintScript('material m preset=stainless_brushed roughness=0.3').ok, true);
   assert.equal(lintScript('material m bogus=1').ok, false);
 });
+
+test('DSL Phase 8: first-class defeature + rectangular_feature_pattern (compiler, decompiler, with, CommandSpec) and lexer-backed splitParamRhsSpec', () => {
+  // 1. defeature removes through-hole restoring exact solid volume (30*30*10 = 9000) and round-trips losslessly
+  const defSrc = 'box b size=[30,30,10]\nhole b d=4 through=true at=[0,0,0] axis=z\ndefeature b holes=6';
+  const def1 = compileBarocad(defSrc);
+  assert.equal(def1.ok, true, def1.ok ? '' : def1.errors.join('; '));
+  if (def1.ok) {
+    const ev1 = evaluateDoc(def1.doc);
+    assert.equal(ev1.ok, true);
+    if (ev1.ok) assert.ok(Math.abs((ev1.bodies[0].volume ?? 0) - 9000) < 1e-3, `expected restored vol=9000, got ${ev1.bodies[0].volume}`);
+    const dec = decompileStudioDocToBarocad(def1.doc);
+    assert.match(dec, /\bdefeature b holes=6\b/);
+    const def2 = compileBarocad(dec);
+    assert.equal(def2.ok, true, def2.ok ? '' : def2.errors.join('; '));
+    if (def2.ok) {
+      const ev2 = evaluateDoc(def2.doc);
+      assert.equal(ev2.ok, true);
+      if (ev2.ok) assert.ok(Math.abs((ev2.bodies[0].volume ?? 0) - 9000) < 1e-3);
+    }
+  }
+
+  // defeature threshold smaller than hole diameter preserves hole; `as` rename + `with` block + keep_faces
+  const defKeep = compileBarocad('box b size=[30,30,10]\nhole b d=6 through=true at=[0,0,0] axis=z\ndefeature b holes=2 as b_kept');
+  assert.equal(defKeep.ok, true, defKeep.ok ? '' : defKeep.errors.join('; '));
+  if (defKeep.ok) {
+    assert.equal(defKeep.warnings.length, 0);
+    const ev = evaluateDoc(defKeep.doc);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const expectedWithHole = 9000 - Math.PI * 3 * 3 * 10;
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - expectedWithHole) < 1e-2, `expected hole kept (${expectedWithHole}), got ${ev.bodies[0].volume}`);
+      assert.equal(defKeep.doc.bodies?.[ev.bodies[0].key]?.name, 'b_kept');
+    }
+  }
+  const defWith = compileBarocad('box b size=[30,30,10]\nhole b d=4 through=true at=[0,0,0] axis=z\nwith b:\n  defeature holes=true keep_faces=[top]');
+  assert.equal(defWith.ok, true, defWith.ok ? '' : defWith.errors.join('; '));
+
+  // Strict defeature refusals + single Line N: prefix
+  assert.equal(compileBarocad('box b size=[20,20,10]\ndefeature b').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,10]\ndefeature b holes=false').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,10]\ndefeature b holes=0').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,10]\ndefeature b holes=6:').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,10]\ndefeature b holes=6, fillets=2').ok, false);
+  const defSyntaxErr = compileBarocad('box b size=[20,20,10]\ndefeature b keep_faces=[top');
+  assert.equal(defSyntaxErr.ok, false);
+  assert.doesNotMatch(defSyntaxErr.errors[0] ?? '', /^Line \d+: Line \d+:/);
+  assert.equal(lintScript('defeature b holes=6').ok, true);
+  assert.equal(lintScript('defeature b bogus=1').ok, false);
+
+  // 2. rectangular_feature_pattern creates exact 3x2 = 6 holes with closed-form volume + lossless decompile round-trip
+  const rfpSrc = 'box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\nrectangular_feature_pattern b axis=x spacing=15 count=3 axis2=y spacing2=20 count2=2';
+  const rfp1 = compileBarocad(rfpSrc);
+  assert.equal(rfp1.ok, true, rfp1.ok ? '' : rfp1.errors.join('; '));
+  if (rfp1.ok) {
+    const ev1 = evaluateDoc(rfp1.doc);
+    assert.equal(ev1.ok, true);
+    const expectedVol = 60 * 40 * 10 - 6 * (Math.PI * 2 * 2 * 10);
+    if (ev1.ok) assert.ok(Math.abs((ev1.bodies[0].volume ?? 0) - expectedVol) < 1e-1, `expected ${expectedVol}, got ${ev1.bodies[0].volume}`);
+    const dec = decompileStudioDocToBarocad(rfp1.doc);
+    assert.match(dec, /\brectangular_feature_pattern b axis=x spacing=15 count=3 axis2=y spacing2=20 count2=2\b/);
+    const rfp2 = compileBarocad(dec);
+    assert.equal(rfp2.ok, true, rfp2.ok ? '' : rfp2.errors.join('; '));
+    if (rfp2.ok) {
+      const ev2 = evaluateDoc(rfp2.doc);
+      assert.equal(ev2.ok, true);
+      if (ev2.ok) assert.ok(Math.abs((ev2.bodies[0].volume ?? 0) - expectedVol) < 1e-1);
+    }
+  }
+  const rfpWith = compileBarocad('box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\nwith b:\n  rectangular_feature_pattern axis=x spacing=15 count=2 axis2=y spacing2=20 count2=2');
+  assert.equal(rfpWith.ok, true, rfpWith.ok ? '' : rfpWith.errors.join('; '));
+  assert.equal(compileBarocad('box b size=[60,40,10]\nhole b d=4 through=true at=[15,10,0] axis=z\nrectangular_feature_pattern b axis=x spacing=-15 count=2 axis2=y spacing2=10 count2=2').ok, false);
+  assert.equal(compileBarocad('box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\nrectangular_feature_pattern b axis=x spacing=15 count=2 axis2=x spacing2=20 count2=2').ok, false);
+  assert.equal(compileBarocad('box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\nrectangular_feature_pattern b axis=x spacing=0 count=2 axis2=y spacing2=20 count2=2').ok, false);
+  assert.equal(compileBarocad('box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\nrectangular_feature_pattern b axis=x spacing=15 count=20 axis2=y spacing2=20 count2=20').ok, false);
+  assert.equal(lintScript('rectangular_feature_pattern b axis=x spacing=15 count=3 axis2=y spacing2=20 count2=2').ok, true);
+
+  // 3. Lexer-backed splitParamRhsSpec handles quoted bracket-like labels & mid/post-kv ranges cleanly
+  const paramRes = compileBarocad(
+    'param len = 180 unit=mm [140..240] label="[10..20]"\n' +
+    'param wid = 50 unit=mm label="[1..2]" [20..80]\n' +
+    'param dep = 30 unit=mm label="[3..4]"\n' +
+    'box b size=[len, wid, dep]',
+  );
+  assert.equal(paramRes.ok, true, paramRes.ok ? '' : paramRes.errors.join('; '));
+  if (paramRes.ok) {
+    assert.equal(paramRes.params[0].min, 140);
+    assert.equal(paramRes.params[0].max, 240);
+    assert.equal(paramRes.params[0].label, '[10..20]');
+    assert.equal(paramRes.params[1].min, 20);
+    assert.equal(paramRes.params[1].max, 80);
+    assert.equal(paramRes.params[1].label, '[1..2]');
+    assert.equal(paramRes.params[2].min, undefined);
+    assert.equal(paramRes.params[2].max, undefined);
+    assert.equal(paramRes.params[2].label, '[3..4]');
+  }
+});

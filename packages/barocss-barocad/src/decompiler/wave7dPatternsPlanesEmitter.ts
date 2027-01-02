@@ -169,6 +169,18 @@ export function tryDecompileWave7dNode(
     return true;
   }
 
+  if (node.kind === 'rectangular-feature-pattern') {
+    const parentId = resolveBodyId(node.parent.node, ctx);
+    if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    lines.push(
+      `rectangular_feature_pattern ${parentId} axis=${node.axis} spacing=${fmtNum(numDim(node.spacing, params))} count=${node.count} axis2=${node.axis2} spacing2=${fmtNum(numDim(node.spacing2, params))} count2=${node.count2}${sourceArg(node, ctx)}${asArg}`,
+    );
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
+    return true;
+  }
+
   if (node.kind === 'circular-feature-pattern') {
     const parentId = resolveBodyId(node.parent.node, ctx);
     if (!parentId) return false;

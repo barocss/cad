@@ -12,6 +12,7 @@ split_face <targetId> face=<name|dir|all|where(...)|min/max(x|y|z)> {pull=[dx,dy
 paint_face <targetId> {face=<name|dir|all|fillet|where(...)|min/max(x|y|z)>|faces=[...]} {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]
 offset_face <targetId> face=<name|top|...|where(...)|min/max(x|y|z)> d=<e> [as <id>]
 delete_face <targetId> {face=<name|fillet|where(...)|min/max(x|y|z)>|faces=[...]} [generalized=true] [expand_coaxial=true] [as <id>]
+defeature <targetId> [holes=true|false|<maxD>] [fillets=true|false|<maxR>] [chamfers=true|false|<maxW>] [pockets=true|false|<maxDepth>] [bosses=true|false|<maxD>] [keep_faces=[...]] [as <id>]
 face_dome <targetId> face=<sel> h=<e> [shape=elliptical|spherical] [dir=convex|concave] [inset=<e>] [continuous=true|false]
 face_fillet <targetId> faces=[<f1>,<f2>] r=<e> [as <id>]
 full_round <targetId> {face=<sel>|faces=[...]} [along=x|y] [as <id>]

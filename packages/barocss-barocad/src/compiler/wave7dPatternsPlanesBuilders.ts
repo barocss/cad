@@ -363,6 +363,35 @@ function emitLinearFeaturePattern(raw: string, env: Readonly<Record<string, numb
   commitBodyNode(node, targetId, outId, targetRec, ctx, localBodies, 'linear_feature_pattern');
 }
 
+function emitRectangularFeaturePattern(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
+  const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'rectangular_feature_pattern');
+  const kv = parseKvArgs(rest);
+  assertCommandSpecKeys(kv, 'rectangular_feature_pattern');
+  const targetRec = requireBody(localBodies, targetId, 'rectangular_feature_pattern');
+  const outId = resolveAlias(kv, trailingAlias, targetId, 'rectangular_feature_pattern', localBodies);
+  const axis = parseAxis(kv.axis, 'rectangular_feature_pattern axis');
+  const axis2 = parseAxis(kv.axis2, 'rectangular_feature_pattern axis2');
+  if (axis === axis2) throw new Error(`rectangular_feature_pattern axis and axis2 must be distinct (got "${axis}" and "${axis2}")`);
+  const spacing = parsePosLen(kv.spacing, env, 'rectangular_feature_pattern spacing');
+  const spacing2 = parsePosLen(kv.spacing2, env, 'rectangular_feature_pattern spacing2');
+  const count = parseIntInRange(kv.count, env, 'rectangular_feature_pattern count', 1, 64);
+  const count2 = parseIntInRange(kv.count2, env, 'rectangular_feature_pattern count2', 1, 64);
+  if (count * count2 > 256) throw new Error(`rectangular_feature_pattern total cells (${count} * ${count2} = ${count * count2}) exceeds 256`);
+  const source = resolveOptionalSource(kv, localBodies, 'rectangular_feature_pattern');
+  const node: ModelNode = {
+    kind: 'rectangular-feature-pattern',
+    parent: bodyRefOf(targetRec),
+    ...(source ? { source } : {}),
+    axis,
+    spacing,
+    count,
+    axis2,
+    spacing2,
+    count2,
+  };
+  commitBodyNode(node, targetId, outId, targetRec, ctx, localBodies, 'rectangular_feature_pattern');
+}
+
 function emitCircularFeaturePattern(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'circular_feature_pattern');
   const kv = parseKvArgs(rest);
@@ -914,6 +943,7 @@ export function tryEmitWave7dStatement(
 ): boolean {
   let m: RegExpMatchArray | null;
   if ((m = text.match(/^linear_feature_pattern\s+(.+)$/i))) { emitLinearFeaturePattern(m[1], env, ctx, localBodies); return true; }
+  if ((m = text.match(/^rectangular_feature_pattern\s+(.+)$/i))) { emitRectangularFeaturePattern(m[1], env, ctx, localBodies); return true; }
   if ((m = text.match(/^circular_feature_pattern\s+(.+)$/i))) { emitCircularFeaturePattern(m[1], env, ctx, localBodies); return true; }
   if ((m = text.match(/^fill_feature_pattern\s+(.+)$/i))) { emitFillFeaturePattern(m[1], env, ctx, localBodies); return true; }
   if ((m = text.match(/^curve_feature_pattern\s+(.+)$/i))) { emitCurveFeaturePattern(m[1], env, ctx, localBodies, sketches); return true; }
