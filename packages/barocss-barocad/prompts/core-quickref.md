@@ -20,9 +20,11 @@ sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]]:
   polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false]
   move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close
   hole_pattern {circular count=<n> r=<e>|linear count=<n> step=[dx,dy]} <shape> ...
-extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] | revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]
-box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
-sphere <id> r=<e> | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
-fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false] [edges=...]
+extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [pivot=...] | revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>] [pivot=...]
+sweep <id> profile=<sId> path=<pId> [guide=<gId>] [smooth=true] [twist=<deg>] [scale=<e>] | loft <id> from [<s1>,<s2>,...] [smooth=true] [start_continuity=...] [end_continuity=...] [guide=...|guides=...]
+box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]  # solids accept [at=...] [rot=...] [color=...] [material=...]
+sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | torus <id> R=<e> r=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
+fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] [continuity=g1|g2] [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
+chamfer <targetId> {d=<e>|d1=<e>} [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=...]
 union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
 check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm

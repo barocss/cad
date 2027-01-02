@@ -16,10 +16,12 @@ import {
   compileBarocad,
   decompileStudioDocToBarocad,
   extractBarocadBlock,
+  lintScript,
   parse,
   parseStatement,
   tokenize,
   tokenizeStatement,
+  validateStatement,
   verifyBarocadRoundTripFixedPoint,
 } from '../src/index.js';
 test('B3 selector, face/edge where(...) wiring, 1-based project bore_<n>, tour inline steps, translated cutouts, wing_nut defaults, symmetric offset_plane extrude, and unmasked place errors', () => {
@@ -664,4 +666,93 @@ test('DSL Phase 2: recursive-descent parse/parseStatement covers 100% of Command
   // Strict indentation rejection: over-indent without `:` and misaligned partial dedent
   assert.throws(() => parse('box a size=[10,10,10]\n  box b size=[5,5,5]'), ParseError);
   assert.throws(() => parse('part p:\n    box a size=[10,10,10]\n  box b size=[5,5,5]'), ParseError);
+});
+
+test('DSL Phase 3: lintScript + validateStatement cover 100% of examples, tour colon, and table-driven refusal diagnostics', () => {
+  // 1. lintScript passes cleanly on every CommandSpec example, every domain example, and Bugatti
+  for (const [name, spec] of Object.entries(BAROCAD_COMMAND_SPECS)) {
+    if (!spec.example) continue;
+    const res = lintScript(spec.example);
+    assert.equal(res.ok, true, `lintScript failed on CommandSpec.${name}: ${res.issues.map((i) => i.message).join('; ')}`);
+  }
+  for (const [domain, md] of Object.entries(BAROCAD_DOMAIN_EXAMPLES)) {
+    const code = extractBarocadBlock(md);
+    assert.ok(code);
+    const res = lintScript(code);
+    assert.equal(res.ok, true, `lintScript failed on domain ${domain}: ${res.issues.map((i) => i.message).join('; ')}`);
+  }
+  const bugattiCode = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
+  assert.ok(bugattiCode);
+  const bugattiLint = lintScript(bugattiCode);
+  assert.equal(bugattiLint.ok, true, `lintScript failed on Bugatti: ${bugattiLint.issues.map((i) => i.message).join('; ')}`);
+
+  // 2. lintScript catches unknown options, missing required options, alias fulfillment, and lex/parse errors
+  const badKey = lintScript('box b size=[10,10,10] bogus=1');
+  assert.equal(badKey.ok, false);
+  assert.equal(badKey.issues[0].kind, 'unknown_option');
+  assert.equal(badKey.issues[0].key, 'bogus');
+
+  const missingReq = lintScript('shell b open=top');
+  assert.equal(missingReq.ok, false);
+  assert.equal(missingReq.issues[0].kind, 'missing_required_option');
+  assert.equal(missingReq.issues[0].key, 't');
+
+  const aliasOk = lintScript('shell b thickness=2 open=top');
+  assert.equal(aliasOk.ok, true);
+
+  const lexErr = lintScript('box b size=[10, 20');
+  assert.equal(lexErr.ok, false);
+  assert.equal(lexErr.issues[0].kind, 'lex_error');
+
+  // validateStatement direct check
+  assert.equal(validateStatement(parseStatement('gear g teeth=20 module=2 h=10')).length, 0);
+
+  // 3. ternaryDepth > 0 fix: inline tour step `:` does not glue `"Overview"` to `camera`
+  const tourStep = parseStatement('step "Overview": camera iso | caption "Hi"');
+  assert.equal(tourStep.command, 'step');
+  assert.equal(tourStep.positional[0]?.kind, 'string');
+  if (tourStep.positional[0]?.kind === 'string') {
+    assert.equal(tourStep.positional[0].value, 'Overview');
+  }
+
+  // 4. Table-driven refusal code lookup preserves exact classifications across diagnosticGeometryRefusal & diagnosticsGeometryRules
+  const diagCases: readonly [string, string][] = [
+    ['[TANGENT_FACES] edges meet smoothly', 'geometry_refused'],
+    ['[VERTEX_BLEND_UNSUPPORTED] 4 edges at vertex', 'geometry_refused'],
+    ['[FILLET_BUDGET_EXCEEDED] timeout', 'geometry_refused'],
+    ['[SHELL_FACE_KIND] trimmed face', 'geometry_refused'],
+    ['[BEAD_OUT_OF_FACE] outside sheet', 'geometry_refused'],
+    ['[THICKNESS_MISMATCH] expected 2mm', 'geometry_refused'],
+    ['[DOGBONE_DOES_NOT_FIT] pocket too small', 'geometry_refused'],
+    ['[OPEN_SWEEP_RAIL] rail kinks', 'geometry_refused'],
+    ['[RIM_INTERSECTION] needs at least Ø 42', 'geometry_refused'],
+    ['[PERFORATE_PITCH_TOO_SMALL] pitch too small', 'geometry_refused'],
+  ];
+  for (const [msg, expectedKind] of diagCases) {
+    assert.equal(classifyBarocadError(msg).kind, expectedKind, `unexpected kind for ${msg}`);
+  }
+
+  // 5. Multi-bracket, lowercase, and case-insensitive lint regressions (#6627 review)
+  const prefixedBead = classifyBarocadError('[WARN] [BEAD_OUT_OF_FACE] outside sheet');
+  assert.equal(prefixedBead.kind, 'geometry_refused');
+  assert.equal(prefixedBead.remediation.parameter, 'path');
+
+  const lowerBead = classifyBarocadError('[bead_out_of_face] outside sheet');
+  assert.equal(lowerBead.remediation.parameter, 'path');
+
+  const prefixedShell = classifyBarocadError('[WARN] [SHELL_NO_HOLLOW] t=5');
+  assert.equal(prefixedShell.remediation.action, 'reduce_50');
+
+  const multiTangent = classifyBarocadError('[GEOMETRY] [TANGENT_FACES] edges meet smoothly');
+  assert.equal(multiTangent.remediation.action, 'adjust_value');
+  assert.equal(multiTangent.remediation.parameter, 'edges');
+
+  // Case-insensitive command lookup + exact compiler alias parity
+  assert.equal(lintScript('BOX b size=[10,10,10] bogus=1').ok, false);
+  assert.equal(lintScript('cylinder c r=10 depth=20').ok, true);
+  assert.equal(lintScript('cone c r=10 h=20').ok, true);
+  assert.equal(lintScript('torus t major=20 minor=5').ok, true);
+  assert.equal(lintScript('dome d r=20 cap_height=10 thickness=2').ok, true);
+  assert.equal(lintScript('sphere s d=20').ok, false);
+  assert.equal(lintScript('fillet b r=2 as=f1').ok, false);
 });
