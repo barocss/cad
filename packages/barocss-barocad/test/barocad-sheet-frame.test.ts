@@ -3068,3 +3068,33 @@ test('#6724 #6720: standalone mirror keep=true preserves original+mirrored bodie
   }
 });
 
+test('#6690: moved sheet evaluates 2D louver at=[u,v] in sheet-local coordinates with lossless RT and attributes out-of-face errors to louver line', () => {
+  // 1. Exact #6690 repro: sheet translated with at=[-60, 25, 15] + louver at=[0, 0] + sheet_dimple
+  const src = [
+    'sketch s on xy:',
+    '  rect w=120 h=80',
+    'sheet p from s t=2 r=2 at=[-60, 25, 15]',
+    'louver p w=12 h=4 depth=2.5 count=1 at=[0, 0] face=top dir=up as p1',
+    'sheet_dimple p1 shape=round size=8 depth=2 at=[35, 40] face=top as p2',
+  ].join('\n');
+  const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.volRelErr, 0);
+  assert.ok(fp.maxAabbDiffMm <= 1e-6, `maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+  assert.equal(fp.astLineCountDiff, 0);
+
+  // 2. Non-zero 2D sheet-local offset on moved sheet also round-trips cleanly
+  const shiftedSrc = src.replace('at=[0, 0]', 'at=[15, -10]');
+  const fpShift = verifyBarocadRoundTripFixedPoint(shiftedSrc, { strictBrep: true });
+  assert.equal(fpShift.ok, true, fpShift.errors.join('; '));
+  assert.ok(fpShift.volRelErr <= 1e-6, `volRelErr=${fpShift.volRelErr}`);
+
+  // 3. Out-of-bounds louver reports error directly on the louver line (Line 4), never misattributed to sheet_dimple (Line 5)
+  const badSrc = src.replace('at=[0, 0]', 'at=[90, 0]');
+  const bad = compileBarocad(badSrc);
+  assert.equal(bad.ok, false);
+  if (!bad.ok) {
+    assert.match(bad.errors[0] ?? '', /^Line 4: louver failed on "p":/i);
+    assert.ok(!/Line 5: sheet_dimple failed/i.test(bad.errors[0] ?? ''), `must not misattribute to sheet_dimple: ${bad.errors[0]}`);
+  }
+});

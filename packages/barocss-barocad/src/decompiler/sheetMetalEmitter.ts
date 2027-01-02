@@ -8,7 +8,7 @@ import {
   SHEET_CORNER_SIGNS,
   SHEET_DIR_VECTORS,
 } from '../compiler/sheetEdgeFrame.js';
-import { resolveSheetThickness } from '../compiler/sheetMetalBuilders.js';
+import { resolveSheetThickness, resolveSheetTranslationOffset } from '../compiler/sheetMetalBuilders.js';
 import { evaluateNodeParentBodyCached, getNodeParentBrepCached } from '../compiler/sliceEvalCache.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import {
@@ -218,12 +218,18 @@ export function tryDecompileSheetMetalNode(
         const nds = dot3(seed, n);
         const xAxis = normalize3([seed[0] - n[0] * nds, seed[1] - n[1] * nds, seed[2] - n[2] * nds]);
         const yAxis = normalize3(cross3(n, xAxis));
-        atVec = [
+        hasZ = Math.abs(n[2]) < 0.99;
+        const worldPt: [number, number, number] = [
           o[0] + u * xAxis[0] + v * yAxis[0],
           o[1] + u * xAxis[1] + v * yAxis[1],
           o[2] + u * xAxis[2] + v * yAxis[2],
         ];
-        hasZ = Math.abs(n[2]) < 0.99;
+        if (hasZ) {
+          atVec = worldPt;
+        } else {
+          const sheetOff = resolveSheetTranslationOffset(doc.nodes, node.parent.node);
+          atVec = [worldPt[0] - sheetOff[0], worldPt[1] - sheetOff[1], 0];
+        }
       }
     } catch { /* Fall back to raw [u, v]. */ }
     const atArg = hasZ

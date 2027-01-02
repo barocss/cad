@@ -317,6 +317,45 @@ export function resolveSheetThickness(nodes: readonly ModelNode[], startIdx: num
   return undefined;
 }
 
+/**
+ * Walks parent links back to the base sheet node and sums any `translate` offsets applied
+ * to the sheet so 2D `louver at=[u, v]` stays in sheet-local coordinates even on translated
+ * sheets while remaining invariant to asymmetric flanges/corner reliefs (#6690).
+ */
+export function resolveSheetTranslationOffset(
+  nodes: readonly ModelNode[],
+  startIdx: number,
+): [number, number, number] {
+  let dx = 0;
+  let dy = 0;
+  let dz = 0;
+  let idx = startIdx;
+  const visited = new Set<number>();
+  while (Number.isInteger(idx) && idx >= 0 && idx < nodes.length && !visited.has(idx)) {
+    visited.add(idx);
+    const node = nodes[idx] as unknown as Record<string, unknown> | undefined;
+    if (!node || typeof node !== 'object') break;
+    if (node.kind === 'translate' && Array.isArray(node.offset) && node.offset.length >= 3) {
+      const ox = Number(node.offset[0]);
+      const oy = Number(node.offset[1]);
+      const oz = Number(node.offset[2]);
+      if (Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz)) {
+        dx += ox;
+        dy += oy;
+        dz += oz;
+      }
+    }
+    if (node.kind === 'sheet-base' || node.kind === 'sheet-convert') break;
+    const parent = node.parent as { node?: unknown } | undefined;
+    if (parent && typeof parent.node === 'number') {
+      idx = parent.node;
+      continue;
+    }
+    break;
+  }
+  return [dx, dy, dz];
+}
+
 export function tryEmitSheetMetalStatement(
   text: string,
   env: Readonly<Record<string, number>>,
@@ -565,8 +604,19 @@ export function tryEmitSheetMetalStatement(
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for louver: ${slice.errorMessage}`);
     const face = resolveSheetPlanarFace(slice.body, kv.face, 'top', parsedAt.hasZ ? parsedAt.pt : undefined, 'louver');
     const faceOrigin = getBrepFacePlaneOrigin(ctx, target.nodeIdx, face.name) ?? face.centroid;
-    const uv = projectToSheetSkinUV(parsedAt.pt, faceOrigin, face.normal);
-    const lvIdx = ctx.pushNode({
+    // 2D `at=[u, v]` is sheet-local relative to the sheet's translated origin (invariant to
+    // asymmetric flanges/corner reliefs); 3D `at=[x, y, z]` projects a world point (#6690).
+    const sheetOff = resolveSheetTranslationOffset(ctx.nodes, target.nodeIdx);
+    const uv: [number, number] = parsedAt.hasZ
+      ? projectToSheetSkinUV(parsedAt.pt, faceOrigin, face.normal)
+      : kv.at !== undefined
+        ? projectToSheetSkinUV(
+            [parsedAt.pt[0] + sheetOff[0], parsedAt.pt[1] + sheetOff[1], parsedAt.pt[2] + sheetOff[2]],
+            faceOrigin,
+            face.normal,
+          )
+        : projectToSheetSkinUV(face.centroid, faceOrigin, face.normal);
+    const louverNode: Extract<ModelNode, { kind: 'sheet-louver' }> = {
       kind: 'sheet-louver',
       parent: { node: target.nodeIdx, side: 'solid' },
       face: face.name,
@@ -577,7 +627,12 @@ export function tryEmitSheetMetalStatement(
       ...(count > 1 ? { count, spacing } : {}),
       ...(Math.abs(angle) > 1e-9 ? { angle } : {}),
       direction: dirRaw,
-    });
+    };
+    const probe = ctx.tryExtraNodeSlice(louverNode);
+    if (!probe.ok) {
+      throw new Error(`louver failed on "${targetId}": ${probe.errorMessage}`);
+    }
+    const lvIdx = ctx.pushNode(louverNode);
     finalizeSheetModifier(localBodies, targetId, aliasId, target, lvIdx);
     return true;
   }
