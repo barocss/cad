@@ -110,8 +110,8 @@ export interface SubpartMaterialBindings {
 const SUBPART_BODY_VERBS: ReadonlySet<string> = new Set([
   'box', 'cylinder', 'sphere', 'cone', 'torus', 'capsule', 'prism', 'extrude', 'revolve',
   'loft', 'sweep', 'sheet', 'gear', 'rack', 'spur_gear', 'helical_gear', 'bevel_gear',
-  'worm', 'worm_wheel', 'shaft', 'bearing', 'bolt', 'nut', 'washer', 'spring', 'oring',
-  'pipe', 'strut', 'retaining_ring', 'pin',
+  'worm', 'worm_wheel', 'shaft', 'bearing', 'bolt', 'nut', 'washer', 'cam', 'spring',
+  'oring', 'pipe', 'strut', 'retaining_ring', 'pin',
 ]);
 
 function serializeMaterialDef(def: BarocadMaterialDef): string {

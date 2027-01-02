@@ -202,7 +202,7 @@ export function applyGcsSketchCommand(
   const head = parseCommandHead(text);
   const cmd = head.verb;
   if (cmd !== 'pt' && cmd !== 'seg' && cmd !== 'circ' && cmd !== 'constrain') return false;
-  const rest = head.rest;
+  const rest = text.trimStart().slice(cmd.length).trim();
 
   if (cmd === 'pt') {
     const pm = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+([\s\S]+)$/);

@@ -522,7 +522,9 @@ export function parseColonHeader(
   const withoutColon = trimmed.slice(0, -1).trimEnd();
   const head = parseCommandHead(withoutColon);
   if (head.verb !== expectedVerb) return null;
-  if (!head.rest) return allowOptionalName ? {} : null;
+  if (!head.rest) {
+    return allowOptionalName && withoutColon.trim().length === head.verb.length ? {} : null;
+  }
   const parsed = parseHyphenatedIdHead(head.rest);
   if (!parsed || parsed.rest.trim().length > 0) return null;
   return { name: parsed.name };
@@ -617,9 +619,21 @@ export function findKvDatumValueSpan(
 ): { readonly valStart: number; readonly valEnd: number; readonly rawValue: string } | null {
   const tokens = tokenizeSafePrefix(text);
   const targetLower = keyName.toLowerCase();
-  for (let i = 0; i + 2 < tokens.length; i++) {
+  let depth = 0;
+  for (let i = 0; i < tokens.length; i++) {
     const kTok = tokens[i];
+    if (kTok.kind === 'lparen' || kTok.kind === 'lbracket' || kTok.kind === 'lbrace') {
+      depth++;
+      continue;
+    }
+    if (kTok.kind === 'rparen' || kTok.kind === 'rbracket' || kTok.kind === 'rbrace') {
+      if (depth > 0) depth--;
+      continue;
+    }
+    if (depth !== 0 || i + 2 >= tokens.length) continue;
     if (kTok.kind !== 'ident' || kTok.value.toLowerCase() !== targetLower) continue;
+    const kStart = tokenOffset(text, kTok);
+    if (kStart > 0 && !isWhitespaceBefore(text, kStart)) continue;
     if (tokens[i + 1].kind !== 'eq') continue;
     const vTok = tokens[i + 2];
     const valStart = tokenOffset(text, vTok);
@@ -636,7 +650,7 @@ export function findKvDatumValueSpan(
         if (text[j] === quote) {
           const valEnd = j + 1;
           if (valEnd < text.length && !isWhitespaceChar(text[valEnd])) break;
-          return { valStart, valEnd, rawValue: vTok.value.trim() };
+          return { valStart, valEnd, rawValue: text.slice(valStart, valEnd) };
         }
         j++;
       }

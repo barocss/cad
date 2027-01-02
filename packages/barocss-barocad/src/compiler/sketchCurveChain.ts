@@ -142,7 +142,7 @@ export function applyCurveChainCommand(
   if (cmd !== 'move' && cmd !== 'line' && cmd !== 'arc' && cmd !== 'bezier' && cmd !== 'conic' && cmd !== 'close') {
     throw new Error(`Unknown sketch curve command "${text}"`);
   }
-  const rest = head.rest;
+  const rest = text.trimStart().slice(cmd.length).trim();
 
   if (!activeSketch.curveChain && sketches.has(activeSketch.id)) {
     throw new Error('Cannot mix curve chain commands with single-primitive sketch statements');

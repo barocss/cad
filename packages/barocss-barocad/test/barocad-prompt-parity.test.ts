@@ -19,6 +19,7 @@ import {
   parseQuotedArgHead,
   parseRepeatHeaderParts,
 } from '../src/compiler/astDispatch.js';
+import { extractSubpartMaterialBindings } from '../src/compiler/instancePrefixRemap.js';
 import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import { splitParamRhsSpec } from '../src/compiler/paramAndFormulaDeclarations.js';
 import {
@@ -1631,7 +1632,24 @@ test('DSL Phase 13: zero text.match() in src/compiler — lexer-backed declarati
   assert.equal('cutaway plane=mid_p keep=positive'.slice(planeSpan.valStart, planeSpan.valEnd), 'mid_p');
   const quotedSpan = findKvDatumValueSpan('mate m1 revolute a b axis="hinge_ax"', 'axis');
   assert.ok(quotedSpan);
-  assert.equal(quotedSpan.rawValue, 'hinge_ax');
+  assert.equal(quotedSpan.rawValue, '"hinge_ax"');
+
+  // Critic regressions: cam material binding, malformed tour headers, close=true refusal, compact move[0,0]
+  const camBindings = extractSubpartMaterialBindings('material steel preset=stainless_brushed\ncam c1 base_r=10 lift=5 thickness=4 material=steel');
+  assert.equal(camBindings.bodyMaterial.get('c1'), 'steel');
+
+  for (const badTour of ['tour=1:', 'tour-1:', 'tour():', 'tour;:', 'tour@bad:']) {
+    assert.equal(parseColonHeader(badTour, 'tour', true), null, `expected parseColonHeader reject "${badTour}"`);
+    assert.equal(compileBarocad(`${badTour}\n  step "A":\n    caption = "Hi"\nbox b size=[10,10,10]`).ok, false);
+  }
+  assert.equal(
+    compileBarocad('sketch s on xy:\n  move [0, 0]\n  line [10, 0]\n  line [10, 10]\n  close=true\nextrude b from s depth=5').ok,
+    false,
+  );
+  assert.equal(
+    compileBarocad('sketch s on xy:\n  move[0, 0]\n  line[10, 0]\n  line[10, 10]\n  close\nextrude b from s depth=5').ok,
+    true,
+  );
 
   // 5. parseFromBracketListTail leading whitespace guard
   assert.equal(parseFromBracketListTail('from [s1, s2]'), null);
