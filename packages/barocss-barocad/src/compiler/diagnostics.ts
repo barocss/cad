@@ -901,7 +901,7 @@ export function classifyBarocadError(
   const specific = matchSpecificGeometryRefusal(msg, loc);
   if (specific) return specific;
   if (
-    /\[(?:SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT|BEAD_OUT_OF_FACE|THICKNESS_MISMATCH|BEAD_KIND|GLAND_DIMENSIONS|INVALID_INPUT|SELF_INTERSECTION|TRIMMING_INTERFERENCE|INVOLUTE_INTERFERENCE|BORE_INTERSECTION)\]|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
+    /\[(?:BAD_VALUE|SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT|BEAD_OUT_OF_FACE|THICKNESS_MISMATCH|BEAD_KIND|GLAND_DIMENSIONS|INVALID_INPUT|SELF_INTERSECTION|TRIMMING_INTERFERENCE|INVOLUTE_INTERFERENCE|BORE_INTERSECTION)\]|\b(?:Offset|Replace|Delete|Transform)\s+face:|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }
@@ -909,6 +909,26 @@ export function classifyBarocadError(
   // 5. Unsupported feature / kernel limitation.
   if (/\b(not supported|does not support|unsupported|not implemented|engine gap|kernel limitation|cannot be combined)\b/i.test(msg)) {
     return { kind: 'unsupported', severity: 'error', message: msg, ...loc, remediation: { action: 'check_syntax', hint: 'Replace this unsupported construct or option combination with a supported alternative.' } };
+  }
+
+  // 5b. COTS / domain parameter clearance & range refusals (evaluated after geometry_refused).
+  if (
+    /\b(must be (?:at least|at most)|must (?:leave|exceed|stay|extend)(?:\s+\S+)?\s+at least|must (?:not exceed|clear|lie between|stay clear of|stay within|reach past|be narrower than|exceed)\b|leaves (?:less than|too little|insufficient)\b|leave less than\b|exceeds (?:safe|available|clear span|base length)\b|breaks through\b)/i.test(msg)
+  ) {
+    const parameter = extractInvalidParamName(msg, loc.statement);
+    return {
+      kind: 'invalid_params',
+      severity: 'error',
+      message: msg,
+      ...loc,
+      remediation: {
+        action: 'adjust_value',
+        ...(parameter ? { parameter } : {}),
+        hint: parameter
+          ? `Adjust "${parameter}" to satisfy its valid positive/finite range.`
+          : 'Adjust the numeric parameter value to satisfy its valid domain/range.',
+      },
+    };
   }
 
   // 6. Syntax / parse / structural error.

@@ -406,13 +406,27 @@ function compileBarocadInternal(
       topEnv,
       materialsMap,
       [],
-      [],
+      scratchState.errors,
       (lines, scope) => emitGeometryLines(lines, scope, scratchState),
       undefined,
       maxTotalInstances,
       { anchorsOut: scratchState.anchorsMap, ignoreMissingMaterials: true },
     );
-    return measureEmittedTargetAabb(scratchBodies, scratchSliceCtx, '__seat_probe__');
+    const measured = measureEmittedTargetAabb(scratchBodies, scratchSliceCtx, '__seat_probe__');
+    if (!measured) {
+      if (scratchState.errors.length > 0) {
+        throw new Error(scratchState.errors[0].replace(/^Line\s+\d+(?:,\s*Col\s+\d+)?:\s*/i, ''));
+      }
+      for (const [k, probeRec] of scratchBodies) {
+        if (probeRec.consumed) continue;
+        if (k !== '__seat_probe__' && !k.startsWith('__seat_probe__.')) continue;
+        const probeSlice = scratchSliceCtx.evaluateTargetSlice(probeRec.nodeIdx, probeRec.side ?? 'solid');
+        if (!probeSlice.ok && probeSlice.errorMessage) {
+          throw new Error(`in "${targetName}": ${probeSlice.errorMessage}`);
+        }
+      }
+    }
+    return measured;
   };
 
   // Instantiate unplaced parts/subassemblies and unroll top-level `place` & `repeat` blocks.

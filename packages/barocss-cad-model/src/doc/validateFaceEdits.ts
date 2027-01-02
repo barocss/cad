@@ -170,7 +170,7 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         const derivedBase = offsetSourceBase(value.nodes, effectiveParentIndex);
         const derivedNode = derivedBase !== undefined ? value.nodes[derivedBase] : parent;
         if (textRecord(derivedNode) && (derivedNode.kind === 'split-line' || derivedNode.kind === 'split-face'
-          || derivedNode.kind === 'split' || derivedNode.kind === 'shell')) {
+          || derivedNode.kind === 'split' || derivedNode.kind === 'shell' || derivedNode.kind === 'delete-face')) {
           if (node.target !== undefined) return 'Offset face: derived cylindrical faces take a signed distance.';
           continue;
         }
@@ -205,7 +205,7 @@ export function directFaceDocumentProblem(input: unknown): string | null {
         if (node.target !== undefined) return 'Offset face: frozen base features take a signed distance.';
         continue;
       }
-      if (parent.kind === 'split' || parent.kind === 'split-line' || parent.kind === 'split-face' || parent.kind === 'shell') {
+      if (parent.kind === 'split' || parent.kind === 'split-line' || parent.kind === 'split-face' || parent.kind === 'shell' || parent.kind === 'delete-face') {
         if (node.target !== undefined) return 'Offset face: split and shelled bodies take a signed distance.';
         continue;
       }

@@ -1,10 +1,7 @@
 import { splitTargetAndAlias } from './builderSharedHelpers.js';
 import { type ModelNode, type Side, type SweepCurvePath } from '@barocss/cad-model/doc';
 import { signaturesOf, toSig, type Sig } from '@barocss/cad-model/engine';
-import {
-  assertAllowedKvKeys, dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs,
-  parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas,
-} from './parseHelpers.js';
+import { assertAllowedKvKeys, dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
 import { resolvePersistentFaceToken } from './edgeKeyMatching.js';
 import { formatFaceNotFoundHint, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
@@ -73,14 +70,7 @@ function expandNativeFaceTargets(body: SliceBody, rawToken: string, targetId: st
   return [df.name];
 }
 
-function emitSplitFace(
-  rawHeader: string,
-  env: Readonly<Record<string, number>>,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-  sketches: ReadonlyMap<string, SketchRecord>,
-  failedSketches: ReadonlySet<string>,
-): void {
+function emitSplitFace(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, sketches: ReadonlyMap<string, SketchRecord>, failedSketches: ReadonlySet<string>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'split_face');
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in split_face`);
@@ -127,6 +117,11 @@ function emitSplitFace(
       throw new Error(`split_face face=all found no ${hasCurve ? 'eligible' : 'curved'} faces on "${targetId}"`);
     }
     targetFaces = expanded;
+  } else if (isFaceSelectorDsl(faceTok)) {
+    targetFaces = evaluateFaceSelectorDsl(slice.body.mesh, faceTok, targetId, 'split_face');
+  } else if (faceTok.toLowerCase() === 'fillet') {
+    const sem = resolveSemanticCurvedOrFilletFaces(slice.body, faceTok, targetId, 'split_face', { allowMultiple: true });
+    targetFaces = sem.matched ? sem.names : expandNativeFaceTargets(slice.body, faceTok, targetId, 'split_face');
   } else {
     targetFaces = expandNativeFaceTargets(slice.body, faceTok, targetId, 'split_face');
   }
@@ -168,7 +163,7 @@ function emitSplitFace(
       }
       projDir = [rawDir[0] / dLen, rawDir[1] / dLen, rawDir[2] / dLen];
     } else {
-      const df = findDisplayFace(slice.body, faceTok, targetId, 'split_face');
+      const df = findDisplayFace(slice.body, isFaceSelectorDsl(faceTok) ? targetFaces[0] : faceTok, targetId, 'split_face');
       const fn = df?.normal;
       projDir = fn && Math.hypot(fn[0], fn[1], fn[2]) > 1e-6
         ? [-fn[0], -fn[1], -fn[2]]
@@ -320,11 +315,7 @@ function emitSplitFace(
   }
 }
 
-function emitPaintFace(
-  rawHeader: string,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-): void {
+function emitPaintFace(rawHeader: string, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const m = rawHeader.match(/^([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/);
   if (!m) throw new Error('paint_face requires syntax: paint_face <targetId> face=<name|dir|all|curved> {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]');
   const [, targetId, rest] = m;
@@ -448,6 +439,10 @@ function emitPaintFace(
       } else if (isFaceSelectorDsl(faceTok)) {
         const resolved = evaluateFaceSelectorDsl(slice.body.mesh, faceTok, pt.id, 'paint_face');
         for (const name of resolved) pushUnique(name);
+      } else if (faceLower === 'fillet') {
+        const sem = resolveSemanticCurvedOrFilletFaces(slice.body, faceTok, pt.id, 'paint_face', { allowMultiple: true });
+        const resolved = sem.matched ? sem.names : expandNativeFaceTargets(slice.body, faceTok, pt.id, 'paint_face');
+        for (const name of resolved) pushUnique(name);
       } else {
         const resolved = expandNativeFaceTargets(slice.body, faceTok, pt.id, 'paint_face');
         for (const name of resolved) pushUnique(name);
@@ -460,7 +455,15 @@ function emitPaintFace(
       const items = splitTopLevelCommas(trimmed.slice(1, -1)).map((s) => s.trim()).filter(Boolean);
       if (items.length === 0) throw new Error('paint_face faces list must not be empty');
       for (const item of items) {
-        const resolved = expandNativeFaceTargets(slice.body, item, pt.id, 'paint_face');
+        const itemTok = unquote(item);
+        const resolved = isFaceSelectorDsl(itemTok)
+          ? evaluateFaceSelectorDsl(slice.body.mesh, itemTok, pt.id, 'paint_face')
+          : itemTok.toLowerCase() === 'fillet'
+            ? (() => {
+                const sem = resolveSemanticCurvedOrFilletFaces(slice.body, itemTok, pt.id, 'paint_face', { allowMultiple: true });
+                return sem.matched ? sem.names : expandNativeFaceTargets(slice.body, item, pt.id, 'paint_face');
+              })()
+            : expandNativeFaceTargets(slice.body, item, pt.id, 'paint_face');
         for (const name of resolved) pushUnique(name);
       }
     }
@@ -486,13 +489,7 @@ export function unquote(raw: string): string {
 
 export { splitTargetAndAlias };
 
-export function resolveAlias(
-  kv: Record<string, string>,
-  trailingAlias: string,
-  targetId: string,
-  construct: string,
-  localBodies: ReadonlyMap<string, BodyRecord>,
-): string {
+export function resolveAlias(kv: Record<string, string>, trailingAlias: string, targetId: string, construct: string, localBodies: ReadonlyMap<string, BodyRecord>): string {
   if (kv.as !== undefined && trailingAlias !== targetId) {
     throw new Error(`Specify ${construct} alias either with trailing "as <id>" or "as=<id>", not both`);
   }
@@ -557,13 +554,7 @@ export function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): 
   return out;
 }
 
-function emitSplit(
-  rawHeader: string,
-  env: Readonly<Record<string, number>>,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-  planes: ReadonlyMap<string, PlaneRecord> = new Map(),
-): void {
+function emitSplit(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, planes: ReadonlyMap<string, PlaneRecord> = new Map()): void {
   let tupleAlias: [string, string] | undefined;
   let effectiveHeader = rawHeader;
   const tupleMatch = rawHeader.match(/\bas\s*\[\s*([A-Za-z_][A-Za-z0-9_]*)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)\s*\]\s*$/i);
@@ -824,12 +815,7 @@ function emitSplit(
   }
 }
 
-function emitOffsetFace(
-  rawHeader: string,
-  env: Readonly<Record<string, number>>,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-): void {
+function emitOffsetFace(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'offset_face');
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_OFFSET_FACE_KEYS, 'offset_face');
@@ -851,22 +837,34 @@ function emitOffsetFace(
   const outId = resolveAlias(kv, trailingAlias, targetId, 'offset_face', localBodies);
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx, targetRec.side);
   if (!slice.ok) throw new Error(`offset_face cannot inspect "${targetId}": ${slice.errorMessage}`);
-  const targetBody = slice.body;
-  const faceName = resolveFaceNameOnBody(targetBody, kv.face, targetId, 'offset_face');
-  const sigs = buildFaceSigMap(targetBody, [faceName]);
-  if (!Object.prototype.hasOwnProperty.call(sigs, faceName)) {
-    throw new Error(`offset_face could not capture an individual signature for face "${faceName}" on "${targetId}"`);
+  const rawFaceTok = unquote(kv.face);
+  const faceNames = isFaceSelectorDsl(rawFaceTok)
+    ? evaluateFaceSelectorDsl(slice.body.mesh, rawFaceTok, targetId, 'offset_face')
+    : [resolveFaceNameOnBody(slice.body, kv.face, targetId, 'offset_face')];
+  let curNodeIdx = targetRec.nodeIdx;
+  let curSide: Side = targetRec.side ?? 'solid';
+  for (const faceName of faceNames) {
+    const stepSlice = curNodeIdx === targetRec.nodeIdx && curSide === (targetRec.side ?? 'solid')
+      ? slice
+      : ctx.evaluateTargetSlice(curNodeIdx, curSide);
+    if (!stepSlice.ok) throw new Error(`offset_face cannot inspect "${targetId}": ${stepSlice.errorMessage}`);
+    const sigs = buildFaceSigMap(stepSlice.body, [faceName]);
+    if (!Object.prototype.hasOwnProperty.call(sigs, faceName)) {
+      throw new Error(`offset_face could not capture an individual signature for face "${faceName}" on "${targetId}"`);
+    }
+    const node: ModelNode = {
+      kind: 'offset-face',
+      parent: { node: curNodeIdx, side: curSide },
+      faces: [faceName],
+      distance,
+      sigs,
+    } as ModelNode;
+    const probe = ctx.tryExtraNodeSlice(node);
+    if (!probe.ok) throw new Error(`offset_face failed on "${targetId}": ${probe.errorMessage}`);
+    curNodeIdx = ctx.pushNode(node);
+    curSide = 'solid';
   }
-  const node: ModelNode = {
-    kind: 'offset-face',
-    parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
-    faces: [faceName],
-    distance,
-    sigs,
-  } as ModelNode;
-  const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) throw new Error(`offset_face failed on "${targetId}": ${probe.errorMessage}`);
-  const nodeIdx = ctx.pushNode(node);
+  const nodeIdx = curNodeIdx;
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;
     targetRec.side = 'solid';
@@ -877,12 +875,7 @@ function emitOffsetFace(
   }
 }
 
-function emitDeleteFace(
-  rawHeader: string,
-  env: Readonly<Record<string, number>>,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-): void {
+function emitDeleteFace(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   void env;
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'delete_face');
   const kv = parseKvArgs(rest);
@@ -906,6 +899,12 @@ function emitDeleteFace(
   if (!slice.ok) throw new Error(`delete_face cannot inspect "${targetId}": ${slice.errorMessage}`);
   const resolvedFaces: string[] = [];
   for (const item of rawList) {
+    const itemTok = unquote(item);
+    if (isFaceSelectorDsl(itemTok)) {
+      const names = evaluateFaceSelectorDsl(slice.body.mesh, itemTok, targetId, 'delete_face');
+      for (const nm of names) if (!resolvedFaces.includes(nm)) resolvedFaces.push(nm);
+      continue;
+    }
     const sem = resolveSemanticCurvedOrFilletFaces(slice.body, item, targetId, 'delete_face', { allowMultiple: true });
     const names = sem.matched ? sem.names : [resolveFaceNameOnBody(slice.body, item, targetId, 'delete_face')];
     for (const nm of names) if (!resolvedFaces.includes(nm)) resolvedFaces.push(nm);
@@ -933,15 +932,7 @@ function emitDeleteFace(
   }
 }
 
-export function tryEmitDirectShapingStatement(
-  text: string,
-  env: Readonly<Record<string, number>>,
-  ctx: SliceEvaluatorContext,
-  localBodies: Map<string, BodyRecord>,
-  sketches: ReadonlyMap<string, SketchRecord> = new Map(),
-  failedSketches: ReadonlySet<string> = new Set(),
-  planes: ReadonlyMap<string, PlaneRecord> = new Map(),
-): boolean {
+export function tryEmitDirectShapingStatement(text: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, sketches: ReadonlyMap<string, SketchRecord> = new Map(), failedSketches: ReadonlySet<string> = new Set(), planes: ReadonlyMap<string, PlaneRecord> = new Map()): boolean {
   let m: RegExpMatchArray | null;
   if ((m = text.match(/^split_face\s+(.+)$/i))) { emitSplitFace(m[1], env, ctx, localBodies, sketches, failedSketches); return true; }
   if ((m = text.match(/^paint_face\s+(.+)$/i))) { emitPaintFace(m[1], ctx, localBodies); return true; }

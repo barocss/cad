@@ -241,21 +241,42 @@ export function parseEdgeWhereSelector(inner: string, raw: string): EdgeWherePre
 }
 
 /** Evaluates `edges=where(...)` against a display mesh; throws strictly on 0 matches. */
+export function isEdgeWhereSelector(raw: string): boolean {
+  return /^where\s*\(/i.test(raw.trim());
+}
+
+export function evaluateEdgeSelectorDsl(
+  mesh: DisplayMesh,
+  raw: string,
+  targetId: string,
+  op: string,
+  locTag?: string,
+): string[] {
+  const trimmed = raw.trim();
+  const call = splitTopLevelSelectorCall(trimmed);
+  if (!call || call.fn !== 'where') {
+    throw new Error(`Invalid edges selector "${raw}" (expected where(<pred>, ...))`);
+  }
+  const predicates = parseEdgeWhereSelector(call.inner, trimmed);
+  return evaluateEdgeWhereSelector(mesh, predicates, trimmed, op, targetId, locTag);
+}
+
 export function evaluateEdgeWhereSelector(
   mesh: DisplayMesh,
   predicates: readonly EdgeWherePredicate[],
   raw: string,
   op: string,
   targetId: string,
-  locTag: string,
+  locTag?: string,
 ): string[] {
+  const prefix = locTag ? `${locTag}: ` : '';
   const edges = mesh.edges ?? [];
   const namedEdges: DisplayEdge[] = [];
   for (let i = 0; i < edges.length; i++) {
     if (edges[i].names?.[0]) namedEdges.push(edges[i]);
   }
   if (namedEdges.length === 0) {
-    throw new Error(`${locTag}: ${op} edges=${raw} matched 0 edges on "${targetId}" (body has no edges)`);
+    throw new Error(`${prefix}${op} edges=${raw} matched 0 edges on "${targetId}" (body has no edges)`);
   }
 
   const needsDihedral = predicates.some((p) => p.kind === 'dihedral');
@@ -310,7 +331,7 @@ export function evaluateEdgeWhereSelector(
     if (ok && !out.includes(name)) out.push(name);
   }
   if (out.length === 0) {
-    throw new Error(`${locTag}: ${op} edges=${raw} matched 0 edges on "${targetId}"`);
+    throw new Error(`${prefix}${op} edges=${raw} matched 0 edges on "${targetId}"`);
   }
   return out;
 }

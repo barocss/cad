@@ -555,7 +555,7 @@ test('cad-cli test runner --shard=1/4..4/4 partitions all 77 tests LPT-balanced,
   }
 });
 
-test('barocad test runner --shard=1/2 and 2/2 partition all 10 test files LPT-balanced, disjointly, and completely', () => {
+test('barocad test runner --shard=1/2 and 2/2 partition all 11 test files LPT-balanced, disjointly, and completely', () => {
   const repoRoot = resolve(import.meta.dirname, '..');
   const barocadScript = resolve(repoRoot, 'packages/barocss-barocad/scripts/test.mjs');
   const list = args => {
@@ -568,7 +568,7 @@ test('barocad test runner --shard=1/2 and 2/2 partition all 10 test files LPT-ba
   };
 
   const all = list([]);
-  assert.equal(all.length, 10, `expected 10 barocad test files, got ${all.length}`);
+  assert.equal(all.length, 11, `expected 11 barocad test files, got ${all.length}`);
 
   const shards2 = [list(['--shard=1/2']), list(['--shard=2/2'])];
   assert.ok(shards2[0].length > 0 && shards2[1].length > 0);
