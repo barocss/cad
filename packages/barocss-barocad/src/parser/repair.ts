@@ -460,6 +460,7 @@ export function repairScript(source: string, options?: RepairOptions): RepairRes
  * and semantic declarations, with optional deterministic auto-repair and canonical formatting.
  */
 export function preflightScript(source: string, options?: PreflightOptions): PreflightResult {
+  const checkReferences = options?.checkReferences ?? true;
   let outSource = source;
   let changed = false;
   let issues: readonly LintIssue[];
@@ -467,7 +468,7 @@ export function preflightScript(source: string, options?: PreflightOptions): Pre
 
   if (options?.autoRepair === true) {
     const repaired = repairScript(source, {
-      checkReferences: options.checkReferences,
+      checkReferences,
       format: options.format,
     });
     outSource = repaired.source;
@@ -475,7 +476,7 @@ export function preflightScript(source: string, options?: PreflightOptions): Pre
     issues = repaired.remainingIssues;
     fixes = repaired.fixes;
   } else {
-    const lint = lintScript(source, { checkReferences: options?.checkReferences });
+    const lint = lintScript(source, { checkReferences });
     issues = lint.issues;
   }
 

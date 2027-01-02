@@ -2003,8 +2003,11 @@ test('DSL Phase 16: canonical AST formatter (formatScript/formatProgram/formatSt
   assert.throws(() => formatScript('box b size=[10,10,10]', { indentSize: 9 }));
   assert.throws(() => formatScript('box b size=[10,10,10]', { indentSize: 1.5 }));
   assert.throws(() => formatStatement(parseStatement('box b size=[10,10,10]'), undefined, -1));
-  assert.throws(() => formatScript('box b size=[10, 20'), LexError);
-  assert.throws(() => formatScript('box b size='), ParseError);
+  assert.equal(formatScript('box b size=[10, 20'), 'box b size=[10, 20');
+  assert.equal(formatScript('box b size="unclosed'), 'box b size="unclosed');
+  assert.equal(formatScript('box b size='), 'box b size=');
+  assert.throws(() => formatScript('box b size=[10, 20', { strict: true }), LexError);
+  assert.throws(() => formatScript('box b size=', { strict: true }), ParseError);
 });
 
 test('DSL Phase 17: single-frontend parseWithRecovery -> partitionProgramAst -> SourceLine.ast & staleness guard', () => {
@@ -2543,4 +2546,158 @@ test('#6676 #6685 #6686: inline sub-face #N tokens survive comment stripping, tr
   assert.ok(Math.abs(fpVar.totalVolumeMm3 - 40 * 15 * 10) < 1e-3, `expected wide variant vol 6000, got ${fpVar.totalVolumeMm3}`);
 
   assert.match(BAROCAD_SYSTEM_PROMPT, /mirror <id> \[from\] <targetId> across [^\n]*\[keep=true\|false\]/);
+});
+
+test('#6733 #6722 #6709: parseWithRecovery, lintScript, preflightScript & formatScript full semantic/enum/expression/comment parity', () => {
+  // 1. #6733 main repro: unknown verbs + invalid cutaway keep= across all 3 APIs
+  const repro6733 = [
+    'box ok1 size=[20, 20, 10] anchor=base',
+    'bad_verb_1 a=1',
+    'box ok2 size=[10, 10, 10] at=[30, 0, 5]',
+    'bad_verb_2 b=2',
+    'cutaway plane=z keep=invalid',
+  ].join('\n');
+  const rec6733 = parseWithRecovery(repro6733);
+  assert.equal(rec6733.errors.length, 3, JSON.stringify(rec6733.errors));
+  assert.match(rec6733.errors[0], /Line 2\b.*bad_verb_1/);
+  assert.match(rec6733.errors[1], /Line 4\b.*bad_verb_2/);
+  assert.match(rec6733.errors[2], /Line 5\b.*keep/);
+  const lint6733 = lintScript(repro6733);
+  assert.equal(lint6733.ok, false);
+  assert.equal(lint6733.issues.length, 3, JSON.stringify(lint6733.issues));
+  assert.equal(lint6733.issues[0]?.kind, 'unknown_command');
+  assert.equal(lint6733.issues[1]?.kind, 'unknown_command');
+  assert.equal(lint6733.issues[2]?.kind, 'invalid_option_value');
+  assert.deepEqual(lint6733.issues[2]?.allowedValues, ['positive', 'negative']);
+  const pf6733 = preflightScript(repro6733);
+  assert.equal(pf6733.ok, false);
+  assert.equal(pf6733.issues.length, 3);
+
+  // 2. #6733 Rounds 13, 14, 23: all 11 cases rejected by parseWithRecovery, lintScript({ checkReferences: true }), and preflightScript
+  const cases6733: readonly [string, string][] = [
+    ['unknown_verb_foo', 'box a size=[10,10,10]\nfoo bar baz\nbox c size=[5,5,5]'],
+    ['type_str_r', 'cylinder c r="abc" h=10'],
+    ['type_str_size', 'box b size="big"'],
+    ['undef_body_subtract', 'box a size=[10,10,10]\nsubtract ghost a as out'],
+    ['undef_body_subtract_isolated', 'subtract ghost a as out'],
+    ['material_invalid_finish', 'material m finish=invalid_finish'],
+    ['vec_len_at_2', 'box b size=[10,10,10] at=[1, 2]'],
+    ['vec_len_rot_2', 'box b size=[10,10,10] rot=[0, 0]'],
+    ['dup_body_id', 'box a size=[10,10,10]\nbox a size=[5,5,5]'],
+    ['bad_sketch_inner', 'sketch s on xy:\n  bad_2d w=10\nextrude e from s depth=5'],
+    ['zero_box_size', 'box b size=[0, 10, 10]'],
+    ['neg_fillet_r', 'box b size=[10,10,10]\nfillet b r=-1'],
+  ];
+  for (const [label, src] of cases6733) {
+    const p = parseWithRecovery(src);
+    const lDefault = lintScript(src);
+    const l = lintScript(src, { checkReferences: true });
+    const pf = preflightScript(src);
+    assert.ok(p.errors.length >= 1, `parseWithRecovery missed ${label}: ${JSON.stringify(p.errors)}`);
+    assert.equal(lDefault.ok, false, `lintScript (default) missed ${label}: ${JSON.stringify(lDefault.issues)}`);
+    assert.equal(l.ok, false, `lintScript({ checkReferences: true }) missed ${label}: ${JSON.stringify(l.issues)}`);
+    assert.equal(pf.ok, false, `preflightScript missed ${label}: ${JSON.stringify(pf.issues)}`);
+  }
+
+  // 3. #6722 + #6733 Round 24: param syntax, duplicate param, fn recursion, 10/0, 0/negative dims, scale factor, empty (), NaN/Inf, undef param
+  const cases6722: readonly [string, string][] = [
+    ['param_syntax_incomplete', 'param x = 10 +\nbox b size=[x, 10, 10]'],
+    ['param_dup', 'param x = 10\nparam x = 20\nbox b size=[x, 10, 10]'],
+    ['fn_direct_recursion', 'fn f(x) = f(x - 1)\nbox b size=[f(3), 10, 10]'],
+    ['fn_mutual_recursion', 'fn a(x) = b(x)\nfn b(x) = a(x)\nbox b size=[a(1), 10, 10]'],
+    ['div_by_zero_param', 'param x = 10 / 0\nbox b size=[x, 10, 10]'],
+    ['div_by_zero_inline', 'box b size=[10 / 0, 10, 10]'],
+    ['div_by_zero_fn', 'fn f(x) = 10 / 0\nbox b size=[f(1), 10, 10]'],
+    ['zero_size', 'box b size=[0, 10, 10]'],
+    ['neg_cylinder_r', 'cylinder c r=-5 h=10'],
+    ['neg_scale_factor', 'box b size=[10, 10, 10]\nscale b factor=-1'],
+    ['zero_scale_factor', 'box b size=[10, 10, 10]\nscale b factor=0'],
+    ['undef_param_in_box', 'box b size=[undef_p, 10, 10]'],
+    ['empty_parens_param', 'param x = ()\nbox b size=[x, 10, 10]'],
+    ['empty_parens_inline', 'box b size=[(), 10, 10]'],
+    ['nan_param', 'param x = NaN\nbox b size=[x, 10, 10]'],
+    ['inf_box_size', 'box b size=[Inf, 10, 10]'],
+    ['infinity_at', 'box b size=[10, 10, 10] at=[Infinity, 0, 0]'],
+    ['parameterized_zero_dim', 'param w = 0\nbox b size=[w, 10, 10]'],
+    ['hoisted_zero_dim', 'box b size=[w, 10, 10]\nparam w = 0'],
+    ['hoisted_div_by_zero', 'let k = 10 / (d - 2)\nparam d = 2\nbox b size=[k, 10, 10]'],
+    ['circular_param_dep', 'param a = b + 1\nparam b = a + 1\nbox x size=[a, 10, 10]'],
+    ['let_list_2_elem_at', 'let pt = [1, 2]\nbox b size=[10, 10, 10] at=pt'],
+  ];
+  for (const [label, src] of cases6722) {
+    const p = parseWithRecovery(src);
+    const l = lintScript(src, { checkReferences: true });
+    const pf = preflightScript(src);
+    assert.ok(p.errors.length >= 1, `parseWithRecovery missed ${label}`);
+    assert.equal(l.ok, false, `lintScript missed ${label}`);
+    assert.equal(pf.ok, false, `preflightScript missed ${label}`);
+  }
+
+  // 4. #6709: 10/10 recall on lintScript({ checkReferences: true })
+  const cases6709: readonly [string, string, string][] = [
+    ['invalid_anchor', 'box b size=[10,10,10] anchor=bogus', 'invalid_option_value'],
+    ['undef_place_tpl', 'place ghost_part as p1 at=[0,0,0]', 'unknown_reference'],
+    ['undef_extrude_sketch', 'extrude b from ghost_sk depth=10', 'unknown_reference'],
+    ['undef_material', 'box b size=[10,10,10] material=ghost_mat', 'unknown_reference'],
+    ['undef_fillet_body', 'box b size=[10,10,10]\nfillet ghost r=2', 'unknown_reference'],
+    ['invalid_fillet_edges', 'box b size=[10,10,10]\nfillet b r=2 edges=diagonal', 'invalid_option_value'],
+    ['invalid_cutaway_plane_xy', 'box b size=[10,10,10]\ncutaway plane=xy offset=0', 'invalid_option_value'],
+    ['invalid_render_look', 'render:\n  look neon_glow\nbox b size=[10,10,10]', 'invalid_option_value'],
+    ['invalid_sketch_box', 'sketch s on xy:\n  box b size=[10,10,10]\nextrude e from s depth=5', 'unknown_command'],
+    ['undef_variant_param', 'variant v:\n  param NO_SUCH = 10\nbox b size=[10,10,10]', 'unknown_reference'],
+  ];
+  for (const [label, src, expectedKind] of cases6709) {
+    const res = lintScript(src, { checkReferences: true });
+    assert.equal(res.ok, false, `lintScript({ checkReferences: true }) missed #6709 ${label}`);
+    assert.ok(
+      res.issues.some((i) => i.kind === expectedKind),
+      `expected issue kind "${expectedKind}" for ${label}, got ${JSON.stringify(res.issues)}`,
+    );
+  }
+
+  // 5. Valid controls (0 false positives on plane datums, edge-set let bindings, hoisted params, with blocks, valid variant/render/material)
+  const validControls: readonly [string, string][] = [
+    ['datum_cutaway', 'datum mid plane=xy z=5\nbox b size=[20, 20, 20]\ncutaway plane=mid keep=positive'],
+    ['edge_set_let', 'box b size=[20, 20, 20]\nlet top_e = edges(top) + vertical\nfillet b r=2 edges=top_e'],
+    ['valid_with_block', 'box b size=[20, 20, 20]\nwith b:\n  fillet r=2 edges=top\n  shell t=2 open=top'],
+    ['valid_variant_and_material', 'param w = 20 [10..50]\nmaterial steel preset=stainless_brushed\nbox b size=[w, 10, 10] material=steel\nvariant wide:\n  param w = 40\n  override b material=steel'],
+    ['hoisted_param_in_part', 'part p:\n  box b size=[w, 10, 10]\nparam w = 25\nplace p as p1'],
+    ['hoisted_param_before_let', 'let d = w * 2\nparam w = 15\nbox b size=[d, w, 10]'],
+    ['hoisted_param_after_box', 'box b size=[w, 10, 10]\nparam w = 15'],
+    ['hoisted_param_to_param', 'param b = a * 2\nparam a = 10\nbox x size=[b, a, 10]'],
+    ['deferred_param_after_let', 'let k = 2\nparam w = k * 10\nbox b size=[w, 10, 10]'],
+    ['same_body_id_in_two_parts', 'part p1:\n  box b size=[10, 10, 10]\npart p2:\n  box b size=[20, 20, 20]\nplace p1 as a\nplace p2 as c at=[30, 0, 0]'],
+    ['boolean_reuse_out_id', 'box a size=[20, 20, 20]\nbox b size=[10, 10, 30]\nsubtract a b as a'],
+    ['cone_pointed_r2_zero', 'cone c r1=10 r2=0 h=20'],
+  ];
+  for (const [label, src] of validControls) {
+    const p = parseWithRecovery(src);
+    const l = lintScript(src, { checkReferences: true });
+    const pf = preflightScript(src);
+    assert.deepEqual(p.errors, [], `parseWithRecovery false positive on ${label}: ${JSON.stringify(p.errors)}`);
+    assert.equal(l.ok, true, `lintScript false positive on ${label}: ${JSON.stringify(l.issues)}`);
+    assert.equal(pf.ok, true, `preflightScript false positive on ${label}: ${JSON.stringify(pf.issues)}`);
+  }
+
+  // 6. #6733 Round 24: formatScript preserves inline `#` comments & recovers gracefully on unclosed `[` / `"`
+  const commentedSrc = [
+    '# Housing model',
+    'param w = 40 # width in mm',
+    'box b size=[w,20,10] color="#ff0000" # main red body',
+    'paint_face b face=top#0 color="#00ff00" # keep subface #0 and comment',
+  ].join('\n');
+  const fmtCommented = formatScript(commentedSrc);
+  assert.ok(fmtCommented.includes('# Housing model'), fmtCommented);
+  assert.ok(fmtCommented.includes('# width in mm'), fmtCommented);
+  assert.ok(fmtCommented.includes('color="#ff0000" # main red body'), fmtCommented);
+  assert.ok(fmtCommented.includes('face=top#0 color="#00ff00" # keep subface #0 and comment'), fmtCommented);
+  assert.equal(formatScript(fmtCommented), fmtCommented, 'formatScript with comments must be idempotent');
+
+  const unclosedMixed = 'box a size=[10,10,10]\nbox b size=[10, 20\nbox c color="#ff00\ncylinder d r=5 h=10';
+  const fmtUnclosed = formatScript(unclosedMixed);
+  assert.equal(
+    fmtUnclosed,
+    'box a size=[10, 10, 10]\nbox b size=[10, 20\nbox c color="#ff00\ncylinder d r=5 h=10',
+  );
+  assert.equal(formatScript(fmtUnclosed), fmtUnclosed, 'formatScript recovery must be idempotent');
 });

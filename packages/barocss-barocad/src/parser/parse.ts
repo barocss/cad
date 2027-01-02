@@ -8,6 +8,7 @@
  */
 import {
   ParseError,
+  valueExprToRaw,
   type Program,
   type RecordEntry,
   type Statement,
@@ -15,6 +16,7 @@ import {
   type ValueExpr,
 } from './ast.js';
 import { stripLineComment, tokenize, tokenizeStatement, type Token } from './lexer.js';
+import { validateProgramSemantics } from './lintSemantic.js';
 
 interface LogicalLine {
   readonly line: number;
@@ -786,11 +788,19 @@ export function parseWithRecovery(
   }
   const lines = collectLogicalLinesWithRecovery(source, errors);
   const { statements } = parseIndentedBlockRecovery(lines, 0, -1);
+  const program: Program = { statements };
   if (options?.collectStatementErrors !== false) {
     collectStatementParseErrors(statements, errors);
+    const semanticIssues = validateProgramSemantics(program, {
+      strictRefs: true,
+      skipStatementsWithParseError: true,
+    });
+    for (const issue of semanticIssues) {
+      errors.push(`Line ${issue.line}, Col ${issue.col}: ${issue.message}`);
+    }
     if (errors.length > 1) errors.sort(compareErrorsBySourceOrder);
   }
-  return { program: { statements }, errors };
+  return { program, errors };
 }
 
 /**
@@ -816,37 +826,6 @@ export function resolveStatementForLine(line: {
 }
 
 /**
- * Formats a typed `ValueExpr` AST node back to a canonical BaroCAD value string
- * so legacy `Record<string, string>` builders can incrementally migrate to `parseStatement`.
- */
-export function valueExprToRaw(expr: ValueExpr): string {
-  switch (expr.kind) {
-    case 'number':
-      return expr.raw;
-    case 'string':
-      return JSON.stringify(expr.value);
-    case 'bool':
-      return expr.value ? 'true' : 'false';
-    case 'ident':
-      return expr.name;
-    case 'member':
-      return `${valueExprToRaw(expr.object)}.${expr.property}`;
-    case 'array':
-      return `[${expr.items.map(valueExprToRaw).join(', ')}]`;
-    case 'record':
-      return `{${expr.entries.map((e) => `${e.key}=${valueExprToRaw(e.value)}`).join(', ')}}`;
-    case 'call':
-      return `${expr.callee}(${expr.args.map(valueExprToRaw).join(', ')})`;
-    case 'range': {
-      const inner = `${valueExprToRaw(expr.min)}..${valueExprToRaw(expr.max)}`;
-      return expr.bracketed ? `[${inner}]` : inner;
-    }
-    case 'expr':
-      return expr.raw;
-  }
-}
-
-/**
  * Projects a parsed `Statement`'s typed `kv` map into `Record<string, string>` for
  * incremental compiler builder adoption.
  */
@@ -858,5 +837,5 @@ export function statementKvToStrings(stmt: Statement): Record<string, string> {
   return out;
 }
 
-// Re-export tokenize for callers importing solely from parser/parse
-export { tokenize };
+// Re-export tokenize & valueExprToRaw for callers importing solely from parser/parse
+export { tokenize, valueExprToRaw };

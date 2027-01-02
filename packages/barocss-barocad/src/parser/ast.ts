@@ -65,3 +65,34 @@ export class ParseError extends Error {
     this.col = col;
   }
 }
+
+/**
+ * Formats a typed `ValueExpr` AST node back to a canonical BaroCAD value string
+ * so compiler builders and static validators share one canonical serializer.
+ */
+export function valueExprToRaw(expr: ValueExpr): string {
+  switch (expr.kind) {
+    case 'number':
+      return expr.raw;
+    case 'string':
+      return JSON.stringify(expr.value);
+    case 'bool':
+      return expr.value ? 'true' : 'false';
+    case 'ident':
+      return expr.name;
+    case 'member':
+      return `${valueExprToRaw(expr.object)}.${expr.property}`;
+    case 'array':
+      return `[${expr.items.map(valueExprToRaw).join(', ')}]`;
+    case 'record':
+      return `{${expr.entries.map((e) => `${e.key}=${valueExprToRaw(e.value)}`).join(', ')}}`;
+    case 'call':
+      return `${expr.callee}(${expr.args.map(valueExprToRaw).join(', ')})`;
+    case 'range': {
+      const inner = `${valueExprToRaw(expr.min)}..${valueExprToRaw(expr.max)}`;
+      return expr.bracketed ? `[${inner}]` : inner;
+    }
+    case 'expr':
+      return expr.raw;
+  }
+}
