@@ -117,7 +117,7 @@ function extractStandaloneRangeFromKvTokens(
   for (let i = 0; i < end; i++) {
     const k = tokens[i].kind;
     if (k === 'lparen' || k === 'lbrace') { depth++; continue; }
-    if (k === 'rparen' || k === 'rbrace') { depth = Math.max(0, depth - 1); continue; }
+    if (k === 'rparen' || k === 'rbrace' || k === 'rbracket') { depth = Math.max(0, depth - 1); continue; }
     if (k !== 'lbracket') continue;
     if (depth > 0) { depth++; continue; }
     // Find matching rbracket

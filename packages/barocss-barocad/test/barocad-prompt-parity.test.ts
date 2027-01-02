@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import { parseKvArgs } from '../src/compiler/parseHelpers.js';
+import { splitParamRhsSpec } from '../src/compiler/paramAndFormulaDeclarations.js';
 import {
   BAROCAD_COMMAND_SPECS,
   BAROCAD_CORE_PROMPT,
@@ -1214,5 +1215,34 @@ test('DSL Phase 8: first-class defeature + rectangular_feature_pattern (compiler
     assert.equal(paramRes.params[2].min, undefined);
     assert.equal(paramRes.params[2].max, undefined);
     assert.equal(paramRes.params[2].label, '[3..4]');
+  }
+  // Nested [0] inside parens must not leak bracket depth for trailing [min..max]
+  const nestedSplit = splitParamRhsSpec('10 foo=(a[0]) [1..2]');
+  assert.deepEqual(nestedSplit.rangeRaw, ['1', '2']);
+  assert.equal(nestedSplit.kvRaw, 'foo=(a[0])');
+
+  // Critic regression: defeature keep_faces=[cyl] survives earlier transform folding on round-trip
+  const keepFacesSrc =
+    'box a size=[10,10,10]\ntransform a at=[-50,0,0]\ntransform a at=[0,10,0]\n' +
+    'box b size=[30,30,10]\nhole b d=4 through=true at=[0,0,0] axis=z\ndefeature b holes=6 keep_faces=[cyl]';
+  const kf1 = compileBarocad(keepFacesSrc);
+  assert.equal(kf1.ok, true, kf1.ok ? '' : kf1.errors.join('; '));
+  if (kf1.ok) {
+    const kfDec = decompileStudioDocToBarocad(kf1.doc);
+    assert.match(kfDec, /\bdefeature b holes=6 keep_faces=\[curved\]/);
+    const kf2 = compileBarocad(kfDec);
+    assert.equal(kf2.ok, true, kf2.ok ? '' : kf2.errors.join('; '));
+  }
+
+  // Critic regression: multi-consumer parent branching on rectangular-feature-pattern emits clone cleanly
+  if (rfp1.ok) {
+    const branchDoc = structuredClone(rfp1.doc);
+    const holeIdx = branchDoc.nodes.findIndex((n) => n.kind === 'hole');
+    assert.ok(holeIdx >= 0);
+    branchDoc.nodes.push({ kind: 'translate', parent: { node: holeIdx, side: 'solid' }, offset: [100, 0, 0] });
+    const bDec = decompileStudioDocToBarocad(branchDoc);
+    assert.match(bDec, /\bclone\b/);
+    const bRe = compileBarocad(bDec);
+    assert.equal(bRe.ok, true, bRe.ok ? '' : bRe.errors.join('; '));
   }
 });

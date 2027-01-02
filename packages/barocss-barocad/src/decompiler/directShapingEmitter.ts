@@ -1,5 +1,6 @@
 import { bodyKey, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
+import { resolveSemanticCurvedOrFilletFaces } from '../compiler/semanticRefHelpers.js';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
 
@@ -125,6 +126,30 @@ function semanticFaceToken(doc: StudioDoc, parentRef: { node: number; side: stri
  * Emits BaroCAD Wave-6C-2 statements for native `@barocss/cad-model` direct-shaping nodes
  * (`split`, `offset-face`, `delete-face`).
  */
+function resolveSemanticKeepFaceToken(
+  doc: StudioDoc,
+  parentRef: { readonly node: number; readonly side: string },
+  faceName: string,
+): string {
+  const planar = semanticFaceToken(doc, parentRef as { node: number; side: string }, faceName);
+  if (planar) return planar;
+  const parentBody = evaluateNodeParentBodyCached(doc, parentRef as BodyRef);
+  if (parentBody) {
+    const face = parentBody.mesh.faces.find((f) => f.name === faceName || f.name?.replace(/#\d+$/, '') === faceName);
+    if (face?.name && face.kind === 'curved') {
+      for (const cand of ['curved', 'outer', 'inner', 'fillet'] as const) {
+        try {
+          const res = resolveSemanticCurvedOrFilletFaces(parentBody, cand, '', 'defeature');
+          if (res.matched && res.names[0] === face.name) return cand;
+        } catch {
+          // try next semantic candidate
+        }
+      }
+    }
+  }
+  return JSON.stringify(faceName);
+}
+
 function formatDefeatureFilter(
   key: string,
   val: boolean | { maxDiameter?: number; maxRadius?: number; maxWidth?: number; maxDepth?: number } | undefined,
@@ -349,7 +374,7 @@ export function tryDecompileDirectShapingNode(
       if (f) parts.push(f);
     }
     if (node.keepFaces?.length) {
-      parts.push(`keep_faces=[${node.keepFaces.map((f) => JSON.stringify(f)).join(', ')}]`);
+      parts.push(`keep_faces=[${node.keepFaces.map((f) => resolveSemanticKeepFaceToken(doc, node.parent, f)).join(', ')}]`);
     }
     lines.push(`defeature ${effParent} ${parts.join(' ')}${effAsArg}`);
     bodyIdOfNode.set(i, outId);
