@@ -1363,6 +1363,39 @@ test('DSL Phase 9: first-class split_line (intersection/silhouette/projection + 
   assert.equal(parsedSlash.statements.length, 1);
   assert.equal(parsedSlash.statements[0].command, 'box');
   assert.equal(lintScript('// comment\nbox b size=[10,10,10] // ok').ok, true);
+  // Critic regressions: tokenize/parseStatement/with handle // comments identically to #
+  assert.equal(parseStatement('box b size=[10,10,10] // trailing').positional.length, 1);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nwith b: // apply split_line\n  split_line face=top axis=x').ok, true);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nwith b:\n  // only comment\n').ok, false);
+
+  // Critic regressions: split_line face selector DSL (where(...), max(z)), chained #2 sub-face split, and partial curved face round-trip
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=where(normal=+z) axis=x').ok, true);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=max(z) axis=x').ok, true);
+  const chainSplit = compileBarocad(
+    'box b size=[30,20,10]\n' +
+    'split_line b face=top mode=intersection axis=x offset=0\n' +
+    'split_line b face="n1.top#2" mode=intersection axis=y offset=0',
+  );
+  assert.equal(chainSplit.ok, true, chainSplit.ok ? '' : chainSplit.errors.join('; '));
+  if (chainSplit.ok) {
+    const slNodes = chainSplit.doc.nodes.filter((n) => n.kind === 'split-line');
+    assert.equal(slNodes.length, 2);
+    assert.deepEqual(slNodes[1].faces, ['n1.top#2']);
+  }
+  const cylRes = compileBarocad('cylinder c r=10 h=20 axis=z');
+  assert.equal(cylRes.ok, true);
+  if (cylRes.ok) {
+    const partialDoc = structuredClone(cylRes.doc);
+    partialDoc.nodes.push({ kind: 'split-line', parent: { node: 1, side: 'solid' }, faces: ['n1.side0#2'], mode: 'silhouette', pullAxis: 'x' });
+    const pDec = decompileStudioDocToBarocad(partialDoc);
+    assert.match(pDec, /split_line c face="n1\.side0#2" mode=silhouette pull=x/);
+    const pRe = compileBarocad(pDec);
+    assert.equal(pRe.ok, true, pRe.ok ? '' : pRe.errors.join('; '));
+    if (pRe.ok) {
+      const pNode = pRe.doc.nodes.find((n) => n.kind === 'split-line');
+      assert.deepEqual(pNode?.faces, ['n1.side0#2']);
+    }
+  }
 
   // 5. Expanded direct-shaping & clone CommandSpec validation via lintScript
   for (const okLine of [

@@ -8,6 +8,7 @@ import type { SplitLineNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { resolveFaceNameOnBody } from './directShapingBuilders.js';
 import { evalLengthExpr, parseIdent } from './parseHelpers.js';
+import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
 import { resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { pushSketchNodeForRef } from './wave7dPatternsPlanesBuilders.js';
 import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
@@ -22,17 +23,47 @@ function parseSplitLineAxis(raw: string | undefined, label: string): 'x' | 'y' |
   throw new Error(`${label} must be x, y, or z, got "${raw ?? ''}"`);
 }
 
+function resolveExactBrepSubFace(body: SliceBody, rawTok: string): string | undefined {
+  const cleaned = rawTok.trim().replace(/^["']|["']$/g, '');
+  if (!/#\d+$/.test(cleaned)) return undefined;
+  const suffix = cleaned.replace(/\bn\d+\./g, '');
+  const exactMatches: string[] = [];
+  const suffixMatches: string[] = [];
+  for (const mf of body.mesh.faces) {
+    const candidates: string[] = [];
+    if (mf.brepFaceNames?.length) candidates.push(...mf.brepFaceNames);
+    if (mf.nativeFaces?.length) {
+      for (const nf of mf.nativeFaces) if (nf.name) candidates.push(nf.name);
+    }
+    if (mf.name && /#\d+$/.test(mf.name)) candidates.push(mf.name);
+    for (const c of candidates) {
+      if (c === cleaned && !exactMatches.includes(c)) exactMatches.push(c);
+      else if (c.replace(/\bn\d+\./g, '') === suffix && !suffixMatches.includes(c)) suffixMatches.push(c);
+    }
+  }
+  if (exactMatches.length === 1) return exactMatches[0];
+  if (exactMatches.length === 0 && suffixMatches.length === 1) return suffixMatches[0];
+  return undefined;
+}
+
 function expandResolvedFaceNames(body: SliceBody, resolved: readonly string[], out: string[]): void {
   for (const nm of resolved) {
     const cleanNm = nm.replace(/#\d+$/, '');
-    const meshFace = body.mesh.faces.find((f) => f.name === nm || f.name?.replace(/#\d+$/, '') === cleanNm);
-    const expanded = meshFace?.brepFaceNames?.length
-      ? meshFace.brepFaceNames
-      : meshFace?.nativeFaces?.length
-        ? meshFace.nativeFaces.map((nf) => nf.name?.replace(/#\d+$/, '')).filter((n): n is string => Boolean(n))
-        : [meshFace?.nativePlaneName ?? cleanNm.split('+')[0]];
-    for (const piece of expanded) {
+    const matchingFaces = body.mesh.faces.filter((f) => f.name === nm || f.name?.replace(/#\d+$/, '') === cleanNm);
+    if (matchingFaces.length === 0) {
+      const piece = cleanNm.split('+')[0];
       if (piece && !out.includes(piece)) out.push(piece);
+      continue;
+    }
+    for (const meshFace of matchingFaces) {
+      const expanded = meshFace.brepFaceNames?.length
+        ? meshFace.brepFaceNames
+        : meshFace.nativeFaces?.length
+          ? meshFace.nativeFaces.map((nf) => nf.name?.replace(/#\d+$/, '')).filter((n): n is string => Boolean(n))
+          : [meshFace.nativePlaneName ?? cleanNm.split('+')[0]];
+      for (const piece of expanded) {
+        if (piece && !out.includes(piece)) out.push(piece);
+      }
     }
   }
 }
@@ -121,6 +152,16 @@ export function tryEmitSplitLineModifier(
   }
   const resolvedFaces: string[] = [];
   for (const tok of rawFaceTokens) {
+    const exactSub = resolveExactBrepSubFace(slice.body, tok);
+    if (exactSub) {
+      if (!resolvedFaces.includes(exactSub)) resolvedFaces.push(exactSub);
+      continue;
+    }
+    if (isFaceSelectorDsl(tok)) {
+      const names = evaluateFaceSelectorDsl(slice.body.mesh, tok, targetId, 'split_line');
+      expandResolvedFaceNames(slice.body, names, resolvedFaces);
+      continue;
+    }
     const sem = resolveSemanticCurvedOrFilletFaces(slice.body, tok, targetId, 'split_line', { allowMultiple: true });
     const names = sem.matched ? sem.names : [resolveFaceNameOnBody(slice.body, tok, targetId, 'split_line')];
     expandResolvedFaceNames(slice.body, names, resolvedFaces);
@@ -190,7 +231,10 @@ export function tryEmitSplitLineModifier(
 
   const probe = ctx.tryExtraNodeSlice(node);
   if (!probe.ok) {
-    if (pushedSketch) ctx.nodes.pop();
+    if (pushedSketch) {
+      ctx.nodes.pop();
+      (ctx.nodeOrigins as Map<number, unknown> | undefined)?.delete(ctx.nodes.length);
+    }
     throw new Error(`split_line failed on "${targetId}": ${probe.errorMessage}`);
   }
   const nodeIdx = ctx.pushNode(node);

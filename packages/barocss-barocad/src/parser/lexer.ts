@@ -126,7 +126,7 @@ function readNumberToken(src: string, start: number, line: number, col: number):
 
 /**
  * Tokenizes a single line or multi-line BaroCAD script into typed tokens.
- * Strips `#` line comments (outside string literals) and preserves exact spans.
+ * Strips `#` and `//` line comments (outside string literals) and preserves exact spans.
  */
 export function tokenize(source: string, options?: LexOptions): Token[] {
   const includeNewlines = options?.includeNewlines === true;
@@ -150,7 +150,7 @@ export function tokenize(source: string, options?: LexOptions): Token[] {
       col = 1;
       continue;
     }
-    if (ch === '#') {
+    if (ch === '#' || (ch === '/' && source[i + 1] === '/')) {
       while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
         i++;
         col++;
