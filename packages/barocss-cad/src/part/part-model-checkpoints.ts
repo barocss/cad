@@ -148,14 +148,17 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
     };
     const cutSource: Tools['cutSource'] = (r, source, pattern = 'rectangular') => {
       const selected = ref(r, 'target'), author = doc.features.find(f => f.id === selected.id);
-      const checkSingleActiveSolid = () => {
+      const checkSingleActiveSolid = (allowMultiSolidUnion = false) => {
         const used = consumed.get(selected.id);
         if (used === 'all' || used?.has(0)) return fail('REFERENCE', 'feature pattern target must still be active');
         if (selected.result.kind !== 'solid' || selected.result.parts.length !== 1 || empty(selected.result.parts[0].solid)) {
           return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
         }
         const selectedBrep = brepOf({ solid: selected.result.parts[0].solid }, selected.id);
-        if (selectedBrep.bodies.length !== 1 || selectedBrep.bodies[0].kind !== 'solid') {
+        const multiSolidOk = allowMultiSolidUnion
+          && selectedBrep.bodies.length >= 1
+          && selectedBrep.bodies.every(b => b.kind === 'solid');
+        if (!multiSolidOk && (selectedBrep.bodies.length !== 1 || selectedBrep.bodies[0].kind !== 'solid')) {
           return fail('REFERENCE', 'feature pattern target must be one nonempty solid');
         }
       };
@@ -177,7 +180,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
           && !author.suppressed
           && !prototype.suppressed
         ) {
-          checkSingleActiveSolid();
+          checkSingleActiveSolid(prototype.kind === 'union' || author.kind === 'union');
           const PLACING_KINDS = new Set(['translate', 'rotate', 'scale', 'mirror', 'linear-pattern', 'circular-pattern', 'curve-body-pattern']);
           const visited = new Set<string>();
           const walkToSource = (curId: string): boolean => {
@@ -212,7 +215,7 @@ export function* evaluateWithSteps(input: CadPartDocument, previous: Cache | und
       if (author.suppressed) {
         return fail('REFERENCE', author.kind === 'difference' ? 'feature pattern target must be an unsuppressed difference' : `feature pattern target must be an unsuppressed ${author.kind}`);
       }
-      checkSingleActiveSolid();
+      checkSingleActiveSolid(author.kind === 'union');
       if (source !== undefined) {
         const label = `${pattern} feature pattern source`;
         const previous = ref(source, label), prototype = previous.author;
