@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { buildFaceSigMap, splitTargetAndAlias } from './builderSharedHelpers.js';
 import { bodyKey, type Axis, type ModelNode, type Side } from '@barocss/cad-model/doc';
@@ -854,21 +855,24 @@ export function tryEmitWave7AStatement(
   text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord> = new Map(), failedSketches: ReadonlySet<string> = new Set(),
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^ruled_surface\s+(.+)$/i))) { emitRuledSurface(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
-  if ((m = text.match(/^extend_surface\s+(.+)$/i))) { emitExtendSurface(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^replace_face\s+(.+)$/i))) { emitReplaceFace(m[1], ctx, localBodies); return true; }
-  if ((m = text.match(/^untrim_surface\s+(.+)$/i))) { emitUntrimOrUnstitch('untrim-surface', m[1], ctx, localBodies); return true; }
-  if ((m = text.match(/^unstitch_surface\s+(.+)$/i))) { emitUntrimOrUnstitch('unstitch-surface', m[1], ctx, localBodies); return true; }
-  if ((m = text.match(/^reverse_surface\s+(.+)$/i))) { emitReverseSurface(m[1], ctx, localBodies); return true; }
-  if ((m = text.match(/^boundary_fill\s+(.+)$/i))) { emitBoundaryFill(m[1], env, scope, ctx, localBodies); return true; }
-  if ((m = text.match(/^face_dome\s+(.+)$/i))) { emitFaceDome(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^face_fillet\s+(.+)$/i))) { emitFaceFilletOrFullRound('face-fillet', m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^full_round\s+(.+)$/i))) { emitFaceFilletOrFullRound('full-round', m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^transform_face\s+(.+)$/i))) { emitTransformFace(m[1], env, ctx, localBodies); return true; }
-  if ((m = text.match(/^thin_extrude\s+(.+)$/i))) { emitThinExtrude(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
-  if ((m = text.match(/^rail_revolve\s+(.+)$/i))) { emitRailRevolve(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
-  if ((m = text.match(/^cylindrical_wrap\s+(.+)$/i))) { emitCylindricalWrap(m[1], env, scope, ctx, localBodies, sketches, failedSketches); return true; }
-  return false;
+  if (!head.rest) return false;
+  switch (head.verb) {
+    case 'ruled_surface': emitRuledSurface(head.rest, env, scope, ctx, localBodies, sketches, failedSketches); return true;
+    case 'extend_surface': emitExtendSurface(head.rest, env, ctx, localBodies); return true;
+    case 'replace_face': emitReplaceFace(head.rest, ctx, localBodies); return true;
+    case 'untrim_surface': emitUntrimOrUnstitch('untrim-surface', head.rest, ctx, localBodies); return true;
+    case 'unstitch_surface': emitUntrimOrUnstitch('unstitch-surface', head.rest, ctx, localBodies); return true;
+    case 'reverse_surface': emitReverseSurface(head.rest, ctx, localBodies); return true;
+    case 'boundary_fill': emitBoundaryFill(head.rest, env, scope, ctx, localBodies); return true;
+    case 'face_dome': emitFaceDome(head.rest, env, ctx, localBodies); return true;
+    case 'face_fillet': emitFaceFilletOrFullRound('face-fillet', head.rest, env, ctx, localBodies); return true;
+    case 'full_round': emitFaceFilletOrFullRound('full-round', head.rest, env, ctx, localBodies); return true;
+    case 'transform_face': emitTransformFace(head.rest, env, ctx, localBodies); return true;
+    case 'thin_extrude': emitThinExtrude(head.rest, env, scope, ctx, localBodies, sketches, failedSketches); return true;
+    case 'rail_revolve': emitRailRevolve(head.rest, env, scope, ctx, localBodies, sketches, failedSketches); return true;
+    case 'cylindrical_wrap': emitCylindricalWrap(head.rest, env, scope, ctx, localBodies, sketches, failedSketches); return true;
+    default: return false;
+  }
 }

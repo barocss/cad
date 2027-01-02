@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { parseCommandHead, parseFromBracketListTail } from '../src/compiler/astDispatch.js';
 import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import { splitParamRhsSpec } from '../src/compiler/paramAndFormulaDeclarations.js';
 import {
@@ -1420,4 +1421,53 @@ test('DSL Phase 9: first-class split_line (intersection/silhouette/projection + 
   ]) {
     assert.equal(lintScript(badLine).ok, false, `expected lint reject for "${badLine}"`);
   }
+});
+
+test('DSL Phase 10: lexer-backed parseCommandHead & parseFromBracketListTail O(1) verb dispatch across 7 builder modules', () => {
+  // 1. parseCommandHead extracts verb, rest, id, id2 accurately without regexes
+  const hBox = parseCommandHead('box b size=[10, 20, 30]');
+  assert.equal(hBox.verb, 'box');
+  assert.equal(hBox.id, 'b');
+  assert.equal(hBox.afterId?.trim(), 'size=[10, 20, 30]');
+  assert.equal(hBox.id2, undefined);
+
+  const hPair = parseCommandHead('finger_joint plateA plateB count=4');
+  assert.equal(hPair.verb, 'finger_joint');
+  assert.equal(hPair.id, 'plateA');
+  assert.equal(hPair.id2, 'plateB');
+  assert.equal(hPair.afterId2?.trim(), 'count=4');
+
+  // Invalid or missing positional identifiers must NOT match as id
+  assert.equal(parseCommandHead('box 123 size=[10,10,10]').id, undefined);
+  assert.equal(parseCommandHead('box size=[10,10,10]').id, undefined);
+  assert.equal(parseCommandHead('box').rest, '');
+  // Malformed trailing quote still preserves leading verb/id so command reports accurate error
+  const hMalformed = parseCommandHead('box b color="#fff');
+  assert.equal(hMalformed.verb, 'box');
+  assert.equal(hMalformed.id, 'b');
+
+  // 2. parseFromBracketListTail extracts nested bracket lists cleanly
+  const fromTail = parseFromBracketListTail(' from [sk1, sk2] t=2 r=2');
+  assert.deepEqual(fromTail, { listText: 'sk1, sk2', rest: 't=2 r=2' });
+  assert.equal(parseFromBracketListTail(' from sk1 t=2'), null);
+  assert.equal(parseFromBracketListTail(' from [sk1, sk2 t=2'), null);
+
+  // 3. Invalid identifiers and missing args still produce clean syntax errors (never silent skip)
+  assert.equal(compileBarocad('box 123 size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('box size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('box b-bad size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('subd_box 9bad size=[10,10,10]').ok, false);
+  assert.equal(compileBarocad('sheet_lofted_flange f1 from [s1] t=2 r=2').ok, false);
+
+  // Critic regressions: non-quote illegal chars still dispatch to real command, multiline newline rest parity, and spaced afterId identifier diagnostics
+  const illegalChar = compileBarocad('box b size=[10,10,10]\nsplit_line b face=top axis=x ;');
+  assert.equal(illegalChar.ok, false);
+  assert.match(illegalChar.errors[0] ?? '', /Unexpected character ";"/);
+  const hMultiline = parseCommandHead('paint_face\nb face=top color="#ff0000"');
+  assert.equal(hMultiline.verb, 'paint_face');
+  assert.equal(hMultiline.rest, 'b face=top color="#ff0000"');
+  assert.equal(hMultiline.id, 'b');
+  const tslotBadId = compileBarocad('tslot t1-bad path=[[0,0,0],[10,0,0]]');
+  assert.equal(tslotBadId.ok, false);
+  assert.match(tslotBadId.errors[0] ?? '', /Invalid identifier "t1-bad"/);
 });

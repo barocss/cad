@@ -1,4 +1,5 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import {
   boxCage,
   cylinderCage,
@@ -517,11 +518,14 @@ export function tryEmitSubdSculptStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const targetId = head.id;
+  const rest = head.afterId ?? '';
 
-  if ((m = text.match(/^subd_box\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, rest] = m;
+  if (head.verb === 'subd_box') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_BOX_KEYS, 'subd_box');
@@ -548,8 +552,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_cylinder\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, rest] = m;
+  if (head.verb === 'subd_cylinder') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_CYLINDER_KEYS, 'subd_cylinder');
@@ -580,8 +583,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_sphere\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, rest] = m;
+  if (head.verb === 'subd_sphere') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_SPHERE_KEYS, 'subd_sphere');
@@ -601,8 +603,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_torus\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, rest] = m;
+  if (head.verb === 'subd_torus') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_TORUS_KEYS, 'subd_torus');
@@ -627,8 +628,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_tube\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, rest] = m;
+  if (head.verb === 'subd_tube') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_TUBE_KEYS, 'subd_tube');
@@ -653,8 +653,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_cage\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, rest] = m;
+  if (head.verb === 'subd_cage') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_CAGE_KEYS, 'subd_cage');
@@ -663,8 +662,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_extrude\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, targetId, rest] = m;
+  if (head.verb === 'subd_extrude') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_extrude', ctx, localBodies);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_EXTRUDE_KEYS, 'subd_extrude');
@@ -697,8 +695,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_crease\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, targetId, rest] = m;
+  if (head.verb === 'subd_crease') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_crease', ctx, localBodies);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_CREASE_KEYS, 'subd_crease');
@@ -712,8 +709,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_scale\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, targetId, rest] = m;
+  if (head.verb === 'subd_scale') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_scale', ctx, localBodies);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_SCALE_KEYS, 'subd_scale');
@@ -739,8 +735,7 @@ export function tryEmitSubdSculptStatement(
     return true;
   }
 
-  if ((m = text.match(/^subd_move\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, targetId, rest] = m;
+  if (head.verb === 'subd_move') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_move', ctx, localBodies);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_SUBD_MOVE_KEYS, 'subd_move');

@@ -15,6 +15,7 @@ import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHa
 import { tryEmitWave7bMechanicalStatement, type BarocadRingRow } from './wave7bMechanicalBuilders.js';
 import { tryEmitEnclosureJoineryStatement, type BarocadConnectorRow } from './enclosureJoineryBuilders.js';
 import { tryEmitSheetAndFrameExtStatement } from './sheetAndFrameExtBuilders.js';
+import { parseCommandHead } from './astDispatch.js';
 import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
 import { tryEmitSplitLineModifier } from './splitLineBuilder.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
@@ -834,10 +835,11 @@ export function emitGeometryLines(
         continue;
       }
 
+      const head = parseCommandHead(text);
       if (tryEmitFlexPipeStatement(text, env, anchorScope, sliceCtx, localBodies, state.flexPipesList)) {
         continue;
       }
-      if (tryEmitPrimitiveOrPipeDomeStrut(text, env, anchorScope, sliceCtx, localBodies, sketches)) {
+      if (tryEmitPrimitiveOrPipeDomeStrut(text, env, anchorScope, sliceCtx, localBodies, sketches, head)) {
         continue;
       }
       if (
@@ -865,16 +867,16 @@ export function emitGeometryLines(
       if (tryEmitWave7bMechanicalStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap)) {
         continue;
       }
-      if (tryEmitEnclosureJoineryStatement(text, env, scope, sliceCtx, localBodies, state.connectorRowsMap)) {
+      if (tryEmitEnclosureJoineryStatement(text, env, scope, sliceCtx, localBodies, state.connectorRowsMap, head)) {
         continue;
       }
-      if (tryEmitSheetAndFrameExtStatement(text, env, scope, sliceCtx, localBodies, sketches)) {
+      if (tryEmitSheetAndFrameExtStatement(text, env, scope, sliceCtx, localBodies, sketches, head)) {
         continue;
       }
-      if (tryEmitSplitLineModifier(lineNo, text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+      if (head.verb === 'split_line' && tryEmitSplitLineModifier(lineNo, text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
-      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches, planes)) {
+      if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches, planes, head)) {
         continue;
       }
       if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies, scope)) {
@@ -886,10 +888,10 @@ export function emitGeometryLines(
       if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
-      if (tryEmitWave7AStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+      if (tryEmitWave7AStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches, head)) {
         continue;
       }
-      if (tryEmitSubdSculptStatement(text, env, anchorScope, sliceCtx, localBodies)) {
+      if (tryEmitSubdSculptStatement(text, env, anchorScope, sliceCtx, localBodies, head)) {
         continue;
       }
       if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
@@ -898,7 +900,7 @@ export function emitGeometryLines(
       if (tryEmitSubpartImportStatement(text, env, scope, sliceCtx, localBodies, state.importSession, state)) {
         continue;
       }
-      if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes)) {
+      if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes, head)) {
         continue;
       }
       if (tryEmitScaleTicksStatement(text, env, scope, sliceCtx, localBodies)) {

@@ -1,3 +1,4 @@
+import { parseCommandHead, parseFromBracketListTail, type ParsedCommandHead } from './astDispatch.js';
 import { emitProbeAndPush, splitTopLevelBrackets } from './builderSharedHelpers.js';
 import { bodyKey, type ModelNode } from '@barocss/cad-model/doc';
 import { evaluateDoc } from '@barocss/cad-model/engine';
@@ -226,13 +227,13 @@ export function tryEmitSheetAndFrameExtStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-
-  if ((m = text.match(/^tslot\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$/i))) {
-    const id = m[1];
+  if (!head.rest) return false;
+  if (head.verb === 'tslot' && head.id !== undefined && head.afterIdSpaced) {
+    const id = head.id;
     assertUniqueId(id, localBodies, 'tslot');
-    const kv = parseKvArgs(m[2]);
+    const kv = parseKvArgs(head.afterIdSpaced);
     assertAllowedKvKeys(kv, VALID_TSLOT_KEYS, 'tslot');
     const points = parsePointList3D(kv.path, env, 'tslot');
     const closed = kv.closed !== undefined ? parseStrictBool(kv.closed, 'tslot closed', false) : false;
@@ -276,8 +277,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_jog\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_jog');
+  if (head.verb === 'sheet_jog') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_jog');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_jog`);
     const kv = parseKvArgs(rest);
@@ -309,8 +310,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_dimple\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_dimple');
+  if (head.verb === 'sheet_dimple') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_dimple');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_dimple`);
     const kv = parseKvArgs(rest);
@@ -369,8 +370,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_bead\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_bead');
+  if (head.verb === 'sheet_bead') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_bead');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_bead`);
     const kv = parseKvArgs(rest);
@@ -447,8 +448,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_gusset\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_gusset');
+  if (head.verb === 'sheet_gusset') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_gusset');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_gusset`);
     const kv = parseKvArgs(rest);
@@ -487,8 +488,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_extruded_hole\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_extruded_hole');
+  if (head.verb === 'sheet_extruded_hole') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_extruded_hole');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_extruded_hole`);
     const kv = parseKvArgs(rest);
@@ -526,8 +527,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_knockout\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_knockout');
+  if (head.verb === 'sheet_knockout') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_knockout');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_knockout`);
     const kv = parseKvArgs(rest);
@@ -569,8 +570,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_lance_tab\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_lance_tab');
+  if (head.verb === 'sheet_lance_tab') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_lance_tab');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_lance_tab`);
     const kv = parseKvArgs(rest);
@@ -610,8 +611,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_bridge_lance\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_bridge_lance');
+  if (head.verb === 'sheet_bridge_lance') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_bridge_lance');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_bridge_lance`);
     const kv = parseKvArgs(rest);
@@ -649,8 +650,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_perforate\s+(.+)$/i))) {
-    const { targetId, aliasId, rest } = splitTargetAndAsAlias(m[1], 'sheet_perforate');
+  if (head.verb === 'sheet_perforate') {
+    const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'sheet_perforate');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_perforate`);
     const kv = parseKvArgs(rest);
@@ -696,10 +697,12 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_lofted_flange\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+\[([^\]]+)\]\s*(.*)$/i))) {
-    const id = m[1];
+  if (head.verb === 'sheet_lofted_flange' && head.id !== undefined) {
+    const fromSpec = parseFromBracketListTail(head.afterId ?? '');
+    if (!fromSpec) return false;
+    const id = head.id;
     assertUniqueId(id, localBodies, 'sheet_lofted_flange');
-    const secNames = splitTopLevelCommas(m[2]).map((s) => s.trim()).filter(Boolean);
+    const secNames = splitTopLevelCommas(fromSpec.listText).map((s) => s.trim()).filter(Boolean);
     if (secNames.length !== 2) {
       throw new Error(`sheet_lofted_flange requires exactly 2 sketches [skA, skB], got ${secNames.length}`);
     }
@@ -707,7 +710,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const skB = sketches.get(secNames[1]);
     if (!skA) throw new Error(`Unknown sketch "${secNames[0]}" in sheet_lofted_flange`);
     if (!skB) throw new Error(`Unknown sketch "${secNames[1]}" in sheet_lofted_flange`);
-    const kv = parseKvArgs(m[3]);
+    const kv = parseKvArgs(fromSpec.rest);
     assertCommandSpecKeys(kv, 'sheet_lofted_flange');
     const thickness = parseStrictPositiveLength(kv.t ?? kv.thickness, env, 'sheet_lofted_flange t');
     const bendRadius = parseStrictPositiveLength(kv.r ?? kv.bend_r, env, 'sheet_lofted_flange r');
@@ -747,10 +750,10 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^sheet_path_flange\s+([A-Za-z_][A-Za-z0-9_]*)\s+(.+)$/i))) {
-    const id = m[1];
+  if (head.verb === 'sheet_path_flange' && head.id !== undefined && head.afterIdSpaced) {
+    const id = head.id;
     assertUniqueId(id, localBodies, 'sheet_path_flange');
-    const kv = parseKvArgs(m[2]);
+    const kv = parseKvArgs(head.afterIdSpaced);
     assertAllowedKvKeys(kv, VALID_SHEET_PATH_FLANGE_KEYS, 'sheet_path_flange');
     if ((kv.from !== undefined) === (kv.path !== undefined)) {
       throw new Error('sheet_path_flange requires exactly one of from=<sketchId> or path=[[x1,y1],...]');
@@ -816,8 +819,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^frame_clamp\s+(.+)$/i))) {
-    const { id, targetId, rest } = parseFrameAttachmentHeader(m[1], 'frame_clamp');
+  if (head.verb === 'frame_clamp') {
+    const { id, targetId, rest } = parseFrameAttachmentHeader(head.rest, 'frame_clamp');
     assertUniqueId(id, localBodies, 'frame_clamp');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_clamp`);
@@ -860,8 +863,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^frame_lug\s+(.+)$/i))) {
-    const { id, targetId, rest } = parseFrameAttachmentHeader(m[1], 'frame_lug');
+  if (head.verb === 'frame_lug') {
+    const { id, targetId, rest } = parseFrameAttachmentHeader(head.rest, 'frame_lug');
     assertUniqueId(id, localBodies, 'frame_lug');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_lug`);
@@ -902,8 +905,8 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if ((m = text.match(/^frame_splice\s+(.+)$/i))) {
-    const { id, targetId, rest } = parseFrameAttachmentHeader(m[1], 'frame_splice');
+  if (head.verb === 'frame_splice') {
+    const { id, targetId, rest } = parseFrameAttachmentHeader(head.rest, 'frame_splice');
     assertUniqueId(id, localBodies, 'frame_splice');
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_splice`);
