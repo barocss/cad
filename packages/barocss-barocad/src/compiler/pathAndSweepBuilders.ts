@@ -262,7 +262,7 @@ export function buildExactOrGuidedSweepPaths(
           railPts ??
           (railSrc.kind === 'circle' || railSrc.kind === 'ellipse'
             ? sampleCircleOrEllipseStations(railSrc, m)
-            : railSrc.path.controlPoints.length >= 2
+            : railSrc.kind === 'exact-c2' && railSrc.path.controlPoints.length >= 2
               ? railSrc.path.controlPoints
               : undefined);
         const rawGuide =
