@@ -49,3 +49,67 @@ describe('Sheet -> Form -> Dimple kernel feature (#2594)', () => {
     assert.ok(Math.abs(maxZ - 6.5) < 1e-4, `expected up hex dimple to reach Z=6.5, got ${maxZ}`);
   });
 });
+
+describe('Sheet dimple containment diagnostics & tilted/holed rigor (#6471)', () => {
+  it('reports specific hole vs outer boundary clearance & max size hints, handles tilted frames, and guards non-finite dims', async () => {
+    const { makeNonFiniteValues } = await import('../../barocss-cad/test/helpers/adversarial-fixtures.mjs');
+
+    const holedSheet = [
+      { id: 'sk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 60] },
+      { id: 'pl', kind: 'sheet-base', sketch: 'sk', thickness: 1.5, bendRadius: 1.5, kFactor: 0.44 },
+      { id: 'lv', kind: 'sheet-louver', target: 'pl', face: 'pl.top', center: [40, 30], length: 22, width: 6, height: 4 },
+    ];
+
+    // 1. Overlapping interior louver cutout reports interior cutout/louver opening + clearance < required margin
+    assert.throws(
+      () => evaluateCadPart(partDoc([
+        ...holedSheet,
+        { id: 'd_hole', kind: 'sheet-dimple', target: 'lv', face: 'pl.top', center: [40, 30], shape: 'round', size: 12, depth: 2 },
+      ])),
+      err => /dimple footprint extends outside the selected sheet face or too close to a bend\/edge/.test(err.message)
+        && /cutout\/louver opening/.test(err.message)
+        && /clearance .* < required 0\.38 mm/.test(err.message),
+    );
+
+    // 2. Near-hole placement where center is clear but size=18 intrudes reports recommended max size ~mm
+    assert.throws(
+      () => evaluateCadPart(partDoc([
+        ...holedSheet,
+        { id: 'd_near_hole', kind: 'sheet-dimple', target: 'lv', face: 'pl.top', center: [40, 14], shape: 'round', size: 26, depth: 2 },
+      ])),
+      err => /max size at current at=\[u,v\] is ~\d+\.\d+ mm/.test(err.message),
+    );
+
+    // 3. Protruding past outer edge reports outer face/bend boundary
+    assert.throws(
+      () => evaluateCadPart(partDoc([
+        ...holedSheet,
+        { id: 'd_outer', kind: 'sheet-dimple', target: 'lv', face: 'pl.top', center: [3, 30], shape: 'round', size: 12, depth: 2 },
+      ])),
+      err => /outer face\/bend boundary/.test(err.message),
+    );
+
+    // 4. Clear region away from louver succeeds on tilted off-origin sheet plane with signed normal check
+    const tiltedPlane = { origin: [15, -10, 8], normal: [-0.6, 0, 0.8], xAxis: [0.8, 0, 0.6] };
+    const tiltedRes = evaluateCadPart(partDoc([
+      { id: 'tsk', kind: 'sketch', plane: tiltedPlane, profile: 'rectangle', min: [0, 0], max: [80, 60] },
+      { id: 'tpl', kind: 'sheet-base', sketch: 'tsk', thickness: 1.5, bendRadius: 1.5, kFactor: 0.44 },
+      { id: 'td', kind: 'sheet-dimple', target: 'tpl', face: 'tpl.top', center: [25, 30], shape: 'round', size: 14, depth: 2.5, direction: 'up' },
+    ]));
+    const tiltedBrep = tiltedRes.outputs[0].brep;
+    assert.equal(checkBrep(tiltedBrep, { strict: true }).valid, true);
+    const topSkin = tiltedBrep.faces.find(f => f.name === 'tpl.top' && f.analytic?.kind === 'plane');
+    assert.ok(topSkin && topSkin.analytic?.kind === 'plane', 'expected tilted tpl.top plane');
+    const signedDot = topSkin.analytic.normal[0] * (-0.6) + topSkin.analytic.normal[1] * 0 + topSkin.analytic.normal[2] * 0.8;
+    assert.ok(signedDot >= 1 - 1e-6, `expected signed outward tilted skin normal, got dot=${signedDot}`);
+
+    // 5. Non-finite size/depth admission guards
+    for (const bad of makeNonFiniteValues()) {
+      assert.throws(() => evaluateCadPart(partDoc([
+        { id: 'sk0', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 60] },
+        { id: 'pl0', kind: 'sheet-base', sketch: 'sk0', thickness: 1.5, bendRadius: 1.5, kFactor: 0.44 },
+        { id: 'd_bad', kind: 'sheet-dimple', target: 'pl0', face: 'pl0.top', center: [30, 30], size: bad, depth: 2 },
+      ])));
+    }
+  });
+});

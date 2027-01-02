@@ -1,3 +1,27 @@
+function canonicalPlainJson(val: unknown): unknown {
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return val;
+    if (Math.abs(val) <= 1e-12) return 0;
+    const q = Math.round(val * 1e12) / 1e12;
+    return Math.abs(q - val) <= 1e-12 ? (Object.is(q, -0) ? 0 : q) : val;
+  }
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) return val.map(canonicalPlainJson);
+  const rec = val as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  const out: Record<string, unknown> = {};
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = rec[k];
+    if (v === undefined) continue;
+    if (k === 'made' && v && typeof v === 'object') {
+      const cmd = (v as Record<string, unknown>).command;
+      if (cmd === 'emboss' || cmd === 'engrave') continue;
+    }
+    out[k] = canonicalPlainJson(v);
+  }
+  return out;
+}
 import { provenanceOfTree, resolveShopTree } from './shopRows';
 // PERF3 A3 (D82): an agent's ops evaluate the same parts again — a proposal's ops when it is accepted or rebased, the
 // unchanged prefixes a reference check reads after every batch. Kept by what an evaluation reads (evaluatedPart:
@@ -55,7 +79,7 @@ function shortened(_k: string, v: unknown): unknown {
   return v;
 }
 const nodeKeys = new WeakMap<ModelNode, string>();
-function nodeKey(n: ModelNode): string { let k = nodeKeys.get(n); if (k === undefined) { k = JSON.stringify(n, shortened); nodeKeys.set(n, k); } return k; }
+function nodeKey(n: ModelNode): string { let k = nodeKeys.get(n); if (k === undefined) { k = JSON.stringify(canonicalPlainJson(n), shortened); nodeKeys.set(n, k); } return k; }
 const nodesKeys = new WeakMap<readonly ModelNode[], string>();
 function nodesKey(nodes: readonly ModelNode[]): string {
   let k = nodesKeys.get(nodes);
@@ -107,7 +131,7 @@ function cataloguesKey(doc: StudioDoc): string {
 }
 function shortRecordKey(obj: Record<string, unknown>): string {
   let out = '';
-  for (const k of Object.keys(obj)) {
+  for (const k of Object.keys(obj).sort()) {
     const v = obj[k];
     if (v === undefined) continue;
     const s = shortJson(v);

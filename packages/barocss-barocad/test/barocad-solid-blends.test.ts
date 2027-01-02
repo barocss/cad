@@ -5030,3 +5030,105 @@ test('#6388 sweep guide=<sketchId> compiles closed cubic rail + guide with lossl
   if (!badIdentRes.ok) assert.match(badIdentRes.errors.join('\n'), /Invalid identifier "123"/);
 });
 
+test('B6 shell, blend & thread regressions (#6481, #6494, #6503, #6506, #6462, #6498): flush open loft/rail-revolve rims, replace_face fillet shell, multi-thickness tray shell, tangent corner bosses, and hollow external face_thread', () => {
+  // 1. #6481: tapered smooth loft + shell open=[top, bottom] preserves exact grounding min_z == 0, max_z == 44
+  const src6481 = [
+    'sketch s0 on xy:',
+    '  rect w=90 h=60 r=12',
+    'sketch s1 on xy at=[0, 0, 22]:',
+    '  rect w=76 h=48 r=10',
+    'sketch s2 on xy at=[0, 0, 44]:',
+    '  rect w=62 h=38 r=8',
+    'loft shroud from [s0, s1, s2] smooth=true',
+    'shell shroud t=2 open=[top, bottom]',
+    'check min_z == 0',
+  ].join('\n');
+  const v6481 = verifyBarocadScript(src6481, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6481.ok, true, `#6481 failed: ${v6481.errors.join('; ')}`);
+  assert.ok((v6481.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 2. #6494: rail_revolve dome (open=bottom) & cup (open=top) expand #1..#4 subfaces and keep flush rims
+  const src6494Dome = [
+    'sketch prof on xz:',
+    '  move [0, 0]',
+    '  line [24, 0]',
+    '  bezier to=[0, 26] c1=[24, 14] c2=[12, 26]',
+    '  close',
+    'sketch rail on xy:',
+    '  ellipse rx=24 ry=18',
+    'rail_revolve bell_dome profile=prof rail=rail axis=z',
+    'shell bell_dome t=2 open=bottom',
+    'check min_z == 0',
+  ].join('\n');
+  const v6494 = verifyBarocadScript(src6494Dome, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6494.ok, true, `#6494 dome failed: ${v6494.errors.join('; ')}`);
+  assert.ok((v6494.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 3. #6503: replace_face freeform crown + convex fillet r=3 + shell t=2 open=bottom
+  const src6503 = [
+    'box blk size=[56, 46, 26] anchor=base',
+    'network_surface cap_s width=76 depth=66 u_crown=0 v_crown=0 mode=smooth u_samples=7 v_samples=7',
+    'transform cap_s at=[0, 0, 26]',
+    'replace_face blk face=top sheet=cap_s',
+    'fillet blk r=3.0 edges=vertical',
+    'shell blk t=2.0 open=bottom',
+  ].join('\n');
+  const v6503 = verifyBarocadScript(src6503, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6503.ok, true, `#6503 failed: ${v6503.errors.join('; ')}`);
+  assert.ok((v6503.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // 4. #6506: rounded-rect extrude + bottom fillet r=2 + multi-thickness shell (both floor_t=4 and floor_t=5) + boss face=floor
+  for (const [tSide, floorT] of [[4, 4], [3, 5]] as const) {
+    const src6506 = [
+      'sketch s on xy:',
+      '  rect w=110 h=70 r=8',
+      'extrude tray from s depth=35',
+      'fillet tray r=2 edges=bottom',
+      `shell tray t=${tSide} open=top floor_t=${floorT}`,
+      'boss tray od=10 id=4 h=12 at=[30, 15] face=floor',
+    ].join('\n');
+    const v6506 = verifyBarocadScript(src6506, { strictBrep: true, checkRoundTrip: true });
+    assert.equal(v6506.ok, true, `#6506 (t=${tSide}, floor_t=${floorT}) failed: ${v6506.errors.join('; ')}`);
+    assert.ok((v6506.roundTripVolRelErr ?? Infinity) <= 1e-6);
+  }
+
+  // 5. #6462: vertical-filleted shell + 4 wall-tangent corner bosses (and asymmetric face_thickness={left=5})
+  const src6462 = [
+    'box ch size=[110, 72, 22] anchor=base at=[0, 0, 4]',
+    'with ch:',
+    '  fillet r=6 edges=vertical',
+    '  shell t=4 floor_t=6 open=top',
+    '  boss od=8 id=3.2 h=14 at=[47, 28] face=floor style=corner',
+    '  boss od=8 id=3.2 h=14 at=[-47, 28] face=floor style=corner',
+    '  boss od=8 id=3.2 h=14 at=[-47, -28] face=floor style=corner',
+    '  boss od=8 id=3.2 h=14 at=[47, -28] face=floor style=corner',
+  ].join('\n');
+  const v6462 = verifyBarocadScript(src6462, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6462.ok, true, `#6462 failed: ${v6462.errors.join('; ')}`);
+  assert.ok((v6462.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  const asym6462 = [
+    'box ch size=[110, 72, 22] anchor=base at=[0, 0, 4]',
+    'fillet ch r=6 edges=vertical',
+    'shell ch t=4 floor_t=6 face_thickness={left=5} open=top',
+    'boss ch od=8 id=3.2 h=14 at=[47, 27] face=floor style=corner',
+  ].join('\n');
+  const vAsym6462 = verifyBarocadScript(asym6462, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(vAsym6462.ok, true, `#6462 asymmetric failed: ${vAsym6462.errors.join('; ')}`);
+
+  // 6. #6498: hollow tube external face_thread mode=modeled preserves inner bore volume cleanly
+  const src6498 = [
+    'tube mnt od=36 id=16 h=20 anchor=base',
+    'face_thread mnt face=outer mode=modeled pitch=1.5 len=12',
+  ].join('\n');
+  const solidRef6498 = [
+    'cylinder mnt r=18 h=20 anchor=base',
+    'face_thread mnt face=outer mode=modeled pitch=1.5 len=12',
+  ].join('\n');
+  const v6498 = verifyBarocadScript(src6498, { strictBrep: true, checkRoundTrip: true });
+  const vSolid6498 = verifyBarocadScript(solidRef6498, { strictBrep: true });
+  assert.equal(v6498.ok, true, `#6498 failed: ${v6498.errors.join('; ')}`);
+  assert.equal(vSolid6498.ok, true);
+  const expectedBoreVol = Math.PI * 8 * 8 * 20;
+  assert.ok(Math.abs((vSolid6498.totalVolumeMm3 - v6498.totalVolumeMm3) - expectedBoreVol) <= 1e-2);
+});

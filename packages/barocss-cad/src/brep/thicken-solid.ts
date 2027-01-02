@@ -13,7 +13,7 @@ import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { offsetSurface, thickenFoldCheck } from '../blend/offset-cavity.js';
 import type { Curve, Point, Surface } from '../types.js';
 import { weldPositions27 } from '../core/spatial-vertex-welder.js';
-import { cross, dot, solveDenseLinear, sub, dist, clamp, len, scale, div3, isFinitePoint3, lenSq, clone3 } from '../core/vec3.js';
+import { cross, dot, solveDenseLinear, sub, subScaled, unit, dist, clamp, len, scale, div3, isFinitePoint3, lenSq, clone3 } from '../core/vec3.js';
 
 import { incMapCount } from '../core/kernel-ssot-utils.js';
 
@@ -147,6 +147,12 @@ function tryThickenAnalyticPatch(s: Surface, lo: number, hi: number, id: string)
   } catch { return null; }
 }
 
+export interface ThickenBoundaryPlane {
+  readonly origin: Point;
+  readonly normal: Point;
+  readonly tolerance?: number;
+}
+
 export interface ThickenSheetBrepRequest {
   readonly id?: string;
   readonly brep: Brep;
@@ -154,6 +160,8 @@ export interface ThickenSheetBrepRequest {
   readonly thickness: number;
   /** Which way: along the normal (default), against it, or half each way. */
   readonly side?: 'normal' | 'reverse' | 'both';
+  /** Optional opened planar cap planes so boundary vertices project flush (`w · nCap == 0`) instead of protruding. */
+  readonly boundaryPlanes?: readonly ThickenBoundaryPlane[];
 }
 
 /** Maximum miter amplification factor at acute creases so near-180° folds never spike to infinity. */
@@ -298,12 +306,62 @@ export function thickenSheetBrep(req: ThickenSheetBrepRequest): Brep {
       incidentNormals[vi].push({ x: cx, y: cy, z: cz, w });
     }
   }
+  const isBoundaryVert = new Uint8Array(nV);
+  if (req.boundaryPlanes?.length) {
+    for (const [key, count] of halfEdgeCounts) {
+      if (count !== 1) continue;
+      const [u, v] = key.split(':').map(Number);
+      if (!halfEdgeCounts.has(`${v}:${u}`)) {
+        isBoundaryVert[u] = 1;
+        isBoundaryVert[v] = 1;
+      }
+    }
+  }
+  const projectBoundaryOffset = (v: Point, o: Point, avgUnit: Point, isCrease: boolean): Point => {
+    if (!req.boundaryPlanes?.length) return o;
+    const matched: Point[] = [];
+    for (const bp of req.boundaryPlanes) {
+      const nCap = unit(bp.normal);
+      const tol = bp.tolerance ?? 1e-4;
+      if (Math.abs(dot(sub(v, bp.origin), nCap)) <= tol) {
+        if (!matched.some(m => Math.abs(dot(m, nCap)) > 0.999)) matched.push(nCap);
+      }
+    }
+    if (!matched.length) return o;
+    const clampMiter = (w: Point): Point => {
+      const m = len(w);
+      return m > THICKEN_MITER_LIMIT ? scale(w, THICKEN_MITER_LIMIT / m) : w;
+    };
+    const targetDot = Math.max(1, dot(o, avgUnit));
+    if (matched.length >= 2) {
+      const dirRaw = cross(matched[0], matched[1]);
+      const dl = len(dirRaw);
+      if (dl > 1e-6) {
+        const dir = div3(dirRaw, dl);
+        const da = dot(dir, avgUnit);
+        if (Math.abs(da) > 0.25) return clampMiter(scale(dir, targetDot / da));
+      }
+    }
+    const nCap = matched[0];
+    if (isCrease && incidentNormals.length > 0) {
+      const tang = subScaled(o, nCap, dot(o, nCap));
+      const ta = dot(tang, avgUnit);
+      if (ta > 0.2) return clampMiter(scale(tang, targetDot / ta));
+    }
+    const c = dot(o, nCap);
+    const denom = 1 - c * c;
+    if (denom > 0.05) {
+      return clampMiter(div3(subScaled(o, nCap, c), denom));
+    }
+    return o;
+  };
   const pos: number[] = new Array(nV * 6), isCreaseVert = new Uint8Array(nV);
   for (let i = 0; i < nV; i++) {
     const nv = normals[i], mag = len(nv), avgUnit: Point = mag > 1e-12 ? div3(nv, mag) : [0, 0, 1];
-    const { vec: o, isCrease } = computeMiterOffsetVector(avgUnit, incidentNormals[i]);
-    if (isCrease) isCreaseVert[i] = 1;
+    const { vec: rawO, isCrease } = computeMiterOffsetVector(avgUnit, incidentNormals[i]);
     const v = verts[i];
+    const o = isBoundaryVert[i] ? projectBoundaryOffset(v, rawO, avgUnit, isCrease) : rawO;
+    if (isCrease) isCreaseVert[i] = 1;
     for (let k = 0; k < 3; k++) { pos[i * 3 + k] = v[k] + o[k] * lo; pos[(nV + i) * 3 + k] = v[k] + o[k] * hi; }
   }
 

@@ -1,5 +1,6 @@
 import { bodyKey, type BodyRef, type ModelNode } from '@barocss/cad-model/doc';
 import {
+  massOfRef,
   transformBrep,
   type BoundedDisplayMesh,
   type Brep,
@@ -707,6 +708,78 @@ function remapAndTranslateMesh(
   };
 }
 
+type DeferredMassCarrier = SliceBody & {
+  massRef?: number;
+  _deferredMassRef?: number;
+  _deferredMassOffset?: readonly [number, number, number];
+};
+
+const LAZY_MASS_PROP_NAMES = ['volume', 'mass', 'centroid', 'inertia', 'volumeBasis', 'massMethod'] as const;
+
+export function hydrateDeferredBodyMass(body: SliceBody): SliceBody {
+  const carrier = body as DeferredMassCarrier;
+  const ref = carrier._deferredMassRef ?? carrier.massRef;
+  if (typeof ref !== 'number') return body;
+  const shift = carrier._deferredMassOffset;
+  const dx = shift ? shift[0] : 0;
+  const dy = shift ? shift[1] : 0;
+  const dz = shift ? shift[2] : 0;
+  const resolved = massOfRef(ref);
+  const hydrated = resolved ?? { volume: null, mass: null };
+  const shiftedCentroid = hydrated.centroid ? shift3(hydrated.centroid, dx, dy, dz) : undefined;
+  const clonedInertia = hydrated.inertia ? hydrated.inertia.map((row) => [...row]) : undefined;
+
+  for (const prop of LAZY_MASS_PROP_NAMES) {
+    delete (carrier as unknown as Record<string, unknown>)[prop];
+  }
+  delete carrier.massRef;
+  delete carrier._deferredMassRef;
+  delete carrier._deferredMassOffset;
+
+  const rec = carrier as unknown as Record<string, unknown>;
+  rec.volume = hydrated.volume;
+  rec.mass = hydrated.mass;
+  if (shiftedCentroid) rec.centroid = shiftedCentroid;
+  if (clonedInertia) rec.inertia = clonedInertia;
+  if (hydrated.volumeBasis !== undefined) rec.volumeBasis = hydrated.volumeBasis;
+  if (hydrated.massMethod !== undefined) rec.massMethod = hydrated.massMethod;
+  return body;
+}
+
+function attachLazySliceBodyMass(
+  target: SliceBody,
+  massRef: number,
+  totalOffset?: readonly [number, number, number],
+): SliceBody {
+  const carrier = target as DeferredMassCarrier;
+  delete carrier.massRef;
+  Object.defineProperty(carrier, '_deferredMassRef', {
+    value: massRef,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  if (totalOffset && (totalOffset[0] !== 0 || totalOffset[1] !== 0 || totalOffset[2] !== 0)) {
+    Object.defineProperty(carrier, '_deferredMassOffset', {
+      value: [totalOffset[0], totalOffset[1], totalOffset[2]] as const,
+      writable: true,
+      enumerable: false,
+      configurable: true,
+    });
+  }
+  for (const prop of LAZY_MASS_PROP_NAMES) {
+    Object.defineProperty(carrier, prop, {
+      get() {
+        hydrateDeferredBodyMass(target);
+        return (target as unknown as Record<string, unknown>)[prop];
+      },
+      enumerable: true,
+      configurable: true,
+    });
+  }
+  return target;
+}
+
 export function remapSliceBody(
   body: SliceBody,
   idMap: ReadonlyMap<string, string>,
@@ -724,6 +797,40 @@ export function remapSliceBody(
     : body.ref
       ? { node: body.ref.node, side: body.ref.side }
       : undefined;
+
+  const carrier = body as DeferredMassCarrier;
+  const deferredRef = carrier._deferredMassRef ?? carrier.massRef;
+  if (typeof deferredRef === 'number') {
+    const prevOff = carrier._deferredMassOffset;
+    const totalOffset: readonly [number, number, number] | undefined =
+      prevOff || hasShift
+        ? [(prevOff?.[0] ?? 0) + dx, (prevOff?.[1] ?? 0) + dy, (prevOff?.[2] ?? 0) + dz]
+        : undefined;
+    const remappedRecord: Record<string, unknown> = {};
+    for (const key of Object.keys(body)) {
+      if (
+        key === 'volume' || key === 'mass' || key === 'centroid'
+        || key === 'inertia' || key === 'volumeBasis' || key === 'massMethod' || key === 'massRef'
+      ) {
+        continue;
+      }
+      remappedRecord[key] = (body as unknown as Record<string, unknown>)[key];
+    }
+    remappedRecord.key = newRef ? bodyKey(newRef, targetNodes) : body.key;
+    if (resolvedRef) remappedRecord.ref = resolvedRef;
+    remappedRecord.mesh = remapAndTranslateMesh(body.mesh, idMap, offset, knownSourceFaces);
+    if (body.nativeBounds) remappedRecord.nativeBounds = cloneAndShiftBounds(body.nativeBounds, dx, dy, dz);
+    if (body.lumpTouch) remappedRecord.lumpTouch = body.lumpTouch.map((p) => [p[0], p[1]] as [number, number]);
+    if (body.notes) remappedRecord.notes = body.notes.map((n) => ({ ...n }));
+    if (body.filletTargets) {
+      remappedRecord.filletTargets = body.filletTargets.map((nm) => renamePersistentName(nm, idMap, knownSourceFaces));
+    }
+    if (body.chamferTargets) {
+      remappedRecord.chamferTargets = body.chamferTargets.map((nm) => renamePersistentName(nm, idMap, knownSourceFaces));
+    }
+    return attachLazySliceBodyMass(remappedRecord as unknown as SliceBody, deferredRef, totalOffset);
+  }
+
   return {
     ...body,
     key: newRef ? bodyKey(newRef, targetNodes) : body.key,

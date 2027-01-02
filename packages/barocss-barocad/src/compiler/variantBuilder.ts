@@ -1,59 +1,34 @@
 import { splitParamRhsSpec } from './paramAndFormulaDeclarations.js';
-import type {
-  PartTemplate,
-  PlacementEntry,
-  ScopedMateLine,
-  SourceLine,
-  SubassemblyTemplate,
-} from './types.js';
+import type { SourceLine } from './types.js';
+import {
+  applyVariantToPartitioned,
+  FORBIDDEN_VARIANT_NAMES,
+  type PartitionedVariantTargets,
+  type VariantBlock,
+  type VariantMaterialOverride,
+  type VariantParamOverride,
+  type VariantSuppressDirective,
+} from './variantSubassemblyHelper.js';
+
+export type {
+  PartitionedVariantTargets,
+  VariantBlock,
+  VariantMaterialOverride,
+  VariantParamOverride,
+  VariantSuppressDirective,
+};
 
 const VARIANT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
-const TARGET_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const MATERIAL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+const TARGET_PATH_RE = /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*$/;
 const PARAM_DECL_RE = /^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i;
 const PLACE_LINE_RE = /^place\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_-]*))?\b/i;
 const PART_HEADER_RE = /^part\s+([A-Za-z_][A-Za-z0-9_-]*)\b.*:$/i;
+const SUBASM_HEADER_RE = /^subassembly\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
 const BODY_DECL_RE = /^(box|cylinder|sphere|cone|torus|wedge|prism|capsule|tube|plate|beam|extrude|revolve|sweep|loft|mirror|pattern|gear|rack|bearing|bolt|nut|washer|spring|oring|pipe|flange|profile)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
 const OVERRIDE_LINE_RE = /^override\s+(\S+)\s+(.+)$/i;
 const OVERRIDE_ATTR_RE = /^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S+)$/;
 const MATERIAL_KV_REPLACE_RE = /(\bmaterial\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s:]+)/i;
-const MATE_PARTS_RE = /^mate\s+\S+\s+\S+\s+(\S+)\s+(\S+)/i;
-
-export interface PartitionedVariantTargets {
-  readonly partTemplates: Map<string, PartTemplate>;
-  readonly partOrder: PartTemplate[];
-  readonly subassemblyTemplates: Map<string, SubassemblyTemplate>;
-  readonly subassemblyOrder: SubassemblyTemplate[];
-  readonly placementEntries: PlacementEntry[];
-  readonly rawMateLines: ScopedMateLine[];
-}
-
-export interface VariantParamOverride {
-  readonly lineNo: number;
-  readonly paramName: string;
-  readonly exprStr: string;
-  readonly rawText: string;
-}
-
-export interface VariantSuppressDirective {
-  readonly lineNo: number;
-  readonly targetId: string;
-  readonly rawText: string;
-}
-
-export interface VariantMaterialOverride {
-  readonly lineNo: number;
-  readonly targetId: string;
-  readonly materialName: string;
-  readonly rawText: string;
-}
-
-export interface VariantBlock {
-  readonly name: string;
-  readonly lineNo: number;
-  readonly overrides: Map<string, VariantParamOverride>;
-  readonly suppresses: Map<string, VariantSuppressDirective>;
-  readonly materialOverrides: Map<string, VariantMaterialOverride>;
-}
 
 export interface ExtractedVariantsResult {
   readonly variants: Map<string, VariantBlock>;
@@ -222,9 +197,9 @@ function validateSuppressLine(
       );
       return;
     }
-    if (!TARGET_IDENT_RE.test(targetId)) {
+    if (!TARGET_PATH_RE.test(targetId)) {
       errors.push(
-        `Line ${line.lineNo}: Invalid suppress target "${targetId}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*)`,
+        `Line ${line.lineNo}: Invalid suppress target "${targetId}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*(.[A-Za-z_][A-Za-z0-9_-]*)*)`,
       );
       return;
     }
@@ -256,9 +231,9 @@ function validateOverrideLine(
   }
 
   const [, targetId, attrRaw] = match;
-  if (!TARGET_IDENT_RE.test(targetId)) {
+  if (!TARGET_PATH_RE.test(targetId)) {
     errors.push(
-      `Line ${line.lineNo}: Invalid override target "${targetId}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*)`,
+      `Line ${line.lineNo}: Invalid override target "${targetId}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*(.[A-Za-z_][A-Za-z0-9_-]*)*)`,
     );
     return;
   }
@@ -283,7 +258,7 @@ function validateOverrideLine(
     (matRaw.startsWith('"') && matRaw.endsWith('"') && matRaw.length >= 2) ||
     (matRaw.startsWith("'") && matRaw.endsWith("'") && matRaw.length >= 2);
   const materialName = isQuoted ? matRaw.slice(1, -1).trim() : matRaw;
-  if (!TARGET_IDENT_RE.test(materialName)) {
+  if (!MATERIAL_IDENT_RE.test(materialName)) {
     errors.push(
       `Line ${line.lineNo}: Invalid material name "${matRaw}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*)`,
     );
@@ -329,194 +304,6 @@ function applyMaterialOverrideToLine(text: string, materialName: string, isPartH
     return `${text.slice(0, -1).trimEnd()} material=${materialName}:`;
   }
   return `${text} material=${materialName}`;
-}
-
-function collectEntryTemplateRefs(entries: readonly PlacementEntry[], out: Set<string>): void {
-  for (const entry of entries) {
-    if (entry.kind === 'place') {
-      out.add(entry.partName);
-    } else if (entry.kind === 'repeat') {
-      for (const place of entry.places) {
-        out.add(place.partName);
-      }
-    }
-  }
-}
-
-function applyVariantToPartitioned(
-  variant: VariantBlock,
-  partitioned: PartitionedVariantTargets,
-  matchedSuppresses: Set<string>,
-  matchedMaterialOverrides: Set<string>,
-  errors: string[],
-): void {
-  const hasSuppress = variant.suppresses.size > 0;
-  const hasMaterialOverride = variant.materialOverrides.size > 0;
-  if (!hasSuppress && !hasMaterialOverride) return;
-
-  // Record which templates were referenced before suppression so we only prune templates
-  // orphaned by `suppress`, never genuinely unplaced standalone `part`/`subassembly` templates.
-  const referencedPartsBefore = new Set<string>();
-  const referencedSubsBefore = new Set<string>();
-  const suppressedAliasToTemplate = new Map<string, string>();
-  if (hasSuppress) {
-    const allRefsBefore = new Set<string>();
-    collectEntryTemplateRefs(partitioned.placementEntries, allRefsBefore);
-    for (const sub of partitioned.subassemblyOrder) {
-      collectEntryTemplateRefs(sub.entries, allRefsBefore);
-    }
-    for (const ref of allRefsBefore) {
-      if (partitioned.partTemplates.has(ref)) referencedPartsBefore.add(ref);
-      if (partitioned.subassemblyTemplates.has(ref)) referencedSubsBefore.add(ref);
-    }
-  }
-
-  // 1. Suppress / override top-level `place` statements.
-  const keptPlacements: PlacementEntry[] = [];
-  for (const entry of partitioned.placementEntries) {
-    if (entry.kind !== 'place') {
-      keptPlacements.push(entry);
-      continue;
-    }
-    const instanceId = entry.alias ?? entry.partName;
-    const suppressedByAlias = variant.suppresses.has(instanceId);
-    const suppressedByTemplate = Boolean(entry.alias && variant.suppresses.has(entry.partName));
-    if (suppressedByAlias || suppressedByTemplate) {
-      if (suppressedByAlias) matchedSuppresses.add(instanceId);
-      if (suppressedByTemplate) {
-        matchedSuppresses.add(entry.partName);
-        if (entry.alias) suppressedAliasToTemplate.set(entry.alias, entry.partName);
-      }
-      continue;
-    }
-    const instMatOverride = variant.materialOverrides.get(instanceId);
-    if (instMatOverride) {
-      matchedMaterialOverrides.add(instanceId);
-      keptPlacements.push({
-        ...entry,
-        materialName: instMatOverride.materialName,
-      });
-      continue;
-    }
-    keptPlacements.push(entry);
-  }
-  partitioned.placementEntries.splice(0, partitioned.placementEntries.length, ...keptPlacements);
-
-  // 2. Suppress / override `part` templates.
-  const keptParts: PartTemplate[] = [];
-  for (const part of partitioned.partOrder) {
-    if (variant.suppresses.has(part.name)) {
-      matchedSuppresses.add(part.name);
-      partitioned.partTemplates.delete(part.name);
-      continue;
-    }
-    const matOverride = variant.materialOverrides.get(part.name);
-    if (matOverride) {
-      matchedMaterialOverrides.add(part.name);
-      const updatedPart: PartTemplate = {
-        ...part,
-        materialName: matOverride.materialName,
-      };
-      partitioned.partTemplates.set(part.name, updatedPart);
-      keptParts.push(updatedPart);
-      continue;
-    }
-    keptParts.push(part);
-  }
-  partitioned.partOrder.splice(0, partitioned.partOrder.length, ...keptParts);
-
-  // 3. Suppress / override `subassembly` templates.
-  const keptSubassemblies: SubassemblyTemplate[] = [];
-  for (const sub of partitioned.subassemblyOrder) {
-    if (variant.suppresses.has(sub.name)) {
-      matchedSuppresses.add(sub.name);
-      partitioned.subassemblyTemplates.delete(sub.name);
-      continue;
-    }
-    const matOverride = variant.materialOverrides.get(sub.name);
-    if (matOverride) {
-      matchedMaterialOverrides.add(sub.name);
-      const updatedSub: SubassemblyTemplate = {
-        ...sub,
-        materialName: matOverride.materialName,
-      };
-      partitioned.subassemblyTemplates.set(sub.name, updatedSub);
-      keptSubassemblies.push(updatedSub);
-      continue;
-    }
-    keptSubassemblies.push(sub);
-  }
-  partitioned.subassemblyOrder.splice(0, partitioned.subassemblyOrder.length, ...keptSubassemblies);
-
-  // 3b. Prune previously-referenced subassembly/part templates orphaned by suppression
-  // so `instantiateAssemblyAndRepeats` does not re-emit them as ghost unplaced parts.
-  if (hasSuppress) {
-    let prunedSub = true;
-    while (prunedSub) {
-      prunedSub = false;
-      const liveRefs = new Set<string>();
-      collectEntryTemplateRefs(partitioned.placementEntries, liveRefs);
-      for (const sub of partitioned.subassemblyOrder) {
-        collectEntryTemplateRefs(sub.entries, liveRefs);
-      }
-      const nextSubs: SubassemblyTemplate[] = [];
-      for (const sub of partitioned.subassemblyOrder) {
-        if (referencedSubsBefore.has(sub.name) && !liveRefs.has(sub.name)) {
-          partitioned.subassemblyTemplates.delete(sub.name);
-          prunedSub = true;
-          continue;
-        }
-        nextSubs.push(sub);
-      }
-      if (prunedSub) {
-        partitioned.subassemblyOrder.splice(0, partitioned.subassemblyOrder.length, ...nextSubs);
-      }
-    }
-
-    const finalLiveRefs = new Set<string>();
-    collectEntryTemplateRefs(partitioned.placementEntries, finalLiveRefs);
-    for (const sub of partitioned.subassemblyOrder) {
-      collectEntryTemplateRefs(sub.entries, finalLiveRefs);
-    }
-    const nextParts: PartTemplate[] = [];
-    for (const part of partitioned.partOrder) {
-      if (referencedPartsBefore.has(part.name) && !finalLiveRefs.has(part.name)) {
-        partitioned.partTemplates.delete(part.name);
-        continue;
-      }
-      nextParts.push(part);
-    }
-    if (nextParts.length !== partitioned.partOrder.length) {
-      partitioned.partOrder.splice(0, partitioned.partOrder.length, ...nextParts);
-    }
-  }
-
-  // 4. Reject any `mate` that references a suppressed target (including aliases of suppressed templates).
-  if (hasSuppress) {
-    for (const mate of partitioned.rawMateLines) {
-      const mateMatch = mate.text.match(MATE_PARTS_RE);
-      if (!mateMatch) continue;
-      for (const ref of [mateMatch[1], mateMatch[2]]) {
-        const rootRef = ref.split('.')[0];
-        if (variant.suppresses.has(ref)) {
-          errors.push(
-            `Line ${mate.lineNo}: Mate references suppressed target "${ref}" in variant "${variant.name}"`,
-          );
-        } else if (rootRef !== ref && variant.suppresses.has(rootRef)) {
-          errors.push(
-            `Line ${mate.lineNo}: Mate references suppressed target "${rootRef}" (via "${ref}") in variant "${variant.name}"`,
-          );
-        } else {
-          const suppressedTpl = suppressedAliasToTemplate.get(rootRef);
-          if (suppressedTpl !== undefined) {
-            errors.push(
-              `Line ${mate.lineNo}: Mate references suppressed target "${suppressedTpl}" (via "${ref}") in variant "${variant.name}"`,
-            );
-          }
-        }
-      }
-    }
-  }
 }
 
 /**
@@ -651,7 +438,6 @@ export function applyVariantOverrides(
 }
 
 const VARIANTS_MATERIAL_KEY = 'barocad:variants';
-const FORBIDDEN_VARIANT_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
 interface SerializedVariantBlock {
   readonly name: string;
@@ -742,22 +528,25 @@ export function emitDecompiledVariants(
 const PLACE_ALIAS_RE = /^place\s+\S+\s+as\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
 
 /**
- * Normalizes re-emitted `variant` blocks against the final (flattened, baked) decompiled text (#6460).
- * Decompile renames bodies and re-derives every material as `mat_N` from per-body appearances, and bakes
- * the compiled configuration. A `suppress` target stays live only if the output still declares it the way
- * the variant matcher resolves targets (`BODY_DECL_RE` body statements, `part`/`subassembly` headers,
- * `place ... as` aliases). `override ... material=` is always kept only as a comment: original material
- * names never survive decompile, so any name match would be coincidental and could paint the wrong material.
+ * Normalizes re-emitted `variant` blocks against the final (flattened, baked) decompiled text (#6460, #6505).
  */
 export function finalizeDecompiledVariants(lines: string[]): string[] {
   const targets = new Set<string>();
   let inVariant = false;
+  let inSubassembly = false;
   for (const ln of lines) {
-    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; continue; }
+    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; inSubassembly = false; continue; }
     if (inVariant && /^\s/.test(ln)) continue;
     inVariant = false;
-    if (/^\s/.test(ln)) continue;
-    const m = BODY_DECL_RE.exec(ln) ?? PART_HEADER_RE.exec(ln) ?? /^subassembly\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i.exec(ln);
+    if (/^\s/.test(ln)) {
+      if (inSubassembly) {
+        const subAlias = PLACE_ALIAS_RE.exec(ln.trim());
+        if (subAlias) targets.add(subAlias[1]);
+      }
+      continue;
+    }
+    inSubassembly = SUBASM_HEADER_RE.test(ln);
+    const m = BODY_DECL_RE.exec(ln) ?? PART_HEADER_RE.exec(ln) ?? SUBASM_HEADER_RE.exec(ln);
     if (m) targets.add(m[m.length - 1]);
     const alias = PLACE_ALIAS_RE.exec(ln);
     if (alias) targets.add(alias[1]);

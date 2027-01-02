@@ -3,7 +3,12 @@ import { type SharedDecompileContext as Wave7cDecompileContext } from './decompi
 import { frameSegmentEnds, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { dot3 } from '../compiler/parseHelpers.js';
 import { pickSemanticSheetEdge, SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
-import { comparePlanarFaceCandidates, isSheetSkinFace } from '../compiler/sheetFormingHelpers.js';
+import {
+  comparePlanarFaceCandidates,
+  compareSheetSkinFaceCandidates,
+  enclosureUVToSheetSkinUV,
+  isSheetSkinFace,
+} from '../compiler/sheetFormingHelpers.js';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim, transformSuffix } from './transformFolding.js';
@@ -20,6 +25,28 @@ const SEMANTIC_DIRS: readonly (readonly [string, readonly [number, number, numbe
 
 function fmt2D(pair: readonly [unknown, unknown], params: Readonly<Record<string, number>>): string {
   return `[${fmtNum(numDim(pair[0] as number, params, 0))}, ${fmtNum(numDim(pair[1] as number, params, 0))}]`;
+}
+
+function fmtEnclosureCenterAsSheetSkin2D(
+  doc: StudioDoc,
+  parent: BodyRef,
+  rawFace: string,
+  center: readonly [unknown, unknown],
+  params: Readonly<Record<string, number>>,
+): string {
+  const eu = numDim(center[0] as number, params, 0);
+  const ev = numDim(center[1] as number, params, 0);
+  try {
+    const body = evaluateNodeParentBodyCached(doc, parent);
+    if (body) {
+      const idx = body.mesh.faces.findIndex((f) => f.name === rawFace);
+      if (idx >= 0) {
+        const [su, sv] = enclosureUVToSheetSkinUV(body, idx, [eu, ev]);
+        return `[${fmtNum(su)}, ${fmtNum(sv)}]`;
+      }
+    }
+  } catch { /* Fall back to raw center pair. */ }
+  return `[${fmtNum(eu)}, ${fmtNum(ev)}]`;
 }
 
 function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string, sheetSkinOnly = false): string {
@@ -46,7 +73,11 @@ function fmtSemanticPlanarFace(doc: StudioDoc, parent: BodyRef, rawFace: string,
         const skinCands = sheetSkinOnly ? cands.filter((c) => c.isSkin) : [];
         const pool = skinCands.length > 0 ? skinCands : cands;
         if (pool.length === 0) continue;
-        pool.sort((a, b) => comparePlanarFaceCandidates(a, b, preferInner));
+        pool.sort((a, b) =>
+          skinCands.length > 0
+            ? compareSheetSkinFaceCandidates(a, b, preferInner)
+            : comparePlanarFaceCandidates(a, b, preferInner),
+        );
         if (pool[0].name === rawFace) return `face=${token}`;
       }
     }
@@ -307,7 +338,7 @@ export function tryDecompileWave7cNode(
     return true;
   }
 
-  if (node.kind === 'frame' && node.section.kind === 'tslot') {
+  if (node.kind === 'frame' && node.section.kind === 'tslot' && node.segments.length <= 1) {
     const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);
     bodyIdOfNode.set(i, id);
@@ -523,7 +554,7 @@ export function tryDecompileWave7cNode(
       node.tabWidth !== undefined ? `tab_w=${fmtNum(numDim(node.tabWidth, params))}` : '',
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.depth !== undefined ? `depth=${fmtNum(numDim(node.depth, params))}` : '',
-      `at=${fmt2D(node.center, params)}`,
+      `at=${fmtEnclosureCenterAsSheetSkin2D(doc, node.parent, node.face, node.center, params)}`,
       fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);
@@ -542,7 +573,7 @@ export function tryDecompileWave7cNode(
       node.holeDiameter !== undefined ? `hole_d=${fmtNum(numDim(node.holeDiameter, params))}` : '',
       node.angle !== undefined ? `angle=${fmtNum(node.angle)}` : '',
       node.direction ? `dir=${node.direction}` : '',
-      `at=${fmt2D(node.center, params)}`,
+      `at=${fmtEnclosureCenterAsSheetSkin2D(doc, node.parent, node.face, node.center, params)}`,
       fmtSemanticPlanarFace(doc, node.parent, node.face, true),
     ].filter(Boolean);
     lines.push(`${parts.join(' ')}${asArg}`);

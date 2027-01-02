@@ -555,7 +555,7 @@ test('cad-cli test runner --shard=1/4..4/4 partitions all 77 tests LPT-balanced,
   }
 });
 
-test('barocad test runner --shard=1/2 and 2/2 partition all 9 test files LPT-balanced, disjointly, and completely', () => {
+test('barocad test runner --shard=1/2 and 2/2 partition all 10 test files LPT-balanced, disjointly, and completely', () => {
   const repoRoot = resolve(import.meta.dirname, '..');
   const barocadScript = resolve(repoRoot, 'packages/barocss-barocad/scripts/test.mjs');
   const list = args => {
@@ -568,7 +568,7 @@ test('barocad test runner --shard=1/2 and 2/2 partition all 9 test files LPT-bal
   };
 
   const all = list([]);
-  assert.equal(all.length, 9, `expected 9 barocad test files, got ${all.length}`);
+  assert.equal(all.length, 10, `expected 10 barocad test files, got ${all.length}`);
 
   const shards2 = [list(['--shard=1/2']), list(['--shard=2/2'])];
   assert.ok(shards2[0].length > 0 && shards2[1].length > 0);
@@ -579,7 +579,7 @@ test('barocad test runner --shard=1/2 and 2/2 partition all 9 test files LPT-bal
     assert.ok(!set0.has(name), `duplicate barocad test ${name} across shards 1 and 2`);
   }
 
-  // Union === all 9 tests (0 dropped, 0 duplicated)
+  // Union === all 10 tests (0 dropped, 0 duplicated)
   const union2 = shards2.flat().sort();
   assert.equal(union2.length, all.length);
   assert.deepEqual(union2, [...all].sort());

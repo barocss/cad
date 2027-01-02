@@ -35,6 +35,8 @@ export interface FacetBrepOptions extends MeshBrepOptions {
    * (AP242, R3.5) — the first face of a group named so, any further one `#n`.
    */
   readonly groupName?: (group: number) => string;
+  /** Internal fast-path when vertices are already welded (e.g. post-boolean `firstNewVert` local cleanup, #6531). */
+  readonly preWelded?: boolean;
 }
 
 const UNSET = 0xffffffff;
@@ -88,19 +90,37 @@ function welded(positions: ArrayLike<number>, indices: ArrayLike<number> | null,
   let size = 0;
   for (let i = 0; i < positions.length; i++) { const x = positions[i]; if (!Number.isFinite(x)) throw meshBrepError('the mesh has a coordinate that is not a finite number'); if (Math.abs(x) > size) size = Math.abs(x); }
   const weld = options.weldDistance ?? Math.max(1e-9, size * 1e-6);
-  const { P, remap } = weldVertices(positions, n, weld);
-  const nv = P.length / 3;
-  // Triangles without the degenerate ones (a repeated corner, or no area at the weld size).
-  const T: number[] = [], G: number[] = [];
-  for (let t = 0; t < count; t++) {
-    const a = remap[indices ? indices[3 * t] : 3 * t], b = remap[indices ? indices[3 * t + 1] : 3 * t + 1], c = remap[indices ? indices[3 * t + 2] : 3 * t + 2];
-    if (a === b || b === c || a === c) continue;
-    if (!(triangleArea2(P, a, b, c) > weld * weld)) continue;
-    T.push(a, b, c); if (options.groups) G.push(options.groups[t] ?? -1);
+  let P: Float64Array;
+  let remap: Uint32Array | null = null;
+  if (options.preWelded && indices) {
+    P = positions instanceof Float64Array ? positions : Float64Array.from(positions);
+  } else {
+    const w = weldVertices(positions, n, weld);
+    P = w.P;
+    remap = w.remap;
   }
-  const I = Uint32Array.from(T);
+  const nv = P.length / 3;
+  const weld2 = weld * weld;
+  const T = new Uint32Array(count * 3);
+  const G = options.groups ? new Int32Array(count) : null;
+  let kept = 0;
+  for (let t = 0; t < count; t++) {
+    const r0 = indices ? indices[3 * t] : 3 * t;
+    const r1 = indices ? indices[3 * t + 1] : 3 * t + 1;
+    const r2 = indices ? indices[3 * t + 2] : 3 * t + 2;
+    const a = remap ? remap[r0] : r0;
+    const b = remap ? remap[r1] : r1;
+    const c = remap ? remap[r2] : r2;
+    if (a === b || b === c || a === c) continue;
+    if (!(triangleArea2(P, a, b, c) > weld2)) continue;
+    const k3 = kept * 3;
+    T[k3] = a; T[k3 + 1] = b; T[k3 + 2] = c;
+    if (G && options.groups) G[kept] = options.groups[t] ?? -1;
+    kept++;
+  }
+  const I = T.subarray(0, kept * 3);
   if (I.length / 3 < (options.open ? 1 : 4)) throw meshBrepError('the mesh has fewer than four triangles with area: it encloses nothing');
-  return { id, P, I, across: adjacency(I, nv, !!options.open), G: options.groups ? Int32Array.from(G) : null };
+  return { id, P, I, across: adjacency(I, nv, !!options.open), G: G ? G.subarray(0, kept) : null };
 }
 /** One piece as a B-rep: turned outward, grown into regions, assembled (faces named `<prefix>.region<k>`). */
 function pieceBrep(id: string, P: Float64Array, I: Uint32Array, G: Int32Array | null, options: FacetBrepOptions, prefix = id): FacetPiece {

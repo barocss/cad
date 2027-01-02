@@ -1,5 +1,6 @@
 import type { ModelNode } from '@barocss/cad-model/doc';
 import type { Brep, Sig } from '@barocss/cad-model/engine';
+import { evaluateCurve } from '@barocss/cad-model/sketch';
 import { dot3, evalLengthExpr } from './parseHelpers.js';
 import {
   SHELL_OPEN_DIRS,
@@ -156,8 +157,198 @@ function registerLogicalFace(
   }
 }
 
+const bfcVecNear = (u: readonly [number, number, number], v: readonly [number, number, number], tol: number): boolean =>
+  Math.abs(u[0] - v[0]) <= tol && Math.abs(u[1] - v[1]) <= tol && Math.abs(u[2] - v[2]) <= tol;
+
+const bfcNormAxis = (axis: readonly [number, number, number]): [number, number, number] => {
+  const l = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+  let x = axis[0] / l, y = axis[1] / l, z = axis[2] / l;
+  if (z < -1e-6 || (Math.abs(z) <= 1e-6 && (y < -1e-6 || (Math.abs(y) <= 1e-6 && x < 0)))) {
+    x = -x; y = -y; z = -z;
+  }
+  return [x, y, z];
+};
+
+const bfcProjPoint = (o: readonly [number, number, number], ax: readonly [number, number, number]): [number, number, number] => {
+  const p = o[0] * ax[0] + o[1] * ax[1] + o[2] * ax[2];
+  return [o[0] - ax[0] * p, o[1] - ax[1] * p, o[2] - ax[2] * p];
+};
+
+function brepFacesShareSupport(
+  fA: Brep['faces'][number],
+  fB: Brep['faces'][number],
+  extent: number,
+): boolean {
+  const a = fA.analytic;
+  const b = fB.analytic;
+  if (!a || !b) return !a && !b;
+  if (a.kind !== b.kind) return false;
+  const dTol = Math.max(1e-7, 1e-6 * extent);
+  const nTol = 1e-6;
+  const sA = fA.sense === 'reversed' ? -1 : 1;
+  const sB = fB.sense === 'reversed' ? -1 : 1;
+  if (a.kind === 'plane' && b.kind === 'plane') {
+    const nA: [number, number, number] = [a.normal[0] * sA, a.normal[1] * sA, a.normal[2] * sA];
+    const nB: [number, number, number] = [b.normal[0] * sB, b.normal[1] * sB, b.normal[2] * sB];
+    if (!bfcVecNear(nA, nB, nTol)) return false;
+    const dA = a.origin[0] * nA[0] + a.origin[1] * nA[1] + a.origin[2] * nA[2];
+    const dB = b.origin[0] * nB[0] + b.origin[1] * nB[1] + b.origin[2] * nB[2];
+    return Math.abs(dA - dB) <= dTol;
+  }
+  if (a.kind === 'cylinder' && b.kind === 'cylinder') {
+    const aA = bfcNormAxis(a.axis), aB = bfcNormAxis(b.axis);
+    if (!bfcVecNear(aA, aB, nTol)) return false;
+    return bfcVecNear(bfcProjPoint(a.origin, aA), bfcProjPoint(b.origin, aB), dTol) &&
+      Math.abs(a.radius - b.radius) <= dTol &&
+      ((a.outward ? 1 : -1) * sA) === ((b.outward ? 1 : -1) * sB);
+  }
+  if (a.kind === 'sphere' && b.kind === 'sphere') {
+    return bfcVecNear(a.center, b.center, nTol) && Math.abs(a.radius - b.radius) <= nTol &&
+      ((a.outward ? 1 : -1) * sA) === ((b.outward ? 1 : -1) * sB);
+  }
+  if (a.kind === 'cone' && b.kind === 'cone') {
+    return bfcVecNear(a.origin, b.origin, nTol) && bfcVecNear(a.axis, b.axis, nTol) &&
+      Math.abs(a.radius - b.radius) <= nTol && Math.abs(a.halfAngle - b.halfAngle) <= nTol &&
+      ((a.outward ? 1 : -1) * sA) === ((b.outward ? 1 : -1) * sB);
+  }
+  if (a.kind === 'torus' && b.kind === 'torus') {
+    return bfcVecNear(a.center, b.center, nTol) && bfcVecNear(a.axis, b.axis, nTol) &&
+      Math.abs(a.majorRadius - b.majorRadius) <= nTol && Math.abs(a.minorRadius - b.minorRadius) <= nTol &&
+      ((a.outward ? 1 : -1) * sA) === ((b.outward ? 1 : -1) * sB);
+  }
+  return false;
+}
+
 function extractBrepLogicalFaces(body: SliceBody, brep: Brep): LogicalFaceInfo | undefined {
-  if (!brep.faces || brep.faces.length === 0 || brep.faces.length !== body.mesh.faces.length) return undefined;
+  if (!brep.faces || brep.faces.length === 0) return undefined;
+  if (brep.faces.some((f) => !f.name || !f.name.trim())) return undefined;
+
+  // Index native face geometric metrics from DisplayMesh (expanding merged `nativeFaces` when present).
+  const nativeMetrics = new Map<string, {
+    kind: 'plane' | 'curved';
+    centroid: [number, number, number];
+    normal?: [number, number, number];
+    area: number;
+    radius?: number;
+  }>();
+  for (const mf of body.mesh.faces) {
+    if (mf.nativeFaces && mf.nativeFaces.length > 0) {
+      for (const nf of mf.nativeFaces) {
+        if (!nf.name) continue;
+        nativeMetrics.set(nf.name, {
+          kind: nf.kind === 'plane' ? 'plane' : 'curved',
+          centroid: [nf.centroid[0], nf.centroid[1], nf.centroid[2]],
+          ...(nf.kind === 'plane' && nf.normal ? { normal: [nf.normal[0], nf.normal[1], nf.normal[2]] } : {}),
+          area: nf.area,
+          ...(nf.radius !== undefined ? { radius: nf.radius } : {}),
+        });
+      }
+    } else if (mf.name && !mf.name.includes('+')) {
+      nativeMetrics.set(mf.name, {
+        kind: mf.kind === 'plane' ? 'plane' : 'curved',
+        centroid: [mf.centroid[0], mf.centroid[1], mf.centroid[2]],
+        ...(mf.kind === 'plane' && mf.normal ? { normal: [mf.normal[0], mf.normal[1], mf.normal[2]] } : {}),
+        area: mf.area,
+        ...(mf.radius !== undefined ? { radius: mf.radius } : {}),
+      });
+    }
+  }
+
+  let extent = 1;
+  for (const v of brep.vertices) {
+    extent = Math.max(extent, Math.abs(v.point[0]), Math.abs(v.point[1]), Math.abs(v.point[2]));
+  }
+  const loopToFace = new Map<string, Brep['faces'][number]>();
+  for (const f of brep.faces) {
+    for (const lid of f.loops) loopToFace.set(lid, f);
+  }
+  const coedgesById = new Map(brep.coedges.map((c) => [c.id, c]));
+  const edgeIncidentFaces = new Map<string, Brep['faces'][number][]>();
+  for (const lp of brep.loops) {
+    const f = loopToFace.get(lp.id);
+    if (!f) continue;
+    for (const cid of lp.coedges) {
+      const c = coedgesById.get(cid);
+      if (!c) continue;
+      const list = edgeIncidentFaces.get(c.edge) ?? [];
+      if (!list.includes(f)) list.push(f);
+      edgeIncidentFaces.set(c.edge, list);
+    }
+  }
+
+  const verticesById = new Map(brep.vertices.map((v) => [v.id, v]));
+  const edgesById = new Map(brep.edges.map((e) => [e.id, e]));
+  const loopsById = new Map(brep.loops.map((l) => [l.id, l]));
+
+  const sigOfBrepFace = (bFace: Brep['faces'][number]): Sig | undefined => {
+    const fname = bFace.name!.trim();
+    const m = nativeMetrics.get(fname);
+    if (m && Number.isFinite(m.area) && m.area > 0) {
+      return {
+        k: m.kind,
+        p: m.centroid,
+        ...(m.kind === 'plane' && m.normal ? { d: m.normal } : {}),
+        s: m.area,
+        ...(m.radius !== undefined ? { r: m.radius } : {}),
+      };
+    }
+    // Compute centroid and analytic radius directly from B-Rep face surface/curves when DisplayFace merged nativeFaces.
+    let sx = 0, sy = 0, sz = 0, cnt = 0;
+    if (bFace.surface && bFace.surface.kind === 'surface' && bFace.surface.controlPoints.length > 0) {
+      for (const row of bFace.surface.controlPoints) {
+        for (const cp of row) {
+          sx += cp[0]; sy += cp[1]; sz += cp[2]; cnt++;
+        }
+      }
+    }
+    if (cnt === 0) {
+      for (const lid of bFace.loops) {
+        const lp = loopsById.get(lid);
+        if (!lp) continue;
+        for (const cid of lp.coedges) {
+          const ce = coedgesById.get(cid);
+          const ed = ce ? edgesById.get(ce.edge) : undefined;
+          if (!ed) continue;
+          if (ed.curve && ed.curve.controlPoints.length >= 2) {
+            const u0 = ed.curve.knots[ed.curve.degree] ?? 0;
+            const u1 = ed.curve.knots[ed.curve.controlPoints.length] ?? 1;
+            const mid = evaluateCurve(ed.curve, 0.5 * (u0 + u1));
+            sx += mid[0]; sy += mid[1]; sz += mid[2]; cnt++;
+          } else {
+            const v = verticesById.get(ed.vertices[0]);
+            if (v) { sx += v.point[0]; sy += v.point[1]; sz += v.point[2]; cnt++; }
+          }
+        }
+      }
+    }
+    if (cnt === 0) return undefined;
+    const sgn = bFace.sense === 'reversed' ? -1 : 1;
+    const isPlane = bFace.analytic?.kind === 'plane';
+    const d: [number, number, number] | undefined = isPlane && bFace.analytic?.kind === 'plane'
+      ? [bFace.analytic.normal[0] * sgn, bFace.analytic.normal[1] * sgn, bFace.analytic.normal[2] * sgn]
+      : undefined;
+    const r = bFace.analytic?.kind === 'cylinder' || bFace.analytic?.kind === 'sphere'
+      ? bFace.analytic.radius
+      : undefined;
+    return {
+      k: isPlane ? 'plane' : 'curved',
+      p: [sx / cnt, sy / cnt, sz / cnt],
+      ...(d ? { d } : {}),
+      s: 1,
+      ...(r !== undefined ? { r } : {}),
+    };
+  };
+
+  // Mirror `groupLogicalFaces(brep)` in `@barocss/cad` (`per-face-shell.ts:172-200`):
+  // collapse `#k` halves ONLY when they share the same analytic surface support and are edge-connected.
+  const byBase = new Map<string, Brep['faces'][number][]>();
+  for (const f of brep.faces) {
+    const base = stripShellSeamSuffix(f.name!.trim());
+    const list = byBase.get(base) ?? [];
+    list.push(f);
+    byBase.set(base, list);
+  }
+
   const state = {
     names: [] as string[],
     sigs: {} as Record<string, Sig>,
@@ -165,21 +356,61 @@ function extractBrepLogicalFaces(body: SliceBody, brep: Brep): LogicalFaceInfo |
     centroids: {} as Record<string, readonly [number, number, number]>,
     seen: new Set<string>(),
   };
-  for (let i = 0; i < brep.faces.length; i++) {
-    const bFace = brep.faces[i];
-    const mFace = body.mesh.faces[i];
-    if (!bFace.name || !mFace) return undefined;
-    if (stripShellSeamSuffix(bFace.name) !== stripShellSeamSuffix(mFace.name ?? '')) return undefined;
-    const isPlane = mFace.kind === 'plane' && Boolean(mFace.normal);
-    const sig: Sig = {
-      k: isPlane ? 'plane' : 'curved',
-      p: [mFace.centroid[0], mFace.centroid[1], mFace.centroid[2]],
-      ...(isPlane && mFace.normal ? { d: [mFace.normal[0], mFace.normal[1], mFace.normal[2]] as [number, number, number] } : {}),
-      s: mFace.area,
-      ...(mFace.radius !== undefined ? { r: mFace.radius } : {}),
-    };
-    registerLogicalFace(state, bFace.name, sig, true);
+
+  for (const [base, list] of byBase) {
+    if (list.length === 1) {
+      const sig = sigOfBrepFace(list[0]);
+      if (!sig) return undefined;
+      registerLogicalFace(state, list[0].name!.trim(), sig, true);
+      continue;
+    }
+    const sameSupport = list.every((f) => brepFacesShareSupport(f, list[0], extent));
+    let connected = false;
+    if (sameSupport) {
+      const ids = new Set(list.map((f) => f.id));
+      const adj = new Map<string, Set<string>>([...ids].map((id) => [id, new Set()]));
+      for (const inc of edgeIncidentFaces.values()) {
+        for (let i = 0; i < inc.length; i++) {
+          for (let j = i + 1; j < inc.length; j++) {
+            if (ids.has(inc[i].id) && ids.has(inc[j].id)) {
+              adj.get(inc[i].id)!.add(inc[j].id);
+              adj.get(inc[j].id)!.add(inc[i].id);
+            }
+          }
+        }
+      }
+      const visited = new Set<string>([list[0].id]);
+      const queue = [list[0].id];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const nxt of adj.get(cur)!) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+      connected = visited.size === list.length;
+    }
+    const allIndexed = list.every((f) => {
+      const fn = f.name!.trim();
+      return fn !== base && /^#\d+$/.test(fn.slice(base.length));
+    });
+    if (sameSupport && connected && allIndexed) {
+      for (const f of list) {
+        const sig = sigOfBrepFace(f);
+        if (!sig) return undefined;
+        registerLogicalFace(state, base, sig, false);
+      }
+    } else {
+      for (const f of list) {
+        const sig = sigOfBrepFace(f);
+        if (!sig) return undefined;
+        registerLogicalFace(state, f.name!.trim(), sig, true);
+      }
+    }
   }
+
   return { names: state.names, sigs: state.sigs, normals: state.normals, centroids: state.centroids };
 }
 

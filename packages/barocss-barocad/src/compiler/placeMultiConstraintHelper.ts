@@ -12,6 +12,7 @@ import { VALID_FACE_DIRECTIONS } from './types.js';
 export interface MultiConstraintAabb3 {
   readonly min: readonly [number, number, number];
   readonly max: readonly [number, number, number];
+  readonly cornerRadius?: number;
 }
 
 export interface PlaceMultiConstraintHooks extends PlaceCoaxialResolutionHooks {
@@ -115,6 +116,7 @@ function resolveTargetAabbLocal(
   return {
     min: [targetAabb.min[0] - ox, targetAabb.min[1] - oy, targetAabb.min[2] - oz],
     max: [targetAabb.max[0] - ox, targetAabb.max[1] - oy, targetAabb.max[2] - oz],
+    ...(targetAabb.cornerRadius !== undefined ? { cornerRadius: targetAabb.cornerRadius } : {}),
   };
 }
 
@@ -227,6 +229,49 @@ function applyCoaxialLocks(
   );
 }
 
+function minkowskiRoundedRectResidual(
+  absDx: number,
+  absDy: number,
+  coreX: number,
+  coreY: number,
+  sumR: number,
+): number {
+  if (absDx < coreX && absDy < coreY) {
+    return sumR + Math.min(coreX - absDx, coreY - absDy);
+  }
+  const ex = Math.max(0, absDx - coreX);
+  const ey = Math.max(0, absDy - coreY);
+  return Math.abs(Math.hypot(ex, ey) - sumR);
+}
+
+function solveRoundedRectRayDistance(
+  ux: number,
+  uy: number,
+  coreX: number,
+  coreY: number,
+  sumR: number,
+): number {
+  const a = Math.abs(ux);
+  const b = Math.abs(uy);
+  if (a > 1e-12 && b * (coreX + sumR) <= a * coreY) {
+    return (coreX + sumR) / a;
+  }
+  if (b > 1e-12 && a * (coreY + sumR) <= b * coreX) {
+    return (coreY + sumR) / b;
+  }
+  if (sumR <= 1e-12) {
+    return a >= b && a > 1e-12 ? coreX / a : b > 1e-12 ? coreY / b : 0;
+  }
+  const crossTerm = a * coreY - b * coreX;
+  const disc = Math.max(0, sumR * sumR - crossTerm * crossTerm);
+  return a * coreX + b * coreY + Math.sqrt(disc);
+}
+
+/**
+ * Exact 2D Minkowski exterior tangency between two rounded rectangles (`Rect(cx, cy) + Disk(r)`),
+ * covering cylinder-cylinder, cylinder-box (anisotropic or square, #6489), filleted-plate-cylinder,
+ * and box-box combinations without circle over-approximation.
+ */
 function applyRadialTangentOuter(
   locks: (AxisLock | undefined)[],
   curAt: readonly [number, number, number],
@@ -237,11 +282,25 @@ function applyRadialTangentOuter(
 ): void {
   const targetCx = 0.5 * (target.min[0] + target.max[0]);
   const targetCy = 0.5 * (target.min[1] + target.max[1]);
-  const targetR = 0.5 * Math.max(target.max[0] - target.min[0], target.max[1] - target.min[1]);
+  const targetHx = Math.max(0, 0.5 * (target.max[0] - target.min[0]));
+  const targetHy = Math.max(0, 0.5 * (target.max[1] - target.min[1]));
+  const targetMinH = Math.min(targetHx, targetHy);
+  const targetCornerR = Math.min(targetMinH, Math.max(0, target.cornerRadius ?? targetMinH));
+  const targetCoreX = Math.max(0, targetHx - targetCornerR);
+  const targetCoreY = Math.max(0, targetHy - targetCornerR);
+
   const tplCx = 0.5 * (tpl.min[0] + tpl.max[0]);
   const tplCy = 0.5 * (tpl.min[1] + tpl.max[1]);
-  const tplR = 0.5 * Math.max(tpl.max[0] - tpl.min[0], tpl.max[1] - tpl.min[1]);
-  const reqDist = targetR + tplR;
+  const tplHx = Math.max(0, 0.5 * (tpl.max[0] - tpl.min[0]));
+  const tplHy = Math.max(0, 0.5 * (tpl.max[1] - tpl.min[1]));
+  const tplMinH = Math.min(tplHx, tplHy);
+  const tplCornerR = Math.min(tplMinH, Math.max(0, tpl.cornerRadius ?? tplMinH));
+  const tplCoreX = Math.max(0, tplHx - tplCornerR);
+  const tplCoreY = Math.max(0, tplHy - tplCornerR);
+
+  const coreX = targetCoreX + tplCoreX;
+  const coreY = targetCoreY + tplCoreY;
+  const sumR = targetCornerR + tplCornerR;
 
   const dx = (curAt[0] + tplCx) - targetCx;
   const dy = (curAt[1] + tplCy) - targetCy;
@@ -249,8 +308,9 @@ function applyRadialTangentOuter(
   const yLock = locks[1];
 
   if (xLock && yLock) {
-    const fixedDist = Math.hypot((xLock.value + tplCx) - targetCx, (yLock.value + tplCy) - targetCy);
-    const residual = Math.abs(fixedDist - reqDist);
+    const absDx = Math.abs((xLock.value + tplCx) - targetCx);
+    const absDy = Math.abs((yLock.value + tplCy) - targetCy);
+    const residual = minkowskiRoundedRectResidual(absDx, absDy, coreX, coreY, sumR);
     if (residual > CONFLICT_TOL_MM) {
       throw new Error(
         `place ${partName}: over-constrained on xy radial distance between "${xLock.label}"/"${yLock.label}" and "${label}" (residual=${residual.toFixed(4)} mm)`,
@@ -261,28 +321,44 @@ function applyRadialTangentOuter(
 
   if (xLock) {
     const fixedDx = (xLock.value + tplCx) - targetCx;
-    if (Math.abs(fixedDx) > reqDist + CONFLICT_TOL_MM) {
-      const residual = Math.abs(fixedDx) - reqDist;
+    const absDx = Math.abs(fixedDx);
+    const maxDx = coreX + sumR;
+    if (absDx > maxDx + CONFLICT_TOL_MM) {
+      const residual = absDx - maxDx;
       throw new Error(
         `place ${partName}: over-constrained on y axis between "${xLock.label}" and "${label}" (residual=${residual.toFixed(4)} mm)`,
       );
     }
+    const excessX = Math.max(0, absDx - coreX);
+    if (coreY > 0 && Math.abs(excessX - sumR) <= CONFLICT_TOL_MM) {
+      const clampedDy = Math.max(-coreY, Math.min(coreY, dy));
+      locks[1] = { value: targetCy + clampedDy - tplCy, label };
+      return;
+    }
     const signY = dy < -1e-9 ? -1 : 1;
-    const remY = Math.sqrt(Math.max(0, reqDist * reqDist - fixedDx * fixedDx));
+    const remY = coreY + Math.sqrt(Math.max(0, sumR * sumR - excessX * excessX));
     locks[1] = { value: targetCy + signY * remY - tplCy, label };
     return;
   }
 
   if (yLock) {
     const fixedDy = (yLock.value + tplCy) - targetCy;
-    if (Math.abs(fixedDy) > reqDist + CONFLICT_TOL_MM) {
-      const residual = Math.abs(fixedDy) - reqDist;
+    const absDy = Math.abs(fixedDy);
+    const maxDy = coreY + sumR;
+    if (absDy > maxDy + CONFLICT_TOL_MM) {
+      const residual = absDy - maxDy;
       throw new Error(
         `place ${partName}: over-constrained on x axis between "${yLock.label}" and "${label}" (residual=${residual.toFixed(4)} mm)`,
       );
     }
+    const excessY = Math.max(0, absDy - coreY);
+    if (coreX > 0 && Math.abs(excessY - sumR) <= CONFLICT_TOL_MM) {
+      const clampedDx = Math.max(-coreX, Math.min(coreX, dx));
+      locks[0] = { value: targetCx + clampedDx - tplCx, label };
+      return;
+    }
     const signX = dx < -1e-9 ? -1 : 1;
-    const remX = Math.sqrt(Math.max(0, reqDist * reqDist - fixedDy * fixedDy));
+    const remX = coreX + Math.sqrt(Math.max(0, sumR * sumR - excessY * excessY));
     locks[0] = { value: targetCx + signX * remX - tplCx, label };
     return;
   }
@@ -290,8 +366,9 @@ function applyRadialTangentOuter(
   const dist = Math.hypot(dx, dy);
   const ux = dist > 1e-9 ? dx / dist : 1;
   const uy = dist > 1e-9 ? dy / dist : 0;
-  locks[0] = { value: targetCx + ux * reqDist - tplCx, label };
-  locks[1] = { value: targetCy + uy * reqDist - tplCy, label };
+  const rayDist = solveRoundedRectRayDistance(ux, uy, coreX, coreY, sumR);
+  locks[0] = { value: targetCx + ux * rayDist - tplCx, label };
+  locks[1] = { value: targetCy + uy * rayDist - tplCy, label };
 }
 
 /**

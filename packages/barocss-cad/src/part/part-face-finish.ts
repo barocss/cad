@@ -686,11 +686,18 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
             if (inGroup.has(other.id)) continue;
             const oh = faceGeometry(other);
             if (oh.kind !== 'cylinder' || oh.out !== outDir
-              || Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) > 1e-6
-              || len(cross(sub(oh.c, g.c), a)) > 1e-4 * Math.max(1, R)) continue;
+              || Math.abs(Math.abs(dot(unit(oh.a), a)) - 1) > 1e-6) continue;
+            const ecc = len(cross(sub(oh.c, g.c), a));
+            if (findMin) {
+              if (ecc > 1e-4 * Math.max(1, R)) continue;
+            } else {
+              // Parallel coaxial or eccentric inner bore whose axis lies inside the shaft cylinder.
+              if (ecc >= R - tol) continue;
+            }
+            const effR = findMin ? oh.r : oh.r + ecc;
             const tsO = faceVertices(brep, other.id).map(tOf);
             if (Math.max(...tsO) > r0 + tol && Math.min(...tsO) < r1 - tol
-              && (findMin ? oh.r > R + tol && oh.r < best : oh.r < R - tol && oh.r > best)) best = oh.r;
+              && (findMin ? effR > R + tol && effR < best : effR < R + tol && effR > best)) best = effR;
           }
           return best;
         };
@@ -736,11 +743,18 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         // A flat free end takes the thread to it; any other end leaves a relief groove at the core.
         const free = ends.map(e => !e.outward && e.flat), w = free.map(x => x ? 0 : relief);
         if (w.some((x, i) => !free[i] && !(x > 0))) fail('CAPABILITY', `[FACE_THREAD_RELIEF] the thread on ${name} ends at a shoulder or inside the face: it needs a relief groove (relief > 0)`);
-        const necked = boolean(source, ring(R + p, core, r0 - (free[0] ? p : 0), r1 + (free[1] ? p : 0), `${at}.neck`), 'difference', at), cut = before - exactVolume(necked);
-        if (!close(cut, Math.PI * (R * R - core * core) * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] material stands round ${name} within ${+p.toPrecision(9)} mm of it: the thread has no room`);
+        // #6498: Keep neckCore strictly outside any surviving inner bore (`maxInnerBoreR < rMin`) and hollow
+        // the external thread sleeve so unioning never plugs the bore or cuts through the inner wall.
+        const hasInnerBore = Number.isFinite(maxInnerBoreR) && maxInnerBoreR > 0;
+        const neckCore = hasInnerBore ? Math.max(core, 0.5 * (maxInnerBoreR + rMin)) : core;
+        const necked = boolean(source, ring(R + p, neckCore, r0 - (free[0] ? p : 0), r1 + (free[1] ? p : 0), `${at}.neck`), 'difference', at), cut = before - exactVolume(necked);
+        if (!close(cut, Math.PI * (R * R - neckCore * neckCore) * span, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] material stands round ${name} within ${+p.toPrecision(9)} mm of it: the thread has no room`);
         const thread = rod(2 * R, r0 + w[0], r1 - w[1], shaftClear, false), length = r1 - w[1] - r0 - w[0];
-        const out = boolean(necked, thread.solid, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
-        if (pieces !== 1 || !close(joined, (thread.area - Math.PI * core * core) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
+        const threadedRod = hasInnerBore
+          ? boolean(thread.solid, ring(0.5 * (maxInnerBoreR + neckCore), null, r0 + w[0] - p, r1 - w[1] + p, `${at}.bore`), 'difference', `${at}_th`)
+          : thread.solid;
+        const out = boolean(necked, threadedRod, 'union', at), joined = exactVolume(out) - exactVolume(necked), pieces = out.kind === 'brep' ? out.brep.bodies.length : 1;
+        if (pieces !== 1 || !close(joined, (thread.area - Math.PI * neckCore * neckCore) * length, before)) fail('GEOMETRY', `[FACE_THREAD_NOT_CLEAR] the thread on ${name} did not join the shaft's core as one body`);
         return { kind: 'solid', parts: [{ solid: out, thread: threadMeta(2 * R), ...cosmeticProp }] };
       };
     }

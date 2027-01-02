@@ -267,6 +267,8 @@ export interface BarocadVerificationOptions {
   readonly strictBrep?: boolean;
   /** Optional pre-compiled Stage-1 result so callers avoid compiling the same source twice. */
   readonly compiled?: BarocadCompileSuccess;
+  /** Optional compile options (e.g. resolveImport / files / sourcePath) used when compiled is omitted. */
+  readonly compileOptions?: BarocadCompileOptions;
 }
 
 export interface BarocadVerificationReport {

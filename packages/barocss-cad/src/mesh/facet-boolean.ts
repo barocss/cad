@@ -16,7 +16,7 @@ import { BrepError, checkBrep, checkBrepStrict, isFacetFace, mergeBreps, type Br
 import { tessellateBrep } from '../brep/brep-tessellate.js';
 import { withCavities } from '../brep/brep-glue.js';
 import { classifyPointInFacets } from './facet-bvh.js';
-import { weldVertices } from './facet-brep.js';
+import { cleanupTopologyFromFirstNewVert } from './morton-lbvh.js';
 import { splitSoup } from './facet-split.js';
 import { surfaceDomain, surfaceEvaluator } from '../core/math.js';
 import { brepFromTriangles, isMeshBrepError } from './mesh-brep.js';
@@ -111,25 +111,56 @@ export function facetBoolean(a: Brep, b: Brep, op: AnalyticBooleanOperation, opt
       return material;
     }
   }
-  // One soup again: the near result tessellated (caps dropped) and, unless intersecting, the far mesh.
+  // One soup again: untouched far mesh first (`0 .. firstNewVert - 1`), then newly tessellated near Boolean result (`>= firstNewVert`, #6531).
   const soup: Soup = { P: [], I: [], G: [] };
-  addTessellated(soup, result, q, sources, a.faces.length);
   if (op !== 'intersection') for (const piece of outside) addSoup(soup, piece);
+  const firstNewVert = soup.P.length / 3;
+  const firstNewTri = soup.G.length;
+  addTessellated(soup, result, q, sources, a.faces.length);
   if (!soup.I.length) return mergeBreps([], { family: 'mesh', id });
-  mendTJunctions(soup, planes);
-  const rebuild = (groups: number[]): Brep => {
+  const cleaned = cleanupTopologyFromFirstNewVert(soup.P, soup.I, soup.G, {
+    firstNewVert,
+    firstNewTri,
+    cutPlanes: planes,
+    weldTolerance: weld,
+  });
+  let maxCoord = 0;
+  for (let i = 0; i < cleaned.positions.length; i++) {
+    const ax = Math.abs(cleaned.positions[i]);
+    if (ax > maxCoord) maxCoord = ax;
+  }
+  const finalWeld = Math.max(1e-12, maxCoord * 1e-12);
+  const rebuild = (groups: ArrayLike<number>): Brep => {
     let body: Brep;
-    try { body = materialBody(soup.P, soup.I, { id, groups, groupName: g => `t${g}`, maximumTriangles: Infinity, maximumRegions: Infinity, crease: 180, weldDistance: soupWeld(soup) }); }
-    catch (cause) { if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`); throw cause; }
+    try {
+      body = materialBody(cleaned.positions, cleaned.indices, {
+        id,
+        groups,
+        groupName: g => `t${g}`,
+        maximumTriangles: Infinity,
+        maximumRegions: Infinity,
+        crease: 180,
+        weldDistance: finalWeld,
+        preWelded: true,
+      });
+    } catch (cause) {
+      if (isMeshBrepError(cause)) throw facetBooleanError('GEOMETRY', `the result does not close (${cause.message})`);
+      throw cause;
+    }
     return restore(body, sources, q);
   };
-  if (!sources.some(source => source.originalGroup !== undefined)) return rebuild(soup.G);
+  if (!sources.some(source => source.originalGroup !== undefined)) return rebuild(cleaned.groups);
   // Keep a valid original chart, including its rim tolerance and existing tessellation.
   // A merged turn can require the retained analytic chart to pass the orientation check.
-  try { return rebuild(soup.G.map(group => sources[group].originalGroup ?? group)); }
+  const origGroups = new Int32Array(cleaned.groups.length);
+  for (let i = 0; i < cleaned.groups.length; i++) {
+    const g = cleaned.groups[i];
+    origGroups[i] = sources[g].originalGroup ?? g;
+  }
+  try { return rebuild(origGroups); }
   catch (cause) {
     if (!isFacetBooleanError(cause) || cause.code !== 'GEOMETRY') throw cause;
-    return rebuild(soup.G);
+    return rebuild(cleaned.groups);
   }
 }
 
@@ -313,60 +344,6 @@ function addSoup(soup: Soup, part: Soup): void {
   for (const x of part.P) soup.P.push(x);
   for (let t = 0; t < part.G.length; t++) if (part.G[t] !== CAP_GROUP) { soup.I.push(base + part.I[3 * t], base + part.I[3 * t + 1], base + part.I[3 * t + 2]); soup.G.push(part.G[t]); }
 }
-/**
- * The soup welded, and each triangle with a vertex of the other side lying inside one of its open edges split there
- * (the cuts run one after another, so a piece cut away early lacks the corners later cuts add along its cut line:
- * they lie exactly on it). A triangle split on one edge is fanned from its far corner; on more, from its centre.
- */
-function mendTJunctions(soup: Soup, planes: readonly [number, number][]): void {
-  let size = 0; for (const x of soup.P) size = Math.max(size, Math.abs(x));
-  const weld = Math.max(1e-9, size * 1e-6), n = soup.P.length / 3, { P, remap } = weldVertices(soup.P, n, weld), nv = P.length / 3;
-  const I = soup.I.map(v => remap[v]), directed = new Map<number, number>();
-  // (Only edges on a cut plane can be open: elsewhere the mesh is as it was. Each vertex's planes as bits.)
-  const on = new Uint8Array(nv);
-  for (let v = 0; v < nv; v++) for (let q = 0; q < planes.length; q++) if (Math.abs(P[3 * v + planes[q][0]] - planes[q][1]) <= 4 * weld) on[v] |= 1 << q;
-  for (let t = 0; t < I.length; t += 3) for (let k = 0; k < 3; k++) { const a = I[t + k], b = I[t + (k + 1) % 3]; if (on[a] & on[b]) directed.set(a * nv + b, t / 3); }
-  const open: [number, number, number][] = [];
-  for (const [key, t] of directed) { const a = Math.floor(key / nv), b = key % nv; if (!directed.has(b * nv + a)) open.push([a, b, t]); }
-  soup.P = Array.from(P); soup.I = I;
-  if (!open.length) return;
-  const ends = [...new Set(open.flatMap(([a, b]) => [a, b]))], splits = new Map<number, Map<number, number[]>>();
-  for (const [a, b, t] of open) {
-    const ax = P[3 * a], ay = P[3 * a + 1], az = P[3 * a + 2], dx = P[3 * b] - ax, dy = P[3 * b + 1] - ay, dz = P[3 * b + 2] - az, L2 = dx * dx + dy * dy + dz * dz;
-    const on: [number, number][] = [];
-    for (const p of ends) {
-      if (p === a || p === b) continue;
-      const px = P[3 * p] - ax, py = P[3 * p + 1] - ay, pz = P[3 * p + 2] - az, s = (px * dx + py * dy + pz * dz) / L2;
-      if (!(s > 0 && s < 1)) continue;
-      const ex = px - s * dx, ey = py - s * dy, ez = pz - s * dz;
-      if (ex * ex + ey * ey + ez * ez <= 16 * weld * weld) on.push([s, p]);
-    }
-    if (!on.length) continue;
-    on.sort((x, y) => x[0] - y[0]);
-    let m = splits.get(t); if (!m) splits.set(t, m = new Map());
-    m.set(a, on.map(x => x[1]));
-  }
-  const keepI: number[] = [], keepG: number[] = [];
-  for (let t = 0; t < I.length / 3; t++) {
-    const m = splits.get(t), tri = [I[3 * t], I[3 * t + 1], I[3 * t + 2]], g = soup.G[t];
-    if (!m) { keepI.push(...tri); keepG.push(g); continue; }
-    const ring: number[] = [];
-    for (let k = 0; k < 3; k++) { ring.push(tri[k]); ring.push(...(m.get(tri[k]) ?? [])); }
-    const split = [0, 1, 2].filter(k => m.has(tri[k]));
-    if (split.length === 1) {
-      // Fan from the corner opposite the split edge.
-      const far = tri[(split[0] + 2) % 3], start = ring.indexOf(far);
-      const seq = [...ring.slice(start), ...ring.slice(0, start)];
-      for (let i = 1; i + 1 < seq.length; i++) { keepI.push(far, seq[i], seq[i + 1]); keepG.push(g); }
-    } else {
-      const c = soup.P.length / 3;
-      soup.P.push((P[3 * tri[0]] + P[3 * tri[1]] + P[3 * tri[2]]) / 3, (P[3 * tri[0] + 1] + P[3 * tri[1] + 1] + P[3 * tri[2] + 1]) / 3, (P[3 * tri[0] + 2] + P[3 * tri[1] + 2] + P[3 * tri[2] + 2]) / 3);
-      for (let i = 0; i < ring.length; i++) { keepI.push(c, ring[i], ring[(i + 1) % ring.length]); keepG.push(g); }
-    }
-  }
-  soup.I = keepI; soup.G = keepG;
-}
-
 /**
  * The soup's facet body with its sources given back: each face named for its source (a second region of one
  * source `#2`, …), each tool face (and each exact face of the input) its exact surface, turned to face out; the

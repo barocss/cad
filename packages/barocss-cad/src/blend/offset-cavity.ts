@@ -1481,6 +1481,7 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
   // (b) right/obtuse convex sharp corners between kept faces whose inward offsets naturally approach 0 mm at the corner (#5287).
   const openedAdjacent = new Map<string, Set<string>>();
   const keptAdjacent = new Map<string, Set<string>>();
+  const keptEdgeAdjacent = new Map<string, Set<string>>();
   {
     const faceOfLoop = indexFieldById(body.loops, 'face');
     const edgeFaces = new Map<string, string[]>();
@@ -1499,7 +1500,16 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
         }
       }
     }
-    for (const list of edgeFaces.values()) if (list.length >= 2) for (const a of list) if (openedOf.has(a)) for (const b of list) if (b !== a) addToMapSet(openedAdjacent, a, b);
+    for (const list of edgeFaces.values()) {
+      if (list.length < 2) continue;
+      for (const a of list) {
+        if (openedOf.has(a)) {
+          for (const b of list) if (b !== a) addToMapSet(openedAdjacent, a, b);
+        } else {
+          for (const b of list) if (b !== a && !openedOf.has(b)) addToMapSet(keptEdgeAdjacent, a, b);
+        }
+      }
+    }
     for (const vf of vertFaces.values()) if (vf.size >= 2) for (const a of vf) for (const b of vf) if (b !== a) addToMapSet(keptAdjacent, a, b);
   }
   // The offset points to check: the cells' interpolation points (with source normals); an exact face's tessellation points, mapped.
@@ -1547,7 +1557,20 @@ function thinCheck(body: Brep, faces: readonly Patch[], fits: readonly FaceFit[]
         if (keptAdjacent.get(Fid)?.has(X.face.id)) {
           const nF = srcN ?? (srcP ? unitFromTo(srcP, q) : null);
           const nX = exactNormal(X, foot);
-          if (nF && dot(nF, nX) >= -1e-6 && dotSub(q, foot, nX) <= 1e-6 * t) return;
+          if (nF && dot(nF, nX) >= -1e-6) {
+            if (dotSub(q, foot, nX) <= 1e-6 * t) return;
+            if (
+              keptEdgeAdjacent.get(Fid)?.has(X.face.id) &&
+              X.cylinder &&
+              X.cylinder.out > 0 &&
+              X.cylinder.r > t * (1 + 1e-6) &&
+              dot(nF, nX) > 1e-4 &&
+              srcP &&
+              dotSub(srcP, foot, nX) >= -1e-5 * t
+            ) {
+              return;
+            }
+          }
         }
         const d = dist(q, foot);
         if (d < t * (1 - 1e-6)) refuse(`[WALL_TOO_THIN] the wall of ${t} mm inside face ${Fname} comes ${+d.toPrecision(6)} mm from face ${X.name}: the body is thinner than twice the wall there`);

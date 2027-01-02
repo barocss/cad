@@ -1,4 +1,5 @@
 import { unwrapTransformNodeIndex, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { lookupTargetBodyId } from '../compiler/instancePrefixRemap.js';
 import { composePlacementSuffix, fmtNum, numDim, transformSuffix } from './transformFolding.js';
 
 interface MechanicalDecompileContext {
@@ -55,10 +56,10 @@ export function tryDecompileMechanicalNode(
   }
 
   if (node.kind === 'bearing') {
-    const shaftId = bodyIdOfNode.get(node.shaft);
+    const shaftId = lookupTargetBodyId(doc.nodes, node.shaft, bodyIdOfNode);
     if (!shaftId) return false;
     const row = doc.bearings?.rows.find((r) => r.id === node.row);
-    const { terminalIdx } = foldTransformChain(i);
+    const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);
     bodyIdOfNode.set(i, id);
     bodyIdOfNode.set(terminalIdx, id);
@@ -68,6 +69,8 @@ export function tryDecompileMechanicalNode(
         ? `od=${fmtNum(row.outside)} id=${fmtNum(row.bore)} w=${fmtNum(row.width)}${row.chamfer !== undefined ? ` chamfer=${fmtNum(row.chamfer)}` : ''}`
         : `code="${node.row}"`;
     lines.push(`bearing ${id} ${specArg} shaft=${shaftId} step=${node.step} against=${node.against}${suffix}`);
+    const tfSuffix = transformSuffix(rot, at);
+    if (tfSuffix) lines.push(`transform ${id}${tfSuffix}`);
     return true;
   }
 
@@ -88,7 +91,7 @@ export function tryDecompileMechanicalNode(
       parts.push(`shaft_angle=${fmtNum(node.shaftAngle)}`);
     }
     if (node.mesh) {
-      const mateId = bodyIdOfNode.get(node.mesh.gear);
+      const mateId = lookupTargetBodyId(doc.nodes, node.mesh.gear, bodyIdOfNode);
       if (mateId) parts.push(`mate=${mateId}`);
       lines.push(`${parts.join(' ')}${suffix}`);
     } else {
@@ -139,7 +142,7 @@ export function tryDecompileMechanicalNode(
       lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
       return true;
     }
-    const wheelId = bodyIdOfNode.get(node.mesh.gear);
+    const wheelId = lookupTargetBodyId(doc.nodes, node.mesh.gear, bodyIdOfNode);
     const wheelNode = doc.nodes[unwrapTransformNodeIndex(doc.nodes, node.mesh.gear)];
     if (!wheelId || wheelNode?.kind !== 'worm-wheel') return false;
     const parts = [
