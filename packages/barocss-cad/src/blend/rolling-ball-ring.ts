@@ -297,7 +297,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
   // fillet or tapered rounded-rect loft where the slanted wall seam shifts the face-pair break off the rim
   // junction, #4344, #6231): place a patch break at each interior spine junction so the cubic loft never
   // spans a C¹ curvature discontinuity (like straight↔arc) that cannot be absorbed by Hermite reparameterization.
-  if (!chamfer && path.starts.length > 1 && breaks.length > 0) {
+  if (path.starts.length > 1 && breaks.length > 0) {
     const stops = (closed ? path.starts : path.starts.slice(1)).map(x => closed ? ((x % L) + L) % L : x);
     const minGap = prof ? 2 * h : Math.min(2 * h, Math.max(1e-4 * L, 0.02 * rMin));
     const stretchNeedsSplit = (x: number, kIdx: number): boolean => {
@@ -306,7 +306,7 @@ export function fitRingFillet(body: Brep, input: RingInput): { brep: Brep; repor
       const dS = a1 - a0, e0 = at(a0), e1 = at(a1), ch = sub(e1.X, e0.X), chL = len(ch);
       // If Hermite reparameterization already smoothly spans this stretch (e.g. closed spline loft #6221/#6232),
       // keep the single stretch so we don't needlessly multiply patch count.
-      const canHermite = !quarterContact && (closed || (a0 >= 0 && a1 <= L)) && dS > 1e-6 * L && chL > 0.5 * dS
+      const canHermite = !chamfer && !quarterContact && (closed || (a0 >= 0 && a1 <= L)) && dS > 1e-6 * L && chL > 0.5 * dS
         && dot(e0.t, e1.t) > 0.25 && dot(e0.t, ch) > 0.5 * chL && dot(e1.t, ch) > 0.5 * chL
         && [0.25, 0.5, 0.75].every(f => dist(hermiteStation(e0, e1, f, dS).X, at(a0 + f * dS).X) <= 0.25 * rMin);
       if (canHermite) return false;

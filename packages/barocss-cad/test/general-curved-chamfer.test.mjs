@@ -301,3 +301,58 @@ test('#5438: SubD-to-BRep multi-patch G1 quilt through-cylinder rim chamfer succ
   assert.ok(removedVols[2] > 0.5 && removedVols[2] < 1.2, `d=0.2 dVol=${removedVols[2]}`);
   assert.ok(removedVols[0] > removedVols[1] && removedVols[1] > removedVols[2]);
 });
+
+test('asymmetric chamfer across variable-radius vertical fillet corners completes all 8 top edges (#6699)', () => {
+  const baseBox = [
+    { id: 's', kind: 'sketch', profile: 'rectangle', min: [-32, -24], max: [32, 24] },
+    { id: 'b1', kind: 'extrude', sketch: 's', height: 20 },
+  ];
+  const boxOut = out(baseBox);
+  const vertEdges = boxOut.brep.edges.filter(e => {
+    const v0 = boxOut.brep.vertices.find(v => v.id === e.vertices[0]).point;
+    const v1 = boxOut.brep.vertices.find(v => v.id === e.vertices[1]).point;
+    return Math.abs(v0[0] - v1[0]) < 1e-6 && Math.abs(v0[1] - v1[1]) < 1e-6 && Math.abs(v0[2] - v1[2]) > 1;
+  });
+  assert.equal(vertEdges.length, 4);
+
+  const filletFeatures = [...baseBox];
+  let prevId = 'b1';
+  vertEdges.forEach((e, idx) => {
+    const v0 = boxOut.brep.vertices.find(v => v.id === e.vertices[0]).point;
+    const v1 = boxOut.brep.vertices.find(v => v.id === e.vertices[1]).point;
+    const pBot = v0[2] < v1[2] ? v0 : v1;
+    const pTop = v0[2] < v1[2] ? v1 : v0;
+    const fid = `vf${idx}`;
+    filletFeatures.push({
+      id: fid,
+      kind: 'fillet',
+      target: prevId,
+      edges: [e.name],
+      radii: [{ at: pBot, radius: 1.5 }, { at: pTop, radius: 3.5 }],
+    });
+    prevId = fid;
+  });
+
+  const filletedOut = out(filletFeatures);
+  const filletedVol = brepMassProperties(filletedOut.brep, 1).volume;
+  const topEdges = filletedOut.brep.edges
+    .filter(e => {
+      const v0 = filletedOut.brep.vertices.find(v => v.id === e.vertices[0]).point;
+      const v1 = filletedOut.brep.vertices.find(v => v.id === e.vertices[1]).point;
+      return Math.abs(v0[2] - 20) < 1e-4 && Math.abs(v1[2] - 20) < 1e-4;
+    })
+    .map(e => e.name);
+  assert.equal(topEdges.length, 8, `expected 4 straight + 4 curved corner top edges, got ${topEdges.length}`);
+
+  for (const [d1, d2] of [[1.5, 3.0], [3.0, 1.5], [1.0, 2.0]]) {
+    const res = out([
+      ...filletFeatures,
+      { id: 'ch', kind: 'chamfer', target: prevId, edges: topEdges, distance: d1, distance2: d2 },
+    ]);
+    assert.equal(checkBrep(res.brep, { strict: true }).valid, true, `d1=${d1},d2=${d2} chamfer must be strictly valid B-Rep`);
+    assert.ok(watertight(res.brep), `d1=${d1},d2=${d2} chamfer must be watertight`);
+    const vol = brepMassProperties(res.brep, 1).volume;
+    const dVol = filletedVol - vol;
+    assert.ok(dVol > 100 && dVol < 700, `d1=${d1},d2=${d2} removed volume ${dVol.toFixed(2)} mm^3 out of expected range`);
+  }
+});

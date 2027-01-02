@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { importStep, checkBrep, brepMassProperties, brepSurfaceArea, transformBrep, facetBrepFromTriangles, readNativeSIInertia } from '../dist/index.js';
+import { importStep, checkBrep, brepMassProperties, brepSurfaceArea, transformBrep, facetBrepFromTriangles, readNativeSIInertia, prismaticExtrude, prismaticMassProperties } from '../dist/index.js';
+import { safeBrepVolume } from '../dist/brep/safe-volume-internal.js';
 import { wholePatchTest, brepQuadratureIntegrals } from '../dist/brep/brep-mass-quadrature.js';
 import { massTranslationSphereStep, massTranslationSphereOracle, MASS_TRANSLATION_BUDGET as budget, quadraticRoofBox } from './brep-mass-translation-fixtures.mjs';
 import { cylinderStep } from './step-fixtures.mjs';
@@ -69,4 +70,38 @@ test('facet-only and mixed native/facet paths retain their existing geometry and
  relative(f.volume,1/6,1e-12,'facet volume');assert.equal(f.method,'planar-exact');
  const b=quadraticRoofBox(),bottom=b.faces[0],surface=bottom.surface,points=[surface.controlPoints[0][0],surface.controlPoints[1][0],surface.controlPoints[1][1],surface.controlPoints[0][1]];
  bottom.surface={kind:'facets',id:'bottom_facets',positions:new Float64Array(points.flat()),indices:new Uint32Array([0,1,2,0,2,3]),bounds:new Float64Array([0,0,0,1,1,0])};const before=structuredClone(b),m=brepMassProperties(b,1);relative(m.volume,91/90,1e-12,'mixed volume');assert.deepEqual(b,before);assert.equal(Object.isFrozen(bottom.surface),false);
+});
+test('prismaticMassProperties, tessellated meshIntegrals, and safeBrepVolume are translation-invariant at 1e6 mm (#6464)',()=>{
+ const line=(a,b)=>({kind:'line',a,b});
+ const shiftPoly=(pts,dx,dy)=>pts.map((p,i)=>{const q=pts[(i+1)%pts.length];return line([p[0]+dx,p[1]+dy],[q[0]+dx,q[1]+dy]);});
+ const lPts=[[0,0],[20,0],[20,6],[6,6],[6,20],[0,20]];
+ const off=[999000,-800000,900000];
+ // 1. Non-convex L-shape prismatic solid at origin vs ~1e6 mm
+ const l0=prismaticMassProperties(prismaticExtrude([shiftPoly(lPts,0,0)],0,10),2.7);
+ const lFar=prismaticMassProperties(prismaticExtrude([shiftPoly(lPts,off[0],off[1])],off[2],off[2]+10),2.7);
+ relative(lFar.volume,l0.volume,1e-12,'L-shape prismatic volume');
+ for(let i=0;i<3;i++){
+  assert.ok(Math.abs(lFar.centroid[i]-(l0.centroid[i]+off[i]))<=1e-9,`L-shape centroid[${i}]`);
+  for(let j=0;j<3;j++)assert.ok(Math.abs(lFar.inertia[i][j]-l0.inertia[i][j])<=l0.inertia[0][0]*1e-11,`L-shape inertia[${i}][${j}]`);
+ }
+ // 2. Annular circular prismatic solid (arc segments with hole) at ~-1e6 mm
+ const negOff=[-999000,750000,-950000];
+ const ring=(cx,cy,r,cw)=>[{kind:'arc',c:[cx,cy],r,t0:0,sweep:cw?-Math.PI:Math.PI},{kind:'arc',c:[cx,cy],r,t0:Math.PI,sweep:cw?-Math.PI:Math.PI}];
+ const c0=prismaticMassProperties(prismaticExtrude([ring(0,0,10,false),ring(0,0,4,true)],0,12),1);
+ const cFar=prismaticMassProperties(prismaticExtrude([ring(negOff[0],negOff[1],10,false),ring(negOff[0],negOff[1],4,true)],negOff[2],negOff[2]+12),1);
+ relative(cFar.volume,c0.volume,1e-12,'annular prismatic volume');
+ for(let i=0;i<3;i++){
+  assert.ok(Math.abs(cFar.centroid[i]-(c0.centroid[i]+negOff[i]))<=1e-9,`annular centroid[${i}]`);
+  for(let j=0;j<3;j++)assert.ok(Math.abs(cFar.inertia[i][j]-c0.inertia[i][j])<=c0.inertia[0][0]*1e-11,`annular inertia[${i}][${j}]`);
+ }
+ // 3. Tessellated meshIntegrals path (quadratureSegments: 0) & safeBrepVolume at 1e6 mm
+ const cyl=importStep(cylinderStep(3,10)),cylFar=transformBrep(cyl,{matrix:identity,offset:off});
+ const t0=brepMassProperties(cyl,1,{quadratureSegments:0}),tFar=brepMassProperties(cylFar,1,{quadratureSegments:0});
+ assert.equal(tFar.method,'tessellated');
+ relative(tFar.volume,t0.volume,1e-10,'tessellated cylinder volume');
+ for(let i=0;i<3;i++){
+  assert.ok(Math.abs(tFar.centroid[i]-(t0.centroid[i]+off[i]))<=1e-7,`tessellated centroid[${i}]`);
+  for(let j=0;j<3;j++)assert.ok(Math.abs(tFar.inertia[i][j]-t0.inertia[i][j])<=t0.inertia[0][0]*1e-9,`tessellated inertia[${i}][${j}]`);
+ }
+ relative(safeBrepVolume(cylFar),safeBrepVolume(cyl),1e-10,'safeBrepVolume translation invariance');
 });
