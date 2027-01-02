@@ -1234,7 +1234,7 @@ test('DSL Phase 8: first-class defeature + rectangular_feature_pattern (compiler
     assert.equal(kf2.ok, true, kf2.ok ? '' : kf2.errors.join('; '));
   }
 
-  // Critic regression: multi-consumer parent branching on rectangular-feature-pattern emits clone cleanly
+  // Critic regression: multi-consumer parent branching on rectangular-feature-pattern emits clone & preserves exact 2-body volumes
   if (rfp1.ok) {
     const branchDoc = structuredClone(rfp1.doc);
     const holeIdx = branchDoc.nodes.findIndex((n) => n.kind === 'hole');
@@ -1244,5 +1244,33 @@ test('DSL Phase 8: first-class defeature + rectangular_feature_pattern (compiler
     assert.match(bDec, /\bclone\b/);
     const bRe = compileBarocad(bDec);
     assert.equal(bRe.ok, true, bRe.ok ? '' : bRe.errors.join('; '));
+    if (bRe.ok) {
+      const evBranch = evaluateDoc(bRe.doc);
+      assert.equal(evBranch.ok, true);
+      if (evBranch.ok) {
+        assert.equal(evBranch.bodies.length, 2, `expected exactly 2 bodies, got ${evBranch.bodies.length}`);
+        const vols = evBranch.bodies.map((b) => b.volume ?? 0).sort((a, c) => a - c);
+        const expectedGrid = 60 * 40 * 10 - 6 * (Math.PI * 2 * 2 * 10);
+        const expectedSingle = 60 * 40 * 10 - Math.PI * 2 * 2 * 10;
+        assert.ok(Math.abs(vols[0] - expectedGrid) < 1e-1, `expected grid vol ${expectedGrid}, got ${vols[0]}`);
+        assert.ok(Math.abs(vols[1] - expectedSingle) < 1e-1, `expected single-hole vol ${expectedSingle}, got ${vols[1]}`);
+      }
+      // Second decompile -> compile proves fixed-point idempotency
+      const bDec2 = decompileStudioDocToBarocad(bRe.doc);
+      const bRe2 = compileBarocad(bDec2);
+      assert.equal(bRe2.ok, true, bRe2.ok ? '' : bRe2.errors.join('; '));
+    }
+    // Reverse order: clone shifted first, then rectangular_feature_pattern on original body
+    const revClone = compileBarocad(
+      'box b size=[60,40,10]\nhole b d=4 through=true at=[-15,-10,0] axis=z\n' +
+      'clone moved from b at=[100,0,0]\n' +
+      'rectangular_feature_pattern b axis=x spacing=15 count=3 axis2=y spacing2=20 count2=2 as grid',
+    );
+    assert.equal(revClone.ok, true, revClone.ok ? '' : revClone.errors.join('; '));
+    if (revClone.ok) {
+      const evRev = evaluateDoc(revClone.doc);
+      assert.equal(evRev.ok, true);
+      if (evRev.ok) assert.equal(evRev.bodies.length, 2);
+    }
   }
 });

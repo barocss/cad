@@ -19,7 +19,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { evaluateConstructionPlaneNode, partBreps } from '@barocss/cad-model/engine';
 import { buildFaceSigMap, resolveAlias, resolveFaceNameOnBody, splitTargetAndAlias, unquote } from './directShapingBuilders.js';
-import { emitFillFeaturePatternStatement } from './patternSpreadHelper.js';
+import { emitFillFeaturePatternStatement, tryCommitFeaturePatternInCloneSlot, unwrapFeaturePatternCloneParent } from './patternSpreadHelper.js';
 import { resolveCurvedFaceOnBody as resolveCurvedFaceImpl, resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
@@ -376,19 +376,15 @@ function emitRectangularFeaturePattern(raw: string, env: Readonly<Record<string,
   const spacing2 = parsePosLen(kv.spacing2, env, 'rectangular_feature_pattern spacing2');
   const count = parseIntInRange(kv.count, env, 'rectangular_feature_pattern count', 1, 64);
   const count2 = parseIntInRange(kv.count2, env, 'rectangular_feature_pattern count2', 1, 64);
-  if (count * count2 > 256) throw new Error(`rectangular_feature_pattern total cells (${count} * ${count2} = ${count * count2}) exceeds 256`);
+  if (count * count2 > 64) throw new Error(`rectangular_feature_pattern total cells (${count} * ${count2} = ${count * count2}) exceeds 64`);
   const source = resolveOptionalSource(kv, localBodies, 'rectangular_feature_pattern');
-  const node: ModelNode = {
-    kind: 'rectangular-feature-pattern',
-    parent: bodyRefOf(targetRec),
-    ...(source ? { source } : {}),
-    axis,
-    spacing,
-    count,
-    axis2,
-    spacing2,
-    count2,
-  };
+  const { parent, bypassed } = unwrapFeaturePatternCloneParent(targetRec, ctx);
+  const node: ModelNode = { kind: 'rectangular-feature-pattern', parent, ...(source ? { source } : {}), axis, spacing, count, axis2, spacing2, count2 };
+  if (bypassed.length > 0) {
+    const probe = ctx.tryExtraNodeSlice(node);
+    if (!probe.ok) throw new Error(`rectangular_feature_pattern failed on "${targetId}": ${probe.errorMessage}`);
+    if (tryCommitFeaturePatternInCloneSlot(node, parent.node, bypassed, targetId, outId, targetRec, ctx, localBodies) >= 0) return;
+  }
   commitBodyNode(node, targetId, outId, targetRec, ctx, localBodies, 'rectangular_feature_pattern');
 }
 
