@@ -12,6 +12,7 @@ interface DirectShapingDecompileContext {
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
   readonly appearanceSuffixFor: (idx: number, side?: 'solid' | 'negative' | 'positive' | `part${number}`) => string;
   readonly resolveBranchAlias: (parentIdx: number, nodeIdx: number, parentId: string) => { outId: string; asArg: string };
+  readonly consumeOrCloneRef: (ref: { readonly node: number; readonly side?: string }, origId: string, consumerIdx: number, lines: string[]) => string;
   readonly emitTrailingTransformIfNeeded: (parentId: string, idx: number, lines: string[], side?: 'solid' | 'negative' | 'positive') => void;
 }
 
@@ -289,7 +290,9 @@ export function tryDecompileDirectShapingNode(
   if (node.kind === 'scale') {
     const parentId = resolveParent(node.parent);
     if (!parentId) return false;
-    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    const { outId } = resolveBranchAlias(node.parent.node, i, parentId);
+    const effParent = ctx.consumeOrCloneRef(node.parent, parentId, i, lines);
+    const effAsArg = outId !== effParent ? ` as ${outId}` : '';
     const hasAxis = node.scaleX !== undefined || node.scaleY !== undefined || node.scaleZ !== undefined;
     const parts: string[] = [];
     if (!hasAxis || Math.abs(node.factor - 1) > 1e-9) parts.push(`factor=${fmtNum(node.factor)}`);
@@ -304,8 +307,7 @@ export function tryDecompileDirectShapingNode(
       ];
       if (!isZeroVec3(pv)) parts.push(`pivot=${fmtVec3(pv)}`);
     }
-    const appSuffix = outId !== parentId ? appearanceSuffixFor(i) : '';
-    lines.push(`scale ${parentId} ${parts.join(' ')}${appSuffix}${asArg}`);
+    lines.push(`scale ${effParent} ${parts.join(' ')}${effAsArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;

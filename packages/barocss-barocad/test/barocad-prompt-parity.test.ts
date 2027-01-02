@@ -999,12 +999,65 @@ test('DSL Phase 6: first-class scale command + decompile round-trip, and live AS
   assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=1.5, x=2').ok, false);
   assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=1.5 pivot=bad').ok, false);
 
-  // 3. variantBuilder live parseStatement/tokenizeStatement
+  // Scale decal propagation (in-place + renamed `as`) & single Line N: syntax error prefix
+  const decalScale = compileBarocad('cylinder dial r=20 h=4\nscale_ticks dial face=planar count=12\nscale dial factor=2 as dial2');
+  assert.equal(decalScale.ok, true, decalScale.ok ? '' : decalScale.errors.join('; '));
+  if (decalScale.ok) {
+    const ev = evaluateDoc(decalScale.doc);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const ticksBody = ev.bodies.find((b) => decalScale.doc.bodies?.[b.key]?.name === 'dial_ticks');
+      const hostBody = ev.bodies.find((b) => decalScale.doc.bodies?.[b.key]?.name === 'dial2');
+      assert.ok(ticksBody && hostBody, 'expected scaled dial2 and dial_ticks bodies');
+      assert.ok(ticksBody.mesh.bounds.min[2] > hostBody.mesh.bounds.max[2] - 0.1, 'decal ticks must scale to stay on top of scaled dial2');
+      assert.equal(decalScale.doc.render?.materials?.[`barocad:decal:${ticksBody.key}`], hostBody.key);
+    }
+  }
+  const scaleSyntaxErr = compileBarocad('box b size=[10,10,10]\nscale b factor=(1.5');
+  assert.equal(scaleSyntaxErr.ok, false);
+  assert.doesNotMatch(scaleSyntaxErr.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // Branched multi-consumer scale decompile round-trips cleanly without duplicate appearance or consumed-parent error
+  const branchedDoc: Parameters<typeof decompileStudioDocToBarocad>[0] = {
+    version: 1,
+    parameters: {},
+    nodes: [
+      { kind: 'sketch', plane: { origin: [0, 0, -5], normal: [0, 0, 1], xAxis: [1, 0, 0] }, entities: [{ kind: 'rectangle', cx: 0, cy: 0, width: 10, height: 10 }] },
+      { kind: 'extrude', sketch: 0, depth: 10 },
+      { kind: 'scale', parent: { node: 1, side: 'solid' }, factor: 1.5 },
+      { kind: 'scale', parent: { node: 1, side: 'solid' }, factor: 2.5 },
+    ],
+    bodies: {
+      b2: { name: 'b_small', color: '#ff0000' },
+      b3: { name: 'b_big', color: '#00ff00' },
+    },
+  };
+  const branchedDsl = decompileStudioDocToBarocad(branchedDoc);
+  const branchedRt = compileBarocad(branchedDsl);
+  assert.equal(branchedRt.ok, true, branchedRt.ok ? '' : branchedRt.errors.join('; '));
+  if (branchedRt.ok) {
+    const ev = evaluateDoc(branchedRt.doc);
+    assert.equal(ev.ok, true);
+    if (ev.ok) assert.equal(ev.bodies.length, 2);
+  }
+
+  // 3. variantBuilder live parseStatement/tokenizeStatement (options is 3rd arg of compileBarocad)
   const varOk = compileBarocad(
     'material steel preset=stainless_brushed\nmaterial al-6061 preset=cast_aluminum\nbox a size=[20,20,10] material=steel\nbox hub_1 size=[10,10,10] at=[30,0,0] material=steel\nvariant heavy-duty:\n  suppress a\n  override hub_1 material="al-6061"',
+    undefined,
     { variant: 'heavy-duty' },
   );
   assert.equal(varOk.ok, true, varOk.ok ? '' : varOk.errors.join('; '));
+  if (varOk.ok) {
+    const ev = evaluateDoc(varOk.doc);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.equal(ev.bodies.length, 1, 'suppress a should leave only hub_1');
+      const hubMeta = varOk.doc.bodies?.[ev.bodies[0].key];
+      assert.equal(hubMeta?.name, 'hub_1');
+      assert.equal(hubMeta?.color?.toLowerCase(), '#b8bcc2');
+    }
+  }
   assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10]\nvariant v1:\n  suppress a b').ok, false);
   assert.equal(compileBarocad('box a size=[10,10,10]\nvariant v1:\n  suppress a,').ok, false);
   assert.equal(compileBarocad('box a size=[10,10,10]\nvariant v1:\n  override a material=steel:').ok, false);
@@ -1017,11 +1070,14 @@ test('DSL Phase 6: first-class scale command + decompile round-trip, and live AS
   assert.equal(compileBarocad('box b size=[40,20,10]\nstudy s1:\n  fix bottom:\n  load 100 on top').ok, false);
   assert.equal(compileBarocad('box b size=[40,20,10]\nstudy s1:\n  fix bottom\n  load 100 on top, dir=[0,0,-1]').ok, false);
 
-  // 5. tourBuilder live parseStatement (camera/view, section with unit suffix, callout)
+  // 5. tourBuilder live parseStatement (camera/view, section with unit suffix, callout, single Line N: prefix)
   const tourOk = compileBarocad(
     'box b size=[40,20,10]\ntour demo:\n  step "Overview":\n    camera hero-low az=35 el=25\n    section x offset=5mm flip=true outline="#ff0000"\n    callout "Top Face" at=[0, 0, 10] side=top color="#ffffff"',
   );
   assert.equal(tourOk.ok, true, tourOk.ok ? '' : tourOk.errors.join('; '));
   assert.equal(compileBarocad('box b size=[40,20,10]\ntour demo:\n  step "Bad":\n    section x offset=5:').ok, false);
   assert.equal(compileBarocad('box b size=[40,20,10]\ntour demo:\n  step "Bad":\n    callout unquoted at=[0,0,0]').ok, false);
+  const tourSyntaxErr = compileBarocad('box b size=[40,20,10]\ntour demo:\n  step "Bad":\n    camera az=(35');
+  assert.equal(tourSyntaxErr.ok, false);
+  assert.doesNotMatch(tourSyntaxErr.errors[0] ?? '', /^Line \d+: Line \d+:/);
 });

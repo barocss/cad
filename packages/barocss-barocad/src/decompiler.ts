@@ -180,7 +180,7 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileWave7bMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), wave7bState }, lines)) {
       continue;
     }
-    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, splitSideIds, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
+    if (tryDecompileDirectShapingNode(node, i, { doc, params, folded, bodyIdOfNode, splitSideIds, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), consumeOrCloneRef: (ref, origId, cIdx, out) => tf.consumeOrCloneRef(ref, origId, cIdx, out), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
       continue;
     }
     if (tryDecompileWave7cNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {

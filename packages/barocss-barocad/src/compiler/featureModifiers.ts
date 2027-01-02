@@ -784,7 +784,7 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  if (tryEmitScaleModifier(text, env, scope, ctx, localBodies)) return true;
+  if (tryEmitScaleModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
 
   const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   if (edgeOpMatch) {

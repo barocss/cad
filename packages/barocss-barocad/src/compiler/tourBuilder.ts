@@ -74,11 +74,12 @@ function parseStepCamera(
   rawRest: string,
   env: Readonly<Record<string, number>>,
   anchorScope: AnchorLookupScope | undefined,
+  lineNo: number,
 ): BarocadTourCameraSpec {
   const trimmed = rawRest.trim();
   if (!trimmed) throw new Error(`tour step ${key} requires a view preset or az=/el=/pos= options`);
 
-  const stmt = parseStatement(`${key} ${trimmed}`);
+  const stmt = parseStatement(`${key} ${trimmed}`, lineNo);
   if (stmt.hasBlockColon || stmt.hasTopLevelComma) {
     throw new Error(`Invalid tour step ${key} "${trimmed}"`);
   }
@@ -173,10 +174,14 @@ function buildValidatedCameraSpec(
   };
 }
 
-function parseStepSection(rawRest: string, env: Readonly<Record<string, number>>): BarocadRenderSectionSpec | 'none' {
+function parseStepSection(
+  rawRest: string,
+  env: Readonly<Record<string, number>>,
+  lineNo: number,
+): BarocadRenderSectionSpec | 'none' {
   const trimmed = rawRest.trim();
   if (trimmed.toLowerCase() === 'none') return 'none';
-  const stmt = parseStatement(`section ${trimmed}`);
+  const stmt = parseStatement(`section ${trimmed}`, lineNo);
   if (stmt.hasBlockColon || stmt.hasTopLevelComma || stmt.positional.length !== 1) {
     throw new Error(`Invalid tour step section "${trimmed}" (expected section <x|y|z> offset=<mm> | none)`);
   }
@@ -277,8 +282,9 @@ function parseStepCallout(
   rawRest: string,
   env: Readonly<Record<string, number>>,
   anchorScope: AnchorLookupScope | undefined,
+  lineNo: number,
 ): BarocadTourCalloutSpec {
-  const stmt = parseStatement(`callout ${rawRest.trim()}`);
+  const stmt = parseStatement(`callout ${rawRest.trim()}`, lineNo);
   if (
     stmt.hasBlockColon ||
     stmt.hasTopLevelComma ||
@@ -442,9 +448,9 @@ export function parseTourSpecs(
           const rest = headMatch[2].trim();
 
           if (key === 'view' || key === 'camera') {
-            camera = parseStepCamera(key, rest, env, anchorScope);
+            camera = parseStepCamera(key, rest, env, anchorScope, lineNo);
           } else if (key === 'section') {
-            section = parseStepSection(rest, env);
+            section = parseStepSection(rest, env, lineNo);
           } else if (key === 'isolate') {
             isolate = parseStepIsolate(rest, env, bodyIds, partSet, st.title);
           } else if (key === 'floor' || key === 'grid') {
@@ -454,7 +460,7 @@ export function parseTourSpecs(
             }
             floor = mode;
           } else if (key === 'callout') {
-            callouts.push(parseStepCallout(rest, env, anchorScope));
+            callouts.push(parseStepCallout(rest, env, anchorScope, lineNo));
           } else if (key === 'param' || key === 'set') {
             const pm = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/);
             if (!pm) throw new Error(`Invalid tour step ${key} "${rest}" (expected ${key} <name>=<expr>)`);
@@ -492,7 +498,8 @@ export function parseTourSpecs(
             throw new Error(`Unknown tour step directive "${key}"`);
           }
         } catch (err) {
-          errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          const msg = err instanceof Error ? err.message : String(err);
+          errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${lineNo}: ${msg}`);
         }
       }
 

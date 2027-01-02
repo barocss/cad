@@ -23,6 +23,7 @@ function evalStrictScaleFactor(
 }
 
 export function tryEmitScaleModifier(
+  lineNo: number,
   text: string,
   env: Readonly<Record<string, number>>,
   scope: GeometryScopeSpec,
@@ -31,7 +32,7 @@ export function tryEmitScaleModifier(
 ): boolean {
   if (!/^scale\b/i.test(text) || /^scale_ticks\b/i.test(text)) return false;
 
-  const stmt = parseStatement(text);
+  const stmt = parseStatement(text, lineNo);
   if (stmt.hasBlockColon || stmt.hasTopLevelComma) {
     throw new Error(`Invalid scale syntax "${text}"`);
   }
@@ -121,6 +122,29 @@ export function tryEmitScaleModifier(
       consumed: false,
       color: look.color,
       material: look.material,
+    });
+  }
+  const fullTargetId = scope.prefix ? `${scope.prefix}.${targetId}` : targetId;
+  const fullOutId = scope.prefix ? `${scope.prefix}.${outId}` : outId;
+  for (const [depId, depRec] of localBodies) {
+    if (depId === targetId || depId === outId || depRec.decalOf !== fullTargetId) continue;
+    const depScaleIdx = ctx.pushNode({
+      kind: 'scale',
+      parent: { node: depRec.nodeIdx, side: depRec.side ?? 'solid' },
+      factor,
+      ...(scaleX !== undefined ? { scaleX } : {}),
+      ...(scaleY !== undefined ? { scaleY } : {}),
+      ...(scaleZ !== undefined ? { scaleZ } : {}),
+      ...(pivot ? { pivot } : {}),
+    });
+    localBodies.set(depId, {
+      ...depRec,
+      nodeIdx: depScaleIdx,
+      side: 'solid',
+      decalOf: fullOutId,
+      decalTargetNodeIdx: scaleIdx,
+      decalScaleTicks: undefined,
+      decalText: undefined,
     });
   }
   return true;
