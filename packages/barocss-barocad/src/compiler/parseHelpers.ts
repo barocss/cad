@@ -1,6 +1,7 @@
 import { matMul3 as mulMat3, buildStrutXAxis, cross3 } from '../sharedHelpers.js';
 import { extractKernelErrorInfo } from './diagnosticGeometryRefusal.js';
 import { suggestClosestIdentifier } from './diagnostics.js';
+import { LexError, tokenizeStatement, type Token } from '../parser/lexer.js';
 import type { DocPlane } from '@barocss/cad-model/doc';
 import {
   evaluateBarocadExprDetailed,
@@ -196,103 +197,112 @@ export function stripComment(line: string): string {
   return stripCommentWithQuoteCheck(line).text;
 }
 
+function computeKvLineStarts(src: string): readonly number[] {
+  const starts: number[] = [0];
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\r') {
+      if (src[i + 1] === '\n') i++;
+      starts.push(i + 1);
+    } else if (ch === '\n') {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function tokenRawStartIndex(lineStarts: readonly number[], tok: Token): number {
+  return (lineStarts[tok.line - 1] ?? 0) + tok.col - 1;
+}
+
+function tokenRawEndIndex(src: string, lineStarts: readonly number[], tok: Token): number {
+  const start = tokenRawStartIndex(lineStarts, tok);
+  if (tok.kind !== 'string') return start + tok.value.length;
+  const q = src[start];
+  let j = start + 1;
+  while (j < src.length) {
+    if (src[j] === '\\' && j + 1 < src.length) { j += 2; continue; }
+    if (src[j] === q) return j + 1;
+    j++;
+  }
+  return src.length;
+}
+
 export function parseKvArgs(raw: string): Record<string, string> {
+  const trimmed = raw.trim();
+  if (!trimmed) return {};
+  let tokens: readonly Token[];
+  try {
+    tokens = tokenizeStatement(trimmed, 1);
+  } catch (err) {
+    if (err instanceof LexError) {
+      const cleanMsg = err.message.replace(/^Line \d+,\s*Col \d+:\s*/, '');
+      throw new Error(`Col ${err.col}: Syntax error: ${cleanMsg}`);
+    }
+    throw err;
+  }
+
+  const lineStarts = computeKvLineStarts(trimmed);
   const out: Record<string, string> = {};
+  const end = tokens.length - 1; // exclude eof
   let i = 0;
-  const len = raw.length;
-  while (i < len) {
-    while (i < len && /\s/.test(raw[i])) i++;
-    if (i >= len) break;
-    const keyStart = i;
-    while (i < len && /[A-Za-z0-9_]/.test(raw[i])) i++;
-    const key = raw.slice(keyStart, i);
-    while (i < len && /\s/.test(raw[i])) i++;
-    if (!key || !STRICT_IDENT_RE.test(key) || raw[i] !== '=' || raw[i + 1] === '=') {
-      const badTok = raw.slice(keyStart).split(/\s+/)[0];
+  while (i < end) {
+    const keyTok = tokens[i];
+    const eqTok = tokens[i + 1];
+    if (keyTok.kind !== 'ident' || !STRICT_IDENT_RE.test(keyTok.value) || eqTok?.kind !== 'eq') {
+      const badTok = trimmed.slice(tokenRawStartIndex(lineStarts, keyTok)).split(/\s+/)[0];
       throw new Error(`Unexpected token "${badTok}" (expected key=value)`);
     }
-    i++; // consume '='
-    while (i < len && /\s/.test(raw[i])) i++;
-    if (i >= len) {
-      throw new Error(`Missing value for "${key}="`);
+    const valStartIdx = i + 2;
+    if (valStartIdx >= end) {
+      throw new Error(`Missing value for "${keyTok.value}="`);
     }
-    const valStart = i;
-    if (raw[i] === '"' || raw[i] === "'") {
-      const quoteCh = raw[i];
-      i++;
-      let closed = false;
-      while (i < len) {
-        if (raw[i] === '\\') {
-          if (i + 1 >= len) {
-            throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=`);
-          }
-          i += 2;
-          continue;
-        }
-        if (raw[i] === quoteCh) {
-          closed = true;
-          i++;
-          break;
-        }
-        i++;
-      }
-      if (!closed) {
-        throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
-      }
-      if (i < len && !/\s/.test(raw[i])) {
+    const firstVal = tokens[valStartIdx];
+    const firstValStart = tokenRawStartIndex(lineStarts, firstVal);
+    let nextIdx: number;
+    if (firstVal.kind === 'string') {
+      const strEnd = tokenRawEndIndex(trimmed, lineStarts, firstVal);
+      if (strEnd < trimmed.length && !/\s/.test(trimmed[strEnd])) {
         throw new Error(
-          `Unexpected extra "${raw[i]}" after string literal in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`,
+          `Unexpected extra "${trimmed[strEnd]}" after string literal in ${keyTok.value}=${trimmed.slice(firstValStart).split(/\s+/)[0]}`,
         );
       }
+      out[keyTok.value] = trimmed.slice(firstValStart, strEnd);
+      nextIdx = valStartIdx + 1;
     } else {
-      let paren = 0;
-      let bracket = 0;
-      let brace = 0;
+      let depth = 0;
       let sawBracket = false;
-      let inQuote: '"' | "'" | null = null;
-      while (i < len) {
-        const ch = raw[i];
-        if (inQuote !== null) {
-          if (ch === '\\') {
-            if (i + 1 >= len) {
-              throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=`);
-            }
-            i += 2;
-            continue;
+      let j = valStartIdx;
+      while (j < end) {
+        const cur = tokens[j];
+        if (cur.kind === 'lbracket') { if (depth === 0) sawBracket = true; depth++; j++; continue; }
+        if (cur.kind === 'lparen' || cur.kind === 'lbrace') { depth++; j++; continue; }
+        if (cur.kind === 'rbracket' || cur.kind === 'rparen' || cur.kind === 'rbrace') { depth--; j++; continue; }
+        if (depth === 0) {
+          const curStart = tokenRawStartIndex(lineStarts, cur);
+          if (cur.kind === 'string') {
+            throw new Error(`Unexpected quote "${trimmed[curStart]}" in ${keyTok.value}=${trimmed.slice(firstValStart).split(/\s+/)[0]}`);
           }
-          if (ch === inQuote) inQuote = null;
-          i++;
-          continue;
-        }
-        if (ch === '"' || ch === "'") {
-          if (paren === 0 && bracket === 0 && brace === 0) {
-            throw new Error(`Unexpected quote "${ch}" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
+          if (cur.kind === 'comma' && sawBracket) {
+            throw new Error(`Unexpected "," in ${keyTok.value}=${trimmed.slice(firstValStart).split(/\s+/)[0]}`);
           }
-          inQuote = ch;
-          i++;
-          continue;
+          if (
+            j > valStartIdx &&
+            cur.kind === 'ident' &&
+            STRICT_IDENT_RE.test(cur.value) &&
+            tokens[j + 1]?.kind === 'eq' &&
+            curStart > tokenRawEndIndex(trimmed, lineStarts, tokens[j - 1])
+          ) {
+            break;
+          }
         }
-        if (ch === '(') paren++;
-        else if (ch === ')') { if (paren === 0) throw new Error(`Unexpected extra ")" in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`); paren--; }
-        else if (ch === '[') { sawBracket = true; bracket++; }
-        else if (ch === ']') { if (bracket === 0) throw new Error(`Unexpected extra "]" in ${key}=${raw.slice(valStart, i + 1)}`); bracket--; }
-        else if (ch === '{') brace++;
-        else if (ch === '}') { if (brace === 0) throw new Error(`Unexpected extra "}" in ${key}=${raw.slice(valStart, i + 1)}`); brace--; }
-        else if (ch === ',' && paren === 0 && bracket === 0 && brace === 0 && sawBracket) {
-          throw new Error(`Unexpected "," in ${key}=${raw.slice(valStart).split(/\s+/)[0]}`);
-        } else if (paren === 0 && bracket === 0 && brace === 0 && /\s/.test(ch)) {
-          if (/^[A-Za-z_][A-Za-z0-9_]*\s*=(?!=)/.test(raw.slice(i).trimStart())) break;
-        }
-        i++;
+        j++;
       }
-      if (inQuote !== null) throw new Error(`Col ${valStart + 1}: Syntax error: unterminated string literal in ${key}=${raw.slice(valStart)}`);
-      if (bracket !== 0) throw new Error(`Unterminated "[" in ${key}=${raw.slice(valStart)}`);
-      if (brace !== 0) throw new Error(`Unterminated "{" in ${key}=${raw.slice(valStart)}`);
-      if (paren !== 0) {
-        throw new Error(`Unterminated "(" in ${key}=${raw.slice(valStart)}`);
-      }
+      const lastVal = tokens[j - 1];
+      out[keyTok.value] = trimmed.slice(firstValStart, tokenRawEndIndex(trimmed, lineStarts, lastVal)).trim();
+      nextIdx = j;
     }
-    out[key] = raw.slice(valStart, i).trim();
+    i = nextIdx;
   }
   return out;
 }

@@ -123,6 +123,31 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['factor', 'x', 'y', 'z', 'pivot', 'color', 'material'],
     example: 'box b size=[20,20,20]\nscale b factor=1.5',
   },
+  transform: {
+    name: 'transform',
+    domain: 'core',
+    keys: ['at', 'rot', 'pivot', 'color', 'material'],
+    example: 'box b size=[20,20,20]\ntransform b at=[10,0,0] rot=[0,0,45]',
+  },
+  draft: {
+    name: 'draft',
+    domain: 'core',
+    keys: ['angle', 'axis'],
+    required: ['angle'],
+    example: 'box b size=[30,30,20]\ndraft b angle=3 axis=z',
+  },
+  material: {
+    name: 'material',
+    domain: 'core',
+    keys: [
+      'preset', 'base', 'metalness', 'roughness', 'opacity',
+      'clearcoat', 'clearcoat_roughness', 'emissive', 'emissive_strength',
+      'finish', 'finish_scale', 'finish_strength', 'finish_axis',
+      'brush_dir', 'mapping', 'transmission', 'ior', 'film', 'alpha_cutout', 'open_area',
+    ],
+    aliases: { color: 'base', metallic: 'metalness' },
+    example: 'material steel preset=stainless_brushed\nbox b size=[20,20,20] material=steel',
+  },
   gear: {
     name: 'gear',
     domain: 'hardware',

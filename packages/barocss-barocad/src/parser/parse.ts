@@ -293,6 +293,7 @@ function splitTopLevelComma(tokens: readonly Token[], start: number, end: number
   if (start >= end) return slices;
   let segStart = start;
   let depth = 0;
+  let lastCommaTok: Token | undefined;
   for (let i = start; i < end; i++) {
     const k = tokens[i].kind;
     if (k === 'lbracket' || k === 'lparen' || k === 'lbrace') depth++;
@@ -303,7 +304,11 @@ function splitTopLevelComma(tokens: readonly Token[], start: number, end: number
       }
       slices.push([segStart, i]);
       segStart = i + 1;
+      lastCommaTok = tokens[i];
     }
+  }
+  if (lastCommaTok && segStart >= end) {
+    throw new ParseError('Unexpected trailing ","', lastCommaTok.line, lastCommaTok.col);
   }
   if (end > segStart) slices.push([segStart, end]);
   return slices;
@@ -336,6 +341,13 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
     if (cur.kind === 'dot' && i + 1 < end && (tokens[i + 1].kind === 'ident' || tokens[i + 1].kind === 'number')) {
       i += 2;
       continue;
+    }
+    if (cur.kind === 'number' && cur.value.startsWith('.')) {
+      const prev = tokens[i - 1];
+      if ((prev.kind === 'ident' || prev.kind === 'number') && cur.line === prev.line && cur.col === prev.col + prev.value.length) {
+        i++;
+        continue;
+      }
     }
     if (cur.kind === 'lparen' || cur.kind === 'lbracket') {
       // Only attach `[...]` or `(...)` if immediately adjacent in source columns (no space)

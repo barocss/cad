@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import {
   BAROCAD_COMMAND_SPECS,
   BAROCAD_CORE_PROMPT,
@@ -1080,4 +1081,42 @@ test('DSL Phase 6: first-class scale command + decompile round-trip, and live AS
   const tourSyntaxErr = compileBarocad('box b size=[40,20,10]\ntour demo:\n  step "Bad":\n    camera az=(35');
   assert.equal(tourSyntaxErr.ok, false);
   assert.doesNotMatch(tourSyntaxErr.errors[0] ?? '', /^Line \d+: Line \d+:/);
+});
+
+test('DSL Phase 7: lexer-backed parseKvArgs, parseRenderSpec/parseMateSpecs AST, trailing-comma parser rejection, and expanded core CommandSpec', () => {
+  // 1. parseStatement rejects trailing commas in arrays and calls
+  assert.throws(() => parseStatement('box b size=[10, 20,]'), ParseError);
+  assert.throws(() => parseStatement('hole b at=[[10, 0, 0],]'), ParseError);
+
+  // 2. render: block AST handles both `key val` and `key=val`, unit suffixes, isolate arrays, and single Line N: errors
+  const renderOk = compileBarocad(
+    'box b size=[20,20,20]\nrender:\n  look=dark-rim\n  exposure 1.2\n  camera iso pos=[60,60,50] target=[0,0,0]\n  section x offset=5mm flip=true outline="#ff0000" outline_width=2\n  isolate [b] ghost_opacity=0.2\n  turntable true seconds=12\n  output 2k format=png',
+  );
+  assert.equal(renderOk.ok, true, renderOk.ok ? '' : renderOk.errors.join('; '));
+  const renderBad = compileBarocad('box b size=[20,20,20]\nrender:\n  camera iso pos=[60,60');
+  assert.equal(renderBad.ok, false);
+  assert.doesNotMatch(renderBad.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // 3. mate AST handles dotted numeric IDs (`hinge.1`), axis/limits/at, and single Line N: errors
+  const mateOk = compileBarocad(
+    'part a:\n  box b1 size=[20,20,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa\nplace b as pb at=[30,0,0]\nmate hinge.1 revolute pa pb axis=z at=[15,0,0] limits=[-45, 45]',
+  );
+  assert.equal(mateOk.ok, true, mateOk.ok ? '' : mateOk.errors.join('; '));
+  assert.equal(valueExprToRaw(parseStatement('isolate part.1').positional[0]), 'part.1');
+  assert.equal(valueExprToRaw(parseStatement('isolate part.1.2').positional[0]), 'part.1.2');
+  const mateBad = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10]\nmate m1 revolute a b limits=[-45, 45');
+  assert.equal(mateBad.ok, false);
+  assert.doesNotMatch(mateBad.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // Multiline parseKvArgs preserves exact values without col-reset corruption
+  assert.deepEqual(parseKvArgs('a=10\nb=20'), { a: '10', b: '20' });
+  assert.deepEqual(parseKvArgs('size=[10,\n20, 30] x=1'), { size: '[10,\n20, 30]', x: '1' });
+
+  // 4. Expanded core CommandSpec (transform, draft, material) validated by lintScript
+  assert.equal(lintScript('transform b at=[10,0,0] rot=[0,0,45]').ok, true);
+  assert.equal(lintScript('transform b bogus=1').ok, false);
+  assert.equal(lintScript('draft b angle=3 axis=z').ok, true);
+  assert.equal(lintScript('draft b axis=z').ok, false);
+  assert.equal(lintScript('material m preset=stainless_brushed roughness=0.3').ok, true);
+  assert.equal(lintScript('material m bogus=1').ok, false);
 });

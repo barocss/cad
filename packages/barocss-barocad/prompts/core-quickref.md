@@ -4,6 +4,7 @@ let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
 variant <name>:
   param <name> = <expr> | suppress <id1>[, ...] | override <id> material=<mat>  # inherits base param range/meta
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [finish=<id>]
+  [clearcoat_roughness=...] [emissive="#hex" emissive_strength=...] [finish_scale=...] [finish_strength=...] [finish_axis=...] [brush_dir=...] [mapping=...] [transmission=...] [ior=...] [film=...] [alpha_cutout=...] [open_area=...]
 part <name> [material=<m>] [process="<str>"] [finish_spec="<str>"] [tol="<str>"] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
 place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush|flush=true]] [coaxial=<host>.<bore|axis>]
@@ -24,7 +25,7 @@ extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [pivot=...
 sweep <id> profile=<sId> path=<pId> [guide=<gId>] [smooth=true] [twist=<deg>] [scale=<e>] | loft <id> from [<s1>,<s2>,...] [smooth=true] [start_continuity=...] [end_continuity=...] [guide=...|guides=...]
 box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]  # solids accept [at=...] [rot=...] [color=...] [material=...]
 sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | torus <id> R=<e> r=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
-fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] [continuity=g1|g2] [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]
+fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] [continuity=g1|g2] [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>] | draft <targetId> angle=<deg> [axis=x|y|z]
 chamfer <targetId> {d=<e>|d1=<e>} [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=...] | scale <targetId> [factor=<e>] [x=<e> y=<e> z=<e>] [pivot=origin|center|[px,py,pz]] [as <id>]
-union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
+transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] | union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
 check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm
