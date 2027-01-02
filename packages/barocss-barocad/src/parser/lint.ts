@@ -103,6 +103,21 @@ const SKETCH_SUBCMD_SPEC_KEY: Readonly<Record<string, string>> = {
   project: 'sketch:project',
 };
 
+const SKETCH_SUBCMD_ALIASES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'sketch:circle': { radius: 'r', d: 'r' },
+  'sketch:rect': { width: 'w', height: 'h' },
+  'sketch:slot': { width: 'w', height: 'h' },
+  'sketch:ellipse': { a: 'rx', b: 'ry' },
+  'sketch:ngon': { radius: 'r', d: 'r' },
+  'sketch:arc': { radius: 'r' },
+  'sketch:offset': { distance: 'd' },
+  'sketch:circ_hole_pat': { radius: 'r', d: 'r' },
+  'sketch:circ': { radius: 'r', d: 'r' },
+  'sketch:smooth_corners': { radius: 'r' },
+  'sketch:fillet_corners': { radius: 'r' },
+  'sketch:project': { radius: 'r' },
+};
+
 const SKETCH_SHAPE_WRAPPERS: ReadonlySet<string> = new Set([
   'hole',
   'union_2d',
@@ -287,7 +302,11 @@ function resolveSketchSchemaContext(stmt: Statement): StatementSchemaContext | n
       }
     }
     if (!foundShape) return null;
-    return { displayCmd: stmt.command, allowed: merged, argsToCheck: stmt.args };
+    return {
+      displayCmd: stmt.command,
+      allowed: merged,
+      argsToCheck: stmt.args,
+    };
   }
 
   if (SKETCH_SHAPE_WRAPPERS.has(lowerCmd)) {
@@ -296,7 +315,13 @@ function resolveSketchSchemaContext(stmt: Statement): StatementSchemaContext | n
       const innerSpecKey = SKETCH_SUBCMD_SPEC_KEY[inner.name.toLowerCase()];
       const innerSet = innerSpecKey ? getSubcommandKeySet(innerSpecKey) : undefined;
       if (innerSet) {
-        return { displayCmd: `${stmt.command} ${inner.name}`, allowed: innerSet, argsToCheck: stmt.args };
+        const innerAliases = innerSpecKey ? SKETCH_SUBCMD_ALIASES[innerSpecKey] : undefined;
+        return {
+          displayCmd: `${stmt.command} ${inner.name}`,
+          allowed: innerSet,
+          ...(innerAliases ? { aliases: innerAliases } : {}),
+          argsToCheck: stmt.args,
+        };
       }
     }
     return null;
@@ -306,7 +331,13 @@ function resolveSketchSchemaContext(stmt: Statement): StatementSchemaContext | n
   if (!specKey) return null;
   const allowed = getSubcommandKeySet(specKey);
   if (!allowed) return null;
-  return { displayCmd: stmt.command, allowed, argsToCheck: stmt.args };
+  const aliases = SKETCH_SUBCMD_ALIASES[specKey];
+  return {
+    displayCmd: stmt.command,
+    allowed,
+    ...(aliases ? { aliases } : {}),
+    argsToCheck: stmt.args,
+  };
 }
 
 function resolveModelingSubcommandSchemaContext(stmt: Statement): StatementSchemaContext | 'handled_no_schema' | null {

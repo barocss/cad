@@ -2366,19 +2366,49 @@ test('DSL Phase 20: deterministic zero-LLM repairScript / preflightScript & slim
   assert.equal(multiCollision.changed, false);
   assert.equal(multiCollision.fixes.length, 0);
 
-  // 4d. Digit-only or `_axis` semantic substitution guard (`g3` / `size_z` / `d1` vs `d2`)
-  const digitGuard = repairScript('sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  chamfer v=0 d1=2 d3=2');
-  assert.equal(digitGuard.ok, false);
-  assert.equal(digitGuard.changed, false);
+  // 4d. Digit-only or `_axis` / `axis_` semantic substitution guards (`g10`->`g1`, `count2`->`count`, `x_ground`->`z_ground`)
+  for (const unsafeSrc of [
+    'sketch s on xy:\n  polygon [[0,0],[20,0],[20,20],[0,20]]\n  chamfer v=0 d1=2 d3=2',
+    'box b size=[20,20,20]\nfillet b r=2 continuity=g10',
+    'box b size=[20,20,20]\npattern b linear step=[20,0,0] count2=3',
+    'box b size=[20,20,20]\nexplode x_ground=true',
+  ]) {
+    const res = repairScript(unsafeSrc);
+    assert.equal(res.ok, false, `expected unsafe guard to refuse:\n${unsafeSrc}`);
+    assert.equal(res.changed, false, `expected unchanged source for:\n${unsafeSrc}`);
+    assert.equal(res.fixes.length, 0);
+  }
 
-  // 4e. Already-clean script returns untouched verbatim source (`changed === false`)
+  // 4e. Multi-line bracket statement NEVER corrupts inline comments on line 1
+  for (const multiComment of [
+    'frame f1 path=[ #         profiel=i-beam\n  [0,0,0]\n] profiel=i-beam size=[20,12] web=2 flange=3',
+    'frame f1 path=[ #                 i-baem\n  [0,0,0]\n] profile=i-baem size=[20,12] web=2 flange=3',
+  ]) {
+    const res = repairScript(multiComment);
+    assert.equal(res.changed, false, `comment must not be mutated for:\n${multiComment}`);
+    assert.equal(res.source, multiComment);
+  }
+
+  // 4f. Sketch sub-command alias collision guards (`w`/`width`, `r`/`radius`, `d`/`distance`)
+  for (const sketchDup of [
+    'sketch s on xy:\n  rect w=20 widht=30 h=10',
+    'sketch s on xy:\n  circle r=10 raduis=5',
+    'sketch s on xy:\n  rect w=20 h=10\n  offset d=2 distnace=5',
+  ]) {
+    const res = repairScript(sketchDup);
+    assert.equal(res.ok, false, `expected sketch alias collision guard on:\n${sketchDup}`);
+    assert.equal(res.changed, false, `expected unchanged source on:\n${sketchDup}`);
+    assert.equal(res.fixes.length, 0);
+  }
+
+  // 4g. Already-clean script returns untouched verbatim source (`changed === false`)
   const cleanSrc = '# untouched\nbox b size=[10, 20, 30]\n';
   const cleanRep = repairScript(cleanSrc);
   assert.equal(cleanRep.ok, true);
   assert.equal(cleanRep.changed, false);
   assert.equal(cleanRep.source, cleanSrc);
 
-  // 4f. Syntax error passes through safely without mutating
+  // 4h. Syntax error passes through safely without mutating
   const brokenSyntax = 'box b size=[10, 20';
   const syntaxRep = repairScript(brokenSyntax);
   assert.equal(syntaxRep.ok, false);

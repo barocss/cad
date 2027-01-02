@@ -12,7 +12,7 @@
 import { findUniqueClosestMatch } from '../compiler/diagnosticSimilarity.js';
 import { ParseError, type Statement, type StatementArg, type ValueExpr } from './ast.js';
 import { formatScript, type FormatOptions } from './format.js';
-import { LexError } from './lexer.js';
+import { LexError, stripLineComment } from './lexer.js';
 import {
   childContextForBlock,
   extractStaticEnumValue,
@@ -140,15 +140,17 @@ function locateKeySpan(
   lineText: string,
   arg: Extract<StatementArg, { kind: 'kv' }>,
 ): { readonly startCol0: number; readonly endCol0: number } | null {
-  const baseOffset = leadingWhitespaceLength(lineText);
+  const { text: codeText, unterminatedCol } = stripLineComment(lineText);
+  if (unterminatedCol !== undefined) return null;
+  const baseOffset = leadingWhitespaceLength(codeText);
   const startCol0 = baseOffset + (arg.col - 1);
   const endCol0 = startCol0 + arg.key.length;
-  if (startCol0 < 0 || endCol0 > lineText.length) return null;
-  if (lineText.slice(startCol0, endCol0) !== arg.key) return null;
-  // Confirm `=` immediately follows (ignoring horizontal spaces/tabs) so we never rewrite a non-kv token.
+  if (startCol0 < 0 || endCol0 > codeText.length) return null;
+  if (codeText.slice(startCol0, endCol0) !== arg.key) return null;
+  // Confirm `=` immediately follows (ignoring horizontal spaces/tabs) within non-comment code.
   let pos = endCol0;
-  while (pos < lineText.length && (lineText[pos] === ' ' || lineText[pos] === '\t')) pos++;
-  if (lineText[pos] !== '=') return null;
+  while (pos < codeText.length && (codeText[pos] === ' ' || codeText[pos] === '\t')) pos++;
+  if (codeText[pos] !== '=') return null;
   return { startCol0, endCol0 };
 }
 
@@ -175,11 +177,13 @@ function locateValueSpan(
   val: ValueExpr,
   replacementVal: string,
 ): { readonly startCol0: number; readonly endCol0: number; readonly replacement: string } | null {
-  const baseOffset = leadingWhitespaceLength(lineText);
+  const { text: codeText, unterminatedCol } = stripLineComment(lineText);
+  if (unterminatedCol !== undefined) return null;
+  const baseOffset = leadingWhitespaceLength(codeText);
   if (val.kind === 'ident') {
     const startCol0 = baseOffset + (val.col - 1);
     const endCol0 = startCol0 + val.name.length;
-    if (startCol0 < 0 || endCol0 > lineText.length || lineText.slice(startCol0, endCol0) !== val.name) {
+    if (startCol0 < 0 || endCol0 > codeText.length || codeText.slice(startCol0, endCol0) !== val.name) {
       return null;
     }
     return { startCol0, endCol0, replacement: replacementVal };
@@ -188,7 +192,7 @@ function locateValueSpan(
     const raw = val.value ? 'true' : 'false';
     const startCol0 = baseOffset + (val.col - 1);
     const endCol0 = startCol0 + raw.length;
-    if (startCol0 < 0 || endCol0 > lineText.length || lineText.slice(startCol0, endCol0) !== raw) {
+    if (startCol0 < 0 || endCol0 > codeText.length || codeText.slice(startCol0, endCol0) !== raw) {
       return null;
     }
     return { startCol0, endCol0, replacement: replacementVal };
@@ -196,25 +200,25 @@ function locateValueSpan(
   if (val.kind === 'number') {
     const startCol0 = baseOffset + (val.col - 1);
     const endCol0 = startCol0 + val.raw.length;
-    if (startCol0 < 0 || endCol0 > lineText.length || lineText.slice(startCol0, endCol0) !== val.raw) {
+    if (startCol0 < 0 || endCol0 > codeText.length || codeText.slice(startCol0, endCol0) !== val.raw) {
       return null;
     }
     return { startCol0, endCol0, replacement: replacementVal };
   }
   if (val.kind === 'string') {
     const startCol0 = baseOffset + (val.col - 1);
-    if (startCol0 < 0 || startCol0 >= lineText.length) return null;
-    const quote = lineText[startCol0];
+    if (startCol0 < 0 || startCol0 >= codeText.length) return null;
+    const quote = codeText[startCol0];
     if (quote !== '"' && quote !== "'") return null;
     let pos = startCol0 + 1;
-    while (pos < lineText.length) {
-      const ch = lineText[pos];
+    while (pos < codeText.length) {
+      const ch = codeText[pos];
       if (ch === '\\') {
         pos += 2;
         continue;
       }
       if (ch === quote) {
-        const inner = lineText.slice(startCol0 + 1, pos);
+        const inner = codeText.slice(startCol0 + 1, pos);
         if (decodeQuotedLiteral(inner) !== val.value) return null;
         return { startCol0, endCol0: pos + 1, replacement: `${quote}${replacementVal}${quote}` };
       }
@@ -232,8 +236,8 @@ function locateValueSpan(
     const lastLen = last.rawLength ?? last.value.length;
     const startCol0 = baseOffset + (first.col - 1);
     const endCol0 = baseOffset + (last.col - 1) + lastLen;
-    if (startCol0 < 0 || endCol0 > lineText.length || endCol0 <= startCol0) return null;
-    const sliceCompact = lineText.slice(startCol0, endCol0).replace(/\s+/g, '');
+    if (startCol0 < 0 || endCol0 > codeText.length || endCol0 <= startCol0) return null;
+    const sliceCompact = codeText.slice(startCol0, endCol0).replace(/\s+/g, '');
     const rawCompact = val.raw.replace(/\s+/g, '');
     if (sliceCompact !== rawCompact) return null;
     return { startCol0, endCol0, replacement: replacementVal };

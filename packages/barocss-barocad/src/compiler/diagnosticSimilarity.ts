@@ -50,27 +50,24 @@ export function isSingleTransposition(a: string, b: string): boolean {
   );
 }
 
-function isDigitChar(ch: string): boolean {
-  return ch >= '0' && ch <= '9';
-}
-
 function isUnsafeSemanticSubstitution(a: string, b: string): boolean {
+  // Never silently mutate numeric grades/indices or 2nd-axis suffixes
+  // (e.g. `m12` -> `m2`, `g10` -> `g1`, `count2` -> `count`, `rad1` -> `rad2`).
+  if (a.replace(/[0-9]/g, '') === b.replace(/[0-9]/g, '')) {
+    return true;
+  }
   if (a.length !== b.length) return false;
   const diffIndices: number[] = [];
   for (let i = 0; i < a.length; i++) {
     if (a[i] !== b[i]) diffIndices.push(i);
   }
   if (diffIndices.length === 0) return false;
-  // Never silently mutate numeric grades/indices (e.g. `m12` -> `m10`, `rad1` -> `rad2`).
-  if (diffIndices.every((idx) => isDigitChar(a[idx]) && isDigitChar(b[idx]))) {
-    return true;
-  }
-  // Never silently mutate a single-character suffix after `_` (e.g. `size_z` -> `size_x`).
+  // Never silently mutate a single-character suffix after `_` (`size_z` -> `size_x`)
+  // or a single-character axis prefix before `_` (`x_ground` -> `z_ground`).
   if (
     diffIndices.length === 1 &&
-    diffIndices[0] === a.length - 1 &&
-    a.length >= 2 &&
-    a[a.length - 2] === '_'
+    ((diffIndices[0] === a.length - 1 && a.length >= 2 && a[a.length - 2] === '_') ||
+      (diffIndices[0] === 0 && a.length >= 2 && a[1] === '_'))
   ) {
     return true;
   }
@@ -132,10 +129,15 @@ export function findUniqueClosestMatch(
   if (distinctCanonicals.size !== 1) return undefined;
 
   if (bestMatches.length === 1) return bestMatches[0].raw;
-  // Multiple spellings of the same canonical key tied at equal distance: prefer canonical spelling.
+  // Multiple spellings of the same canonical key tied at equal distance: prefer canonical spelling,
+  // falling back to deterministic lexical order so results never depend on Set/Iterable order.
   const canonicalTarget = bestMatches[0].canonical;
-  const exactCanonical = bestMatches.find((m) => m.raw === canonicalTarget || m.raw.toLowerCase() === canonicalTarget.toLowerCase());
-  return exactCanonical ? exactCanonical.raw : bestMatches[0].raw;
+  const exactCanonical = bestMatches.find(
+    (m) => m.raw === canonicalTarget || m.raw.toLowerCase() === canonicalTarget.toLowerCase(),
+  );
+  if (exactCanonical) return exactCanonical.raw;
+  bestMatches.sort((a, b) => lexicalCmp(a.raw, b.raw));
+  return bestMatches[0].raw;
 }
 
 /**
