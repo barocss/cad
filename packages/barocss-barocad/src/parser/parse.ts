@@ -120,6 +120,7 @@ function isBinaryContinuationOp(tok: Token): boolean {
       tok.value === '*' ||
       tok.value === '/' ||
       tok.value === '%' ||
+      tok.value === '^' ||
       tok.value === '<' ||
       tok.value === '>' ||
       tok.value === '<=' ||
@@ -522,6 +523,47 @@ export function parse(source: string): Program {
     throw new ParseError(`Unexpected indentation (got ${stray.indent} spaces)`, stray.line, 1);
   }
   return { statements };
+}
+
+/**
+ * Formats a typed `ValueExpr` AST node back to a canonical BaroCAD value string
+ * so legacy `Record<string, string>` builders can incrementally migrate to `parseStatement`.
+ */
+export function valueExprToRaw(expr: ValueExpr): string {
+  switch (expr.kind) {
+    case 'number':
+      return expr.raw;
+    case 'string':
+      return JSON.stringify(expr.value);
+    case 'bool':
+      return expr.value ? 'true' : 'false';
+    case 'ident':
+      return expr.name;
+    case 'member':
+      return `${valueExprToRaw(expr.object)}.${expr.property}`;
+    case 'array':
+      return `[${expr.items.map(valueExprToRaw).join(', ')}]`;
+    case 'record':
+      return `{${expr.entries.map((e) => `${e.key}=${valueExprToRaw(e.value)}`).join(', ')}}`;
+    case 'call':
+      return `${expr.callee}(${expr.args.map(valueExprToRaw).join(', ')})`;
+    case 'range':
+      return `[${valueExprToRaw(expr.min)}..${valueExprToRaw(expr.max)}]`;
+    case 'expr':
+      return expr.raw;
+  }
+}
+
+/**
+ * Projects a parsed `Statement`'s typed `kv` map into `Record<string, string>` for
+ * incremental compiler builder adoption.
+ */
+export function statementKvToStrings(stmt: Statement): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(stmt.kv)) {
+    out[k] = valueExprToRaw(v);
+  }
+  return out;
 }
 
 // Re-export tokenize for callers importing solely from parser/parse

@@ -3,9 +3,9 @@ import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   evalLengthExpr,
   evalScalarExpr,
-  parseKvArgs,
   parseStrictBool,
 } from './parseHelpers.js';
+import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { computeAabbFromSliceBody } from './placeTransforms.js';
 import type { BodyRecord, SliceBody, SourceLine } from './types.js';
 import type { BarocadRenderSpec } from '../types.js';
@@ -85,11 +85,14 @@ export function parseExplodeDirective(
   }
   const line = explodeLines[0];
   try {
-    const rest = line.text.replace(/^explode\b/i, '').trim();
-    if (!rest) {
+    const stmt = parseStatement(line.text, line.lineNo, line.indent);
+    if (stmt.args.length === 0) {
       throw new Error('explode requires either grid=true, radial=true, or axis=<x|y|z>');
     }
-    const kv = parseKvArgs(rest);
+    if (stmt.positional.length > 0) {
+      throw new Error(`Unexpected token "${valueExprToRaw(stmt.positional[0])}" (expected key=value)`);
+    }
+    const kv = statementKvToStrings(stmt);
     assertCommandSpecKeys(kv, 'explode');
 
     const grid = kv.grid !== undefined ? parseStrictBool(kv.grid, 'explode grid', false) : false;

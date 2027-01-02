@@ -153,6 +153,16 @@ async function main() {
     process.exit(0);
   }
 
+  // Enforce Markdown prompt SSoT parity on every test/CI run (<30ms).
+  const promptSync = spawnSync(
+    process.execPath,
+    [join(root, 'scripts', 'sync-prompts.mjs'), '--check'],
+    { cwd: root, stdio: 'inherit' },
+  );
+  if (promptSync.status !== 0) {
+    process.exit(promptSync.status ?? 1);
+  }
+
   const envConcurrencyRaw = process.env.TEST_CONCURRENCY?.trim();
   const requestedConcurrency = testConcurrency !== null
     ? testConcurrency

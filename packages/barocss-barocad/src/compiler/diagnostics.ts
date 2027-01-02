@@ -9,11 +9,30 @@ import { matchInvalidBooleanDiagnostic, matchSyntaxDiagnostic } from './diagnost
 
 const KNOWN_REFUSAL_CODE_SET: ReadonlySet<string> = new Set<string>([...CAD_ERROR_CODES, 'BAD_VALUE']);
 
+const FACE_EDIT_PREFIX_RE = /\b(?:Offset|Replace|Delete|Transform)\s+face:/i;
+const FAILED_OP_NAME_RE = /\b([a-z_]+)\s+failed\b/gi;
+const FAILED_GEOMETRY_OPS: ReadonlySet<string> = new Set([
+  'sheet_path_flange', 'sheet_dimple', 'sheet_bead', 'sheet_gusset', 'sheet_jog',
+  'sheet_knockout', 'sheet_lance_tab', 'sheet_bridge_lance', 'sheet_extruded_hole',
+  'sheet_perforate', 'sheet_lofted_flange', 'sheet_convert',
+  'tab_and_slot', 'finger_joint', 'untrim_surface', 'unstitch_surface',
+]);
+const GEOMETRY_REFUSAL_PROSE_RE =
+  /\b(?:fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i;
+
 function hasKnownRefusalCode(msg: string): boolean {
   for (const m of msg.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) {
     if (KNOWN_REFUSAL_CODE_SET.has(m[1])) return true;
   }
   return false;
+}
+
+function isGeometryRefusalProse(msg: string): boolean {
+  if (FACE_EDIT_PREFIX_RE.test(msg)) return true;
+  for (const m of msg.matchAll(FAILED_OP_NAME_RE)) {
+    if (FAILED_GEOMETRY_OPS.has(m[1].toLowerCase())) return true;
+  }
+  return GEOMETRY_REFUSAL_PROSE_RE.test(msg);
 }
 
 export type BarocadDiagnosticKind =
@@ -910,10 +929,7 @@ export function classifyBarocadError(
   // 4. Geometry refusal (specific topological/sheet/surface/sketch/powertrain refusals first, then generic fillet/chamfer/shell/etc.).
   const specific = matchSpecificGeometryRefusal(msg, loc);
   if (specific) return specific;
-  if (
-    hasKnownRefusalCode(msg) ||
-    /\b(?:Offset|Replace|Delete|Transform)\s+face:|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
-  ) {
+  if (hasKnownRefusalCode(msg) || isGeometryRefusalProse(msg)) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }
 

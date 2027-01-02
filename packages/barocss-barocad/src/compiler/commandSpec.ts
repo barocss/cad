@@ -143,7 +143,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   bearing: {
     name: 'bearing',
     domain: 'hardware',
-    keys: ['code', 'od', 'id', 'w', 'type', 'shaft', 'step', 'against', ...HARDWARE_PLACE_KEYS],
+    keys: ['code', 'od', 'id', 'w', 'chamfer', 'type', 'shaft', 'step', 'against', ...HARDWARE_PLACE_KEYS],
     example: 'bearing b code="608"',
   },
   bolt: {
