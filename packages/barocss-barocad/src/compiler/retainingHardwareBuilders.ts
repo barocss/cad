@@ -302,7 +302,7 @@ function buildInternalGear(kv: Kv, env: Env): (u: { from?: number; rotation?: nu
 
 const STATEMENT_RE = /^(internal_gear|pipe_flange|lobed_knob|ratchet_wheel|geneva_wheel|handwheel|eye_bolt|shaft_collar|t_slot_nut|pillow_block|wing_nut|retaining_ring|pin|oring)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
 
-export function tryEmitWave7bMechanicalStatement(
+export function tryEmitRetainingHardwareStatement(
   text: string,
   env: Env,
   scope: GeometryScopeSpec,

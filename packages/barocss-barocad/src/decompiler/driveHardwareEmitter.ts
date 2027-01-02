@@ -109,7 +109,7 @@ function isUniqueBoreFace(doc: StudioDoc, node: Extract<ModelNode, { kind: 'keyw
 }
 
 /**
- * Emits BaroCAD Wave-6B statements for native `@barocss/cad-model` drive & spring nodes
+ * Emits BaroCAD drive & spring statements for native `@barocss/cad-model` drive & spring nodes
  * (`sprocket`, `pulley`, `belt`, `coupling`, `keyway`, `spring`).
  */
 export function tryDecompileDriveOrSpringNode(

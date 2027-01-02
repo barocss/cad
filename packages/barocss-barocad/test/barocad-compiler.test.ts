@@ -830,6 +830,7 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
 
   const adj = new Map<string, string[]>();
   const lineLimitViolations: string[] = [];
+  const waveNamingViolations: string[] = [];
   const selfLoops: string[] = [];
 
   for (const file of files) {
@@ -838,6 +839,9 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     const lineCount = text.split(/\r?\n/).length;
     if (lineCount > 980) {
       lineLimitViolations.push(`${rel} (${lineCount} lines > 980 hard cap)`);
+    }
+    if (/\bwave[- ]*[0-9]/i.test(rel) || /\bwave[- ]*[0-9]/i.test(text)) {
+      waveNamingViolations.push(rel);
     }
     assert.ok(lineCount <= 1000, `${rel} exceeded 1,000-line monolith guard (${lineCount} lines)`);
 
@@ -862,6 +866,7 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   }
 
   assert.deepEqual(lineLimitViolations, [], `files exceeding 980-line hard cap: ${lineLimitViolations.join(', ')}`);
+  assert.deepEqual(waveNamingViolations, [], `historical waveN naming detected in src/: ${waveNamingViolations.join(', ')}`);
   assert.deepEqual(selfLoops, [], `self-import loops detected: ${selfLoops.join(', ')}`);
 
   // Tarjan's Strongly Connected Components across ALL edges (runtime + type-only)

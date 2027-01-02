@@ -4,7 +4,7 @@ import { resolveSemanticCurvedOrFilletFaces } from '../compiler/semanticRefHelpe
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
-import { formatSketchPlaneHeader } from './wave7dPatternsPlanesEmitter.js';
+import { formatSketchPlaneHeader } from './featurePatternPlaneEmitter.js';
 
 interface DirectShapingDecompileContext {
   readonly doc: StudioDoc;
@@ -129,7 +129,7 @@ function semanticFaceToken(doc: StudioDoc, parentRef: { node: number; side: stri
 }
 
 /**
- * Emits BaroCAD Wave-6C-2 statements for native `@barocss/cad-model` direct-shaping nodes
+ * Emits BaroCAD direct-shaping statements for native `@barocss/cad-model` direct-shaping nodes
  * (`split`, `offset-face`, `delete-face`).
  */
 function resolveSemanticKeepFaceToken(

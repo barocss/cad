@@ -10,20 +10,20 @@ import { tryDetectDomeLoop, tryDetectSphereLoop, tryFormatArcCollar, tryFormatBe
 import { tryDecompileMechanicalNode } from './decompiler/mechanicalEmitter.js';
 import { createDriveDecompileState, tryDecompileDriveOrSpringNode } from './decompiler/driveHardwareEmitter.js';
 import { createLinkageDecompileState, tryDecompileLinkageOrSealNode } from './decompiler/linkageHardwareEmitter.js';
-import { createWave7bDecompileState, tryDecompileWave7bMechanicalNode } from './decompiler/wave7bMechanicalEmitter.js';
+import { createRetainingHardwareDecompileState, tryDecompileRetainingHardwareNode } from './decompiler/retainingHardwareEmitter.js';
 import { tryDecompileDirectShapingNode } from './decompiler/directShapingEmitter.js';
 import { emitShellWallsLine } from './decompiler/shellWallsEmitter.js';
 import { buildFlexPipeIndexMap, tryDecompileFlexPipeNode } from './decompiler/flexPipeEmitter.js';
 import { tryDecompileInstancesSection } from './decompiler/instanceGroupingEmitter.js';
 import type { BarocadFlexPipeSpec } from './types.js';
 import { tryDecompilePlasticNode } from './decompiler/plasticEmitter.js';
-import { tryDecompileWave7cNode } from './decompiler/wave7cEnclosureSheetFrameEmitter.js';
+import { tryDecompileEnclosureSheetFrameNode } from './decompiler/enclosureSheetFrameEmitter.js';
 import { tryDecompileSheetMetalNode } from './decompiler/sheetMetalEmitter.js';
 import { createFrameDecompileState, flushDeferredFrameTransforms, tryDecompileFrameNode } from './decompiler/frameEmitter.js';
 import { tryDecompileClassASurfacingNode } from './decompiler/classASurfacingEmitter.js';
-import { tryDecompileWave7ANode } from './decompiler/wave7aSurfacingEmitter.js';
+import { tryDecompileAdvancedSurfacingNode } from './decompiler/advancedSurfacingEmitter.js';
 import { tryDecompileSurfaceOrSubdNode } from './decompiler/surfaceAndSubdEmitter.js';
-import { formatSketchPlaneHeader, tryDecompileWave7dNode } from './decompiler/wave7dPatternsPlanesEmitter.js';
+import { formatSketchPlaneHeader, tryDecompileFeaturePatternPlaneNode } from './decompiler/featurePatternPlaneEmitter.js';
 import { flushDecalScaleTicks, prepareDecompiledScaleTicks, tryEmitEngraveScaleTicks } from './decompiler/scaleTicksEmitter.js';
 import {
   emitDecompiledChecks,
@@ -43,7 +43,7 @@ import {
   tryDecompileOpenPlanarSplinePath,
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
-import { formatExactNurbsCurveSpec } from './decompiler/sketchWave1Emitter.js';
+import { formatExactNurbsCurveSpec } from './decompiler/sketchCurveEmitter.js';
 import { SHELL_DIR_NAMES, createDecompileTransformContext, cross3, detectPlaneSpec, detectRevolveAxis, dot3, fmtNum, fmtVec3, isAxisAlignedNormal, isZeroVec3, numDim, rotateVec3, formatSketchOpTransformSuffix, transformSuffix, tryFoldMirroredMultiBody } from './decompiler/transformFolding.js';
 import { emitDecompiledLetDecls, resolveDecompiledMirrorAcrossArg, restoreSymbolicCheckLines, tryFormatUniqueNearEdgeArg } from './decompiler/fixedPointDatumHelpers.js';
 
@@ -136,7 +136,7 @@ export function decompileStudioDocToBarocad(
   const frameState = createFrameDecompileState();
   const driveState = createDriveDecompileState(doc);
   const linkageState = createLinkageDecompileState();
-  const wave7bState = createWave7bDecompileState();
+  const retainingHardwareState = createRetainingHardwareDecompileState();
   const planeNameOfNode = new Map<number, string>();
   const sketchIdOfNode = new Map<number, string>();
   const splitSideIds = new Map<string, string>();
@@ -177,13 +177,13 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileLinkageOrSealNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), linkageState }, lines)) {
       continue;
     }
-    if (tryDecompileWave7bMechanicalNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), wave7bState }, lines)) {
+    if (tryDecompileRetainingHardwareNode(node, i, { doc, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), retainingHardwareState }, lines)) {
       continue;
     }
     if (tryDecompileDirectShapingNode(node, i, { doc, nodes, params, folded, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, nextSketchId: () => `sk_${sketchSeq++}`, splitSideIds, lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), consumeOrCloneRef: (ref, origId, cIdx, out) => tf.consumeOrCloneRef(ref, origId, cIdx, out), emitTrailingTransformIfNeeded: (pid, idx, out, side) => tf.emitTrailingTransformIfNeeded(pid, idx, out, side) }, lines)) {
       continue;
     }
-    if (tryDecompileWave7cNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
+    if (tryDecompileEnclosureSheetFrameNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
     if (tryDecompilePlasticNode(node, i, { doc, params, bodyIdOfNode, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
@@ -195,13 +195,13 @@ export function decompileStudioDocToBarocad(
     if (tryDecompileClassASurfacingNode(node, i, { params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
-    if (tryDecompileWave7ANode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
+    if (tryDecompileAdvancedSurfacingNode(node, i, { doc, nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
     if (tryDecompileSurfaceOrSubdNode(node, i, { nodes, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out), nextSketchId: () => `sk_${sketchSeq++}` }, lines)) {
       continue;
     }
-    if (tryDecompileWave7dNode(node, i, { doc, nodes, params, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, usedIds, nextSketchId: () => `sk_${sketchSeq++}`, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), consumeOrCloneRef: (ref, origId, cIdx, out) => tf.consumeOrCloneRef(ref, origId, cIdx, out), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
+    if (tryDecompileFeaturePatternPlaneNode(node, i, { doc, nodes, params, bodyIdOfNode, planeNameOfNode, sketchIdOfNode, usedIds, nextSketchId: () => `sk_${sketchSeq++}`, resolveBranchAlias: (pIdx, idx, pid) => tf.resolveBranchAlias(pIdx, idx, pid), consumeOrCloneRef: (ref, origId, cIdx, out) => tf.consumeOrCloneRef(ref, origId, cIdx, out), emitTrailingTransformIfNeeded: (pid, idx, out) => tf.emitTrailingTransformIfNeeded(pid, idx, out) }, lines)) {
       continue;
     }
     if (tryDecompileFrameNode(node, i, { doc, nodes, usedIds, partPrefixToBodyId, partPrefixToBodyIds, params, bodyIdOfNode, foldTransformChain: (idx) => tf.foldTransformChain(idx), peekTransformChain: (idx) => tf.peekTransformChain(idx), lookSuffixFor: (idx) => tf.lookSuffixFor(idx), appearanceSuffixFor: (idx, side) => tf.appearanceSuffixFor(idx, side), frameState }, lines)) {
@@ -954,7 +954,7 @@ export function decompileStudioDocToBarocad(
   tf.flushDeferredPatternTransforms(lines);
   flushDecalScaleTicks(scaleTicksCtx, bodyIdOfNode, lines);
 
-  // 4b. Face-level colors / materials (Wave 6E)
+  // 4b. Face-level colors / materials
   emitDecompiledFacePaints(doc, bodyIdOfNode, lines, options?._forcedFaceMaterialsByKey);
 
   // 5. Assembly mates, 6. Simulation studies, 7. Design checks, & 8. Tours

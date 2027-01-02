@@ -302,7 +302,7 @@ function parseFrameCorners(kv: Record<string, string>, env: Readonly<Record<stri
 }
 
 /**
- * Emits BaroCAD Wave-5B / Wave-6D-1 structural frame statements backed by `@barocss/cad-frames` native nodes:
+ * Emits BaroCAD structural frame statements backed by `@barocss/cad-frames` native nodes:
  * `frame`, `gusset`, `end_cap`, `frame_base_plate`, `frame_corner_bracket`, and `weld_bead`.
  * Note: TPMS `lattice` is plugin-only (`@barocss/plugin-lattice-3mf`) and intentionally excluded
  * from core `@barocss/barocad` to preserve the strict microkernel boundary.

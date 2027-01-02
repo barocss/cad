@@ -29,7 +29,7 @@ import type { EdgeSetBinding } from './compiler/precisionEdgeSelectors.js';
 import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js';
 import type { BarocadDriveRow } from './compiler/driveHardwareBuilders.js';
 import type { BarocadOringRow } from './compiler/linkageHardwareBuilders.js';
-import type { BarocadRingRow } from './compiler/wave7bMechanicalBuilders.js';
+import type { BarocadRingRow } from './compiler/retainingHardwareBuilders.js';
 import type { BarocadConnectorRow } from './compiler/enclosureJoineryBuilders.js';
 import {
   buildBarocadDownloadFilename,

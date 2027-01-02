@@ -1,7 +1,7 @@
 import { bodyKey, bodyNodeOf, emptyDoc, prefixDoc, type ModelNode, type Side, type StudioDoc } from '@barocss/cad-model/doc';
 import { deferMasses, evaluatePart, partBreps, type Brep, type EvalResult } from '@barocss/cad-model/engine';
 import { collectBearingsForNodes, collectDrivesForNodes, collectOringsForNodes, getUpstreamNodeRefs, remapNodeRefs } from './pathAndSweepBuilders.js';
-import { collectRingsForNodes } from './wave7bMechanicalBuilders.js';
+import { collectRingsForNodes } from './retainingHardwareBuilders.js';
 import { collectConnectorsForNodes } from './sheetAndFrameExtBuilders.js';
 import { hydrateDeferredBodyMass, remapBrepComponent, remapSliceBody, renameFaceAtom, renameNodePersistentRefs } from './sliceMeshRemap.js';
 import type { SliceBody } from './types.js';

@@ -84,7 +84,7 @@ function resolveSemanticSheetEdge(
 }
 
 /**
- * Emits BaroCAD Wave-3 sheet-metal statements for native `@barocss/cad-model` nodes
+ * Emits BaroCAD sheet-metal statements for native `@barocss/cad-model` nodes
  * (`sheet-base`, `sheet-convert`, `sheet-flange`, `sheet-hem`, `sheet-louver`, `sheet-corner-relief`).
  */
 export function tryDecompileSheetMetalNode(

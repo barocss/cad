@@ -17,13 +17,13 @@ import {
 } from './parseHelpers.js';
 import type { SketchRecord } from './types.js';
 import { validateHolesAgainstOuterLoop2D } from './sketchLoopValidation2d.js';
-import type { Wave1SketchHost } from './sketchWave1Shapes.js';
+import type { ActiveSketchHost } from './sketchShapeHelpers.js';
 
 const GCS_CMD_RE = /^(?:pt|seg|circ|constrain)\b/i;
 const VALID_PT_KEYS: ReadonlySet<string> = new Set(['at', 'fixed']);
 const VALID_CIRC_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'fixed']);
 
-export interface SketchWave2GcsState {
+export interface SketchGcsState {
   readonly points: GcsPoint2[];
   readonly pointIds: Set<string>;
   readonly lines: GcsLine2[];
@@ -39,9 +39,9 @@ export function isGcsSketchCommand(text: string): boolean {
 }
 
 function getOrInitGcsState(
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
   sketches: ReadonlyMap<string, SketchRecord>,
-): SketchWave2GcsState {
+): SketchGcsState {
   if (activeSketch.curveChain) {
     throw new Error('Cannot mix GCS statements (pt/seg/circ/constrain) with curve chain commands');
   }
@@ -49,7 +49,7 @@ function getOrInitGcsState(
     throw new Error('Cannot mix GCS statements (pt/seg/circ/constrain) with single-primitive sketch statements');
   }
   if (!activeSketch.gcsState) {
-    const fresh: SketchWave2GcsState = {
+    const fresh: SketchGcsState = {
       points: [],
       pointIds: new Set(),
       lines: [],
@@ -61,12 +61,12 @@ function getOrInitGcsState(
     };
     activeSketch.gcsState = fresh;
   }
-  return activeSketch.gcsState as SketchWave2GcsState;
+  return activeSketch.gcsState as SketchGcsState;
 }
 
 function parseConstraintCall(
   raw: string,
-  state: SketchWave2GcsState,
+  state: SketchGcsState,
   env: Readonly<Record<string, number>>,
 ): GcsConstraint2 {
   const m = raw.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\s*\(([\s\S]*)\)$/);
@@ -193,7 +193,7 @@ function parseConstraintCall(
 export function applyGcsSketchCommand(
   text: string,
   env: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
   sketches: ReadonlyMap<string, SketchRecord>,
 ): boolean {
   if (!isGcsSketchCommand(text)) return false;
@@ -356,11 +356,11 @@ function chainSolvedLines(
 }
 
 export function materializeGcsSketch(
-  activeSketch: Wave1SketchHost | null,
+  activeSketch: ActiveSketchHost | null,
   sketches: Map<string, SketchRecord>,
 ): void {
   if (!activeSketch?.gcsState) return;
-  const state = activeSketch.gcsState as SketchWave2GcsState;
+  const state = activeSketch.gcsState as SketchGcsState;
   activeSketch.gcsState = undefined;
 
   if (state.points.length === 0) {
@@ -437,7 +437,7 @@ export function materializeGcsSketch(
 }
 
 export function flushGcsSketch(
-  activeSketch: Wave1SketchHost | null,
+  activeSketch: ActiveSketchHost | null,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],

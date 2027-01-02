@@ -930,7 +930,7 @@ function emitSurfaceEmboss(
   commitBodyNode(node, targetId, outId, targetRec, ctx, localBodies, 'surface_emboss');
 }
 
-export function tryEmitWave7dStatement(
+export function tryEmitFeaturePatternPlaneStatement(
   text: string,
   env: Readonly<Record<string, number>>,
   ctx: SliceEvaluatorContext,

@@ -1,5 +1,5 @@
 import { faceCentroidOfMesh as faceCentroid } from '../sharedHelpers.js';
-import { type SharedDecompileContext as Wave7cDecompileContext } from './decompilerSharedHelpers.js';
+import { type SharedDecompileContext as EnclosureSheetFrameDecompileContext } from './decompilerSharedHelpers.js';
 import { frameSegmentEnds, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { dot3 } from '../compiler/parseHelpers.js';
 import { pickSemanticSheetEdge, SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
@@ -106,7 +106,7 @@ function fmtMemberArg(parent: BodyRef): string {
   return '';
 }
 
-function emitSketchForWave7c(skNode: ModelNode, skId: string, params: Readonly<Record<string, number>>, lines: string[]): boolean {
+function emitEnclosureSketch(skNode: ModelNode, skId: string, params: Readonly<Record<string, number>>, lines: string[]): boolean {
   if (skNode.kind !== 'sketch') return false;
   const planeSpec = detectPlaneSpec(skNode.plane);
   const origin: [number, number, number] = skNode.plane
@@ -156,13 +156,13 @@ function emitSketchForWave7c(skNode: ModelNode, skId: string, params: Readonly<R
 }
 
 /**
- * Emits BaroCAD Wave 7C DSL statements for native `@barocss/cad-model` enclosure, joinery,
+ * Emits BaroCAD enclosure, joinery, and sheet/frame DSL statements for native `@barocss/cad-model` enclosure, joinery,
  * sheet-metal forming/flange, T-slot frame, and frame attachment nodes.
  */
-export function tryDecompileWave7cNode(
+export function tryDecompileEnclosureSheetFrameNode(
   node: ModelNode,
   i: number,
-  ctx: Wave7cDecompileContext,
+  ctx: EnclosureSheetFrameDecompileContext,
   lines: string[],
 ): boolean {
   const { doc, nodes, params, bodyIdOfNode, foldTransformChain, lookSuffixFor, resolveBranchAlias, emitTrailingTransformIfNeeded, nextSketchId } = ctx;
@@ -476,7 +476,7 @@ export function tryDecompileWave7cNode(
     let srcArg = '';
     if (node.sketch !== undefined && nodes[node.sketch]) {
       const skId = nextSketchId();
-      if (!emitSketchForWave7c(nodes[node.sketch], skId, params, lines)) return false;
+      if (!emitEnclosureSketch(nodes[node.sketch], skId, params, lines)) return false;
       srcArg = `from=${skId}`;
     } else if (node.path?.length) {
       srcArg = `path=[${node.path.map((p) => fmt2D(p, params)).join(', ')}]`;
@@ -609,7 +609,7 @@ export function tryDecompileWave7cNode(
     let boundaryArg = '';
     if (node.boundarySketch !== undefined && nodes[node.boundarySketch]) {
       const skId = nextSketchId();
-      if (!emitSketchForWave7c(nodes[node.boundarySketch], skId, params, lines)) return false;
+      if (!emitEnclosureSketch(nodes[node.boundarySketch], skId, params, lines)) return false;
       boundaryArg = `boundary=${skId}`;
     }
     const ang = node.angle ?? node.angleDegrees;
@@ -635,7 +635,7 @@ export function tryDecompileWave7cNode(
     if (!skA || !skB) return false;
     const idA = nextSketchId();
     const idB = nextSketchId();
-    if (!emitSketchForWave7c(skA, idA, params, lines) || !emitSketchForWave7c(skB, idB, params, lines)) return false;
+    if (!emitEnclosureSketch(skA, idA, params, lines) || !emitEnclosureSketch(skB, idB, params, lines)) return false;
     const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);
     bodyIdOfNode.set(i, id);
@@ -656,7 +656,7 @@ export function tryDecompileWave7cNode(
     let srcArg = '';
     if (node.sketch !== undefined && nodes[node.sketch]) {
       const skId = nextSketchId();
-      if (!emitSketchForWave7c(nodes[node.sketch], skId, params, lines)) return false;
+      if (!emitEnclosureSketch(nodes[node.sketch], skId, params, lines)) return false;
       srcArg = `from=${skId}`;
     } else if (node.segments?.length) {
       const toNumPt = (p: readonly [unknown, unknown]): [number, number] => [
@@ -680,7 +680,7 @@ export function tryDecompileWave7cNode(
             points: pts,
             plane: node.plane,
           };
-          if (!emitSketchForWave7c(polySk, skId, params, lines)) return false;
+          if (!emitEnclosureSketch(polySk, skId, params, lines)) return false;
           srcArg = `from=${skId}`;
         }
       } else {
@@ -704,7 +704,7 @@ export function tryDecompileWave7cNode(
           ...(node.plane ? { plane: node.plane } : {}),
         };
         const skId = nextSketchId();
-        if (!emitSketchForWave7c(synthSk, skId, params, lines)) return false;
+        if (!emitEnclosureSketch(synthSk, skId, params, lines)) return false;
         srcArg = `from=${skId}`;
       }
     } else if (node.path?.length) {

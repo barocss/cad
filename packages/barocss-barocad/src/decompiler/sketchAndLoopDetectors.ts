@@ -5,7 +5,7 @@ import {
   tryEmitMixedCurveChainLines,
   tryMatchBiQuadCatmullRomWaypoints,
 } from './sketchChainEmitter.js';
-import { emitExtraRegionsLines } from './sketchWave2Emitter.js';
+import { emitExtraRegionsLines } from './sketchRegionEmitter.js';
 import { isValidOpenFilletedPathStructure } from './fixedPointDatumHelpers.js';
 import {
   emitCurveSketchLine,
@@ -14,7 +14,7 @@ import {
   formatSlotPrimitiveLine,
   tryDetectAnyRoundedRectFromCorners,
   tryDetectRotatedEllipseLoop,
-} from './sketchWave1Emitter.js';
+} from './sketchCurveEmitter.js';
 import {
   cross3,
   detectPlaneSpec,

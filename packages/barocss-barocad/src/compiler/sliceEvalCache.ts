@@ -4,7 +4,7 @@ import { evaluateDoc, partBreps, type Brep, type EvalResult } from '@barocss/cad
 import type { BarocadMaterialDef, BarocadSkippedBlend } from '../types.js';
 import { formatKernelEvalError, parseColor, parseIdent } from './parseHelpers.js';
 import { collectBearingsForNodes, collectDrivesForNodes, collectOringsForNodes, getUpstreamNodeRefs, remapNodeRefs } from './pathAndSweepBuilders.js';
-import { collectRingsForNodes } from './wave7bMechanicalBuilders.js';
+import { collectRingsForNodes } from './retainingHardwareBuilders.js';
 import { collectConnectorsForNodes } from './sheetAndFrameExtBuilders.js';
 import { renameNodePersistentRefs } from './sliceMeshRemap.js';
 import {

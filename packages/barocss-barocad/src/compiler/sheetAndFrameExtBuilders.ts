@@ -218,7 +218,7 @@ const VALID_FRAME_LUG_KEYS = new Set(['member', 'face', 'center', 'at', 'style',
 const VALID_FRAME_SPLICE_KEYS = new Set(['member', 'face', 'center', 'at', 'len', 'w', 't', 'chamfer', 'bolt_d', 'bolts_per_side', 'rows', 'seam_span', 'pitch', 'row_gauge', 'angle', 'join', 'color', 'material']);
 
 /**
- * Compiles Wave 7C sheet-metal forming/flange and frame attachment DSL statements into native `@barocss/cad-model` nodes.
+ * Compiles sheet-metal forming/flange and frame attachment DSL statements into native `@barocss/cad-model` nodes.
  */
 export function tryEmitSheetAndFrameExtStatement(
   text: string,

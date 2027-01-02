@@ -29,15 +29,15 @@ import {
 } from './parseHelpers.js';
 import { buildCrossPartProjectedSketch } from './crossPartProjectHelper.js';
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
-import { materializeGcsSketch } from './sketchWave2Gcs.js';
+import { materializeGcsSketch } from './sketchGcsSolver.js';
 import {
   buildHoleLoopFromShape,
   shapeToSketchNode,
   sketchNodeToClosedLoopSegments,
   sketchNodeToOffsettableShape,
   validateNewHolesAgainstSketch,
-  type Wave1SketchHost,
-} from './sketchWave1Shapes.js';
+  type ActiveSketchHost,
+} from './sketchShapeHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
 
 const VALID_SMOOTH_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'g2', 'continuity']);
@@ -47,7 +47,7 @@ const VALID_TEXT_KEYS: ReadonlySet<string> = new Set(['size', 'cx', 'cy']);
 const VALID_SVG_KEYS: ReadonlySet<string> = new Set(['scale', 'cx', 'cy']);
 
 function ensureClosedLoopSketch(
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],
@@ -306,7 +306,7 @@ function transformLoopSegment2D(seg: LoopSegment, scale: number, dx: number, dy:
 }
 
 export function flushPendingRegionChain(
-  activeSketch: Wave1SketchHost | null,
+  activeSketch: ActiveSketchHost | null,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],
@@ -362,11 +362,11 @@ export function flushPendingRegionChain(
   sk.analyticSpec = undefined;
 }
 
-export function tryHandleWave2SketchStatement(
+export function tryHandleSketchRegionStatement(
   text: string,
   indent: number,
   env: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],
