@@ -79,6 +79,10 @@ function collectLogicalLines(source: string): LogicalLine[] {
   return logical;
 }
 
+function tokenRawLen(tok: Token): number {
+  return tok.rawLength ?? (tok.kind === 'string' ? tok.value.length + 2 : tok.value.length);
+}
+
 function formatTokenSlice(tokens: readonly Token[], start: number, end: number): string {
   let out = '';
   for (let i = start; i < end; i++) {
@@ -86,8 +90,7 @@ function formatTokenSlice(tokens: readonly Token[], start: number, end: number):
     const piece = tok.kind === 'string' ? JSON.stringify(tok.value) : tok.value;
     if (i > start) {
       const prev = tokens[i - 1];
-      const prevRawLen = prev.kind === 'string' ? prev.value.length + 2 : prev.value.length;
-      const adjacent = prev.line === tok.line && tok.col === prev.col + prevRawLen;
+      const adjacent = prev.line === tok.line && tok.col === prev.col + tokenRawLen(prev);
       if (!adjacent) out += ' ';
     }
     out += piece;
@@ -308,8 +311,18 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
   if (i >= end) return i;
 
   // Unary prefix `-` / `+` / `!`
+  // Only bind `+` / `-` as a unary prefix when immediately adjacent to its operand
+  // (e.g. `-10`, `+z`, `-(a+b)`), so standalone `+` / `-` option values like
+  // `face_knurl c end=+ depth=0.5` or `end=- as k` do not swallow the next argument.
   if (tokens[i].kind === 'op' && (tokens[i].value === '-' || tokens[i].value === '+' || tokens[i].value === '!')) {
-    if (i + 1 < end) i++;
+    if (i + 1 < end && !isKvStart(tokens, i + 1, end)) {
+      const cur = tokens[i];
+      const next = tokens[i + 1];
+      const adjacent = next.line === cur.line && next.col === cur.col + 1;
+      if (cur.value === '!' || adjacent) {
+        i++;
+      }
+    }
   }
 
   const tok = tokens[i];
@@ -391,8 +404,7 @@ function scanValueEnd(tokens: readonly Token[], start: number, end: number): num
       if (tok.kind === 'op' && (tok.value === '-' || tok.value === '+')) {
         const prev = tokens[i - 1];
         const next = tokens[i + 1];
-        const prevRawLen = prev.kind === 'string' ? prev.value.length + 2 : prev.value.length;
-        const spaceBefore = tok.line !== prev.line || tok.col > prev.col + prevRawLen;
+        const spaceBefore = tok.line !== prev.line || tok.col > prev.col + tokenRawLen(prev);
         const attachedAfter = next.line === tok.line && next.col === tok.col + 1;
         if (spaceBefore && attachedAfter) break;
       }
@@ -433,15 +445,16 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
   let hasTopLevelComma = false;
 
   // Special full-expression statements (`check <expr>`, `let <name> = <expr>`, `fn <sig> = <expr>`)
-  if (head.value === 'check' && end > 1) {
+  const lowerCmd = head.value.toLowerCase();
+  if (lowerCmd === 'check' && end > 1) {
     const expr = parseValueSlice(allTokens, 1, end);
     args.push({ kind: 'positional', value: expr });
     positional.push(expr);
-  } else if (head.value === 'let' && end >= 4 && allTokens[1].kind === 'ident' && allTokens[2].kind === 'eq') {
+  } else if (lowerCmd === 'let' && end >= 4 && allTokens[1].kind === 'ident' && allTokens[2].kind === 'eq') {
     const val = parseValueSlice(allTokens, 3, end);
     args.push({ kind: 'kv', key: allTokens[1].value, value: val, line: allTokens[1].line, col: allTokens[1].col });
     kv[allTokens[1].value] = val;
-  } else if (head.value === 'fn') {
+  } else if (lowerCmd === 'fn') {
     const eqIdx = findTopLevelToken(allTokens, 1, end, 'eq');
     if (eqIdx > 1 && eqIdx < end - 1) {
       const sig = parseValueSlice(allTokens, 1, eqIdx);
@@ -455,10 +468,12 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
     }
   } else {
     let i = 1;
+    let pendingComma = false;
     while (i < end) {
       // Skip optional top-level separator commas (e.g. `suppress a, b`)
       if (allTokens[i].kind === 'comma') {
         hasTopLevelComma = true;
+        pendingComma = true;
         i++;
         continue;
       }
@@ -470,14 +485,27 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
         }
         const valEnd = scanValueEnd(allTokens, valStart, end);
         const value = parseValueSlice(allTokens, valStart, valEnd);
-        args.push({ kind: 'kv', key: keyTok.value, value, line: keyTok.line, col: keyTok.col });
+        args.push({
+          kind: 'kv',
+          key: keyTok.value,
+          value,
+          line: keyTok.line,
+          col: keyTok.col,
+          ...(pendingComma ? { commaBefore: true } : {}),
+        });
         kv[keyTok.value] = value;
+        pendingComma = false;
         i = valEnd;
       } else {
         const valEnd = scanValueEnd(allTokens, i, end);
         const value = parseValueSlice(allTokens, i, valEnd);
-        args.push({ kind: 'positional', value });
+        args.push({
+          kind: 'positional',
+          value,
+          ...(pendingComma ? { commaBefore: true } : {}),
+        });
         positional.push(value);
+        pendingComma = false;
         i = valEnd;
       }
     }

@@ -38,6 +38,10 @@ import {
   decompileStudioDocToBarocad,
   extractBarocadBlock,
   extractKernelErrorInfo,
+  formatProgram,
+  formatScript,
+  formatStatement,
+  formatValueExpr,
   lintScript,
   parse,
   parseStatement,
@@ -1851,4 +1855,124 @@ test('DSL Phase 15: 100% CommandSpec + SubcommandSpec SSoT coverage (0 scattered
     assert.equal(res.ok, false, `expected lint reject for "${badLine}"`);
     assert.equal(res.issues[0]?.kind, 'unknown_option');
   }
+});
+
+test('DSL Phase 16: canonical AST formatter (formatScript/formatProgram/formatStatement) idempotence, AST invariance, and parser edge fixes', () => {
+  // Helper to strip source spans so AST structure can be compared across formatting
+  const stripSpans = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(stripSpans);
+    if (node && typeof node === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+        if (k === 'line' || k === 'col' || k === 'indent' || k === 'rawLine' || k === 'rawLength' || k === 'tokens') continue;
+        out[k] = stripSpans(v);
+      }
+      return out;
+    }
+    return node;
+  };
+
+  // 1. Every CommandSpec example, every domain example, and Bugatti satisfy idempotence + AST invariance
+  const corpus: [string, string][] = [];
+  for (const [k, spec] of Object.entries(BAROCAD_COMMAND_SPECS)) {
+    if (spec.example) corpus.push([`spec:${k}`, spec.example]);
+  }
+  for (const [d, raw] of Object.entries(BAROCAD_DOMAIN_EXAMPLES)) {
+    corpus.push([`domain:${d}`, extractBarocadBlock(raw) ?? raw]);
+  }
+  const bugattiMatch = BAROCAD_SYSTEM_PROMPT.match(/```barocad\n([\s\S]*?)```/);
+  assert.ok(bugattiMatch, 'expected Bugatti example in BAROCAD_SYSTEM_PROMPT');
+  corpus.push(['bugatti', bugattiMatch[1]]);
+  assert.ok(corpus.length >= 100, `expected >= 100 corpus scripts, got ${corpus.length}`);
+
+  for (const [label, src] of corpus) {
+    const f1 = formatScript(src);
+    const f2 = formatScript(f1);
+    assert.equal(f1, f2, `formatScript not idempotent on ${label}`);
+    assert.deepEqual(
+      stripSpans(parse(f1)),
+      stripSpans(parse(src)),
+      `AST structure drifted after formatScript on ${label}`,
+    );
+  }
+
+  // 2. Semantic compilation equivalence on complex multi-construct script
+  const complexSrc = [
+    'param w = 40 [20..80] unit=mm label="Width"',
+    'let h = w / 2',
+    'fn bump(x) = x^2 + 1',
+    'material m base="#1f2937" metalness=0.1 roughness=0.5',
+    'render:',
+    '  exposure=1.12',
+    '  camera=iso pos=[80, -80, 60]',
+    '  look dark-rim',
+    'tour main:',
+    '  step "Overview": isolate [a, b] | camera iso | caption "Hi"',
+    'part p material=m:',
+    '  sketch s on xy:',
+    '    rect w=w h=h r=2',
+    '    hole_pattern circular count=4 r=6 circle r=1.5',
+    '  extrude a from s depth=bump(2)',
+    '  with a:',
+    '    fillet r=0.5',
+    'place p as a',
+    'box b size=[10, 10, 10] at=[40, 0, 5]',
+    'box c size=[10, 10, 10] at=[60, 0, 5]',
+    'variant v1:',
+    '  suppress b, c',
+    'check w > 10',
+  ].join('\n');
+  const formattedComplex = formatScript(complexSrc);
+  assert.equal(formatScript(formattedComplex), formattedComplex);
+  assert.ok(formattedComplex.includes('step "Overview": isolate [a, b] | camera iso | caption "Hi"'), formattedComplex);
+  assert.ok(formattedComplex.includes('suppress b, c'), formattedComplex);
+  // Also verify per-arg `commaBefore` does not leak commas onto earlier positional args
+  assert.equal(
+    formatScript('step "Overview": isolate a, b | camera iso'),
+    'step "Overview": isolate a, b | camera iso',
+  );
+  assert.ok(formattedComplex.includes('exposure=1.12'), formattedComplex);
+  assert.ok(formattedComplex.includes('camera=iso pos=[80, -80, 60]'), formattedComplex);
+  assert.ok(formattedComplex.includes('hole_pattern circular count=4 r=6 circle r=1.5'), formattedComplex);
+  assert.ok(formattedComplex.includes('param w = 40 [20..80] unit=mm label="Width"'), formattedComplex);
+  assert.ok(formattedComplex.includes('let h = w / 2'), formattedComplex);
+  assert.ok(formattedComplex.includes('fn bump(x) = x^2 + 1'), formattedComplex);
+  assert.ok(formattedComplex.includes('check w > 10'), formattedComplex);
+  const cOrig = compileBarocad(complexSrc);
+  const cFmt = compileBarocad(formattedComplex);
+  assert.equal(cOrig.ok, true, cOrig.ok ? '' : cOrig.errors.join('; '));
+  assert.equal(cFmt.ok, true, cFmt.ok ? '' : cFmt.errors.join('; '));
+  if (cOrig.ok && cFmt.ok) {
+    assert.equal(cFmt.doc.nodes.length, cOrig.doc.nodes.length);
+  }
+
+  // 3. Parser edge-case fixes: standalone `+`/`-` option values do NOT swallow following args
+  const knurlPlus = parseStatement('face_knurl c face=curved end=+ as k');
+  assert.equal(formatValueExpr(knurlPlus.kv.end), '+');
+  assert.deepEqual(knurlPlus.positional.map(formatValueExpr), ['c', 'as', 'k']);
+  assert.equal(formatStatement(knurlPlus), 'face_knurl c face=curved end=+ as k');
+
+  const knurlMinus = parseStatement('face_knurl c face=curved end=- depth=0.5');
+  assert.equal(formatValueExpr(knurlMinus.kv.end), '-');
+  assert.equal(formatValueExpr(knurlMinus.kv.depth), '0.5');
+  assert.equal(formatStatement(knurlMinus), 'face_knurl c face=curved end=- depth=0.5');
+
+  // 4. Case-insensitive LET/FN/CHECK & SKETCH: block linting
+  assert.equal(formatScript('LET a = 1 + 2\nFN f(x) = x * 2\nCHECK a > 0'), 'LET a = 1 + 2\nFN f(x) = x * 2\nCHECK a > 0');
+  assert.equal(lintScript('SKETCH s on xy:\n  hole circle r=3\n  rect w=20 h=10\nextrude b from s depth=5').ok, true);
+
+  // 5. Escaped quotes in strings, multi-line arrays, custom indentSize, empty/comment-only scripts, and invalid options
+  const escSrc = 'box b size=[40, 20, 10]\nemboss b text="A \\"B\\" C" face=top size=4 depth=1 mode=decal';
+  assert.equal(formatScript(escSrc), escSrc);
+  assert.equal(formatScript('polygon [\n  [0, 0],\n  [10, 0],\n  [10, 10]\n]'), 'polygon [[0, 0], [10, 0], [10, 10]]');
+  assert.equal(formatScript('part p:\n  box b size=[10,10,10]', { indentSize: 4 }), 'part p:\n    box b size=[10, 10, 10]');
+  assert.equal(formatScript(''), '');
+  assert.equal(formatScript('# comment\n// comment 2\n'), '');
+  assert.equal(formatProgram({ statements: [] }), '');
+  assert.throws(() => formatScript('box b size=[10,10,10]', { indentSize: 0 }));
+  assert.throws(() => formatScript('box b size=[10,10,10]', { indentSize: 9 }));
+  assert.throws(() => formatScript('box b size=[10,10,10]', { indentSize: 1.5 }));
+  assert.throws(() => formatStatement(parseStatement('box b size=[10,10,10]'), undefined, -1));
+  assert.throws(() => formatScript('box b size=[10, 20'), LexError);
+  assert.throws(() => formatScript('box b size='), ParseError);
 });
