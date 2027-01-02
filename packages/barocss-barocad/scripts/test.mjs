@@ -21,6 +21,7 @@ export const BAROCAD_TEST_WEIGHTS_SEC = Object.freeze({
   'barocad-sheet-frame.test.ts': 26.5,
   'barocad-grammar-validation.test.ts': 10.6,
   'barocad-assembly-motion.test.ts': 34.0,
+  'barocad-prompt-parity.test.ts': 7.1,
   'barocad-clearance-slice-cache.test.ts': 4.0,
 });
 

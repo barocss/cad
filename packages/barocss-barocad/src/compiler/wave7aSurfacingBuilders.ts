@@ -22,6 +22,7 @@ import {
   resolvePersistentFaceToken,
 } from './edgeKeyMatching.js';
 import { resolveBrepCylinderFaceName, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
+import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import { emitSketchCylindricalWrap } from './cylindricalWrapSketchHelper.js';
@@ -95,6 +96,9 @@ function getBrepForBody(ctx: SliceEvaluatorContext, rec: BodyRecord, bodyId: str
 
 function resolveFaceNameOnBody(body: SliceBody, rawToken: string, targetId: string, construct: string): string {
   const cleaned = unquote(rawToken);
+  if (isFaceSelectorDsl(cleaned)) {
+    return evaluateFaceSelectorDsl(body.mesh, cleaned, targetId, construct)[0];
+  }
   const dirVec = SHELL_OPEN_DIRS[cleaned.toLowerCase()];
   if (dirVec) {
     let bestName: string | undefined;
@@ -230,6 +234,13 @@ function parseOptionalFaceList(kv: Record<string, string>, sliceBody: SliceBody,
   if (rawItems.length === 0) throw new Error(`${construct} faces list must not be empty`);
   const out: string[] = [];
   for (const item of rawItems) {
+    const cleanedItem = unquote(item);
+    if (isFaceSelectorDsl(cleanedItem)) {
+      for (const nm of evaluateFaceSelectorDsl(sliceBody.mesh, cleanedItem, targetId, construct)) {
+        if (!out.includes(nm)) out.push(nm);
+      }
+      continue;
+    }
     const sem = resolveSemanticCurvedOrFilletFaces(sliceBody, item, targetId, construct, { allowMultiple: true });
     const names = sem.matched ? sem.names : [resolveFaceNameOnBody(sliceBody, item, targetId, construct)];
     for (const nm of names) {
@@ -536,15 +547,24 @@ function emitFaceDome(rawHeader: string, env: Readonly<Record<string, number>>, 
   const outId = resolveAlias(kv, trailingAlias, targetId, 'face_dome', localBodies);
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
   if (!slice.ok) throw new Error(`face_dome cannot inspect "${targetId}": ${slice.errorMessage}`);
-  const face = resolveIndividualFaceName(slice.body, kv.face, targetId, 'face_dome');
-  const node: Extract<ModelNode, { kind: 'face-dome' }> = {
-    kind: 'face-dome', parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' }, face, height,
-    ...(shape ? { shape } : {}), ...(direction ? { direction } : {}),
-    ...(inset !== undefined ? { inset } : {}), ...(continuous === false ? { continuous: false } : {}),
-  };
-  const probe = ctx.tryExtraNodeSlice(node);
-  if (!probe.ok) throw new Error(`face_dome failed on "${targetId}": ${probe.errorMessage}`);
-  applyModifierOutput(targetRec, outId, targetId, ctx.pushNode(node), localBodies);
+  const rawFaceTok = unquote(kv.face);
+  const domeFaces = isFaceSelectorDsl(rawFaceTok)
+    ? evaluateFaceSelectorDsl(slice.body.mesh, rawFaceTok, targetId, 'face_dome')
+    : [resolveIndividualFaceName(slice.body, kv.face, targetId, 'face_dome')];
+  let curNodeIdx = targetRec.nodeIdx;
+  let curSide: Side = targetRec.side ?? 'solid';
+  for (const face of domeFaces) {
+    const node: Extract<ModelNode, { kind: 'face-dome' }> = {
+      kind: 'face-dome', parent: { node: curNodeIdx, side: curSide }, face, height,
+      ...(shape ? { shape } : {}), ...(direction ? { direction } : {}),
+      ...(inset !== undefined ? { inset } : {}), ...(continuous === false ? { continuous: false } : {}),
+    };
+    const probe = ctx.tryExtraNodeSlice(node);
+    if (!probe.ok) throw new Error(`face_dome failed on "${targetId}": ${probe.errorMessage}`);
+    curNodeIdx = ctx.pushNode(node);
+    curSide = 'solid';
+  }
+  applyModifierOutput(targetRec, outId, targetId, curNodeIdx, localBodies);
 }
 
 function emitFaceFilletOrFullRound(kind: 'face-fillet' | 'full-round', rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
@@ -556,12 +576,20 @@ function emitFaceFilletOrFullRound(kind: 'face-fillet' | 'full-round', rawHeader
   if (kind === 'face-fillet') {
     if (!kv.faces) throw new Error('face_fillet requires faces=[<f1>, <f2>]');
     const items = parseBracketList(kv.faces, 'face_fillet faces');
-    if (items.length !== 2) throw new Error(`face_fillet requires exactly 2 faces (got ${items.length})`);
+    const hasDsl = items.some((it) => isFaceSelectorDsl(unquote(it)));
+    if (!hasDsl && items.length !== 2) throw new Error(`face_fillet requires exactly 2 faces (got ${items.length})`);
     const outId = resolveAlias(kv, trailingAlias, targetId, construct, localBodies);
     const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx);
     if (!slice.ok) throw new Error(`face_fillet cannot inspect "${targetId}": ${slice.errorMessage}`);
-    const resolved = items.map((item) => resolveIndividualFaceName(slice.body, item, targetId, construct));
-    if (new Set(resolved).size !== 2) throw new Error('face_fillet requires 2 distinct faces');
+    const resolved: string[] = [];
+    for (const item of items) {
+      const tok = unquote(item);
+      const names = isFaceSelectorDsl(tok)
+        ? evaluateFaceSelectorDsl(slice.body.mesh, tok, targetId, construct)
+        : [resolveIndividualFaceName(slice.body, item, targetId, construct)];
+      for (const nm of names) if (!resolved.includes(nm)) resolved.push(nm);
+    }
+    if (resolved.length !== 2) throw new Error(`face_fillet requires 2 distinct faces (got ${resolved.length})`);
     const sigs = buildFaceSigMap(slice.body, resolved);
     const rRaw = kv.r ?? kv.radius;
     if (rRaw === undefined) throw new Error('face_fillet requires r=<mm>');
@@ -583,8 +611,13 @@ function emitFaceFilletOrFullRound(kind: 'face-fillet' | 'full-round', rawHeader
   if (items.length === 0) throw new Error('full_round faces list must not be empty');
   const resolved: string[] = [];
   for (const item of items) {
-    const nm = resolveIndividualFaceName(slice.body, item, targetId, construct);
-    if (!resolved.includes(nm)) resolved.push(nm);
+    const tok = unquote(item);
+    const names = isFaceSelectorDsl(tok)
+      ? evaluateFaceSelectorDsl(slice.body.mesh, tok, targetId, construct)
+      : [resolveIndividualFaceName(slice.body, item, targetId, construct)];
+    for (const nm of names) {
+      if (!resolved.includes(nm)) resolved.push(nm);
+    }
   }
   const sigs = buildFaceSigMap(slice.body, resolved);
   const along = parseChoice(kv.along, ['x', 'y'] as const, 'full_round along');

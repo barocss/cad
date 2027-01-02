@@ -154,6 +154,25 @@ function adjacentPlaneDisplacement(brep: Brep, names: readonly string[], distanc
   if (!Number.isFinite(distance) || distance === 0) {
     refuse('INPUT', 'PARAMETER', 'TRANSFORM_FACE_INPUT', 'normal offset requires a finite nonzero distance');
   }
+  const extent = bodyScaleMM(brep);
+  if (names.length === 1) {
+    const exact = brep.faces.filter(f => f.name === names[0]);
+    const matched = exact.length ? exact : brep.faces.filter(f => (f.name ?? '').split('#')[0] === names[0]);
+    if (!matched.length || matched.some(f => !isNurbsFace(f))) {
+      refuse('GEOMETRY', 'SELECTION', 'TRANSFORM_FACE_INPUT', 'select one native planar face or two individually named native planar faces');
+    }
+    const g0 = faceGeometry(matched[0], extent);
+    if (g0.kind !== 'plane') {
+      refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', 'normal offset requires a native planar face');
+    }
+    for (let i = 1; i < matched.length; i++) {
+      const gi = faceGeometry(matched[i], extent);
+      if (gi.kind !== 'plane' || dot(gi.n, g0.n) < 1 - 1e-4 || Math.abs(dot(sub(gi.o, g0.o), g0.n)) > 1e-3) {
+        refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', 'normal offset requires coplanar fragments when selecting a split face');
+      }
+    }
+    return scale(g0.n, distance);
+  }
   const faces = brep.faces.filter(f => names.includes(f.name ?? ''));
   if (names.length !== 2 || faces.length !== 2 || faces[0].name === faces[1].name || faces.some(f => !isNurbsFace(f))) {
     refuse('GEOMETRY', 'SELECTION', 'TRANSFORM_FACE_INPUT', 'select two individually named native planar faces');
@@ -165,7 +184,6 @@ function adjacentPlaneDisplacement(brep: Brep, names: readonly string[], distanc
   if (!edgesOf(faces[1]).some(edge => firstEdges.has(edge))) {
     refuse('GEOMETRY', 'SELECTION', 'TRANSFORM_FACE_INPUT', 'normal offset requires two edge-adjacent faces');
   }
-  const extent = bodyScaleMM(brep);
   const [a, b] = faces.map(f => faceGeometry(f, extent));
   if (a.kind !== 'plane' || b.kind !== 'plane' || len(cross(a.n, b.n)) < 1e-6) {
     refuse('GEOMETRY', 'CAPABILITY', 'TRANSFORM_FACE_UNSUPPORTED', 'normal offset requires two nonparallel native planes');

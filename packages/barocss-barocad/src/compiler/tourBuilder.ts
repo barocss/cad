@@ -338,14 +338,22 @@ export function parseTourSpecs(
       currentStep = null;
 
       if (/^step\b/i.test(line.text)) {
-        const stepRest = line.text.replace(/^step\s*/i, '');
-        if (!stepRest.endsWith(':')) {
+        const stepRest = line.text.replace(/^step\s*/i, '').trim();
+        const quotedTitle = splitLeadingQuoted(stepRest);
+        if (!quotedTitle) {
+          if (!stepRest.includes(':')) {
+            errors.push(`Line ${line.lineNo}: Invalid tour step header "${line.text}" (expected step "<title>":)`);
+          } else {
+            errors.push(`Line ${line.lineNo}: tour step requires a non-empty quoted title (step "<title>":)`);
+          }
+          continue;
+        }
+        const afterTitle = quotedTitle.rest.trimStart();
+        if (!afterTitle.startsWith(':')) {
           errors.push(`Line ${line.lineNo}: Invalid tour step header "${line.text}" (expected step "<title>":)`);
           continue;
         }
-        const rawTitle = stepRest.slice(0, -1).trim();
-        const quotedTitle = splitLeadingQuoted(rawTitle);
-        if (!quotedTitle || quotedTitle.rest.length > 0 || quotedTitle.text.trim().length === 0) {
+        if (quotedTitle.text.trim().length === 0) {
           errors.push(`Line ${line.lineNo}: tour step requires a non-empty quoted title (step "<title>":)`);
           continue;
         }
@@ -355,7 +363,36 @@ export function parseTourSpecs(
           continue;
         }
         seenStepTitles.add(trimmedTitle);
-        currentStep = { title: trimmedTitle, lineNo: line.lineNo, indent: line.indent, lines: [] };
+        const inlineTail = afterTitle.slice(1).trim();
+        const inlineLines: SourceLine[] = [];
+        if (inlineTail.length > 0) {
+          let quoteCh = '';
+          let depth = 0;
+          let segStart = 0;
+          for (let ci = 0; ci < inlineTail.length; ci++) {
+            const ch = inlineTail[ci];
+            if (quoteCh) {
+              if (ch === '\\') { ci++; continue; }
+              if (ch === quoteCh) quoteCh = '';
+              continue;
+            }
+            if (ch === '"' || ch === "'") { quoteCh = ch; continue; }
+            if (ch === '[' || ch === '(' || ch === '{') { depth++; continue; }
+            if (ch === ']' || ch === ')' || ch === '}') { if (depth > 0) depth--; continue; }
+            if (ch === '|' && depth === 0) {
+              const seg = inlineTail.slice(segStart, ci).trim();
+              if (seg.length > 0) {
+                inlineLines.push({ lineNo: line.lineNo, indent: line.indent + 2, text: seg });
+              }
+              segStart = ci + 1;
+            }
+          }
+          const lastSeg = inlineTail.slice(segStart).trim();
+          if (lastSeg.length > 0) {
+            inlineLines.push({ lineNo: line.lineNo, indent: line.indent + 2, text: lastSeg });
+          }
+        }
+        currentStep = { title: trimmedTitle, lineNo: line.lineNo, indent: line.indent, lines: inlineLines };
         rawSteps.push(currentStep);
         continue;
       }

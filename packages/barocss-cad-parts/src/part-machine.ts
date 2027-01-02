@@ -80,7 +80,7 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       if (typeof f.face !== 'string') fail('INPUT', 'face must name the face the groove is cut into');
       const rg = f.ring as Record<string, unknown> | undefined, gr = f.groove as Record<string, unknown> | undefined;
       if (!isRecord(rg) || !isRecord(gr)) fail('INPUT', 'ring and groove must be objects');
-      const ring: ORingRow = { id: String(rg!.id), ...(rg!.dash !== undefined ? { dash: String(rg!.dash) } : {}), insideDiameter: rg!.insideDiameter as number, crossSection: rg!.crossSection as number, ...(rg!.source !== undefined ? { source: rg!.source as string } : {}), ...(rg!.estimate !== undefined ? { estimate: rg!.estimate as boolean } : {}) };
+      const ring: ORingRow = { id: String(rg!.id), ...(rg!.dash !== undefined ? { dash: String(rg!.dash) } : {}), insideDiameter: rg!.insideDiameter as number, crossSection: rg!.crossSection as number, ...(rg!.source !== undefined ? { source: String(rg!.source) } : {}), ...(rg!.estimate !== undefined ? { estimate: rg!.estimate as boolean } : {}) };
       const spec = { kind: f.gland as 'piston' | 'rod' | 'face', ring, face: f.face as string, grooveDiameter: dim(gr!.diameter as CadPartDim, 'groove.diameter', true), width: dim(gr!.width as CadPartDim, 'groove.width', true),
         ...(gr!.at !== undefined ? { at: dim(gr!.at as CadPartDim, 'groove.at') } : {}), ...(gr!.depth !== undefined ? { depth: dim(gr!.depth as CadPartDim, 'groove.depth', true) } : {}), ...(gr!.center !== undefined ? { center: xyz(gr!.center as CadPartPoint3, 'groove.center') } : {}),
         ...(f.seal !== undefined ? { sealDiameter: dim(f.seal as CadPartDim, 'seal', true) } : {}), ...(f.ranges !== undefined ? { ranges: f.ranges as GlandRanges } : {}), ...(f.fit !== undefined ? { fit: f.fit as { tables: readonly FitTable[]; seal?: string; groove?: string } } : {}) };
@@ -813,16 +813,25 @@ export function machineOperation(f: CadPartFeature & Record<string, unknown>, t:
       };
     }
     case 'wing-nut': {
-      const boreDiameter = f.boreDiameter === undefined ? 8 : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
-      const boreDepth = f.boreDepth === undefined ? 0 : dim(f.boreDepth as CadPartDim, 'boreDepth');
       const hubDiameter = dim(f.hubDiameter as CadPartDim, 'hubDiameter', true);
       const hubHeight = dim(f.hubHeight as CadPartDim, 'hubHeight', true);
-      const flangeDiameter = f.flangeDiameter === undefined ? 22 : dim(f.flangeDiameter as CadPartDim, 'flangeDiameter');
-      const flangeHeight = f.flangeHeight === undefined ? 2.5 : dim(f.flangeHeight as CadPartDim, 'flangeHeight');
+      const boreDiameter = f.boreDiameter === undefined
+        ? Math.min(8, Number(Math.max(0, Math.min(hubDiameter * 0.5, hubDiameter - 2.4)).toFixed(4)))
+        : dim(f.boreDiameter as CadPartDim, 'boreDiameter');
+      const boreDepth = f.boreDepth === undefined ? 0 : dim(f.boreDepth as CadPartDim, 'boreDepth');
+      const flangeDiameter = f.flangeDiameter === undefined
+        ? Math.min(22, Number((hubDiameter * 1.25).toFixed(4)))
+        : dim(f.flangeDiameter as CadPartDim, 'flangeDiameter');
+      const flangeHeight = f.flangeHeight === undefined
+        ? Math.min(2.5, Number(Math.max(0, Math.min(hubHeight * 0.18, hubHeight - 2.0)).toFixed(4)))
+        : dim(f.flangeHeight as CadPartDim, 'flangeHeight');
       const wingSpan = dim(f.wingSpan as CadPartDim, 'wingSpan', true);
       const wingHeight = dim(f.wingHeight as CadPartDim, 'wingHeight', true);
       const wingThickness = dim(f.wingThickness as CadPartDim, 'wingThickness', true);
-      const wingTipRadius = f.wingTipRadius === undefined ? 6.5 : dim(f.wingTipRadius as CadPartDim, 'wingTipRadius', true);
+      const autoMaxTipR = Math.min((wingSpan / 2 - (hubDiameter / 2) * 0.6) * 0.65, wingHeight * 0.45);
+      const wingTipRadius = f.wingTipRadius === undefined
+        ? Number(Math.max(1.5, Math.min(6.5, autoMaxTipR * 0.92)).toFixed(4))
+        : dim(f.wingTipRadius as CadPartDim, 'wingTipRadius', true);
       const c = f.center === undefined ? [0, 0] as XY : xy(f.center as CadPartPoint2, 'center');
       const z0 = f.from === undefined ? 0 : dim(f.from as CadPartDim, 'from');
       const rotDeg = f.rotation === undefined ? 0 : Number(f.rotation);

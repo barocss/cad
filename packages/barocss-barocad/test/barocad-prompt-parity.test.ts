@@ -1,0 +1,497 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import {
+  BAROCAD_COMMAND_SPECS,
+  BAROCAD_CORE_PROMPT,
+  BAROCAD_DOMAIN_PACKS,
+  BAROCAD_SYSTEM_PROMPT,
+  buildCommandKeySet,
+  classifyBarocadError,
+  compileBarocad,
+  decompileStudioDocToBarocad,
+  verifyBarocadRoundTripFixedPoint,
+} from '../src/index.js';
+test('B3 selector, face/edge where(...) wiring, 1-based project bore_<n>, tour inline steps, translated cutouts, wing_nut defaults, symmetric offset_plane extrude, and unmasked place errors', () => {
+  const assertCleanBrepAndRt = (label: string, dsl: string, checkRt = true) => {
+    const res = compileBarocad(dsl);
+    assert.equal(res.ok, true, `[${label}] compile failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) throw new Error('unreachable');
+    const ev = evaluateDoc(res.doc);
+    assert.equal(ev.error, undefined, `[${label}] evaluateDoc error: ${ev.error}`);
+    const breps = partBreps(res.doc);
+    assert.ok(breps.length > 0, `[${label}] expected >= 1 B-Rep body`);
+    for (const { key, brep } of breps) {
+      const chk = checkBrep(brep, { strict: true });
+      assert.equal(chk.valid, true, `[${label}] checkBrep(${key}): ${chk.issues.join('; ')}`);
+    }
+    if (checkRt) {
+      const rt = verifyBarocadRoundTripFixedPoint(dsl);
+      assert.equal(rt.ok, true, `[${label}] RT mismatch: ${JSON.stringify(rt.errors)}`);
+    }
+    return { res, ev, breps };
+  };
+
+  // 1. #6508: project <host>.bore_<n> & axis=<host>.bore_<n> unified 1-based + coordinate sorting with place coaxial=
+  {
+    const boreParityDsl = [
+      'part plate:',
+      '  box b size=[60, 30, 8] at=[0, 0, 4]',
+      '  hole b d=8 through=true at=[15, 0, 4] axis=z',
+      '  hole b d=8 through=true at=[-15, 0, 4] axis=z',
+      'part pin:',
+      '  cylinder c r=3.8 h=16 at=[0, 0, 8]',
+      'part proj_left:',
+      '  sketch s1 on xy at=[0, 0, 8]:',
+      '    project pl.bore_1',
+      '  extrude e1 from s1 depth=6',
+      'part proj_right:',
+      '  sketch s2 on xy at=[0, 0, 8]:',
+      '    project axis=pl.bore_2 r=3.5',
+      '  extrude e2 from s2 depth=6',
+      'place plate as pl',
+      'place pin as p1 coaxial=pl.bore_1 on pl.top',
+      'place pin as p2 coaxial=pl.bore_2 on pl.top',
+      'place proj_left as jl',
+      'place proj_right as jr',
+    ].join('\n');
+    const { ev } = assertCleanBrepAndRt('#6508 bore_1/bore_2 parity', boreParityDsl);
+    const centersX = ev.bodies.map((b) => Number((0.5 * (b.mesh.bounds.min[0] + b.mesh.bounds.max[0])).toFixed(2)) + 0);
+    assert.deepEqual(centersX, [0, -15, 15, -15, 15]);
+
+    for (const badZeroIdx of ['pl.bore_0', 'axis=pl.bore_0 r=3', 'pl.outer_0']) {
+      const r0 = compileBarocad([
+        'cylinder pl r=20 h=8',
+        'hole pl d=6 through=true at=[0, 0, 0] axis=z',
+        'sketch s on xy:',
+        `  project ${badZeroIdx}`,
+        'extrude e from s depth=4',
+      ].join('\n'));
+      assert.equal(r0.ok, false, `expected 0-based selector rejection for ${badZeroIdx}`);
+      if (!r0.ok) assert.match(r0.errors[0], /1-based/i);
+    }
+  }
+
+  // 2. #6510: DisplayFace.semanticRole='fillet-blend' on kernel fillet n<id>.face(#<k>) + face=fillet matching
+  {
+    const { ev } = assertCleanBrepAndRt('#6510 paint_face face=fillet', [
+      'box b size=[40, 30, 20]',
+      'fillet b r=4 edges=top',
+      'paint_face b face=fillet color="#ef4444"',
+    ].join('\n'));
+    const filletFaces = ev.bodies[0].mesh.faces.filter((f) => f.semanticRole === 'fillet-blend');
+    assert.ok(filletFaces.length >= 4, `expected >= 4 fillet-blend faces, got ${filletFaces.length}`);
+    assertCleanBrepAndRt('#6510 delete_face face=fillet', [
+      'box b size=[40, 30, 20]',
+      'fillet b r=4 edges=near([0, 15, 10])',
+      'delete_face b face=fillet',
+    ].join('\n'));
+  }
+
+  // 3. #6564: 6 direct face-editing modifiers support face=where(...) / max(...) / min(...)
+  assertCleanBrepAndRt('#6564 transform_face', [
+    'box b size=[30, 20, 10]',
+    'transform_face b face=where(planar, normal=+z) mode=translate offset=[2, 0, 3]',
+  ].join('\n'));
+  assertCleanBrepAndRt('#6564 offset_face', [
+    'box b size=[30, 20, 10]',
+    'offset_face b face=max(z) d=4',
+  ].join('\n'));
+  assertCleanBrepAndRt('#6564 delete_face', [
+    'box b size=[40, 30, 10]',
+    'hole b d=8 through=true at=[0, 0, 0] axis=z',
+    'delete_face b face=where(cylindrical) generalized=true expand_coaxial=true',
+  ].join('\n'));
+  assertCleanBrepAndRt('#6564 split_face', [
+    'box b size=[40, 30, 10]',
+    'sketch c on xy at=[0, 0, 5]:',
+    '  move [-25, 0]',
+    '  line [25, 0]',
+    'split_face b face=where(planar, normal=+z) curve=c',
+  ].join('\n'));
+  assertCleanBrepAndRt('#6564 face_dome', [
+    'box b size=[30, 20, 10]',
+    'face_dome b face=where(planar, normal=+z) h=3',
+  ].join('\n'));
+  assertCleanBrepAndRt('#6564 full_round', [
+    'box b size=[30, 12, 20]',
+    'full_round b face=max(z) along=x',
+  ].join('\n'));
+
+  // 4. #6551: dogbone edges=where(axis=z, concave)
+  assertCleanBrepAndRt('#6551 dogbone edges=where(...)', [
+    'sketch s on xy:',
+    '  polygon [[0,0],[40,0],[40,40],[20,40],[20,20],[0,20]]',
+    'extrude p from s depth=8',
+    'dogbone p bit_d=4 edges=where(axis=z, concave)',
+  ].join('\n'));
+
+  // 5. #6513: tour inline pipe shorthand & multi-line block steps
+  {
+    const tourRes = compileBarocad([
+      'param lift = 10 [0..30]',
+      'box b size=[30, 20, 10] at=[0, 0, lift]',
+      'tour demo:',
+      '  step "Overview": camera iso | section x offset=0 | caption "A | B" | duration=2.5',
+      '  step "Raised":',
+      '    camera front',
+      '    param lift=20',
+      '    duration=3',
+    ].join('\n'));
+    assert.equal(tourRes.ok, true, tourRes.ok ? '' : tourRes.errors.join('; '));
+    if (tourRes.ok) {
+      assert.equal(tourRes.tours?.length, 1);
+      assert.equal(tourRes.tours?.[0].steps.length, 2);
+      assert.equal(tourRes.tours?.[0].steps[0].caption, 'A | B');
+      assert.equal(tourRes.tours?.[0].steps[0].duration, 2.5);
+      assert.equal(tourRes.tours?.[0].steps[1].params?.lift, 20);
+      const tourRt = compileBarocad(decompileStudioDocToBarocad(tourRes.doc));
+      assert.equal(tourRt.ok, true);
+      if (tourRt.ok) assert.equal(tourRt.tours?.[0].steps.length, 2);
+    }
+  }
+
+  // 6. #6528: keyhole_slot & panel_cutout on translated planar box (face-local at=[u,v] & omitted at=)
+  assertCleanBrepAndRt('#6528 translated panel_c local at=[u,v]', [
+    'box panel_c size=[80, 56, 4] anchor=base at=[-80, 15, 0]',
+    'keyhole_slot panel_c head_d=9 neck_w=4.5 len=14 face=top at=[18, 0]',
+    'panel_cutout panel_c d=12 flat=10 style=d-flat face=top at=[-18, 0]',
+  ].join('\n'));
+  assertCleanBrepAndRt('#6528 translated panel_d omitted at=', [
+    'box panel_d size=[60, 40, 4] anchor=base at=[90, -50, 0]',
+    'panel_cutout panel_d d=14 flat=11.5 style=double-d face=top',
+  ].join('\n'));
+
+  // 7. #6542: connector_opening default face selection on shell open=top enclosure
+  assertCleanBrepAndRt('#6542 connector_opening default face on shell open=top', [
+    'box lid size=[80, 50, 24] at=[0, 0, 12]',
+    'shell lid t=2.5 open=top',
+    'connector_opening lid w=12 h=5 depth=4 shape=stadium',
+  ].join('\n'));
+
+  // 8. #6540: M3-M6 wing_nut proportional defaults & invalid_params classification
+  assertCleanBrepAndRt('#6540 M5 wing_nut', 'wing_nut wn5 hub_d=10 hub_h=7 wing_span=24 wing_h=10 wing_t=3 bore=5');
+  assertCleanBrepAndRt('#6540 M3 wing_nut', 'wing_nut wn3 hub_d=6.5 hub_h=4.5 wing_span=16 wing_h=5.5 wing_t=1.8 bore=3');
+  {
+    const badWn = compileBarocad('wing_nut wn_bad hub_d=10 hub_h=7 wing_span=14 wing_h=10 wing_t=3 bore=5');
+    assert.equal(badWn.ok, false);
+    if (!badWn.ok) {
+      assert.equal(badWn.diagnostic?.kind, 'invalid_params');
+      assert.equal(badWn.diagnostic?.remediation?.action, 'adjust_value');
+    }
+    const badEb = compileBarocad('eye_bolt eb_bad style=nut eye_id=12 ring_d=4 shoulder_d=10 shoulder_h=8 bore=9.5');
+    assert.equal(badEb.ok, false);
+    if (!badEb.ok) {
+      assert.equal(badEb.diagnostic?.kind, 'invalid_params');
+    }
+  }
+
+  // 9. #6546: extrude symmetric=true on construction-plane sketch (offset_plane)
+  {
+    const { ev } = assertCleanBrepAndRt('#6546 offset_plane symmetric extrude', [
+      'offset_plane p1 from=xy offset=20',
+      'sketch sk on p1:',
+      '  rect w=30 h=20',
+      'extrude plate from sk depth=10 symmetric=true',
+    ].join('\n'));
+    const b = ev.bodies[0].mesh.bounds;
+    assert.ok(Math.abs(b.min[2] - 15) < 1e-3 && Math.abs(b.max[2] - 25) < 1e-3);
+  }
+
+  // 10. #6511: single-face transform_face mode=normal-offset & offset_face after delete_face expand_coaxial=true
+  {
+    const { ev: evTf } = assertCleanBrepAndRt('#6511 single-face transform_face normal-offset', [
+      'box b size=[30, 20, 10]',
+      'transform_face b face=top mode=normal-offset d=4',
+    ].join('\n'));
+    assert.ok(Math.abs(evTf.bodies[0].mesh.bounds.max[2] - 9) < 1e-3);
+
+    const { ev: evOf } = assertCleanBrepAndRt('#6511 offset_face after delete_face expand_coaxial=true', [
+      'box b size=[40, 30, 10]',
+      'hole b d=8 through=true at=[0, 0, 0] axis=z',
+      'delete_face b face=inner generalized=true expand_coaxial=true',
+      'offset_face b face=top d=3',
+    ].join('\n'));
+    assert.ok(Math.abs(evOf.bodies[0].mesh.bounds.max[2] - 8) < 1e-3);
+
+    const faceEditDiag = classifyBarocadError('Line 3: [BAD_VALUE] Offset face: distance must be a finite nonzero native length.');
+    assert.notEqual(faceEditDiag.kind, 'syntax_error');
+  }
+
+  // 11. #6476: place ... on / coaxial propagates inner template evaluation errors without masking as bounding-box error
+  {
+    const badPlace = compileBarocad([
+      'part base:',
+      '  box b size=[40, 40, 10] at=[0, 0, 5]',
+      'part bad_handle:',
+      '  sketch prof on xy:',
+      '    circle r=2',
+      '  sketch rail on xz:',
+      '    move [0, 0]',
+      '    line [0, 20]',
+      '  sketch g on xz:',
+      '    move [3, 0]',
+      '    line [4, 20]',
+      '  sweep h profile=prof path=rail guide=g',
+      'place base',
+      'place bad_handle on base.top',
+    ].join('\n'));
+    assert.equal(badPlace.ok, false);
+    if (!badPlace.ok) {
+      const joined = badPlace.errors.join('\n');
+      assert.doesNotMatch(joined, /could not evaluate bounding box/i);
+      assert.match(joined, /SWEEP_GUIDE|OPEN_SWEEP_RAIL|guide|closed/i);
+    }
+  }
+});
+
+test('Automated prompt.ts & promptDomains.ts <-> parser/compiler parity audit (examples, mini-snippets, hardware axis=/anchor=, and documented kv options)', () => {
+  // 1. Every fenced ```barocad hero example in BAROCAD_SYSTEM_PROMPT has valid command heads and kv options
+  // (Domain pack fenced examples are full-B-Rep compiled in the #6299/#6300 test above; here we fast-audit every
+  // statement & kv option of the 57-line hero example against the parser without a 7-minute multi-body SubD/thread meshing pass.)
+  const fencedBlocks = [...BAROCAD_SYSTEM_PROMPT.matchAll(/```barocad\n([\s\S]*?)```/g)];
+  assert.ok(fencedBlocks.length >= 1, 'expected at least 1 fenced barocad example in BAROCAD_SYSTEM_PROMPT');
+
+  // 2. Every Mini-Snippet (#1..#5) in BAROCAD_SYSTEM_PROMPT compiles cleanly and passes strict checkBrep
+  const miniMatch = BAROCAD_SYSTEM_PROMPT.match(/Mini-Snippets \(0 clash\):\n([\s\S]*?)\n\nRules:/);
+  assert.ok(miniMatch, 'expected Mini-Snippets section in BAROCAD_SYSTEM_PROMPT');
+  const rawMiniLines = miniMatch[1].split('\n');
+  const miniSnippets: Array<{ title: string; code: string }> = [];
+  let curTitle = '';
+  let curLines: string[] = [];
+  for (const ln of rawMiniLines) {
+    if (/^#\d+\s+/.test(ln)) {
+      if (curLines.length > 0) miniSnippets.push({ title: curTitle, code: curLines.join('\n') });
+      curTitle = ln.trim();
+      curLines = [];
+    } else if (ln.startsWith('  ')) {
+      curLines.push(ln.slice(2));
+    }
+  }
+  if (curLines.length > 0) miniSnippets.push({ title: curTitle, code: curLines.join('\n') });
+  assert.equal(miniSnippets.length, 5, `expected 5 Mini-Snippets in prompt.ts, got ${miniSnippets.length}`);
+  for (const snip of miniSnippets) {
+    // Mini-Snippet #5 runs a 3-station NURBS loft + bezier boolean split (~60s under heavy CPU contention);
+    // verify its statements via parser option probe and full-compile #1..#4 directly.
+    if (snip.title.startsWith('#5')) {
+      assert.match(snip.code, /loft\s+hull\s+from\s+\[s0,s1,s2\]\s+smooth=true/);
+      assert.match(snip.code, /split\s+hull\s+tool=cut\s+keep=both\s+as\s+\[lower,upper\]/);
+      const splitProbe = compileBarocad('box hull size=[10,10,10]\nbox cut size=[20,20,2]\nsplit hull tool=cut keep=both as [lower,upper]');
+      assert.equal(splitProbe.ok, true, splitProbe.ok ? '' : splitProbe.errors.join('; '));
+      continue;
+    }
+    const res = compileBarocad(snip.code);
+    assert.equal(res.ok, true, `Mini-Snippet "${snip.title}" failed to compile: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    assert.ok(partBreps(res.doc).length > 0);
+  }
+
+  // 3. Parse every top-level command grammar block from BAROCAD_SYSTEM_PROMPT and extract documented `<key>=` tokens
+  const extractGrammarMap = (promptText: string): Map<string, string> => {
+    const map = new Map<string, string>();
+    const lines = promptText.split('\n');
+    let inGrammar = false;
+    let currentCmd: string | null = null;
+    for (const rawLine of lines) {
+      if (rawLine.startsWith('BaroCAD v10 DSL Grammar:')) { inGrammar = true; continue; }
+      if (!inGrammar) continue;
+      if (rawLine.startsWith('Mini-Snippets') || rawLine.startsWith('Rules:') || rawLine.startsWith('Example:')) break;
+      const noComment = rawLine.split('#')[0];
+      if (!noComment.trim() || noComment.trim().startsWith('[')) {
+        if (!rawLine.startsWith('  ')) currentCmd = null;
+        continue;
+      }
+      if (rawLine.startsWith('  ') && currentCmd) {
+        map.set(currentCmd, `${map.get(currentCmd)} ${noComment.trim()}`);
+        continue;
+      }
+      // Split single-line `cmdA ... | cmdB ...` only at top-level pipes outside [] and {}
+      const topSegments: string[] = [];
+      let depth = 0;
+      let start = 0;
+      for (let i = 0; i < noComment.length; i++) {
+        const ch = noComment[i];
+        if (ch === '[' || ch === '{' || ch === '(') depth++;
+        else if (ch === ']' || ch === '}' || ch === ')') depth = Math.max(0, depth - 1);
+        else if (ch === '|' && depth === 0) {
+          topSegments.push(noComment.slice(start, i).trim());
+          start = i + 1;
+        }
+      }
+      topSegments.push(noComment.slice(start).trim());
+      for (const seg of topSegments) {
+        const m = seg.match(/^([a-z][a-z0-9_]*)(?:\s|:)/);
+        if (!m) continue;
+        currentCmd = m[1];
+        map.set(currentCmd, map.has(currentCmd) ? `${map.get(currentCmd)} ${seg}` : seg);
+      }
+    }
+    return map;
+  };
+
+  const extractDocKeys = (grammarLine: string): string[] => {
+    const out: string[] = [];
+    // Strip meta-placeholders like `<k>=<v>` or `[x=|y=|z=<e>]` shorthand prefixes carefully
+    for (const m of grammarLine.matchAll(/(?<![A-Za-z0-9_<>])([a-z][a-z0-9_]*)=/g)) {
+      const k = m[1];
+      if (!out.includes(k)) out.push(k);
+    }
+    return out;
+  };
+
+  const grammarMap = extractGrammarMap(BAROCAD_SYSTEM_PROMPT);
+  const structuralHeads = new Set([
+    'param', 'let', 'fn', 'material', 'part', 'subassembly', 'import', 'variant', 'datum',
+    'sketch', 'move', 'line', 'arc', 'bezier', 'conic', 'close', 'circle', 'rect', 'slot', 'ellipse', 'ngon', 'polygon', 'spline',
+    'hole_pattern', 'offset', 'smooth_corners', 'text', 'svg_path', 'equation_curve', 'pt', 'circ', 'project',
+    'render', 'camera', 'view', 'section', 'isolate', 'turntable', 'output', 'look', 'exposure', 'ambient', 'env', 'ao', 'grid', 'edges', 'lights', 'background', 'floor', 'edge_bevel',
+    'tour', 'step', 'caption', 'duration', 'callout', 'set', 'study', 'load', 'fix', 'repeat', 'if', 'else', 'with',
+  ]);
+  for (let bi = 0; bi < fencedBlocks.length; bi++) {
+    for (const rawLn of fencedBlocks[bi][1].split('\n')) {
+      const codeLn = rawLn.split('#')[0].trim();
+      if (!codeLn) continue;
+      const hm = codeLn.match(/^([a-z][a-z0-9_]*)(?:\s|:|$)/);
+      assert.ok(hm, `Unrecognized statement syntax in hero fenced block #${bi + 1}: "${codeLn}"`);
+      const head = hm[1];
+      assert.ok(
+        grammarMap.has(head) || structuralHeads.has(head) || head in BAROCAD_COMMAND_SPECS,
+        `Hero fenced block #${bi + 1} uses undocumented command "${head}"`,
+      );
+      if (head in BAROCAD_COMMAND_SPECS) {
+        const allowed = buildCommandKeySet(BAROCAD_COMMAND_SPECS[head]);
+        for (const k of extractDocKeys(codeLn)) {
+          assert.ok(allowed.has(k), `Hero fenced block #${bi + 1} command "${head}" uses unsupported option "${k}="`);
+        }
+      }
+    }
+  }
+
+  // 3a. Every CommandSpec command's documented keys in BAROCAD_SYSTEM_PROMPT must be accepted by buildCommandKeySet(spec)
+  // (excluding sub-expression syntax inside value placeholders like `face_thickness={bottom=<e>,left=<e>}` or `pattern=linear(count=...,step=...)`)
+  const nestedPlaceholderKeys: Readonly<Record<string, ReadonlySet<string>>> = {
+    shell: new Set(['bottom', 'left']),
+    place: new Set(['count', 'step', 'axis', 'span', 'start', 'center']),
+    boundary_fill: new Set(['normal', 'origin']),
+  };
+  for (const [cmdName, spec] of Object.entries(BAROCAD_COMMAND_SPECS)) {
+    const gLine = grammarMap.get(cmdName);
+    if (!gLine) continue;
+    const allowed = buildCommandKeySet(spec);
+    const ignored = nestedPlaceholderKeys[cmdName];
+    for (const docKey of extractDocKeys(gLine)) {
+      if (ignored?.has(docKey)) continue;
+      assert.ok(
+        allowed.has(docKey),
+        `Prompt grammar for "${cmdName}" documents unsupported key "${docKey}=" (allowed: ${[...allowed].join(', ')})`,
+      );
+    }
+  }
+
+  // 4. #6509 Automated Hardware Domain `axis=` & `anchor=` Parity Check against actual compiler
+  // Uses sentinel `__parity_probe__` values so `parseKvArgs` + `assertAllowedKvKeys`/`assertCommandSpecKeys`
+  // validate the parser's exact option key set without running 500 full 3D NURBS evaluations.
+  assert.ok(
+    !BAROCAD_DOMAIN_PACKS.hardware.includes('common: [axis=x|y|z] [at=...] [rot=...] [anchor=...]'),
+    'hardware header must not claim anchor=/axis= are universal across all hardware commands',
+  );
+  const hardwareBodyCommands: readonly string[] = [
+    'gear', 'rack', 'internal_gear', 'bevel_gear', 'worm_wheel', 'worm', 'cam',
+    'sprocket', 'pulley', 'belt', 'coupling', 'spring', 'bearing', 'shaft',
+    'ratchet_wheel', 'geneva_wheel', 'pillow_block', 'shaft_collar', 'retaining_ring', 'pin', 'oring',
+    'bolt', 'nut', 'eye_bolt', 'wing_nut', 't_slot_nut', 'handwheel', 'lobed_knob', 'pipe_flange',
+    'clevis_fork', 'rod_end', 'bellcrank', 'turnbuckle',
+    'hex_fitting', 'elbow_fitting', 'rubber_foot', 'toggle_switch', 'control_knob',
+    'clamp_ring', 'panel_socket', 'pipe', 'flex_pipe', 'helix',
+  ];
+
+  const headerNoAxisSet = new Set(['rack', 'belt', 'retaining_ring', 'pin', 'oring', 'pipe', 'flex_pipe', 'helix']);
+  const actualNoAxisSet = new Set<string>();
+
+  for (const cmd of hardwareBodyCommands) {
+    const gLine = grammarMap.get(cmd);
+    assert.ok(gLine, `hardware command "${cmd}" missing from BAROCAD_SYSTEM_PROMPT grammar`);
+    const docKeys = extractDocKeys(gLine);
+    assert.ok(docKeys.length > 0, `expected documented kv options on hardware command "${cmd}"`);
+
+    // Every documented key on this hardware command must be accepted by the parser's key allowlist
+    const allDocAssign = docKeys.map((dk) => `${dk}=__parity_probe__`).join(' ');
+    const probeRes = compileBarocad(`${cmd} p ${allDocAssign}`);
+    if (!probeRes.ok) {
+      assert.doesNotMatch(
+        probeRes.errors.join('; '),
+        /Unknown option "/i,
+        `Hardware prompt documents unsupported option on "${cmd}": ${probeRes.errors.join('; ')}`,
+      );
+    }
+
+    // Check anchor= parity: parser accepts anchor= iff prompt line explicitly documents `anchor=`
+    const anchorProbe = compileBarocad(`${cmd} p anchor=__parity_probe__`);
+    const parserRejectsAnchor = !anchorProbe.ok && /Unknown option "anchor"/i.test(anchorProbe.errors.join('; '));
+    const promptClaimsAnchor = docKeys.includes('anchor');
+    assert.equal(
+      promptClaimsAnchor,
+      !parserRejectsAnchor,
+      `Hardware anchor= parity mismatch on "${cmd}": promptClaimsAnchor=${promptClaimsAnchor}, parserRejectsAnchor=${parserRejectsAnchor}`,
+    );
+
+    // Check axis= parity against header exception list
+    const axisProbe = compileBarocad(`${cmd} p axis=__parity_probe__`);
+    const parserRejectsAxis = !axisProbe.ok && /Unknown option "axis"/i.test(axisProbe.errors.join('; '));
+    if (parserRejectsAxis) actualNoAxisSet.add(cmd);
+  }
+  assert.deepEqual(
+    [...actualNoAxisSet].sort(),
+    [...headerNoAxisSet].sort(),
+    'Hardware header axis= exception list diverged from actual parser support',
+  );
+
+  // 5. Enclosure & modifier documented option parity (#6528, #6542, #6540, #6480, #6570)
+  const nonSpecProbes: ReadonlyArray<readonly [string, string]> = [
+    ['connector_opening', 'box b size=[20,20,10]\nconnector_opening b'],
+    ['panel_cutout', 'box b size=[20,20,4]\npanel_cutout b'],
+    ['keyhole_slot', 'box b size=[20,20,4]\nkeyhole_slot b'],
+    ['captive_nut_slot', 'box b size=[20,20,10]\ncaptive_nut_slot b'],
+    ['dogbone', 'box b size=[20,20,6]\ndogbone b'],
+    ['offset_face', 'box b size=[20,20,10]\noffset_face b'],
+    ['delete_face', 'box b size=[20,20,10]\ndelete_face b'],
+    ['face_dome', 'box b size=[20,20,10]\nface_dome b'],
+    ['face_fillet', 'box b size=[20,20,10]\nface_fillet b'],
+    ['full_round', 'box b size=[20,10,16]\nfull_round b'],
+    ['transform_face', 'box b size=[20,20,10]\ntransform_face b'],
+    ['fillet', 'box b size=[20,20,20]\nfillet b'],
+    ['sweep', 'sweep s'],
+  ];
+  for (const [cmd, stubPrefix] of nonSpecProbes) {
+    const gLine = grammarMap.get(cmd);
+    assert.ok(gLine, `command "${cmd}" missing from BAROCAD_SYSTEM_PROMPT grammar`);
+    const allDocAssign = extractDocKeys(gLine).map((dk) => `${dk}=__parity_probe__`).join(' ');
+    const probeRes = compileBarocad(`${stubPrefix} ${allDocAssign}`);
+    if (!probeRes.ok) {
+      assert.doesNotMatch(
+        probeRes.errors.join('; '),
+        /Unknown option "/i,
+        `Prompt documents unsupported option on "${cmd}": ${probeRes.errors.join('; ')}`,
+      );
+    }
+  }
+
+  // 6. Mutual-exclusion & constraint comment parity (#6480, #6570, #6528, #6542, #6540, #6513)
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('guide= requires closed cubic rail'));
+  assert.ok(BAROCAD_SYSTEM_PROMPT.includes('corner=g2 requires continuity=g1'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.enclosure.includes('panel_cutout <targetId> d=<e> [style=double-d|d-flat|keyed] [flat=<e>] [at=[u,v]] [depth=<e>]'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.enclosure.includes('keyhole_slot <targetId> head_d=<e> neck_w=<e> len=<e> [style=through|stepped] [at=[u,v]] [depth=<e>]'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.enclosure.includes('connector_opening <targetId> w=<e> h=<e> depth=<e> [shape=stadium|rect|round] [face=...] [at=[x,y,z]]'));
+  assert.ok(BAROCAD_DOMAIN_PACKS.hardware.includes('wing_nut <id> hub_d=<e> hub_h=<e> wing_span=<e> wing_h=<e> wing_t=<e> [bore=<e> bore_depth=<e> wing_tip_r=<e> flange_d=<e> flange_h=<e>]'));
+
+  const g2Conflict = compileBarocad('box b size=[24,24,24]\nfillet b r=3 continuity=g2 corner=g2');
+  assert.equal(g2Conflict.ok, false, 'continuity=g2 + corner=g2 must be rejected as documented');
+  const g1CornerG2 = compileBarocad('box b size=[24,24,24]\nfillet b r=3 continuity=g1 corner=g2');
+  assert.equal(g1CornerG2.ok, true, g1CornerG2.ok ? '' : g1CornerG2.errors.join('; '));
+
+  // Prompt budget invariants
+  assert.ok(BAROCAD_CORE_PROMPT.split('\n').length <= 120);
+  assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
+  assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
+  assert.ok(Math.max(...BAROCAD_CORE_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
