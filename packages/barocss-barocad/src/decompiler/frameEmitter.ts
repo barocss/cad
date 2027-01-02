@@ -275,8 +275,41 @@ export function tryDecompileFrameNode(
       }
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
+      const tslotChildren: number[] = [];
+      if (nodes && frameState) {
+        for (let j = 0; j < nodes.length; j++) {
+          const ch = nodes[j];
+          if ((ch.kind === 'gusset' || ch.kind === 'end-cap' || ch.kind === 'weld-bead') && ch.frame === i) {
+            tslotChildren.push(j);
+          }
+        }
+      }
+      const hasTransform = !isZeroVec3(rot) || !isZeroVec3(at);
+      const canBakePureTranslation =
+        tslotChildren.length > 0 &&
+        isZeroVec3(rot) &&
+        !isZeroVec3(at) &&
+        peekTransformChain !== undefined &&
+        tslotChildren.every((chIdx) => {
+          const chTf = peekTransformChain(chIdx);
+          return isZeroVec3(chTf.rot) && vec3Near(chTf.at, at, 1e-6);
+        });
+      const deferTransform = tslotChildren.length > 0 && hasTransform && !canBakePureTranslation;
+      const bakedOffset: [number, number, number] = canBakePureTranslation ? at : [0, 0, 0];
+      if (canBakePureTranslation && frameState) {
+        frameState.bakedFrameOffsets.set(i, at);
+      } else if (deferTransform && frameState) {
+        frameState.deferredFrameTransforms.set(i, {
+          frameId: id,
+          rot,
+          at,
+          pendingChildren: new Set(tslotChildren),
+        });
+      }
       const sec = node.section;
-      const ptsStr = node.points.map((p) => `[${fmtNum(numDim(p[0], params))}, ${fmtNum(numDim(p[1], params))}, ${fmtNum(numDim(p[2], params))}]`).join(', ');
+      const ptsStr = node.points
+        .map((p) => `[${fmtNum(numDim(p[0], params) + bakedOffset[0])}, ${fmtNum(numDim(p[1], params) + bakedOffset[1])}, ${fmtNum(numDim(p[2], params) + bakedOffset[2])}]`)
+        .join(', ');
       const segsStr = node.segments.map((s) => {
         const [a, b] = frameSegmentEnds(s);
         return `[${a}, ${b}]`;
@@ -296,7 +329,8 @@ export function tryDecompileFrameNode(
         `bore=${fmtNum(numDim(sec.bore, params))}`,
         `corner=${corner}`,
       ].filter(Boolean);
-      lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+      const tfSuffix = tslotChildren.length > 0 ? '' : transformSuffix(rot, at);
+      lines.push(`${parts.join(' ')}${tfSuffix}${suffix}`);
       return true;
     }
     if (node.follows || node.bends?.length || node.overrides?.length || node.trims?.length) {

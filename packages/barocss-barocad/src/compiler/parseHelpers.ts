@@ -282,10 +282,17 @@ export function parseKvArgs(raw: string): Record<string, string> {
   return out;
 }
 
-export function splitTopLevelCommas(inner: string): string[] {
+export function splitTopLevelCommas(
+  inner: string,
+  opts?: { readonly allowTrailing?: boolean; readonly allowEmpty?: boolean },
+): string[] {
+  if (inner.trim() === '') return [];
+  const allowTrailing = opts?.allowTrailing === true;
+  const allowEmpty = opts?.allowEmpty === true;
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
+  let sawComma = false;
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i];
     if (ch === '[' || ch === '(') {
@@ -296,15 +303,26 @@ export function splitTopLevelCommas(inner: string): string[] {
         throw new Error(`Unbalanced brackets in "[${inner}]"`);
       }
     } else if (ch === ',' && depth === 0) {
-      parts.push(inner.slice(start, i).trim());
+      const item = inner.slice(start, i).trim();
+      if (!item && !allowEmpty) {
+        throw new Error(`Unexpected empty item before "," in "[${inner}]"`);
+      }
+      parts.push(item);
       start = i + 1;
+      sawComma = true;
     }
   }
   if (depth !== 0) {
     throw new Error(`Unbalanced brackets in "[${inner}]"`);
   }
   const tail = inner.slice(start).trim();
-  if (tail) parts.push(tail);
+  if (!tail) {
+    if (sawComma && !allowTrailing) {
+      throw new Error(`Unexpected trailing "," in "[${inner}]"`);
+    }
+  } else {
+    parts.push(tail);
+  }
   return parts;
 }
 
@@ -609,8 +627,8 @@ export function parseShellOpenTokens(
     }
     return [];
   }
-  const tokens = inner
-    .split(/[,\s]+/)
+  const rawItems = inner.includes(',') ? splitTopLevelCommas(inner) : inner.split(/\s+/);
+  const tokens = rawItems
     .map((s) => s.replace(/^["']|["']$/g, '').trim().toLowerCase())
     .filter(Boolean);
   if (tokens.length === 1 && tokens[0] === 'none' && !hasLeft) {

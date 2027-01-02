@@ -1356,13 +1356,15 @@ test('#5863 extend_surface -> offset_surface -> thicken handles G1-merged compos
     '  offset_surface sk1 d=3 as sk1_off',
     '  thicken sk1_off t=2.0 dir=out as solid_shell',
   ].join('\n');
+  // With #6678 honoring corner_r=10, the 3-point open path produces 3 faces:
+  // n1.face0 (line 1), n1.face1 (R=10 fillet arc), n1.face2 (line 2, u-max).
   const mergedExplicitSrc = [
     'part surf_ops:',
     '  sketch sp on xz:',
     '    path [[-30, 0], [0, 18], [30, 0]] corner_r=10',
     '  surface_extrude sk1 from sp depth=40 symmetric=true',
     '  extend_surface sk1 d=8 side=u-max mode=natural',
-    '  offset_surface sk1 d=3 face="n1.face1+n2.ext0" as sk1_off',
+    '  offset_surface sk1 d=3 face="n1.face2+n2.ext0" as sk1_off',
     '  thicken sk1_off t=2.0 dir=out as solid_shell',
   ].join('\n');
   const singleSubfaceSrc = [
@@ -1371,7 +1373,7 @@ test('#5863 extend_surface -> offset_surface -> thicken handles G1-merged compos
     '    path [[-30, 0], [0, 18], [30, 0]] corner_r=10',
     '  surface_extrude sk1 from sp depth=40 symmetric=true',
     '  extend_surface sk1 d=8 side=u-max mode=natural',
-    '  offset_surface sk1 d=3 face="n1.face1" as sk1_off',
+    '  offset_surface sk1 d=3 face="n1.face2" as sk1_off',
     '  thicken sk1_off t=2.0 dir=out as solid_shell',
   ].join('\n');
   const doubleExtendSrc = [
@@ -2607,3 +2609,46 @@ test('#6543: hollow_fill(clearance>0) inside shell tank is contained (floating_p
     assert.equal(clrStray.floatingCount, 1);
   }
 });
+
+test('#6678: surface_extrude and surface_revolve preserve path corner_r fillets across fixed-point round-trip', () => {
+  const extrudeC0Src = [
+    'sketch c0_sk on xy:',
+    '  move [0, 0]',
+    '  line [25, 0]',
+    '  arc to=[35, 10] r=10 cw=false',
+    '  line [35, 30]',
+    'surface_extrude sh1 from c0_sk depth=18',
+    'thicken sh1 t=2.5 dir=both as solid_sh',
+  ].join('\n');
+  const fpExt = verifyBarocadRoundTripFixedPoint(extrudeC0Src, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(fpExt.ok, true, fpExt.errors.join('; '));
+  assert.ok(fpExt.volRelErr <= 1e-6, `volRelErr=${fpExt.volRelErr}`);
+
+  const explicitCornerSrc = [
+    'sketch p on xy:',
+    '  path [[0, 0], [35, 0], [35, 30]] corner_r=10',
+    'surface_extrude sh2 from p depth=18',
+    'thicken sh2 t=2.5 dir=both as solid_sh2',
+  ].join('\n');
+  const fpExplicit = verifyBarocadRoundTripFixedPoint(explicitCornerSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(fpExplicit.ok, true, fpExplicit.errors.join('; '));
+  assert.ok(Math.abs(fpExplicit.totalVolumeMm3 - fpExt.totalVolumeMm3) < 1e-3, `corner_r volume mismatch: ${fpExplicit.totalVolumeMm3} vs ${fpExt.totalVolumeMm3}`);
+
+  const revolveCornerSrc = [
+    'sketch rp on xz:',
+    '  path [[12, 0], [28, 0], [28, 22]] corner_r=6',
+    'surface_revolve rev1 from rp axis=z angle=180',
+    'thicken rev1 t=2 dir=out as solid_rev',
+  ].join('\n');
+  const fpRev = verifyBarocadRoundTripFixedPoint(revolveCornerSrc, { strictBrep: true, maxVolumeRelErr: 1e-5, maxAabbDiffMm: 1e-3 });
+  assert.equal(fpRev.ok, true, fpRev.errors.join('; '));
+
+  const offPlane = compileBarocad([
+    'sketch p3d on xy:',
+    '  path [[0, 0, 0], [30, 0, 0], [30, 30, 15]] corner_r=5',
+    'surface_extrude s3d from p3d depth=10',
+  ].join('\n'));
+  assert.equal(offPlane.ok, false);
+  if (!offPlane.ok) assert.match(offPlane.errors.join('; '), /must lie on the sketch plane/);
+});
+

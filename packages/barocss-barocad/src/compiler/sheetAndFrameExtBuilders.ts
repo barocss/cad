@@ -83,7 +83,7 @@ function parseSegmentList(raw: string | undefined, numPts: number, closed: boole
     if (!item.startsWith('[') || !item.endsWith(']')) {
       throw new Error(`Invalid ${label} segments[${idx}] "${item}"`);
     }
-    const pair = splitTopLevelCommas(item.slice(1, -1));
+    const pair = splitTopLevelCommas(item.slice(1, -1), { allowEmpty: true });
     if (pair.length !== 2) throw new Error(`${label} segments[${idx}] must have 2 indices`);
     const rawA = pair[0].trim();
     const rawB = pair[1].trim();

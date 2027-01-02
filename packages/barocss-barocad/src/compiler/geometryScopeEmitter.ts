@@ -55,6 +55,7 @@ import {
   parseStrictBool,
   parseVec3,
   planeFor,
+  splitTopLevelCommas,
 } from './parseHelpers.js';
 import {
   buildExactOrGuidedSweepPaths,
@@ -568,8 +569,8 @@ export function emitGeometryLines(
         const endCont = parseLoftContinuityOption(kv.end_continuity, 'end_continuity');
         if (closed && hasGuide) throw new Error('loft: closed=true cannot be combined with guide/guides');
         if ((startCont || endCont) && (closed || hasGuide)) throw new Error('loft: start_continuity/end_continuity cannot be combined with closed or guide/guides');
-        const sketchIds = listRaw
-          .split(/[,\s]+/)
+        const rawSketchIds = listRaw.includes(',') ? splitTopLevelCommas(listRaw) : listRaw.split(/\s+/);
+        const sketchIds = rawSketchIds
           .map((s) => s.trim())
           .filter(Boolean);
         if (sketchIds.length < 2) throw new Error('loft requires at least 2 sketch IDs');

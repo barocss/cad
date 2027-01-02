@@ -189,6 +189,14 @@ export function tokenize(source: string, options?: LexOptions): Token[] {
         i++;
         col++;
       }
+      if (stripComments && i < source.length && source[i] === '#' && isSubfaceIndexHash(source, i)) {
+        i++;
+        col++;
+        while (i < source.length && isDigit(source[i])) {
+          i++;
+          col++;
+        }
+      }
       tokens.push({ kind: 'ident', value: source.slice(start, i), line, col: startCol });
       continue;
     }
@@ -221,6 +229,14 @@ export function tokenize(source: string, options?: LexOptions): Token[] {
 
   tokens.push({ kind: 'eof', value: '', line, col });
   return tokens;
+}
+
+function isSubfaceIndexHash(src: string, idx: number): boolean {
+  if (idx <= 0 || idx + 1 >= src.length || !isDigit(src[idx + 1])) return false;
+  let j = idx - 1;
+  if (!isIdentPart(src[j])) return false;
+  while (j > 0 && isIdentPart(src[j - 1])) j--;
+  return isIdentStart(src[j]);
 }
 
 /**
@@ -275,7 +291,7 @@ export function stripLineComment(line: string): { text: string; unterminatedCol?
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       quoteStartCol = i + 1;
-    } else if (ch === '#' || (ch === '/' && line[i + 1] === '/')) {
+    } else if ((ch === '#' && !isSubfaceIndexHash(line, i)) || (ch === '/' && line[i + 1] === '/')) {
       return { text: line.slice(0, i) };
     }
   }

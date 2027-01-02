@@ -44,7 +44,7 @@ export function buildPolygonSketchNode(
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'polygon');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
   assertSubcommandSpecKeys(kv, 'sketch:polygon', 'polygon');
-  const items = splitTopLevelCommas(arrRaw.slice(1, -1));
+  const items = splitTopLevelCommas(arrRaw.slice(1, -1), { allowTrailing: true });
   if (items.length < 3) throw new Error('Polygon requires at least 3 points');
   const points: [number, number][] = items.map((item) => {
     const t = item.trim();
@@ -313,7 +313,7 @@ export function buildSplineSketchSpec(
   assertSubcommandSpecKeys(kv, 'sketch:spline', 'spline');
   const closedExplicit = kv.closed !== undefined;
   let closed = parseStrictBool(kv.closed, 'closed', true);
-  const items = splitTopLevelCommas(arrRaw.slice(1, -1));
+  const items = splitTopLevelCommas(arrRaw.slice(1, -1), { allowTrailing: true });
   if (items.length < 2) throw new Error('spline requires at least 2 points');
   const points: [number, number][] = items.map((item) => {
     const t = item.trim();

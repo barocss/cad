@@ -8,6 +8,7 @@ import {
 } from '@barocss/cad-model/doc';
 import { composeAffine } from '../compiler/parseHelpers.js';
 import {
+  IN_PLACE_MODIFIER_KINDS,
   isIdentitySharedTransform,
   mirrorPlanesEqual,
   resolveDecompiledMirrorAcrossArg,
@@ -22,56 +23,6 @@ export const SHELL_DIR_NAMES: readonly [string, readonly [number, number, number
   ['left', [0, 1, 0]],
   ['right', [0, -1, 0]],
 ];
-
-const IN_PLACE_MODIFIER_KINDS = new Set([
-  'draft',
-  'fillet',
-  'chamfer',
-  'shell',
-  'shell-walls',
-  'hole',
-  'translate',
-  'rotate',
-  'sheet-convert',
-  'sheet-corner-relief',
-  'sheet-flange',
-  'sheet-hem',
-  'sheet-jog',
-  'sheet-bend',
-  'sheet-louver',
-  'rib',
-  'mounting-boss',
-  'lip-groove',
-  'snap-fit',
-  'snap-groove',
-  'vent',
-  'web',
-  'plastic-rest',
-  'living-hinge',
-  'cell-grid',
-  'thicken',
-  'cap-surface',
-  'trim-surface',
-  'keyway',
-  'oring-gland',
-  'offset-face',
-  'delete-face',
-  'defeature',
-  'split-line',
-  'scale',
-  'rectangular-feature-pattern',
-  'split-face',
-  'extend-surface',
-  'replace-face',
-  'untrim-surface',
-  'unstitch-surface',
-  'reverse-surface',
-  'face-dome',
-  'face-fillet',
-  'full-round',
-  'transform-face',
-  'cylindrical-wrap',
-]);
 
 export function fmtNum(n: number): string {
   if (!Number.isFinite(n)) return '0';
@@ -773,9 +724,38 @@ export function createDecompileTransformContext(
   };
 
   let cloneSeq = 1;
-  const aliasedIdentityParents = new Set<number>();
+  const identityAliasRoot = new Map<number, number>();
+  const identityAliasMembers = new Map<number, Set<number>>();
+  const identityAliasNodes = new Set<number>();
+
+  const recordIdentityAlias = (aliasIdx: number, parentNodeIdx: number): void => {
+    const root = identityAliasRoot.get(parentNodeIdx) ?? parentNodeIdx;
+    identityAliasRoot.set(aliasIdx, root);
+    identityAliasNodes.add(aliasIdx);
+    let members = identityAliasMembers.get(root);
+    if (!members) {
+      members = new Set<number>([root]);
+      identityAliasMembers.set(root, members);
+    }
+    members.add(aliasIdx);
+  };
+
+  const isLiveSolid = (idx: number): boolean =>
+    Boolean(doc.bodies?.[bodyKey({ node: idx, side: 'solid' }, nodes)]);
+
   const needsPreserveParent = (parentIdx: number, currentIdx: number): boolean => {
-    if (aliasedIdentityParents.has(parentIdx)) return true;
+    const root = identityAliasRoot.get(parentIdx) ?? parentIdx;
+    const group = identityAliasMembers.get(root);
+    if (group) {
+      for (const memberIdx of group) {
+        if (isLiveSolid(memberIdx)) return true;
+        const cons = consumers.get(memberIdx);
+        if (cons && cons.some((c) => c > currentIdx && !folded.has(c) && !identityAliasNodes.has(c))) {
+          return true;
+        }
+      }
+      return false;
+    }
     const cons = consumers.get(parentIdx);
     return Boolean(cons && cons.some((c) => c > currentIdx && !folded.has(c)));
   };
@@ -818,8 +798,11 @@ export function createDecompileTransformContext(
     const tail = foldTransformChain(nodeIdx);
     const combined = composeAffine(tail.rot, tail.at, rot, at);
     const { id, suffix } = lookSuffixFor(tail.terminalIdx);
-    if (isIdentitySharedTransform(combined.rot, combined.at, suffix)) {
-      aliasedIdentityParents.add(node.parent.node);
+    if (isIdentitySharedTransform(combined.rot, combined.at, suffix) && !isLiveSolid(tail.terminalIdx)) {
+      recordIdentityAlias(nodeIdx, node.parent.node);
+      if (tail.terminalIdx !== nodeIdx) {
+        recordIdentityAlias(tail.terminalIdx, node.parent.node);
+      }
       bodyIdOfNode.set(nodeIdx, parentId);
       bodyIdOfNode.set(tail.terminalIdx, parentId);
       return true;

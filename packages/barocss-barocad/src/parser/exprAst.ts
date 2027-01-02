@@ -347,7 +347,9 @@ function parseExprPrimary(st: ExprParseState): ExprNode {
       items.push(parseExprTernary(st));
       while (st.tokens[st.pos]?.kind === 'op' && st.tokens[st.pos].value === ',') {
         st.pos++;
-        if (st.tokens[st.pos]?.kind === 'op' && st.tokens[st.pos].value === ']') break;
+        if (st.tokens[st.pos]?.kind === 'op' && st.tokens[st.pos].value === ']') {
+          throw new Error(`Unexpected trailing "," in list literal "${st.raw}"`);
+        }
         items.push(parseExprTernary(st));
       }
     }

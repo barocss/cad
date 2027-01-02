@@ -427,6 +427,20 @@ export function applyCutawayDirectives(
           decalText: undefined,
         });
       }
+      // Cutting a host body shifts its face centroid; clear high-level host-relative
+      // decal metadata on any un-cut decal attached to a cut host so decompile preserves
+      // its exact world-space B-Rep instead of re-projecting onto the shifted cut face (#6680).
+      const cutHostKeys = new Set(toCut.map(({ key }) => key));
+      for (const [dKey, dRec] of emittedBodies) {
+        if (dRec.consumed || cutHostKeys.has(dKey)) continue;
+        if (dRec.decalOf !== undefined && cutHostKeys.has(dRec.decalOf) && (dRec.decalText || dRec.decalScaleTicks)) {
+          emittedBodies.set(dKey, {
+            ...dRec,
+            decalScaleTicks: undefined,
+            decalText: undefined,
+          });
+        }
+      }
     }
 
     if (culledRoots.length > 0) {

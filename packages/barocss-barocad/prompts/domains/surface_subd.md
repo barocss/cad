@@ -35,7 +35,7 @@ subd_scale <targetId> face=<dir|idx> factor=<e|[sx,sy,sz]>
 subd_move <targetId> face=<dir|idx> by=[dx,dy,dz]
 
 [Mirror & Patterns]
-mirror <id> [from] <targetId> across <xy|xz|yz|datum> [offset=<e>]  # solid body ID only (plane datum, not instance alias)
+mirror <id> [from] <targetId> across <xy|xz|yz|datum> [offset=<e>] [keep=true|false]  # solid body ID only; default keep=true merges orig+mirror (keeps separate pattern parts); keep=false mirrored half
 pattern <id> from <targetId> linear count=<n> step=[dx,dy,dz] [separate=true]
 pattern <id> from <targetId> circular count=<n> [axis=x|y|z] [angle=360] [center=[cx,cy,cz]]
 curve_body_pattern <targetId> {path=<sId>|target=<bId> edge=<name>} {count=<n>|spacing=<e>|ratios=[...]} [start_offset=<e> end_offset=<e> bank=<deg>]
