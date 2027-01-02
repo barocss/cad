@@ -42,7 +42,8 @@ import {
   parseSweepSectionLaw,
   projectParallelLoftSection,
 } from './sculptingHelpers.js';
-import { splitTopLevelComparison, tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
+import { splitTopLevelComparison } from '../sharedHelpers.js';
+import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
   buildSketchPlane,

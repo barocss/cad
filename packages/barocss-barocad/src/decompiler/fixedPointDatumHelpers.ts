@@ -5,7 +5,7 @@ import {
   type EdgeGeomInfo,
 } from '../compiler/precisionEdgeMatchers.js';
 import { canonicalEdgeKey } from '../compiler/edgeKeyMatching.js';
-import { splitTopLevelComparison } from '../compiler/paramAndFormulaDeclarations.js';
+import { splitTopLevelComparison } from '../sharedHelpers.js';
 
 export type AxisPlane = 'xy' | 'xz' | 'yz';
 export type MirrorPlaneSpec =
