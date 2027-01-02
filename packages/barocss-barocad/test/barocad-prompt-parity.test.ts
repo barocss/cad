@@ -5,14 +5,19 @@ import {
   BAROCAD_COMMAND_SPECS,
   BAROCAD_CORE_PROMPT,
   BAROCAD_DESIGN_CRAFT_PROMPT,
+  BAROCAD_DOMAIN_EXAMPLES,
   BAROCAD_DOMAIN_PACKS,
   BAROCAD_SYSTEM_PROMPT,
   BAROCAD_VISUAL_CRITIC_RUBRIC,
   LexError,
+  ParseError,
   buildCommandKeySet,
   classifyBarocadError,
   compileBarocad,
   decompileStudioDocToBarocad,
+  extractBarocadBlock,
+  parse,
+  parseStatement,
   tokenize,
   tokenizeStatement,
   verifyBarocadRoundTripFixedPoint,
@@ -556,4 +561,70 @@ test('DSL Phase 1: tokenizer spans/errors, CAD_ERROR_CODES lookup, and prompts/*
   assert.ok(BAROCAD_DESIGN_CRAFT_PROMPT.includes('Kinematics, Grounding & Articulation'));
   assert.ok(BAROCAD_VISUAL_CRITIC_RUBRIC.includes('4-View Visual Self-Critique Rubric'));
   assert.ok(BAROCAD_VISUAL_CRITIC_RUBRIC.includes('"defects"'));
+});
+
+test('DSL Phase 2: recursive-descent parse/parseStatement covers 100% of CommandSpec examples, domain examples, and Bugatti system example', () => {
+  // 1. Parse every CommandSpec example cleanly
+  for (const [name, spec] of Object.entries(BAROCAD_COMMAND_SPECS)) {
+    if (!spec.example) continue;
+    const prog = parse(spec.example);
+    assert.ok(prog.statements.length > 0, `expected statements for CommandSpec.${name}`);
+  }
+
+  // 2. Parse every domain example fenced barocad block cleanly
+  for (const [domain, md] of Object.entries(BAROCAD_DOMAIN_EXAMPLES)) {
+    const code = extractBarocadBlock(md);
+    assert.ok(code, `missing barocad block in domain example ${domain}`);
+    const prog = parse(code);
+    assert.ok(prog.statements.length >= 3, `expected >= 3 statements in ${domain} example`);
+  }
+
+  // 3. Parse the full multi-part Bugatti script embedded in BAROCAD_SYSTEM_PROMPT
+  const bugattiCode = extractBarocadBlock(BAROCAD_SYSTEM_PROMPT);
+  assert.ok(bugattiCode, 'missing Bugatti example block in BAROCAD_SYSTEM_PROMPT');
+  const bugatti = parse(bugattiCode);
+  assert.ok(bugatti.statements.length >= 15);
+  const renderStmt = bugatti.statements.find((s) => s.command === 'render');
+  assert.ok(renderStmt?.body && renderStmt.body.length >= 4, 'render block should have indented body');
+  assert.equal(renderStmt.body[0].command, 'look');
+  assert.equal(renderStmt.body[0].positional[0].kind, 'expr');
+
+  const chassisStmt = bugatti.statements.find((s) => s.command === 'part' && s.positional[0]?.kind === 'ident' && s.positional[0].name === 'chassis');
+  assert.ok(chassisStmt?.body && chassisStmt.body.length >= 10, 'part chassis should have nested sketch/loft/subtract body');
+  const sketchChild = chassisStmt.body.find((s) => s.command === 'sketch');
+  assert.ok(sketchChild?.body && sketchChild.body.length === 1, 'nested sketch block inside part should parse recursively');
+
+  // 4. Typed AST assertions: records, ranges, dotted members, calls, let, fn, check, kebab values
+  const paramStmt = parseStatement('param len = 180 [140..240] unit=mm');
+  assert.equal(paramStmt.command, 'param');
+  assert.equal(paramStmt.kv.len?.kind, 'number');
+  assert.equal(paramStmt.kv.unit?.kind, 'ident');
+  assert.equal(paramStmt.positional[0]?.kind, 'range');
+
+  const shellStmt = parseStatement('shell tank t=2.5 open=[top, bottom] face_thickness={bottom=4, left=3}');
+  assert.equal(shellStmt.kv.t?.kind, 'number');
+  assert.equal(shellStmt.kv.open?.kind, 'array');
+  assert.equal(shellStmt.kv.face_thickness?.kind, 'record');
+  if (shellStmt.kv.face_thickness?.kind === 'record') {
+    assert.deepEqual(shellStmt.kv.face_thickness.entries.map((e) => e.key), ['bottom', 'left']);
+  }
+
+  const placeStmt = parseStatement('place wheel as w1 on chassis.face.left coaxial=hub.bore_1 at=[10, -20, 0]');
+  assert.equal(placeStmt.kv.coaxial?.kind, 'member');
+  assert.equal(placeStmt.kv.at?.kind, 'array');
+
+  const letStmt = parseStatement('let inner_w = outer_w - 2 * wall_t');
+  assert.equal(letStmt.kv.inner_w?.kind, 'expr');
+
+  const fnStmt = parseStatement('fn double(x) = x * 2');
+  assert.equal(fnStmt.positional[0]?.kind, 'call');
+  assert.equal(fnStmt.positional[1]?.kind, 'expr');
+
+  const checkStmt = parseStatement('check clearance(a, b) >= 1.5');
+  assert.equal(checkStmt.positional[0]?.kind, 'expr');
+
+  // 5. Strict ParseError cases
+  assert.throws(() => parseStatement('box b size='), ParseError);
+  assert.throws(() => parseStatement('123 bad'), ParseError);
+  assert.throws(() => parseStatement('shell b face_thickness={bad}'), ParseError);
 });
