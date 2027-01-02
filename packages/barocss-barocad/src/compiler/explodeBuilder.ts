@@ -360,14 +360,31 @@ function matchExplodeFrom(
   targets: readonly ExplodeTargetBody[],
   allTargets: readonly ExplodeTargetBody[] | undefined,
   followerToLeader: ReadonlyMap<string, string> | undefined,
-): ExplodeTargetBody[] {
+): { readonly matched: ExplodeTargetBody[]; readonly ambiguousCandidates?: readonly string[] } {
   const hit = (t: ExplodeTargetBody) => t.name === from || t.name.startsWith(`${from}.`) || t.key === from;
   const keys = new Set(targets.filter(hit).map((t) => t.key));
   for (const t of allTargets ?? []) {
     const leader = followerToLeader?.get(t.key);
     if (leader && hit(t)) keys.add(leader);
   }
-  return targets.filter((t) => keys.has(t.key));
+  if (keys.size > 0) {
+    return { matched: targets.filter((t) => keys.has(t.key)) };
+  }
+  // #6717: Resolve unique part-scoped internal body IDs (e.g. `from=yaw_post` -> `gimbal.yaw_post`).
+  const pool = allTargets ?? targets;
+  const suffixHits = pool.filter((t) => t.name.endsWith(`.${from}`));
+  if (suffixHits.length === 1) {
+    const hitTarget = suffixHits[0];
+    const resolvedKey = followerToLeader?.get(hitTarget.key) ?? hitTarget.key;
+    return { matched: targets.filter((t) => t.key === resolvedKey) };
+  }
+  if (suffixHits.length > 1) {
+    return {
+      matched: [],
+      ambiguousCandidates: suffixHits.map((t) => t.name).sort(),
+    };
+  }
+  return { matched: [] };
 }
 
 function computeExplodeShifts(
@@ -422,12 +439,20 @@ function computeExplodeShifts(
 
   if (directive.mode === 'radial') {
     const anchorKeys = new Set<string>();
-    const matchTargets = directive.from
-      ? matchExplodeFrom(directive.from, targets, allTargets, followerToLeader)
-      : targets;
-    if (directive.from && matchTargets.length === 0) {
-      errors.push(`Line ${directive.lineNo}: explode from="${directive.from}" did not match any solid body`);
-      return null;
+    let matchTargets: readonly ExplodeTargetBody[] = targets;
+    if (directive.from) {
+      const fromRes = matchExplodeFrom(directive.from, targets, allTargets, followerToLeader);
+      if (fromRes.ambiguousCandidates) {
+        errors.push(
+          `Line ${directive.lineNo}: explode from="${directive.from}" is ambiguous across multiple parts (candidates: ${fromRes.ambiguousCandidates.slice(0, 8).join(', ')}); use a qualified body ID`,
+        );
+        return null;
+      }
+      if (fromRes.matched.length === 0) {
+        errors.push(`Line ${directive.lineNo}: explode from="${directive.from}" did not match any solid body`);
+        return null;
+      }
+      matchTargets = fromRes.matched;
     }
     if (directive.from) {
       for (const m of matchTargets) anchorKeys.add(m.key);
@@ -488,7 +513,14 @@ function computeExplodeShifts(
   let c0: number;
 
   if (directive.from) {
-    const matched = matchExplodeFrom(directive.from, targets, allTargets, followerToLeader);
+    const fromRes = matchExplodeFrom(directive.from, targets, allTargets, followerToLeader);
+    if (fromRes.ambiguousCandidates) {
+      errors.push(
+        `Line ${directive.lineNo}: explode from="${directive.from}" is ambiguous across multiple parts (candidates: ${fromRes.ambiguousCandidates.slice(0, 8).join(', ')}); use a qualified body ID`,
+      );
+      return null;
+    }
+    const matched = fromRes.matched;
     if (matched.length === 0) {
       errors.push(`Line ${directive.lineNo}: explode from="${directive.from}" did not match any solid body`);
       return null;

@@ -98,6 +98,48 @@ function fmtSemanticSheetEdge(doc: StudioDoc, parent: BodyRef, rawEdge: string):
   return `edge=${JSON.stringify(rawEdge)}`;
 }
 
+const CONNECTOR_OPENING_HANDLE_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
+
+interface ConnectorOpeningDecompileState {
+  readonly handleByNode: Map<number, string>;
+  readonly usedHandles: Set<string>;
+}
+
+const connectorOpeningStateByScope = new WeakMap<Map<number, string>, ConnectorOpeningDecompileState>();
+
+function getConnectorOpeningState(bodyIdOfNode: Map<number, string>): ConnectorOpeningDecompileState {
+  let state = connectorOpeningStateByScope.get(bodyIdOfNode);
+  if (!state) {
+    state = { handleByNode: new Map(), usedHandles: new Set() };
+    connectorOpeningStateByScope.set(bodyIdOfNode, state);
+  }
+  return state;
+}
+
+function hasInterveningModifierBeforeConnectorBody(nodes: readonly ModelNode[], openingIdx: number): boolean {
+  let maxBodyIdx = -1;
+  for (let j = openingIdx + 1; j < nodes.length; j++) {
+    const n = nodes[j];
+    if (n?.kind === 'connector-body' && n.opening === openingIdx && j > maxBodyIdx) {
+      maxBodyIdx = j;
+    }
+  }
+  if (maxBodyIdx < 0) return false;
+  const derivedFromOpening = new Set<number>([openingIdx]);
+  for (let k = openingIdx + 1; k < maxBodyIdx; k++) {
+    const n = nodes[k];
+    if (!n) continue;
+    const pNode = 'parent' in n && n.parent && typeof n.parent === 'object' && 'node' in n.parent
+      ? (n.parent as { node: number }).node
+      : undefined;
+    if (pNode !== undefined && derivedFromOpening.has(pNode)) {
+      derivedFromOpening.add(k);
+      if (n.kind !== 'translate' && n.kind !== 'rotate') return true;
+    }
+  }
+  return false;
+}
+
 function fmtMemberArg(parent: BodyRef): string {
   if (typeof parent.side === 'string' && parent.side.startsWith('part')) {
     const n = Number(parent.side.slice(4));
@@ -196,10 +238,22 @@ export function tryDecompileEnclosureSheetFrameNode(
     const row = doc.connectors?.rows.find((r) => r.id === node.row);
     if (!row) return false;
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    const connState = getConnectorOpeningState(bodyIdOfNode);
+    let emitName = row.name;
+    if (row.name && CONNECTOR_OPENING_HANDLE_RE.test(row.name) && !connState.usedHandles.has(row.name)) {
+      connState.handleByNode.set(i, row.name);
+      connState.usedHandles.add(row.name);
+    } else if (hasInterveningModifierBeforeConnectorBody(ctx.nodes, i)) {
+      let synth = `conn_op_${i}`;
+      while (connState.usedHandles.has(synth)) synth = `${synth}_1`;
+      connState.handleByNode.set(i, synth);
+      connState.usedHandles.add(synth);
+      emitName = synth;
+    }
     const parts = [
       `connector_opening ${parentId}`,
       `row=${JSON.stringify(row.id)}`,
-      row.name ? `name=${JSON.stringify(row.name)}` : '',
+      emitName ? `name=${JSON.stringify(emitName)}` : '',
       `shape=${row.opening.shape}`,
       `w=${fmtNum(row.opening.width)}`,
       `h=${fmtNum(row.opening.height)}`,
@@ -219,7 +273,8 @@ export function tryDecompileEnclosureSheetFrameNode(
   }
 
   if (node.kind === 'connector-body') {
-    const openingId = bodyIdOfNode.get(node.opening);
+    const connState = getConnectorOpeningState(bodyIdOfNode);
+    const openingId = connState.handleByNode.get(node.opening) ?? bodyIdOfNode.get(node.opening);
     if (!openingId) return false;
     const { terminalIdx, rot, at } = foldTransformChain(i);
     const { id, suffix } = lookSuffixFor(terminalIdx);

@@ -4,8 +4,10 @@ import { tokenizeStatement } from '../parser/lexer.js';
 import { resolveStatementForLine, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import type { SourceLine } from './types.js';
 import {
+  applyMaterialOverrideToLine,
   applyVariantToPartitioned,
   FORBIDDEN_VARIANT_NAMES,
+  matchVariantBodyDecl,
   type PartitionedVariantTargets,
   type VariantBlock,
   type VariantMaterialOverride,
@@ -24,12 +26,6 @@ export type {
 const VARIANT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const MATERIAL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const TARGET_PATH_RE = /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*$/;
-const VARIANT_BODY_DECL_VERBS: ReadonlySet<string> = new Set([
-  'box', 'cylinder', 'sphere', 'cone', 'torus', 'wedge', 'prism', 'capsule', 'tube', 'plate', 'beam',
-  'extrude', 'revolve', 'sweep', 'loft', 'mirror', 'pattern', 'gear', 'rack', 'bearing', 'bolt',
-  'nut', 'washer', 'spring', 'oring', 'pipe', 'flange', 'profile',
-]);
-const MATERIAL_KV_REPLACE_RE = /(\bmaterial\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s:]+)/i;
 
 export interface ExtractedVariantsResult {
   readonly variants: Map<string, VariantBlock>;
@@ -345,21 +341,11 @@ function matchTargetStatement(text: string): { targetId: string; isPartHeader: b
     const partName = parseHyphenatedIdHead(head.rest.slice(0, -1).trimEnd());
     if (partName) return { targetId: partName.name, isPartHeader: true };
   }
-  if (VARIANT_BODY_DECL_VERBS.has(head.verb) && head.rest) {
-    const bodyName = parseHyphenatedIdHead(head.rest);
-    if (bodyName) return { targetId: bodyName.name, isPartHeader: false };
+  const bodyId = matchVariantBodyDecl(text);
+  if (bodyId) {
+    return { targetId: bodyId, isPartHeader: false };
   }
   return null;
-}
-
-function applyMaterialOverrideToLine(text: string, materialName: string, isPartHeader: boolean): string {
-  if (MATERIAL_KV_REPLACE_RE.test(text)) {
-    return text.replace(MATERIAL_KV_REPLACE_RE, `$1${materialName}`);
-  }
-  if (isPartHeader && text.endsWith(':')) {
-    return `${text.slice(0, -1).trimEnd()} material=${materialName}:`;
-  }
-  return `${text} material=${materialName}`;
 }
 
 /**
@@ -586,16 +572,24 @@ export function emitDecompiledVariants(
  */
 export function finalizeDecompiledVariants(lines: string[]): string[] {
   const targets = new Set<string>();
+  const partBodyCounts = new Map<string, number>();
   let inVariant = false;
   let inSubassembly = false;
+  let activePartName: string | null = null;
   for (const ln of lines) {
-    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; inSubassembly = false; continue; }
+    if (/^variant\s+\S+\s*:$/.test(ln)) { inVariant = true; inSubassembly = false; activePartName = null; continue; }
     if (inVariant && /^\s/.test(ln)) continue;
     inVariant = false;
     if (/^\s/.test(ln)) {
       if (inSubassembly) {
         const subPlace = parsePlaceHead(ln.trim(), true);
         if (subPlace?.leadingAlias) targets.add(subPlace.leadingAlias);
+      } else if (activePartName) {
+        const bodyId = matchVariantBodyDecl(ln.trim());
+        if (bodyId) {
+          targets.add(`${activePartName}.${bodyId}`);
+          partBodyCounts.set(bodyId, (partBodyCounts.get(bodyId) ?? 0) + 1);
+        }
       }
       continue;
     }
@@ -604,16 +598,21 @@ export function finalizeDecompiledVariants(lines: string[]): string[] {
       ? parseHyphenatedIdHead(ln.endsWith(':') ? head.rest.slice(0, -1).trimEnd() : head.rest)
       : null;
     inSubassembly = Boolean(subName);
+    activePartName = null;
     if (subName) {
       targets.add(subName.name);
     } else if (head.verb !== 'place') {
       const targetStmt = matchTargetStatement(ln);
       if (targetStmt) {
         targets.add(targetStmt.targetId);
+        if (targetStmt.isPartHeader) activePartName = targetStmt.targetId;
       }
     }
     const placeHead = parsePlaceHead(ln, true);
     if (placeHead?.leadingAlias) targets.add(placeHead.leadingAlias);
+  }
+  for (const [bodyId, count] of partBodyCounts) {
+    if (count === 1) targets.add(bodyId);
   }
   inVariant = false;
   return lines.map((ln) => {

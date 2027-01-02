@@ -3905,3 +3905,79 @@ test('B6 sketch regressions (#6490, #6552): analytic arc preservation on project
   assert.equal(v6552.ok, true, `#6552 failed: ${v6552.errors.join('; ')}`);
   assert.equal(v6552.roundTripVolRelErr, 0);
 });
+
+test('#6704: top-level sketch declared after place <part> as <id> resolves project <id>.<face|bore> in source order', () => {
+  // 1. Exact #6704 repro: top-level sketch after `place p as host_1` projects `host_1.top`
+  const srcFace = [
+    'part p:',
+    '  box hb size=[60, 40, 10] anchor=base',
+    'place p as host_1 at=[0, 0, 0]',
+    'sketch s on xy at=[0, 0, 11]:',
+    '  project host_1.top',
+    'extrude g from s depth=2',
+  ].join('\n');
+  const rFace = compileBarocad(srcFace);
+  assert.equal(rFace.ok, true, rFace.ok ? '' : rFace.errors.join('; '));
+  if (rFace.ok) {
+    assert.equal(rFace.evaluatedBodyCount, 2);
+    const gBody = rFace.evalResult.bodies.find((b) => rFace.doc.bodies?.[b.key]?.name === 'g');
+    assert.ok(gBody, 'expected projected extrude body g');
+    assert.ok(Math.abs((gBody.volume ?? 0) - 60 * 40 * 2) <= 1e-1, `expected g volume 4800, got ${gBody.volume}`);
+  }
+  const fpFace = verifyBarocadRoundTripFixedPoint(srcFace, { strictBrep: true });
+  assert.equal(fpFace.ok, true, fpFace.errors.join('; '));
+
+  // 2. Projecting cylindrical bore (`host_1.bore_1`) + subsequent `place cap on g.top` + pre-place top body preserved
+  const srcInterleaved = [
+    'box base_pad size=[80, 60, 4] anchor=base at=[0, 0, -4]',
+    'part p:',
+    '  box hb size=[60, 40, 10] anchor=base',
+    '  hole hb d=10 through=true at=[12, 0, 5]',
+    'place p as host_1 on base_pad.top',
+    'sketch s on xy at=[0, 0, 11]:',
+    '  project host_1.bore_1',
+    'extrude pin from s depth=12',
+    'part cap:',
+    '  box c size=[14, 14, 4] anchor=base',
+    'place cap as cap_1 on pin.top',
+    'fillet base_pad r=1 edges=top',
+  ].join('\n');
+  const rInter = compileBarocad(srcInterleaved);
+  assert.equal(rInter.ok, true, rInter.ok ? '' : rInter.errors.join('; '));
+  if (rInter.ok) {
+    assert.equal(rInter.evaluatedBodyCount, 4);
+    const pinBody = rInter.evalResult.bodies.find((b) => rInter.doc.bodies?.[b.key]?.name === 'pin');
+    assert.ok(pinBody, 'expected projected bore pin');
+    const expectPinVol = Math.PI * 5 * 5 * 12;
+    assert.ok(Math.abs((pinBody.volume ?? 0) - expectPinVol) <= 1e-1, `pin vol=${pinBody.volume} vs ${expectPinVol}`);
+  }
+  const fpInter = verifyBarocadRoundTripFixedPoint(srcInterleaved, { strictBrep: true });
+  assert.equal(fpInter.ok, true, fpInter.errors.join('; '));
+
+  // 3. Top-level sketch declared AFTER unplaced part also resolves `project p.top`
+  const srcUnplaced = [
+    'part p:',
+    '  box hb size=[40, 30, 8] anchor=base',
+    'sketch s on xy at=[0, 0, 10]:',
+    '  project p.top',
+    'extrude g from s depth=3',
+  ].join('\n');
+  const rUnplaced = compileBarocad(srcUnplaced);
+  assert.equal(rUnplaced.ok, true, rUnplaced.ok ? '' : rUnplaced.errors.join('; '));
+  if (rUnplaced.ok) assert.equal(rUnplaced.evaluatedBodyCount, 2);
+
+  // 4. Negative guard: top-level sketch declared BEFORE `place p as host_1` must still reject forward projection
+  const srcBefore = [
+    'part p:',
+    '  box hb size=[60, 40, 10] anchor=base',
+    'sketch s on xy at=[0, 0, 11]:',
+    '  project host_1.top',
+    'extrude g from s depth=2',
+    'place p as host_1 at=[0, 0, 0]',
+  ].join('\n');
+  const rBefore = compileBarocad(srcBefore);
+  assert.equal(rBefore.ok, false, 'sketch declared before place must fail forward project');
+  if (!rBefore.ok) {
+    assert.match(rBefore.errors.join('\n'), /unknown body or placed part "host_1"/i);
+  }
+});

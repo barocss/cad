@@ -19,7 +19,7 @@ import {
   type PartitionedBarocadSource,
 } from './programPartition.js';
 import type {
-  GeometryScopeSpec, PlaceStatement, ScopeTransformFrame,
+  GeometryScopeSpec, PlaceStatement, PlacementEntry, ScopeTransformFrame,
   SourceLine, SubassemblyTemplate,
 } from './types.js';
 
@@ -100,10 +100,16 @@ interface RawRepeatSeed {
   readonly indices: readonly number[];
 }
 
+export interface DeferredTopLevelBlock {
+  readonly lineNo: number;
+  readonly lines: readonly SourceLine[];
+}
+
 export interface AssemblyInstantiateHooks extends PlaceOnResolutionHooks {
   readonly anchorsOut?: Map<string, BarocadAnchorSpec>;
   readonly ignoreMissingMaterials?: boolean;
   readonly validateSubassemblyAnchors?: boolean;
+  readonly deferredTopBlocks?: readonly DeferredTopLevelBlock[];
   readonly onPartPose?: (
     partName: string,
     instancePrefix: string,
@@ -514,7 +520,107 @@ export function instantiateAssemblyAndRepeats(
     throw new Error(`Unknown part "${targetName}" (no matching part or subassembly) in place statement`);
   };
 
+  const runPlacementEntry = (
+    entry: PlacementEntry,
+    placeCounts: Map<string, number>,
+    topUsedIds: Set<string>,
+    topPlacedTargets: Map<string, string>,
+  ): void => {
+    if (entry.kind === 'place') {
+      try {
+        const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
+        const plAt = resolvePlaceOnAt(entry, resolvePlaceAt(entry.atRaw), plRot, env, topPlacedTargets, hooks);
+        const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, instanceCap);
+        for (const ep of expanded) {
+          try {
+            const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
+            instantiateTarget(ep.partName, ep.instanceId, ep.rot, ep.at, plLook, [], ep.lineNo, true, ep.mirror, ep.projectBase);
+            topPlacedTargets.set(ep.instanceId, ep.instanceId);
+            topPlacedTargets.set(ep.partName, ep.instanceId);
+          } catch (err) {
+            if (err instanceof AssemblyBudgetError) throw err;
+            pushUniqueError(`Line ${ep.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      } catch (err) {
+        if (err instanceof AssemblyBudgetError) throw err;
+        pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    } else {
+      try {
+        const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, placeCounts, topUsedIds);
+        for (const up of unrolled) {
+          try {
+            const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
+            instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo, true, up.mirror, up.projectBase);
+          } catch (err) {
+            if (err instanceof AssemblyBudgetError) throw err;
+            pushUniqueError(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        }
+      } catch (err) {
+        if (err instanceof AssemblyBudgetError) throw err;
+        pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  };
+
   try {
+    const deferredTopBlocks = hooks?.deferredTopBlocks;
+    if (deferredTopBlocks && deferredTopBlocks.length > 0) {
+      // #6704: Interleave post-assembly top-level geometry/sketch blocks with unplaced templates
+      // and placements in source line order so `project <placedId>.<face>` sees prior placements.
+      const placeCounts = new Map<string, number>();
+      const topUsedIds = new Set<string>(partsList);
+      const topPlacedTargets = new Map<string, string>();
+      type ScheduledItem =
+        | { readonly kind: 'part'; readonly lineNo: number; readonly order: number; readonly part: (typeof partOrder)[number] }
+        | { readonly kind: 'sub'; readonly lineNo: number; readonly order: number; readonly sub: (typeof subassemblyOrder)[number] }
+        | { readonly kind: 'entry'; readonly lineNo: number; readonly order: number; readonly entry: PlacementEntry }
+        | { readonly kind: 'top'; readonly lineNo: number; readonly order: number; readonly block: DeferredTopLevelBlock };
+      const schedule: ScheduledItem[] = [];
+      let order = 0;
+      for (const part of partOrder) {
+        if (placedNames.has(part.name)) continue;
+        topUsedIds.add(part.name);
+        schedule.push({ kind: 'part', lineNo: part.lineNo, order: order++, part });
+      }
+      for (const sub of subassemblyOrder) {
+        if (placedNames.has(sub.name)) continue;
+        topUsedIds.add(sub.name);
+        schedule.push({ kind: 'sub', lineNo: sub.lineNo, order: order++, sub });
+      }
+      for (const entry of placementEntries) {
+        schedule.push({ kind: 'entry', lineNo: entry.lineNo, order: order++, entry });
+      }
+      for (const block of deferredTopBlocks) {
+        schedule.push({ kind: 'top', lineNo: block.lineNo, order: order++, block });
+      }
+      schedule.sort((a, b) => (a.lineNo - b.lineNo) || (a.order - b.order));
+      for (const item of schedule) {
+        if (item.kind === 'part') {
+          try {
+            instantiateTarget(item.part.name, item.part.name, [0, 0, 0], [0, 0, 0], {}, [], item.part.lineNo);
+          } catch (err) {
+            if (err instanceof AssemblyBudgetError) throw err;
+            pushUniqueError(`Line ${item.part.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        } else if (item.kind === 'sub') {
+          try {
+            instantiateTarget(item.sub.name, item.sub.name, [0, 0, 0], [0, 0, 0], {}, [], item.sub.lineNo);
+          } catch (err) {
+            if (err instanceof AssemblyBudgetError) throw err;
+            pushUniqueError(`Line ${item.sub.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+          }
+        } else if (item.kind === 'entry') {
+          runPlacementEntry(item.entry, placeCounts, topUsedIds, topPlacedTargets);
+        } else {
+          emitScope(item.block.lines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] });
+        }
+      }
+      return;
+    }
+
     for (const part of partOrder) {
       if (placedNames.has(part.name)) continue;
       try {
@@ -539,43 +645,7 @@ export function instantiateAssemblyAndRepeats(
     const topUsedIds = new Set<string>(partsList);
     const topPlacedTargets = new Map<string, string>();
     for (const entry of placementEntries) {
-      if (entry.kind === 'place') {
-        try {
-          const plRot = parseAngleVec3(entry.rotRaw, env, [0, 0, 0], 'place rot');
-          const plAt = resolvePlaceOnAt(entry, resolvePlaceAt(entry.atRaw), plRot, env, topPlacedTargets, hooks);
-          const expanded = expandPlaceStatement(entry, plAt, plRot, env, placeCounts, topUsedIds, instanceCap);
-          for (const ep of expanded) {
-            try {
-              const plLook = resolveTemplateMaterial(ep, `place "${ep.partName}"`);
-              instantiateTarget(ep.partName, ep.instanceId, ep.rot, ep.at, plLook, [], ep.lineNo, true, ep.mirror, ep.projectBase);
-              topPlacedTargets.set(ep.instanceId, ep.instanceId);
-              topPlacedTargets.set(ep.partName, ep.instanceId);
-            } catch (err) {
-              if (err instanceof AssemblyBudgetError) throw err;
-              pushUniqueError(`Line ${ep.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-            }
-          }
-        } catch (err) {
-          if (err instanceof AssemblyBudgetError) throw err;
-          pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      } else {
-        try {
-          const unrolled = unrollRepeatBlock(entry as NestedRepeatBlock, placeCounts, topUsedIds);
-          for (const up of unrolled) {
-            try {
-              const plLook = resolveTemplateMaterial(up, `place "${up.partName}"`);
-              instantiateTarget(up.partName, up.instanceId, up.rot, up.at, plLook, [], up.lineNo, true, up.mirror, up.projectBase);
-            } catch (err) {
-              if (err instanceof AssemblyBudgetError) throw err;
-              pushUniqueError(`Line ${up.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-            }
-          }
-        } catch (err) {
-          if (err instanceof AssemblyBudgetError) throw err;
-          pushUniqueError(`Line ${entry.lineNo}: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
+      runPlacementEntry(entry, placeCounts, topUsedIds, topPlacedTargets);
     }
   } catch (err) {
     if (err instanceof AssemblyBudgetError) {
