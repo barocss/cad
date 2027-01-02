@@ -29,6 +29,8 @@ export interface Token {
   readonly value: string;
   readonly line: number;
   readonly col: number;
+  /** Exact source character length (populated on string tokens so escaped quotes preserve column math). */
+  readonly rawLength?: number;
 }
 
 export class LexError extends Error {
@@ -89,7 +91,11 @@ function readStringToken(src: string, start: number, line: number, col: number):
       continue;
     }
     if (ch === quote) {
-      return { token: { kind: 'string', value, line, col }, next: i + 1, nextCol: c + 1 };
+      return {
+        token: { kind: 'string', value, line, col, rawLength: i + 1 - start },
+        next: i + 1,
+        nextCol: c + 1,
+      };
     }
     value += ch;
     i++;

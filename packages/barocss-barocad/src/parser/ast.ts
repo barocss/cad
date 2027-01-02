@@ -32,8 +32,8 @@ export interface RecordEntry {
 }
 
 export type StatementArg =
-  | { readonly kind: 'positional'; readonly value: ValueExpr }
-  | { readonly kind: 'kv'; readonly key: string; readonly value: ValueExpr; readonly line: number; readonly col: number };
+  | { readonly kind: 'positional'; readonly value: ValueExpr; readonly commaBefore?: boolean }
+  | { readonly kind: 'kv'; readonly key: string; readonly value: ValueExpr; readonly line: number; readonly col: number; readonly commaBefore?: boolean };
 
 export interface Statement {
   readonly command: string;

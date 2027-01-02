@@ -87,14 +87,15 @@ function collectBlockIssues(statements: readonly Statement[], out: LintIssue[], 
       for (const issue of stmtIssues) out.push(issue);
     }
     if (stmt.body) {
+      const lowerCmd = stmt.command.toLowerCase();
       const childIsNonModeling =
-        stmt.command === 'sketch' ||
-        stmt.command === 'render' ||
-        stmt.command === 'tour' ||
-        stmt.command === 'study' ||
-        stmt.command === 'variant' ||
-        stmt.command === 'hole' ||
-        stmt.command === 'region';
+        lowerCmd === 'sketch' ||
+        lowerCmd === 'render' ||
+        lowerCmd === 'tour' ||
+        lowerCmd === 'study' ||
+        lowerCmd === 'variant' ||
+        lowerCmd === 'hole' ||
+        lowerCmd === 'region';
       collectBlockIssues(stmt.body, out, inSketchOrBlock || childIsNonModeling);
     }
   }

@@ -157,6 +157,13 @@ export {
 } from './parser/ast.js';
 export { parse, parseStatement, statementKvToStrings, valueExprToRaw } from './parser/parse.js';
 export {
+  formatProgram,
+  formatScript,
+  formatStatement,
+  formatValueExpr,
+  type FormatOptions,
+} from './parser/format.js';
+export {
   lintScript,
   validateStatement,
   type LintIssue,
