@@ -1849,6 +1849,81 @@ hollow_fill fluid tank=res_tank wall=2.5 fill_ratio=0.6 clearance=0.5
     assert.equal(analyzeBarocadAssemblyClearance(cPlain).hasInterference, false);
   }
 
+  // 3b. #6589: hollow_fill omitting `wall=` inherits upstream `shell t=` (including vertical fillets, param `t`, uniform `scale`, post-shell `hole`, and tilted cylinder) with 0 mm^3 interference.
+  for (const [label, src] of [
+    [
+      'vertical_fillet_explicit_corner_r',
+      'box tank size=[56, 44, 34] at=[-12, -26, 21]\nfillet tank r=6 edges=vertical\nshell tank t=3.0 open=top\nhollow_fill coolant tank=tank fill_ratio=0.65 clearance=0.0 corner_r=3.0',
+    ],
+    [
+      'vertical_fillet_inferred_corner_r',
+      'box tank size=[56, 44, 34] at=[-12, -26, 21]\nfillet tank r=6 edges=vertical\nshell tank t=3.0 open=top\nhollow_fill coolant tank=tank fill_ratio=0.65 clearance=0.0',
+    ],
+    [
+      'parametric_shell_thickness',
+      'param wt = 4.0\nbox tank size=[60, 50, 40]\nshell tank t=wt open=top\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'uniform_scaled_shell',
+      'box tank size=[30, 25, 20] at=[0, 0, 10]\nshell tank t=2.0 open=top\nscale tank factor=2.0\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_then_hole',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=3.5 open=top\nhole tank d=6 at=[0, 0, 34] axis=y depth=10\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'tilted_cyl_shell',
+      'cylinder tank d=40 h=60 axis=x at=[0, 0, 25]\nshell tank t=3.5 open=front\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'nonuniform_scale_after_shell',
+      'box tank size=[40, 40, 40] at=[0, 0, 20]\nshell tank t=3.0 open=top\nscale tank x=2 y=1 z=1\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_walls_thick_floor',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=2.5 floor_t=6.0 open=top\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_walls_thick_sides',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=5.0 floor_t=2.0 open=top\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_scale_mirror',
+      'box tank size=[30, 25, 20] at=[20, 0, 10]\nshell tank t=2.0 open=top\nscale tank factor=2.0\nmirror tank2 from tank across yz keep=false\nhollow_fill coolant tank=tank2 fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'scaled_upright_cyl',
+      'cylinder tank d=20 h=30 at=[0, 0, 15]\nshell tank t=2.0 open=top\nscale tank factor=2.0\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'holed_upright_cyl',
+      'cylinder tank d=40 h=50 at=[0, 0, 25]\nshell tank t=3.5 open=top\nhole tank d=6 at=[0, 0, 42] axis=y depth=10\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'tilted_scaled_cyl',
+      'cylinder tank d=20 h=30 axis=x at=[0, 0, 15]\nshell tank t=2.0 open=front\nscale tank factor=2.0\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_then_union_lug',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=3.5 open=top\nbox lug size=[8, 8, 8] at=[34, 0, 36]\nunion tank lug\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+  ] as const) {
+    const res = compileBarocad(src);
+    assert.equal(res.ok, true, `[#6589 ${label}] compile failed: ${res.ok ? '' : res.errors.join('; ')}`);
+    if (!res.ok) continue;
+    const clr = analyzeBarocadAssemblyClearance(res);
+    assert.equal(clr.hasInterference, false, `[#6589 ${label}] unexpected interference: ${JSON.stringify(clr.overlappingPairs)}`);
+    assert.equal(clr.totalInterferenceVolumeMm3, 0, `[#6589 ${label}] non-zero interference: ${clr.totalInterferenceVolumeMm3}`);
+  }
+  // Explicit `wall=` still overrides upstream `shell t=`
+  const overrideRes = compileBarocad('box tank size=[60, 50, 40]\nshell tank t=3.0 open=top\nhollow_fill coolant tank=tank wall=4.0 fill_ratio=0.5 clearance=0.0');
+  assert.equal(overrideRes.ok, true, overrideRes.ok ? '' : overrideRes.errors.join('; '));
+  if (overrideRes.ok) {
+    const clr = analyzeBarocadAssemblyClearance(overrideRes);
+    assert.equal(clr.hasInterference, false);
+    assert.ok(clr.minClearanceMm !== null && clr.minClearanceMm >= 0.95, `expected ~1.0 mm gap from explicit wall=4 over t=3, got ${clr.minClearanceMm}`);
+  }
+
   // 4. Vertical cylindrical sight-glass tank + hollow_fill matches exact closed-form cylinder volume.
   const cylSrc = `
 material sight_glass base="#e0f2fe" transmission=0.8 ior=1.5

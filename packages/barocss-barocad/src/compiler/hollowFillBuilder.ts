@@ -99,9 +99,50 @@ interface TankFrameInfo {
   readonly rot: Mat3;
   readonly offset: readonly [number, number, number];
   readonly rotZDeg: number;
+  readonly scaleFactor: number;
+  readonly hasMirror: boolean;
+  readonly hasNonUniformScale: boolean;
   readonly isUpright: boolean;
   readonly isPureZRotation: boolean;
   readonly isVerticalCylinder: boolean;
+}
+
+function scaleFactorsOf(n: Extract<ModelNode, { kind: 'scale' }>): {
+  readonly sx: number;
+  readonly sy: number;
+  readonly sz: number;
+  readonly uniform: number | null;
+  readonly maxScale: number | null;
+} {
+  const sx = n.scaleX ?? n.factor;
+  const sy = n.scaleY ?? n.factor;
+  const sz = n.scaleZ ?? n.factor;
+  if (!(Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(sz) && sx > 0 && sy > 0 && sz > 0)) {
+    return { sx, sy, sz, uniform: null, maxScale: null };
+  }
+  const uniform = Math.abs(sx - sy) <= 1e-6 && Math.abs(sx - sz) <= 1e-6 ? sx : null;
+  return { sx, sy, sz, uniform, maxScale: Math.max(sx, sy, sz) };
+}
+
+function nextTankAncestorNode(n: ModelNode): number | null {
+  if (
+    n.kind === 'fillet' ||
+    n.kind === 'chamfer' ||
+    n.kind === 'translate' ||
+    n.kind === 'rotate' ||
+    n.kind === 'hole' ||
+    n.kind === 'difference' ||
+    n.kind === 'rib'
+  ) {
+    return n.parent.node;
+  }
+  if (n.kind === 'mirror' && !n.keep) {
+    return n.parent.node;
+  }
+  if (n.kind === 'union') {
+    return n.left.node;
+  }
+  return null;
 }
 
 function analyzeTankFrame(
@@ -117,11 +158,50 @@ function analyzeTankFrame(
   let oy = 0;
   let oz = 0;
   let rotZDeg = 0;
+  let scaleFactor = 1;
+  let hasMirror = false;
+  let hasNonUniformScale = false;
   let isPureZRotation = true;
   while (cur >= 0 && cur < nodes.length && !visited.has(cur)) {
     visited.add(cur);
     const n = nodes[cur];
-    if (n.kind === 'shell' || n.kind === 'fillet' || n.kind === 'chamfer') {
+    if (
+      n.kind === 'shell' ||
+      n.kind === 'shell-walls' ||
+      n.kind === 'fillet' ||
+      n.kind === 'chamfer' ||
+      n.kind === 'hole' ||
+      n.kind === 'difference' ||
+      n.kind === 'rib'
+    ) {
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'union') {
+      cur = n.left.node;
+      continue;
+    }
+    if (n.kind === 'mirror' && !n.keep) {
+      hasMirror = true;
+      cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'scale') {
+      const sf = scaleFactorsOf(n);
+      if (sf.uniform !== null) {
+        const s = sf.uniform;
+        const piv: Vec3 = n.pivot
+          ? [resolveDimNumber(n.pivot[0], paramEnv), resolveDimNumber(n.pivot[1], paramEnv), resolveDimNumber(n.pivot[2], paramEnv)]
+          : [0, 0, 0];
+        const rDp = matVec3(rot, [(1 - s) * piv[0], (1 - s) * piv[1], (1 - s) * piv[2]]);
+        ox += scaleFactor * rDp[0];
+        oy += scaleFactor * rDp[1];
+        oz += scaleFactor * rDp[2];
+        scaleFactor *= s;
+        cur = n.parent.node;
+        continue;
+      }
+      hasNonUniformScale = true;
       cur = n.parent.node;
       continue;
     }
@@ -132,9 +212,9 @@ function analyzeTankFrame(
         resolveDimNumber(n.offset[2], paramEnv),
       ];
       const rOff = matVec3(rot, off);
-      ox += rOff[0];
-      oy += rOff[1];
-      oz += rOff[2];
+      ox += scaleFactor * rOff[0];
+      oy += scaleFactor * rOff[1];
+      oz += scaleFactor * rOff[2];
       cur = n.parent.node;
       continue;
     }
@@ -160,9 +240,9 @@ function analyzeTankFrame(
           : [0, 0, 0];
         const rPiv = matVec3(rn, piv);
         const rDp = matVec3(rot, [piv[0] - rPiv[0], piv[1] - rPiv[1], piv[2] - rPiv[2]]);
-        ox += rDp[0];
-        oy += rDp[1];
-        oz += rDp[2];
+        ox += scaleFactor * rDp[0];
+        oy += scaleFactor * rDp[1];
+        oz += scaleFactor * rDp[2];
         rot = matMul3(rot, rn);
       }
       cur = n.parent.node;
@@ -178,13 +258,21 @@ function analyzeTankFrame(
       const zWorldZ = totalRot[8];
       const isUpright = Math.abs(zWorldZ) >= 1 - 1e-4;
       const skNormal = sk.plane?.normal ?? [0, 0, 1];
-      const isVerticalCylinder = isUpright && isPureZRotation && Math.abs(skNormal[2]) > 0.99 && sk.profile === 'circle';
+      const isVerticalCylinder =
+        !hasNonUniformScale &&
+        isUpright &&
+        isPureZRotation &&
+        Math.abs(skNormal[2]) > 0.99 &&
+        sk.profile === 'circle';
       return {
         rootIdx: cur,
         root: n,
         rot,
         offset: [ox, oy, oz],
         rotZDeg,
+        scaleFactor,
+        hasMirror,
+        hasNonUniformScale,
         isUpright,
         isPureZRotation,
         isVerticalCylinder,
@@ -203,6 +291,9 @@ function analyzeTankFrame(
       rot: IDENTITY_MAT3,
       offset: [0, 0, 0],
       rotZDeg: 0,
+      scaleFactor: 1,
+      hasMirror,
+      hasNonUniformScale,
       isUpright: true,
       isPureZRotation: true,
       isVerticalCylinder: false,
@@ -211,14 +302,66 @@ function analyzeTankFrame(
   throw new Error(`hollow_fill could not resolve geometry frame for tank "${tankId}"`);
 }
 
+function detectTankWallThickness(
+  ctx: SliceEvaluatorContext,
+  tankRec: BodyRecord,
+): number | null {
+  const visited = new Set<number>();
+  let cur = tankRec.nodeIdx;
+  let scaleFactor = 1;
+  let sawScale = false;
+  while (cur >= 0 && cur < ctx.nodes.length && !visited.has(cur)) {
+    visited.add(cur);
+    const n = ctx.nodes[cur];
+    if (n.kind === 'shell') {
+      const t = resolveDimNumber(n.thickness, ctx.paramEnv) * scaleFactor;
+      if (Number.isFinite(t) && t > 0) return t;
+      return null;
+    }
+    if (n.kind === 'shell-walls') {
+      let maxWall = 0;
+      for (const v of Object.values(n.walls)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > maxWall) maxWall = v;
+      }
+      const t = maxWall * scaleFactor;
+      return Number.isFinite(t) && t > 0 ? t : null;
+    }
+    if (n.kind === 'thicken') {
+      const t = Math.abs(resolveDimNumber(n.thickness, ctx.paramEnv)) * scaleFactor;
+      if (Number.isFinite(t) && t > 0) return t;
+      return null;
+    }
+    if (n.kind === 'scale') {
+      const sf = scaleFactorsOf(n);
+      if (sf.maxScale === null) return null;
+      // For non-uniform scale, use conservative max axis factor so the cavity never penetrates the thickest wall.
+      scaleFactor *= sf.uniform ?? sf.maxScale;
+      sawScale = true;
+      cur = n.parent.node;
+      continue;
+    }
+    const next = nextTankAncestorNode(n);
+    if (next !== null) {
+      cur = next;
+      continue;
+    }
+    break;
+  }
+  if (!sawScale && typeof tankRec.shellThickness === 'number' && Number.isFinite(tankRec.shellThickness) && tankRec.shellThickness > 0) {
+    return tankRec.shellThickness;
+  }
+  return null;
+}
+
 function detectTankFilletInfo(ctx: SliceEvaluatorContext, tankNodeIdx: number): TankFilletInfo | null {
   const visited = new Set<number>();
   let cur = tankNodeIdx;
+  let scaleFactor = 1;
   while (cur >= 0 && cur < ctx.nodes.length && !visited.has(cur)) {
     visited.add(cur);
     const n = ctx.nodes[cur];
     if (n.kind === 'fillet') {
-      const radius = resolveDimNumber(n.radius, ctx.paramEnv);
+      const radius = resolveDimNumber(n.radius, ctx.paramEnv) * scaleFactor;
       if (radius <= 0) return null;
       if (!n.edges || n.edges.length === 0) {
         return { radius, hasBottom: true, hasVertical: true };
@@ -233,8 +376,20 @@ function detectTankFilletInfo(ctx: SliceEvaluatorContext, tankNodeIdx: number): 
       const hasVertical = filterTargetEdges(mesh, 'vertical').some((name) => wanted.has(name));
       return { radius, hasBottom, hasVertical };
     }
-    if (n.kind === 'shell' || n.kind === 'translate' || n.kind === 'rotate') {
+    if (n.kind === 'scale') {
+      const sf = scaleFactorsOf(n);
+      if (sf.uniform === null) return null;
+      scaleFactor *= sf.uniform;
       cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'shell' || n.kind === 'shell-walls') {
+      cur = n.parent.node;
+      continue;
+    }
+    const next = nextTankAncestorNode(n);
+    if (next !== null) {
+      cur = next;
       continue;
     }
     break;
@@ -266,7 +421,10 @@ export function emitHollowFillStatement(
   if (tankRec.consumed) {
     throw new Error(`Tank body "${tankId}" was already consumed before hollow_fill`);
   }
-  const wall = kv.wall !== undefined ? evalLengthExpr(kv.wall, env, 'hollow_fill wall') : 2.5;
+  const wall =
+    kv.wall !== undefined
+      ? evalLengthExpr(kv.wall, env, 'hollow_fill wall')
+      : (detectTankWallThickness(ctx, tankRec) ?? 2.5);
   if (!Number.isFinite(wall) || wall <= 0) {
     throw new Error(`hollow_fill wall must be a finite number > 0 (got ${wall})`);
   }
@@ -289,6 +447,11 @@ export function emitHollowFillStatement(
 
   // Horizontal / tilted tanks (axis=x, axis=y, arbitrary 3D orientation): construct exact cavity and clip by gravity -Z plane.
   if (!frame.isUpright) {
+    if (frame.hasMirror || frame.hasNonUniformScale) {
+      throw new Error(
+        `hollow_fill does not support mirrored or non-uniformly scaled tilted tank "${tankId}"`,
+      );
+    }
     if (frame.root.kind !== 'extrude') {
       throw new Error(`hollow_fill requires an extruded cylinder or box tank when non-upright ("${tankId}")`);
     }
@@ -298,7 +461,7 @@ export function emitHollowFillStatement(
         `hollow_fill non-upright tank "${tankId}" supports circle (cylinder) and rectangle (box) extrusions`,
       );
     }
-    const extHeight = Math.abs(resolveDimNumber(frame.root.height, ctx.paramEnv));
+    const extHeight = Math.abs(resolveDimNumber(frame.root.height, ctx.paramEnv)) * frame.scaleFactor;
     const tankSlice = ctx.evaluateTargetSlice(frame.rootIdx);
     if (!tankSlice.ok) {
       throw new Error(`Could not evaluate tank "${tankId}" for hollow_fill: ${tankSlice.errorMessage}`);
@@ -312,7 +475,7 @@ export function emitHollowFillStatement(
     let outW: number;
     let outD: number;
     if (isCyl) {
-      const rOut = resolveDimNumber(sk.radius, ctx.paramEnv);
+      const rOut = resolveDimNumber(sk.radius, ctx.paramEnv) * frame.scaleFactor;
       outW = 2 * rOut;
       outD = 2 * rOut;
     } else {
@@ -320,8 +483,8 @@ export function emitHollowFillStatement(
       const maxX2 = resolveDimNumber(sk.max[0], ctx.paramEnv);
       const minY2 = resolveDimNumber(sk.min[1], ctx.paramEnv);
       const maxY2 = resolveDimNumber(sk.max[1], ctx.paramEnv);
-      outW = Math.abs(maxX2 - minX2);
-      outD = Math.abs(maxY2 - minY2);
+      outW = Math.abs(maxX2 - minX2) * frame.scaleFactor;
+      outD = Math.abs(maxY2 - minY2) * frame.scaleFactor;
     }
     const inW = outW - 2 * inset;
     const inD = outD - 2 * inset;
@@ -335,7 +498,11 @@ export function emitHollowFillStatement(
     const rWorld = matMul3(frame.rot, sketchBasisMat3(sk.plane));
     const cLocal: Vec3 = [(bMinX + bMaxX) * 0.5, (bMinY + bMaxY) * 0.5, (bMinZ + bMaxZ) * 0.5];
     const rc = matVec3(frame.rot, cLocal);
-    const cWorld: [number, number, number] = [rc[0] + frame.offset[0], rc[1] + frame.offset[1], rc[2] + frame.offset[2]];
+    const cWorld: [number, number, number] = [
+      frame.scaleFactor * rc[0] + frame.offset[0],
+      frame.scaleFactor * rc[1] + frame.offset[1],
+      frame.scaleFactor * rc[2] + frame.offset[2],
+    ];
 
     // Closed-form world Z half-extent of the inner cavity along gravity axis [0, 0, 1].
     const rIn = Math.min(inW, inD) * 0.5;
@@ -436,13 +603,22 @@ export function emitHollowFillStatement(
 
   // Legacy upright Z-aligned tank fast path (single vertical extrusion with zero split node).
   const isCyl = frame.isVerticalCylinder;
-  const useLocalFrame = frame.root.kind === 'extrude' && frame.isPureZRotation;
+  const useLocalFrame =
+    frame.root.kind === 'extrude' &&
+    frame.isPureZRotation &&
+    !frame.hasMirror &&
+    !frame.hasNonUniformScale;
   const tankSlice = ctx.evaluateTargetSlice(useLocalFrame ? frame.rootIdx : tankRec.nodeIdx);
   if (!tankSlice.ok) {
     throw new Error(`Could not evaluate tank "${tankId}" for hollow_fill: ${tankSlice.errorMessage}`);
   }
-  const [minX, minY, minZ] = tankSlice.body.mesh.bounds.min;
-  const [maxX, maxY, maxZ] = tankSlice.body.mesh.bounds.max;
+  const boundScale = useLocalFrame ? frame.scaleFactor : 1;
+  const minX = tankSlice.body.mesh.bounds.min[0] * boundScale;
+  const minY = tankSlice.body.mesh.bounds.min[1] * boundScale;
+  const minZ = tankSlice.body.mesh.bounds.min[2] * boundScale;
+  const maxX = tankSlice.body.mesh.bounds.max[0] * boundScale;
+  const maxY = tankSlice.body.mesh.bounds.max[1] * boundScale;
+  const maxZ = tankSlice.body.mesh.bounds.max[2] * boundScale;
   if (![minX, minY, minZ, maxX, maxY, maxZ].every(Number.isFinite)) {
     throw new Error(`Tank "${tankId}" produced non-finite bounds in hollow_fill`);
   }
