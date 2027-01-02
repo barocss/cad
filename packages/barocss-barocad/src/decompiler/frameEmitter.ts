@@ -72,6 +72,8 @@ interface FrameDecompileContext {
     rot: [number, number, number];
     at: [number, number, number];
   };
+  readonly mirroredCloneSources?: ReadonlySet<number>;
+  readonly emitTrailingTransformIfNeeded?: (targetId: string, nodeIdx: number, lines: string[]) => void;
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
   readonly appearanceSuffixFor?: (idx: number, side?: 'solid' | `part${number}`) => string;
   readonly frameState?: FrameDecompileState;
@@ -180,6 +182,8 @@ export function tryDecompileFrameNode(
     bodyIdOfNode,
     foldTransformChain,
     peekTransformChain,
+    mirroredCloneSources,
+    emitTrailingTransformIfNeeded,
     lookSuffixFor,
     appearanceSuffixFor,
     frameState,
@@ -245,8 +249,11 @@ export function tryDecompileFrameNode(
   };
 
   if (node.kind === 'frame') {
+    const deferMirrorTf = Boolean(mirroredCloneSources?.has(i) && peekTransformChain && emitTrailingTransformIfNeeded);
     if (node.section.kind === 'tslot') {
-      const { terminalIdx, rot, at } = foldTransformChain(i);
+      const { terminalIdx, rot, at } = deferMirrorTf
+        ? { terminalIdx: peekTransformChain!(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] }
+        : foldTransformChain(i);
       let id: string;
       let suffix: string;
       if (node.segments.length > 1 && doc && nodes && usedIds) {
@@ -329,8 +336,9 @@ export function tryDecompileFrameNode(
         `bore=${fmtNum(numDim(sec.bore, params))}`,
         `corner=${corner}`,
       ].filter(Boolean);
-      const tfSuffix = tslotChildren.length > 0 ? '' : transformSuffix(rot, at);
+      const tfSuffix = deferMirrorTf || tslotChildren.length > 0 ? '' : transformSuffix(rot, at);
       lines.push(`${parts.join(' ')}${tfSuffix}${suffix}`);
+      if (deferMirrorTf) emitTrailingTransformIfNeeded!(id, i, lines);
       return true;
     }
     if (node.follows || node.bends?.length || node.overrides?.length || node.trims?.length) {
@@ -338,7 +346,9 @@ export function tryDecompileFrameNode(
     }
     const secArgs = formatFrameSectionArgs(node.section, params);
     if (!secArgs) return false;
-    const { terminalIdx, rot, at } = foldTransformChain(i);
+    const { terminalIdx, rot, at } = deferMirrorTf
+      ? { terminalIdx: peekTransformChain!(i).terminalIdx, rot: [0, 0, 0] as [number, number, number], at: [0, 0, 0] as [number, number, number] }
+      : foldTransformChain(i);
     let id: string;
     let suffix: string;
     if (node.segments.length > 1 && doc && nodes && usedIds) {
@@ -428,10 +438,11 @@ export function tryDecompileFrameNode(
     const cornerArg = cornerKind && cornerKind !== 'miter' ? ` corner=${cornerKind}` : '';
     const teeArg = node.corners?.tee ? ` tee=${node.corners.tee}` : '';
     const gapArg = node.corners?.gap !== undefined ? ` gap=${fmtNum(numDim(node.corners.gap, params, 0))}` : '';
-    const tfSuffix = frameChildren.length > 0 ? '' : transformSuffix(rot, at);
+    const tfSuffix = deferMirrorTf || frameChildren.length > 0 ? '' : transformSuffix(rot, at);
     lines.push(
       `frame ${id} path=[${ptsStr}]${segArg} ${secArgs}${cornerArg}${teeArg}${gapArg}${tfSuffix}${suffix}`,
     );
+    if (deferMirrorTf) emitTrailingTransformIfNeeded!(id, i, lines);
     return true;
   }
 

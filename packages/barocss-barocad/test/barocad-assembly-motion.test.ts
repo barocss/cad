@@ -5496,3 +5496,122 @@ test('#6714: variant suppress and override material= resolve part-scoped interna
   }
 });
 
+test('#6671 #6669: cutaway culling a clone, its seed, or a mirror keep=true branch keeps doc.bodies/evalResult parity and Stage 3 exact fixed point', () => {
+  const cases: readonly { readonly name: string; readonly src: string; readonly expectBodies: number; readonly expectVol: number }[] = [
+    {
+      name: '#6671 cutaway culls clone while seed survives',
+      src: [
+        'box base size=[100, 100, 10] at=[0, 0, 0]',
+        'cylinder st_1 r=4 h=10 at=[-20, -20, 10]',
+        'clone st_2 from st_1 at=[0, 40, 0]',
+        'cutaway plane=y offset=0 keep=negative',
+      ].join('\n'),
+      expectBodies: 2,
+      expectVol: 100 * 50 * 10 + Math.PI * 16 * 10,
+    },
+    {
+      name: '#6669 cutaway culls seed while clone survives',
+      src: [
+        'box chassis size=[100, 80, 10] at=[0, 0, 5]',
+        'box fin0 size=[10, 6, 15] at=[-40, -25, 17.5]',
+        'clone fin1 from fin0 at=[0, 25, 17.5]',
+        'cutaway plane=y offset=0 keep=positive',
+      ].join('\n'),
+      expectBodies: 2,
+      expectVol: 100 * 40 * 10 + 10 * 3 * 15,
+    },
+    {
+      name: '#6669 extended: seed + clone2 survive while clone1 is culled',
+      src: [
+        'box s1 size=[10, 10, 10] at=[30, 0, 5]',
+        'clone s1_c from s1 at=[-60, 0, 0]',
+        'clone s1_k from s1 at=[30, 0, 0]',
+        'cutaway plane=x offset=0 keep=positive',
+      ].join('\n'),
+      expectBodies: 2,
+      expectVol: 2 * 1000,
+    },
+    {
+      name: 'cutaway culls filleted clone while seed survives',
+      src: [
+        'box base size=[100, 100, 10] at=[0, 0, 0]',
+        'box p1 size=[16, 16, 16] at=[-20, -20, 13]',
+        'clone p2 from p1 at=[0, 40, 0]',
+        'fillet p2 r=2',
+        'cutaway plane=y offset=0 keep=negative',
+      ].join('\n'),
+      expectBodies: 2,
+      expectVol: 100 * 50 * 10 + 16 * 16 * 16,
+    },
+    {
+      name: 'cutaway culls seed and clone1 while clone2 survives',
+      src: [
+        'box s1 size=[10, 10, 10] at=[-30, 0, 5]',
+        'clone s2 from s1 at=[0, 20, 0]',
+        'clone s3 from s1 at=[60, 0, 0]',
+        'cutaway plane=x offset=0 keep=positive',
+      ].join('\n'),
+      expectBodies: 1,
+      expectVol: 1000,
+    },
+    {
+      name: 'mirror keep=true + cutaway culls mirrored copy',
+      src: [
+        'box base size=[120, 40, 10] at=[0, 0, 0]',
+        'box b_l size=[20, 20, 20] at=[-40, 0, 15]',
+        'mirror b_r from b_l across yz keep=true',
+        'cutaway plane=x offset=0 keep=negative',
+      ].join('\n'),
+      expectBodies: 2,
+      expectVol: 60 * 40 * 10 + 8000,
+    },
+    {
+      name: 'mirror keep=true + cutaway culls original while mirrored copy survives',
+      src: [
+        'box base size=[120, 40, 10] at=[0, 0, 0]',
+        'box b_l size=[20, 20, 20] at=[-40, 0, 15]',
+        'mirror b_r from b_l across yz keep=true',
+        'cutaway plane=x offset=0 keep=positive',
+      ].join('\n'),
+      expectBodies: 2,
+      expectVol: 60 * 40 * 10 + 8000,
+    },
+  ];
+
+  for (const tc of cases) {
+    const c1 = compileBarocad(tc.src);
+    assert.equal(c1.ok, true, `${tc.name}: compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.warnings.length, 0, `${tc.name}: unexpected warnings: ${c1.warnings.join('; ')}`);
+    assert.equal(c1.kernelErrors.length, 0, `${tc.name}: unexpected kernelErrors: ${c1.kernelErrors.join('; ')}`);
+    assert.equal(c1.evalResult.bodies.length, tc.expectBodies, `${tc.name}: evalResult.bodies.length mismatch`);
+    assert.equal(Object.keys(c1.doc.bodies ?? {}).length, tc.expectBodies, `${tc.name}: doc.bodies count mismatch`);
+    for (const b of c1.evalResult.bodies) {
+      assert.ok(c1.doc.bodies?.[b.key], `${tc.name}: missing doc.bodies metadata for "${b.key}"`);
+    }
+    const vol1 = c1.evalResult.bodies.reduce((s, b) => s + (b.volume ?? 0), 0);
+    assert.ok(Math.abs(vol1 - tc.expectVol) / tc.expectVol <= 1e-6, `${tc.name}: vol=${vol1} expected=${tc.expectVol}`);
+
+    const fp = verifyBarocadRoundTripFixedPoint(tc.src, { strictBrep: true, requireExactTextFixedPoint: true });
+    assert.equal(fp.ok, true, `${tc.name}: RT failed: ${fp.errors.join('; ')}\nD1:\n${fp.decompiled1}\nD2:\n${fp.decompiled2}`);
+    assert.equal(fp.bodyCount, tc.expectBodies, `${tc.name}: fp.bodyCount mismatch`);
+    assert.equal(fp.exactTextFixedPoint, true, `${tc.name}: exactTextFixedPoint=false`);
+    assert.equal(fp.astLineCountDiff, 0, `${tc.name}: astLineCountDiff=${fp.astLineCountDiff}`);
+    assert.ok(fp.volRelErr <= 1e-6 && fp.fixedPointVolRelErr <= 1e-6, `${tc.name}: volRelErr=${fp.volRelErr}`);
+  }
+
+  // Raw StudioDoc (no doc.bodies) with branched keep-translate + mirror(keep:false) preserves 2 bodies on decompile->recompile
+  const seed = compileBarocad('box b_l size=[20, 20, 20] at=[-40, 0, 10]\nmirror b_r from b_l across yz keep=true');
+  assert.equal(seed.ok, true);
+  if (seed.ok) {
+    const rawDoc = { ...seed.doc, bodies: undefined };
+    const decRaw = decompileStudioDocToBarocad(rawDoc);
+    assert.match(decRaw, /\bmirror\s+\w+\s+from\s+\w+\s+across\s+yz\s+keep=true\b/, decRaw);
+    const recompiledRaw = compileBarocad(decRaw);
+    assert.equal(recompiledRaw.ok, true, recompiledRaw.ok ? '' : recompiledRaw.errors.join('; '));
+    if (recompiledRaw.ok) {
+      assert.equal(recompiledRaw.evalResult.bodies.length, 2);
+    }
+  }
+});
+

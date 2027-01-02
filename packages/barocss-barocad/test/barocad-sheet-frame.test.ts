@@ -2899,3 +2899,172 @@ test('#6702: connector_opening name=<id> registers opening handle without pollut
   }
 });
 
+test('#6724 #6720: standalone mirror keep=true preserves original+mirrored bodies and frame/tslot mirror across datum hits Stage 3 fixed point', () => {
+  // #6724: standalone mirror ... keep=true keeps original + mirrored copy across box/cylinder/sheet/drivetrain/scale/datum/split
+  const mirrorKeepCases: readonly {
+    readonly name: string;
+    readonly src: string;
+    readonly expectBodies: number;
+    readonly expectPattern: RegExp;
+  }[] = [
+    {
+      name: '#6724 box mirror keep=true',
+      src: 'box b_l size=[20, 20, 20] at=[-40, 0, 10]\nmirror b_r from b_l across yz keep=true',
+      expectBodies: 2,
+      expectPattern: /\bmirror\s+b_r\s+from\s+b_l\s+across\s+yz\s+keep=true\b/,
+    },
+    {
+      name: '#6724 cylinder + datum xy z=25 mirror keep=true',
+      src: 'datum mid_z plane=xy z=25\ncylinder c_b r=8 h=20 at=[0, 0, 10]\nmirror c_t from c_b across mid_z keep=true',
+      expectBodies: 2,
+      expectPattern: /\bmirror\s+c_t\s+from\s+c_b\s+across\s+mid_z\s+keep=true\b/,
+    },
+    {
+      name: '#6724 sheet + flange + hem + mirror keep=true',
+      src: [
+        'sketch sk on xy:',
+        '  rect w=40 h=30',
+        'sheet sh from sk t=2 at=[-50, 0, 0]',
+        'flange sh edge=front len=15 angle=90',
+        'hem sh edge=front len=6',
+        'mirror sh_r from sh across yz keep=true',
+      ].join('\n'),
+      expectBodies: 2,
+      expectPattern: /\bmirror\s+sh_r\s+from\s+\w+\s+across\s+yz\s+keep=true\b/,
+    },
+    {
+      name: '#6724 drivetrain shaft + bearing + gear + mirror keep=true (3 -> 6 bodies)',
+      src: [
+        'shaft sh steps=[[10, 40]] at=[-40, 0, 20]',
+        'bearing brg code="608" at=[-40, 0, 20]',
+        'gear g m=2 teeth=16 h=10 at=[-40, 0, 20]',
+        'mirror sh_r from sh across yz keep=true',
+        'mirror brg_r from brg across yz keep=true',
+        'mirror g_r from g across yz keep=true',
+      ].join('\n'),
+      expectBodies: 6,
+      expectPattern: /\bmirror\s+g_r\s+from\s+g\s+across\s+yz\s+keep=true\b/,
+    },
+    {
+      name: '#6724 scale + mirror keep=true',
+      src: 'box b_l size=[20, 20, 20] at=[-40, 0, 10]\nscale b_l factor=1.2\nmirror b_r from b_l across yz keep=true',
+      expectBodies: 2,
+      expectPattern: /\bmirror\s+b_r\s+from\s+\w+\s+across\s+yz\s+keep=true\b/,
+    },
+    {
+      name: '#6724 distinct colors and post-mirror original recolor',
+      src: 'box b_l size=[20, 20, 20] at=[-40, 0, 10]\nmirror b_r from b_l across yz keep=true\ntransform b_l color="#ff0000"',
+      expectBodies: 2,
+      expectPattern: /color="#ff0000"/,
+    },
+    {
+      name: '#6724 double mirror keep=true on same source (yz + xz)',
+      src: 'box b1 size=[12, 12, 12] at=[-30, -30, 6]\nmirror b2 from b1 across yz keep=true\nmirror b3 from b1 across xz keep=true',
+      expectBodies: 3,
+      expectPattern: /\bmirror\s+b3\s+from\s+b1\s+across\s+xz\s+keep=true\b/,
+    },
+    {
+      name: '#6724 split keep=both half + mirror keep=true',
+      src: 'box pod size=[40, 20, 20] at=[0, 30, 10]\nsplit pod plane=xy at=10 keep=both as pod_h\nmirror pod_r_pos from pod_h_pos across xz keep=true',
+      expectBodies: 3,
+      expectPattern: /\bmirror\s+pod_r_pos\s+from\s+pod_h_pos\s+across\s+xz\s+keep=true\b/,
+    },
+  ];
+
+  for (const tc of mirrorKeepCases) {
+    const c1 = compileBarocad(tc.src);
+    assert.equal(c1.ok, true, `${tc.name}: compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.warnings.length, 0, `${tc.name}: warnings: ${c1.warnings.join('; ')}`);
+    assert.equal(c1.kernelErrors.length, 0, `${tc.name}: kernelErrors: ${c1.kernelErrors.join('; ')}`);
+    assert.equal(c1.evalResult.bodies.length, tc.expectBodies, `${tc.name}: expected ${tc.expectBodies} bodies`);
+    assert.equal(Object.keys(c1.doc.bodies ?? {}).length, tc.expectBodies, `${tc.name}: doc.bodies count mismatch`);
+    const fp = verifyBarocadRoundTripFixedPoint(tc.src, { strictBrep: true, requireExactTextFixedPoint: true });
+    assert.equal(fp.ok, true, `${tc.name}: RT failed: ${fp.errors.join('; ')}\nD1:\n${fp.decompiled1}`);
+    assert.equal(fp.bodyCount, tc.expectBodies);
+    assert.equal(fp.exactTextFixedPoint, true);
+    assert.equal(fp.astLineCountDiff, 0);
+    assert.ok(fp.volRelErr <= 1e-6 && fp.fixedPointVolRelErr <= 1e-6, `${tc.name}: volRelErr=${fp.volRelErr}`);
+    assert.match(fp.decompiled1, tc.expectPattern, `${tc.name}: unexpected decompile:\n${fp.decompiled1}`);
+  }
+
+  // #6720: frame + mirror across <datum> (x=0), frame keep=false, frame at=, part+place+rot, and tslot + mirror keep=true across <datum>
+  const frameMirrorCases: readonly {
+    readonly name: string;
+    readonly src: string;
+    readonly expectBodies: number;
+    readonly expectPattern: RegExp;
+  }[] = [
+    {
+      name: '#6720 frame + mirror across datum (x=0)',
+      src: [
+        'datum mir_yz plane=yz x=0',
+        'frame f_l path=[[-80, -30, 5], [-20, -30, 5], [-20, 30, 5], [-80, 30, 5]] segments=[[0, 1], [1, 2], [2, 3], [3, 0]] profile=rect size=[10, 10] wall=2',
+        'mirror f_r from f_l across mir_yz',
+      ].join('\n'),
+      expectBodies: 8,
+      expectPattern: /\bmirror\s+f_r\s+from\s+f_l\s+across\s+mir_yz\s+keep=true\b/,
+    },
+    {
+      name: '#6720 frame + mirror keep=false across datum (x=0)',
+      src: [
+        'datum mir_yz plane=yz x=0',
+        'frame f_l path=[[-80, -30, 5], [-20, -30, 5], [-20, 30, 5], [-80, 30, 5]] segments=[[0, 1], [1, 2], [2, 3], [3, 0]] profile=rect size=[10, 10] wall=2',
+        'mirror f_r from f_l across mir_yz keep=false',
+      ].join('\n'),
+      expectBodies: 4,
+      expectPattern: /\bmirror\s+f_r\s+from\s+\w+\s+across\s+mir_yz\s+keep=false\b/,
+    },
+    {
+      name: '#6720 tslot + mirror keep=true across datum (x=0)',
+      src: [
+        'datum mir_yz plane=yz x=0',
+        'tslot t_l path=[[-80, -30, 10], [-30, -30, 10], [-30, 30, 10], [-80, 30, 10]] size=20 closed=true',
+        'mirror t_r from t_l across mir_yz keep=true',
+      ].join('\n'),
+      expectBodies: 8,
+      expectPattern: /\bmirror\s+t_r\s+from\s+t_l\s+across\s+mir_yz\s+keep=true\b/,
+    },
+    {
+      name: '#6720 frame with at= + mirror across datum keep=true',
+      src: [
+        'datum mir_yz plane=yz x=0',
+        'frame f_l path=[[0, 0, 5], [60, 0, 5], [60, 60, 5], [0, 60, 5]] closed=true profile=rect size=[10, 10] wall=2 at=[-80, -30, 0]',
+        'mirror f_r from f_l across mir_yz keep=true',
+      ].join('\n'),
+      expectBodies: 8,
+      expectPattern: /\bmirror\s+f_r\s+from\s+f_l\s+across\s+mir_yz\s+keep=true\b/,
+    },
+    {
+      name: '#6720 part + frame + mirror across datum + place at/rot',
+      src: [
+        'datum mid_x plane=yz x=0',
+        'part frame_assy:',
+        '  frame f_l path=[[20, -20, 5], [60, -20, 5], [60, 20, 5], [20, 20, 5]] closed=true profile=rect size=[10, 10] wall=2',
+        '  mirror f_r from f_l across mid_x keep=true',
+        'place frame_assy as fa at=[10, 20, 30] rot=[0, 0, 45]',
+      ].join('\n'),
+      expectBodies: 8,
+      expectPattern: /\bmirror\s+fa_f_r\s+from\s+fa_f_l\s+across\s+mid_x\s+keep=true\b/,
+    },
+  ];
+
+  for (const tc of frameMirrorCases) {
+    const c1 = compileBarocad(tc.src);
+    assert.equal(c1.ok, true, `${tc.name}: compile failed: ${c1.ok ? '' : c1.errors.join('; ')}`);
+    if (!c1.ok) continue;
+    assert.equal(c1.warnings.length, 0, `${tc.name}: warnings: ${c1.warnings.join('; ')}`);
+    assert.equal(c1.kernelErrors.length, 0, `${tc.name}: kernelErrors: ${c1.kernelErrors.join('; ')}`);
+    assert.equal(c1.evalResult.bodies.length, tc.expectBodies, `${tc.name}: expected ${tc.expectBodies} bodies`);
+    assert.equal(Object.keys(c1.doc.bodies ?? {}).length, tc.expectBodies, `${tc.name}: doc.bodies count mismatch`);
+    const fp = verifyBarocadRoundTripFixedPoint(tc.src, { strictBrep: true, requireExactTextFixedPoint: true });
+    assert.equal(fp.ok, true, `${tc.name}: RT failed: ${fp.errors.join('; ')}\nD1:\n${fp.decompiled1}`);
+    assert.equal(fp.bodyCount, tc.expectBodies);
+    assert.equal(fp.exactTextFixedPoint, true);
+    assert.equal(fp.astLineCountDiff, 0);
+    assert.ok(fp.volRelErr <= 1e-6 && fp.fixedPointVolRelErr <= 1e-6, `${tc.name}: volRelErr=${fp.volRelErr}`);
+    assert.ok(fp.maxAabbDiffMm <= 1e-3, `${tc.name}: maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+    assert.match(fp.decompiled1, tc.expectPattern, `${tc.name}: unexpected decompile:\n${fp.decompiled1}`);
+  }
+});
+
