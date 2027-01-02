@@ -1,6 +1,7 @@
 import { buildCommandKeySet } from './specs/specTypes.js';
 import { ENCLOSURE_COMMAND_SPECS } from './specs/enclosureSpecs.js';
 import { HARDWARE_COMMAND_SPECS } from './specs/hardwareSpecs.js';
+import type { Statement } from '../parser/ast.js';
 import { type Mat3 } from '../sharedHelpers.js';
 import type { DocPlane, ModelNode, Side, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
 import type { Brep, evaluateDoc } from '@barocss/cad-model/engine';
@@ -154,6 +155,8 @@ export interface SourceLine {
   readonly lineNo: number;
   readonly indent: number;
   readonly text: string;
+  /** Pre-parsed AST node from the single `parseWithRecovery` frontend pass. */
+  readonly ast?: Statement;
 }
 
 export interface PartTemplate {
@@ -243,6 +246,7 @@ export interface SubassemblyTemplate {
 export interface ScopedMateLine {
   readonly lineNo: number;
   readonly text: string;
+  readonly ast?: Statement;
   readonly prefix?: string;
   readonly parentRot?: readonly [number, number, number];
   readonly parentAt?: readonly [number, number, number];

@@ -155,7 +155,15 @@ export {
   type StatementArg,
   type ValueExpr,
 } from './parser/ast.js';
-export { parse, parseStatement, statementKvToStrings, valueExprToRaw } from './parser/parse.js';
+export {
+  parse,
+  parseStatement,
+  parseWithRecovery,
+  resolveStatementForLine,
+  statementKvToStrings,
+  valueExprToRaw,
+  type ParseRecoveryResult,
+} from './parser/parse.js';
 export {
   formatProgram,
   formatScript,

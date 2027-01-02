@@ -36,7 +36,7 @@ import type {
   BarocadStudySpec,
 } from '../types.js';
 import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
-import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
+import { parseStatement, resolveStatementForLine, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { ANCHOR_REF_RE, resolvePointRefOrVec3, type AnchorLookupScope } from './anchorHelpers.js';
 import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
@@ -291,9 +291,10 @@ export function parseMateSpecs(
     ...gearNetwork.resolvedRacks.map((r) => r.id),
   ]);
 
-  for (const { lineNo, text, prefix, parentRot, parentAt } of rawMateLines) {
+  for (const mateLine of rawMateLines) {
+    const { lineNo, text, prefix, parentRot, parentAt } = mateLine;
     try {
-      const stmt = parseStatement(text, lineNo);
+      const stmt = resolveStatementForLine({ lineNo, indent: 0, text, ast: mateLine.ast });
       if (stmt.hasBlockColon || stmt.hasTopLevelComma || stmt.command.toLowerCase() !== 'mate' || stmt.positional.length !== 4) {
         throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<expr>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
       }
@@ -511,9 +512,10 @@ export function parseStudySpecs(
     const fixes: BarocadFaceDirection[] = [];
     const loads: BarocadStudyLoadSpec[] = [];
     const errCountBefore = errors.length;
-    for (const { lineNo, text } of sb.bodyLines) {
+    for (const bodyLine of sb.bodyLines) {
+      const { lineNo, text } = bodyLine;
       try {
-        const stmt = parseStatement(text, lineNo);
+        const stmt = resolveStatementForLine(bodyLine);
         if (stmt.hasBlockColon || stmt.hasTopLevelComma) throw new Error(`Unrecognized study statement "${text}"`);
         const cmd = stmt.command.toLowerCase();
         const kv = statementKvToStrings(stmt);

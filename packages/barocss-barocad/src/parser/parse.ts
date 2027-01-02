@@ -581,6 +581,195 @@ export function parse(source: string): Program {
   return { statements };
 }
 
+export interface ParseRecoveryResult {
+  readonly program: Program;
+  readonly errors: readonly string[];
+}
+
+const RECOVERY_BLOCK_KEYWORDS: ReadonlySet<string> = new Set([
+  'part',
+  'subassembly',
+  'repeat',
+  'study',
+  'tour',
+  'render',
+  'variant',
+  'sketch',
+  'hole',
+  'region',
+  'with',
+]);
+
+function extractLeadingKeyword(text: string): string {
+  let i = 0;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    const ok =
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (i > 0 && c >= 48 && c <= 57) ||
+      c === 95;
+    if (!ok) break;
+    i++;
+  }
+  return text.slice(0, i);
+}
+
+function collectLogicalLinesWithRecovery(
+  source: string,
+  errors: string[],
+): LogicalLine[] {
+  const rawLines = source.split(/\r?\n/);
+  const logical: LogicalLine[] = [];
+  let i = 0;
+  let skipAfterUnterminatedIndent: number | null = null;
+
+  while (i < rawLines.length) {
+    const raw = rawLines[i];
+    const startLine = i + 1;
+    const indent = measureIndent(raw);
+    const { text: uncommented, unterminatedCol } = stripLineComment(raw);
+
+    if (unterminatedCol !== undefined) {
+      if (skipAfterUnterminatedIndent !== null && indent > skipAfterUnterminatedIndent) {
+        i++;
+        continue;
+      }
+      skipAfterUnterminatedIndent = null;
+      errors.push(`Line ${startLine}, Col ${unterminatedCol}: Syntax error: unterminated string literal`);
+      if (raw.trimEnd().endsWith(':')) {
+        skipAfterUnterminatedIndent = indent;
+      }
+      i++;
+      continue;
+    }
+
+    const trimmed = uncommented.trim();
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    if (skipAfterUnterminatedIndent !== null) {
+      if (indent > skipAfterUnterminatedIndent) {
+        i++;
+        continue;
+      }
+      skipAfterUnterminatedIndent = null;
+    }
+
+    let combined = trimmed;
+    let depth = countBracketDelta(combined);
+    while (depth > 0 && i + 1 < rawLines.length) {
+      const nextRaw = rawLines[i + 1];
+      const nextStrip = stripLineComment(nextRaw);
+      if (nextStrip.unterminatedCol !== undefined) break;
+      const nextTrimmed = nextStrip.text.trim();
+      if (!nextTrimmed) {
+        i++;
+        continue;
+      }
+      const nextIndent = measureIndent(nextRaw);
+      const isBracketCloser =
+        nextTrimmed[0] === ']' || nextTrimmed[0] === ')' || nextTrimmed[0] === '}';
+      if (nextIndent < indent || (nextIndent === indent && !isBracketCloser)) {
+        break;
+      }
+      i++;
+      combined += ' ' + nextTrimmed;
+      depth += countBracketDelta(nextTrimmed);
+    }
+    logical.push({ line: startLine, indent, text: combined });
+    i++;
+  }
+  return logical;
+}
+
+function parseStatementWithRecovery(cur: LogicalLine): Statement {
+  try {
+    return parseStatement(cur.text, cur.line, cur.indent);
+  } catch (err) {
+    const command = extractLeadingKeyword(cur.text);
+    return {
+      command,
+      line: cur.line,
+      col: 1,
+      indent: cur.indent,
+      args: [],
+      positional: [],
+      kv: Object.create(null),
+      rawLine: cur.text,
+      hasBlockColon: cur.text.trimEnd().endsWith(':'),
+      parseError: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+function parseIndentedBlockRecovery(
+  lines: readonly LogicalLine[],
+  startIdx: number,
+  parentIndent: number,
+): { statements: Statement[]; nextIdx: number } {
+  const statements: Statement[] = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const cur = lines[i];
+    if (cur.indent <= parentIndent) break;
+    const stmt = parseStatementWithRecovery(cur);
+    i++;
+    const lowerCmd = stmt.command.toLowerCase();
+    const opensBlock =
+      stmt.hasBlockColon ||
+      (stmt.parseError !== undefined && RECOVERY_BLOCK_KEYWORDS.has(lowerCmd));
+    if (opensBlock && i < lines.length && lines[i].indent > cur.indent) {
+      const child = parseIndentedBlockRecovery(lines, i, cur.indent);
+      statements.push({ ...stmt, body: child.statements });
+      i = child.nextIdx;
+    } else {
+      statements.push(stmt);
+    }
+  }
+  return { statements, nextIdx: i };
+}
+
+/**
+ * Error-recovering recursive-descent parser serving as the single compiler frontend.
+ * Preserves exact NUL-byte and unterminated-string diagnostics while building a full
+ * indentation-scoped `Program` AST tree and attaching `parseError` on malformed lines
+ * so downstream contextual validators can report rich domain diagnostics.
+ */
+export function parseWithRecovery(source: string): ParseRecoveryResult {
+  const errors: string[] = [];
+  const nulIdx = source.indexOf('\0');
+  if (nulIdx >= 0) {
+    const before = source.slice(0, nulIdx);
+    const priorLines = before.split(/\r?\n/);
+    const nulLine = priorLines.length;
+    const nulCol = priorLines[priorLines.length - 1].length + 1;
+    errors.push(`Line ${nulLine}, Col ${nulCol}: Syntax error: null byte (\\0) is not allowed in BaroCAD source`);
+    return { program: { statements: [] }, errors };
+  }
+  const lines = collectLogicalLinesWithRecovery(source, errors);
+  const { statements } = parseIndentedBlockRecovery(lines, 0, -1);
+  return { program: { statements }, errors };
+}
+
+/**
+ * Returns the pre-parsed `Statement` AST attached to a source line when its text
+ * has not been rewritten, falling back to `parseStatement` otherwise.
+ */
+export function resolveStatementForLine(line: {
+  readonly lineNo: number;
+  readonly indent: number;
+  readonly text: string;
+  readonly ast?: Statement;
+}): Statement {
+  if (line.ast && line.ast.parseError === undefined && line.ast.rawLine === line.text) {
+    return line.ast;
+  }
+  return parseStatement(line.text, line.lineNo, line.indent);
+}
+
 /**
  * Formats a typed `ValueExpr` AST node back to a canonical BaroCAD value string
  * so legacy `Record<string, string>` builders can incrementally migrate to `parseStatement`.
