@@ -391,37 +391,49 @@ function evalExprNode(node: ExprNode, raw: string, ctx: EvalContext, dryRun: boo
     }
 
     case 'index': {
-      const cur = evalExprNode(node.target, raw, ctx, dryRun);
-      const idxScalar = expectScalar(evalExprNode(node.index, raw, ctx, dryRun), 'list index');
-      if (!idxScalar.isSentinel && idxScalar.dim !== 'scalar') {
-        throw new Error(`Dimension mismatch: list index must be scalar, got ${formatDimLabel(idxScalar.dim)}`);
+      // Unwind chained `a[i][j]...` iteratively so arbitrarily long index chains stay O(1) stack.
+      const indexSpine: ExprNode[] = [];
+      let baseNode: ExprNode = node;
+      while (baseNode.kind === 'index') {
+        indexSpine.push(baseNode.index);
+        baseNode = baseNode.target;
       }
-      if (cur.kind === 'scalar') {
-        if (cur.isSentinel) return mkSentinelScalar();
-        if (dryRun && cur.isDryDim) return mkScalar(1, 'scalar', undefined, true, true);
-        throw new Error(`Cannot index scalar value in "${raw}"`);
-      }
-      if (cur.items.length === 0) {
-        throw new Error(`Cannot index empty list "[]" in "${raw}"`);
-      }
-      if (idxScalar.isSentinel) {
+      let cur = evalExprNode(baseNode, raw, ctx, dryRun);
+      for (let i = indexSpine.length - 1; i >= 0; i--) {
+        const idxScalar = expectScalar(evalExprNode(indexSpine[i], raw, ctx, dryRun), 'list index');
+        if (!idxScalar.isSentinel && idxScalar.dim !== 'scalar') {
+          throw new Error(`Dimension mismatch: list index must be scalar, got ${formatDimLabel(idxScalar.dim)}`);
+        }
+        if (cur.kind === 'scalar') {
+          if (cur.isSentinel) { cur = mkSentinelScalar(); continue; }
+          if (dryRun && cur.isDryDim) { cur = mkScalar(1, 'scalar', undefined, true, true); continue; }
+          throw new Error(`Cannot index scalar value in "${raw}"`);
+        }
+        if (cur.items.length === 0) {
+          throw new Error(`Cannot index empty list "[]" in "${raw}"`);
+        }
+        if (idxScalar.isSentinel) {
+          unifyIndexedListItems(cur.items, 0, true);
+          cur = mkSentinelScalar();
+          continue;
+        }
+        if (idxScalar.isDryParam) {
+          cur = unifyIndexedListItems(cur.items, 0, true);
+          continue;
+        }
         unifyIndexedListItems(cur.items, 0, true);
-        return mkSentinelScalar();
+        const idx = Math.round(idxScalar.val);
+        if (!Number.isFinite(idxScalar.val) || Math.abs(idxScalar.val - idx) > 1e-9) {
+          if (dryRun) { cur = unifyIndexedListItems(cur.items, 0, true); continue; }
+          throw new Error(`List index must be an integer, got ${idxScalar.val}`);
+        }
+        if (idx < 0 || idx >= cur.items.length) {
+          if (dryRun) { cur = unifyIndexedListItems(cur.items, 0, true); continue; }
+          throw new Error(`List index ${idx} out of bounds [0..${cur.items.length - 1}]`);
+        }
+        cur = unifyIndexedListItems(cur.items, idx, dryRun);
       }
-      if (idxScalar.isDryParam) {
-        return unifyIndexedListItems(cur.items, 0, true);
-      }
-      unifyIndexedListItems(cur.items, 0, true);
-      const idx = Math.round(idxScalar.val);
-      if (!Number.isFinite(idxScalar.val) || Math.abs(idxScalar.val - idx) > 1e-9) {
-        if (dryRun) return unifyIndexedListItems(cur.items, 0, true);
-        throw new Error(`List index must be an integer, got ${idxScalar.val}`);
-      }
-      if (idx < 0 || idx >= cur.items.length) {
-        if (dryRun) return unifyIndexedListItems(cur.items, 0, true);
-        throw new Error(`List index ${idx} out of bounds [0..${cur.items.length - 1}]`);
-      }
-      return unifyIndexedListItems(cur.items, idx, dryRun);
+      return cur;
     }
 
     case 'call': {
@@ -477,39 +489,10 @@ function evalExprNode(node: ExprNode, raw: string, ctx: EvalContext, dryRun: boo
     }
 
     case 'binary': {
-      const op = node.op;
-      if (op === '||') {
-        const l = expectScalar(evalExprNode(node.left, raw, ctx, dryRun), '"||"');
-        const leftTrue = !l.isDryParam && isTruthy(l.val);
-        const r = expectScalar(evalExprNode(node.right, raw, ctx, dryRun || leftTrue), '"||"');
+      if (node.op === '^') {
+        const l = expectScalar(evalExprNode(node.left, raw, ctx, dryRun), '"^"');
+        const r = expectScalar(evalExprNode(node.right, raw, ctx, dryRun), '"^"');
         if (l.isSentinel || r.isSentinel) return mkSentinelScalar();
-        return mkScalar(leftTrue || isTruthy(r.val) ? 1 : 0, 'scalar', undefined, l.isDryParam || (!leftTrue && r.isDryParam));
-      }
-      if (op === '&&') {
-        const l = expectScalar(evalExprNode(node.left, raw, ctx, dryRun), '"&&"');
-        const leftFalse = !l.isDryParam && !isTruthy(l.val);
-        const r = expectScalar(evalExprNode(node.right, raw, ctx, dryRun || leftFalse), '"&&"');
-        if (l.isSentinel || r.isSentinel) return mkSentinelScalar();
-        return mkScalar(!leftFalse && isTruthy(l.val) && isTruthy(r.val) ? 1 : 0, 'scalar', undefined, l.isDryParam || (!leftFalse && r.isDryParam));
-      }
-
-      const l = expectScalar(evalExprNode(node.left, raw, ctx, dryRun), `"${op}"`);
-      const r = expectScalar(evalExprNode(node.right, raw, ctx, dryRun), `"${op}"`);
-      if (l.isSentinel || r.isSentinel) return mkSentinelScalar();
-
-      if (op === '==' || op === '!=' || op === '<' || op === '<=' || op === '>' || op === '>=') {
-        combineScalarAdditiveDim(l, r, op);
-        const cmp = evaluateBarocadComparison(l.val, op, r.val);
-        return mkScalar(cmp ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
-      }
-      if (op === '+' || op === '-') {
-        const { dim, isDryDim } = combineScalarAdditiveDimDetailed(l, r, op);
-        const unit = combineUnitHint(l, r, dim);
-        const sum = op === '+' ? l.val + r.val : l.val - r.val;
-        if (dryRun && !Number.isFinite(sum)) return mkScalar(1, dim, unit, true, isDryDim);
-        return mkScalar(sum, dim, unit, l.isDryParam || r.isDryParam, isDryDim);
-      }
-      if (op === '^') {
         if (r.dim !== 'scalar') {
           throw new Error(`Dimension mismatch in "^": exponent must be scalar, got ${formatDimLabel(r.dim)}`);
         }
@@ -522,31 +505,83 @@ function evalExprNode(node: ExprNode, raw: string, ctx: EvalContext, dryRun: boo
         }
         return mkScalar(res, outDim, outDim === l.dim ? l.unit : undefined, l.isDryParam, l.isDryDim);
       }
-      const isDry = l.isDryParam || r.isDryParam;
-      const isDryDim = Boolean(l.isDryDim || r.isDryDim);
-      if (op === '*') {
-        const dim = combineMulDim(l.dim, r.dim);
-        const unit = l.dim === 'scalar' ? r.unit : r.dim === 'scalar' ? l.unit : undefined;
-        const prod = l.val * r.val;
-        return dryRun && !Number.isFinite(prod) ? mkScalar(1, dim, unit, true, isDryDim) : mkScalar(prod, dim, unit, isDry, isDryDim);
+
+      // Unwind left-associative binary spines iteratively so long chains (e.g. `1 + 1 + ...`) stay O(1) stack.
+      const spine: Extract<ExprNode, { kind: 'binary' }>[] = [];
+      let baseNode: ExprNode = node;
+      while (baseNode.kind === 'binary' && baseNode.op !== '^') {
+        spine.push(baseNode);
+        baseNode = baseNode.left;
       }
-      if (op === '/') {
-        const dim = combineDivDim(l.dim, r.dim);
-        const unit = r.dim === 'scalar' ? l.unit : undefined;
-        if (Math.abs(r.val) < 1e-12) {
-          if (dryRun) return mkScalar(1, dim, unit, true, isDryDim);
-          throw new Error('Division by zero');
+      let acc = evalExprNode(baseNode, raw, ctx, dryRun);
+      for (let i = spine.length - 1; i >= 0; i--) {
+        const bin = spine[i];
+        const op = bin.op;
+        if (op === '||') {
+          const l = expectScalar(acc, '"||"');
+          const leftTrue = !l.isDryParam && isTruthy(l.val);
+          const r = expectScalar(evalExprNode(bin.right, raw, ctx, dryRun || leftTrue), '"||"');
+          if (l.isSentinel || r.isSentinel) { acc = mkSentinelScalar(); continue; }
+          acc = mkScalar(leftTrue || isTruthy(r.val) ? 1 : 0, 'scalar', undefined, l.isDryParam || (!leftTrue && r.isDryParam));
+          continue;
         }
-        const quot = l.val / r.val;
-        return dryRun && !Number.isFinite(quot) ? mkScalar(1, dim, unit, true, isDryDim) : mkScalar(quot, dim, unit, isDry, isDryDim);
+        if (op === '&&') {
+          const l = expectScalar(acc, '"&&"');
+          const leftFalse = !l.isDryParam && !isTruthy(l.val);
+          const r = expectScalar(evalExprNode(bin.right, raw, ctx, dryRun || leftFalse), '"&&"');
+          if (l.isSentinel || r.isSentinel) { acc = mkSentinelScalar(); continue; }
+          acc = mkScalar(!leftFalse && isTruthy(l.val) && isTruthy(r.val) ? 1 : 0, 'scalar', undefined, l.isDryParam || (!leftFalse && r.isDryParam));
+          continue;
+        }
+
+        const l = expectScalar(acc, `"${op}"`);
+        const r = expectScalar(evalExprNode(bin.right, raw, ctx, dryRun), `"${op}"`);
+        if (l.isSentinel || r.isSentinel) { acc = mkSentinelScalar(); continue; }
+
+        if (op === '==' || op === '!=' || op === '<' || op === '<=' || op === '>' || op === '>=') {
+          combineScalarAdditiveDim(l, r, op);
+          const cmp = evaluateBarocadComparison(l.val, op, r.val);
+          acc = mkScalar(cmp ? 1 : 0, 'scalar', undefined, l.isDryParam || r.isDryParam);
+          continue;
+        }
+        if (op === '+' || op === '-') {
+          const { dim, isDryDim } = combineScalarAdditiveDimDetailed(l, r, op);
+          const unit = combineUnitHint(l, r, dim);
+          const sum = op === '+' ? l.val + r.val : l.val - r.val;
+          acc = dryRun && !Number.isFinite(sum)
+            ? mkScalar(1, dim, unit, true, isDryDim)
+            : mkScalar(sum, dim, unit, l.isDryParam || r.isDryParam, isDryDim);
+          continue;
+        }
+        const isDry = l.isDryParam || r.isDryParam;
+        const isDryDim = Boolean(l.isDryDim || r.isDryDim);
+        if (op === '*') {
+          const dim = combineMulDim(l.dim, r.dim);
+          const unit = l.dim === 'scalar' ? r.unit : r.dim === 'scalar' ? l.unit : undefined;
+          const prod = l.val * r.val;
+          acc = dryRun && !Number.isFinite(prod) ? mkScalar(1, dim, unit, true, isDryDim) : mkScalar(prod, dim, unit, isDry, isDryDim);
+          continue;
+        }
+        if (op === '/') {
+          const dim = combineDivDim(l.dim, r.dim);
+          const unit = r.dim === 'scalar' ? l.unit : undefined;
+          if (Math.abs(r.val) < 1e-12) {
+            if (dryRun) { acc = mkScalar(1, dim, unit, true, isDryDim); continue; }
+            throw new Error('Division by zero');
+          }
+          const quot = l.val / r.val;
+          acc = dryRun && !Number.isFinite(quot) ? mkScalar(1, dim, unit, true, isDryDim) : mkScalar(quot, dim, unit, isDry, isDryDim);
+          continue;
+        }
+        const modDim = combineScalarAdditiveDimDetailed(l, r, '%');
+        const unit = combineUnitHint(l, r, modDim.dim);
+        if (Math.abs(r.val) < 1e-12) {
+          if (dryRun) { acc = mkScalar(1, modDim.dim, unit, true, modDim.isDryDim); continue; }
+          throw new Error('Division by zero in modulo');
+        }
+        acc = mkScalar(l.val % r.val, modDim.dim, unit, isDry, modDim.isDryDim);
       }
-      const modDim = combineScalarAdditiveDimDetailed(l, r, '%');
-      const unit = combineUnitHint(l, r, modDim.dim);
-      if (Math.abs(r.val) < 1e-12) {
-        if (dryRun) return mkScalar(1, modDim.dim, unit, true, modDim.isDryDim);
-        throw new Error('Division by zero in modulo');
-      }
-      return mkScalar(l.val % r.val, modDim.dim, unit, isDry, modDim.isDryDim);
+      return acc;
     }
   }
 }

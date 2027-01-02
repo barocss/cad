@@ -2147,4 +2147,26 @@ test('DSL Phase 18: unified expression AST (parseExpr + collectExprIdentifiers) 
   assert.equal(evaluateBarocadExpr('1.5e2 + 2.5cm', {}), 175);
   assert.equal(evaluateBarocadExpr('1 ? 10 : 1 / 0', {}), 10);
   assert.equal(evaluateBarocadExpr('[10, 20, 30][1]', {}), 20);
+
+  // 6. Critic regression checks: O(1) stack on deep left-assoc chains, trailing decimals, and deep-frozen cache
+  assert.equal(evaluateBarocadExpr('1 + '.repeat(2500) + '1', {}), 2501);
+  assert.throws(() => evaluateBarocadExpr('a' + '[0]'.repeat(2000), { a: 1 }), /Cannot index scalar value/);
+  const deepRefs = collectExprIdentifiers(parseExpr('a + ' + '1 + '.repeat(4500) + 'b'));
+  assert.deepEqual([...deepRefs.vars].sort(), ['a', 'b']);
+
+  assert.equal(evaluateBarocadExpr('1.', {}), 1);
+  assert.equal(evaluateBarocadExpr('1. + 2', {}), 3);
+  assert.equal(evaluateBarocadExpr('1.mm', {}), 1);
+  assert.equal(evaluateBarocadExpr('1.e2', {}), 100);
+  assert.equal(evaluateBarocadExpr('1.E-2', {}), 0.01);
+  assert.throws(() => parseExpr('1.5.'), /Invalid number/);
+  assert.throws(() => parseExpr('1.foo'), /Invalid number/);
+
+  const frozenExpr = parseExpr('min(10 + 5, [1, 2][0])');
+  assert.equal(Object.isFrozen(frozenExpr), true);
+  if (frozenExpr.kind === 'call') {
+    assert.equal(Object.isFrozen(frozenExpr.args), true);
+    assert.equal(Object.isFrozen(frozenExpr.args[0]), true);
+    assert.equal(Object.isFrozen(frozenExpr.args[1]), true);
+  }
 });

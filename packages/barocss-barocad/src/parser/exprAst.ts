@@ -85,8 +85,65 @@ function tokenizeExpressionViaSharedLexer(raw: string): ExprLexToken[] {
       const next = i + 1 < end ? rawTokens[i + 1] : undefined;
       const adjacentNext =
         next !== undefined && next.line === tok.line && next.col === tok.col + tok.value.length;
-      if (adjacentNext && (next.kind === 'number' || next.kind === 'dot')) {
+      if (adjacentNext && next.kind === 'number') {
         throw new Error(`Invalid number "${tok.value}${next.value}"`);
+      }
+      if (adjacentNext && next.kind === 'dot') {
+        // Support trailing-decimal numeric literals (`1.`, `1. + 2`, `1.mm`, `1.e2`, `1.E-2`)
+        // while keeping `lexer.ts` strict on `1.foo` member tokenization.
+        if (tok.value.includes('.') || tok.value.includes('e') || tok.value.includes('E')) {
+          throw new Error(`Invalid number "${tok.value}."`);
+        }
+        const afterDot = i + 2 < end ? rawTokens[i + 2] : undefined;
+        const adjacentAfterDot =
+          afterDot !== undefined && afterDot.line === next.line && afterDot.col === next.col + 1;
+        if (adjacentAfterDot && afterDot.kind === 'dot') {
+          throw new Error(`Invalid number "${tok.value}.."`);
+        }
+        if (adjacentAfterDot && afterDot.kind === 'ident') {
+          if (/^[eE][0-9]+$/.test(afterDot.value)) {
+            const rawSci = `${tok.value}.${afterDot.value}`;
+            const sciNum = Number(rawSci);
+            if (!Number.isFinite(sciNum)) throw new Error(`Invalid number "${rawSci}"`);
+            out.push({ kind: 'num', value: sciNum });
+            i += 2;
+            continue;
+          }
+          if (afterDot.value === 'e' || afterDot.value === 'E') {
+            const signTok = i + 3 < end ? rawTokens[i + 3] : undefined;
+            const expTok = i + 4 < end ? rawTokens[i + 4] : undefined;
+            const adjSign =
+              signTok !== undefined &&
+              signTok.kind === 'op' &&
+              (signTok.value === '+' || signTok.value === '-') &&
+              signTok.line === afterDot.line &&
+              signTok.col === afterDot.col + 1;
+            const adjExp =
+              adjSign &&
+              expTok !== undefined &&
+              expTok.kind === 'number' &&
+              /^[0-9]+$/.test(expTok.value) &&
+              expTok.line === signTok.line &&
+              expTok.col === signTok.col + 1;
+            if (!adjExp) {
+              throw new Error(`Invalid number "${tok.value}.${afterDot.value}${adjSign ? signTok.value : ''}"`);
+            }
+            const rawSci = `${tok.value}.${afterDot.value}${signTok.value}${expTok.value}`;
+            const sciNum = Number(rawSci);
+            if (!Number.isFinite(sciNum)) throw new Error(`Invalid number "${rawSci}"`);
+            out.push({ kind: 'num', value: sciNum });
+            i += 4;
+            continue;
+          }
+          if (!UNIT_SPECS.has(afterDot.value)) {
+            throw new Error(`Invalid number "${tok.value}.${afterDot.value}"`);
+          }
+        }
+        const num = Number(tok.value);
+        if (!Number.isFinite(num)) throw new Error(`Invalid number "${tok.value}."`);
+        out.push({ kind: 'num', value: num });
+        i += 1; // consume trailing '.'
+        continue;
       }
       if (adjacentNext && next.kind === 'ident' && !UNIT_SPECS.has(next.value)) {
         throw new Error(`Invalid number "${tok.value}${next.value}"`);
@@ -338,43 +395,45 @@ function parseExprPrimary(st: ExprParseState): ExprNode {
   throw new Error(`Unexpected token "${tok.value}" in "${st.raw}"`);
 }
 
-function collectExprRefsInto(n: ExprNode, vars: Set<string>, calls: Set<string>): void {
-  switch (n.kind) {
-    case 'number':
-      return;
-    case 'ident':
-      vars.add(n.name);
-      return;
-    case 'unary':
-    case 'unit':
-      collectExprRefsInto(n.operand, vars, calls);
-      return;
-    case 'binary':
-      collectExprRefsInto(n.left, vars, calls);
-      collectExprRefsInto(n.right, vars, calls);
-      return;
-    case 'ternary':
-      collectExprRefsInto(n.cond, vars, calls);
-      collectExprRefsInto(n.whenTrue, vars, calls);
-      collectExprRefsInto(n.whenFalse, vars, calls);
-      return;
-    case 'list':
-      for (const item of n.items) collectExprRefsInto(item, vars, calls);
-      return;
-    case 'index':
-      collectExprRefsInto(n.target, vars, calls);
-      collectExprRefsInto(n.index, vars, calls);
-      return;
-    case 'call':
-      calls.add(n.callee);
-      for (const arg of n.args) collectExprRefsInto(arg, vars, calls);
-      return;
+function freezeExprTree(root: ExprNode): ExprNode {
+  const stack: ExprNode[] = [root];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (Object.isFrozen(n)) continue;
+    switch (n.kind) {
+      case 'unary':
+      case 'unit':
+        stack.push(n.operand);
+        break;
+      case 'binary':
+        stack.push(n.left, n.right);
+        break;
+      case 'ternary':
+        stack.push(n.cond, n.whenTrue, n.whenFalse);
+        break;
+      case 'list':
+        Object.freeze(n.items);
+        for (const item of n.items) stack.push(item);
+        break;
+      case 'index':
+        stack.push(n.target, n.index);
+        break;
+      case 'call':
+        Object.freeze(n.args);
+        for (const arg of n.args) stack.push(arg);
+        break;
+      case 'number':
+      case 'ident':
+        break;
+    }
+    Object.freeze(n);
   }
+  return root;
 }
 
 /**
- * Parses a BaroCAD expression string into an immutable `ExprNode` AST using the
- * shared `parser/lexer.ts` tokenizer (with a bounded LRU cache for repeated formulas/loops).
+ * Parses a BaroCAD expression string into a deeply frozen, immutable `ExprNode` AST using
+ * the shared `parser/lexer.ts` tokenizer (with a bounded LRU cache for repeated formulas/loops).
  */
 export function parseExpr(raw: string): ExprNode {
   const trimmed = raw.trim();
@@ -389,7 +448,7 @@ export function parseExpr(raw: string): ExprNode {
   const tokens = tokenizeExpressionViaSharedLexer(trimmed);
   if (tokens.length === 0) throw new Error('Empty expression');
   const state: ExprParseState = { raw, tokens, pos: 0, depth: 0 };
-  const root = parseExprTernary(state);
+  const root = freezeExprTree(parseExprTernary(state));
   if (state.pos < tokens.length) {
     throw new Error(`Unexpected trailing token "${tokens[state.pos].value}" in "${raw}"`);
   }
@@ -403,11 +462,43 @@ export function parseExpr(raw: string): ExprNode {
 }
 
 /**
- * Collects all referenced variable identifiers and function call names in an `ExprNode` tree.
+ * Iteratively collects all referenced variable identifiers (including built-in constants
+ * such as `PI`/`pi`, matching how `calls` includes built-in functions such as `sin`/`min`)
+ * and function call names in an `ExprNode` tree without recursion stack risk.
  */
 export function collectExprIdentifiers(node: ExprNode): ExprIdentifierRefs {
   const vars = new Set<string>();
   const calls = new Set<string>();
-  collectExprRefsInto(node, vars, calls);
+  const stack: ExprNode[] = [node];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    switch (n.kind) {
+      case 'number':
+        break;
+      case 'ident':
+        vars.add(n.name);
+        break;
+      case 'unary':
+      case 'unit':
+        stack.push(n.operand);
+        break;
+      case 'binary':
+        stack.push(n.right, n.left);
+        break;
+      case 'ternary':
+        stack.push(n.whenFalse, n.whenTrue, n.cond);
+        break;
+      case 'list':
+        for (let i = n.items.length - 1; i >= 0; i--) stack.push(n.items[i]);
+        break;
+      case 'index':
+        stack.push(n.index, n.target);
+        break;
+      case 'call':
+        calls.add(n.callee);
+        for (let i = n.args.length - 1; i >= 0; i--) stack.push(n.args[i]);
+        break;
+    }
+  }
   return { vars, calls };
 }
