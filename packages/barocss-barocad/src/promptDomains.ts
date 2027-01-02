@@ -44,7 +44,7 @@ Core DSL Quick Reference:
 param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
 let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
 variant <name>:
-  param <name> = <expr>  # inherits base param range/meta; only param overrides allowed
+  param <name> = <expr> | suppress <id1>[, ...] | override <id> material=<mat>  # inherits base param range/meta
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [finish=<id>]
 part <name> [material=<m>] [process="<str>"] [finish_spec="<str>"] [tol="<str>"] [at=[x,y,z]] [rot=[rx,ry,rz]]:
   <geometry/let>
@@ -240,7 +240,7 @@ curve_feature_pattern <targetId> path=<sId> spacing=<e> count=<n> [source=...] [
 param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
 let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
 variant <name>:
-  param <name> = <expr>  # inherits base param range/meta; only param overrides allowed
+  param <name> = <expr> | suppress <id1>[, ...] | override <id> material=<mat>  # inherits base param range/meta
 material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [clearcoat_roughness=0.02..1] [emissive="#hex"] [emissive_strength=0..20]
   presets: titanium_satin stainless_brushed aluminum_champagne aluminum_anodized_black gunmetal_satin chrome_mirror brass_turned brass_knurl copper_turned wire_mesh_steel cast_iron cast_aluminum
     walnut_oiled oak_natural carbon_twill_gloss leather_cognac rubber_matte ceramic_ivory borosilicate_glass sapphire_crystal acrylic_frosted

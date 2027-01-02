@@ -56,6 +56,7 @@ import {
   rewriteMirrorDatumRefs,
   rewriteRenderSectionDatumRefs,
   rewriteSketchDatumRefs,
+  rewriteTourSectionDatumRefs,
 } from './compiler/datumBuilder.js';
 import { applyExplodeDirective, extractExplodeLines, parseExplodeDirective } from './compiler/explodeBuilder.js';
 import { applyVariantOverrides, extractVariantBlocks, registerCompiledVariants } from './compiler/variantBuilder.js';
@@ -68,7 +69,7 @@ import {
   type CachedSubpartBuild,
   type SubpartImportSession,
 } from './compiler/subpartImport.js';
-import type { BodyRecord, PendingGearPrim, PendingRackPrim, SketchRecord } from './compiler/types.js';
+import type { BodyRecord, PendingGearPrim, PendingRackPrim, PlaneRecord, SketchRecord } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
   BarocadCalloutSpec,
@@ -96,6 +97,16 @@ export {
  * `render:`, `part`/`subassembly`/`place`, `helix`, `thread`, `emboss`/`engrave`, `sweep`,
  * `draft`, `ellipse`, `mate`, `study:`, `loft`, `mirror`) into a verified `StudioDoc`.
  */
+interface SubpartCompileCapture {
+  emittedBodies?: ReadonlyMap<string, BodyRecord>;
+  bearingRows?: readonly BarocadBearingRow[];
+  driveRows?: readonly BarocadDriveRow[];
+  oringRows?: readonly BarocadOringRow[];
+  ringRows?: readonly BarocadRingRow[];
+  connectorRows?: readonly BarocadConnectorRow[];
+  rawFlexPipes?: readonly BarocadFlexPipeSpec[];
+}
+
 export function compileBarocad(
   source: string,
   _baseDocName?: string,
@@ -109,6 +120,7 @@ function compileBarocadInternal(
   _baseDocName: string | undefined,
   options: BarocadCompileOptions | undefined,
   parentSession: SubpartImportSession | undefined,
+  subCapture?: SubpartCompileCapture,
 ): BarocadCompileResult {
   const errors: string[] = [];
   const kernelErrors: string[] = [];
@@ -139,7 +151,14 @@ function compileBarocadInternal(
       || subPartitioned.subassemblyOrder.length > 0
       || subPartitioned.placementEntries.length > 0;
     if (!hasAnyNonComment) return { nodes: [], bodies: [] };
-    const subRes = compileBarocadInternal(subSrc, subPath, { ...options, sourcePath: subPath, variant: undefined }, childSession);
+    const capture: SubpartCompileCapture = {};
+    const subRes = compileBarocadInternal(
+      subSrc,
+      subPath,
+      { ...options, sourcePath: subPath, variant: undefined },
+      childSession,
+      capture,
+    );
     if (!subRes.ok) {
       if (subRes.errors.length === 1 && subRes.errors[0] === 'BaroCAD script produced no 3D geometry nodes.') {
         return { nodes: [], bodies: [] };
@@ -150,14 +169,32 @@ function compileBarocadInternal(
       const ref = bodyNodeOf(subRes.doc.nodes, k);
       const nodeIdx = ref?.node ?? 0;
       const side = (ref?.side as BodyRecord['side']) ?? 'solid';
+      const bodyName = meta.name || `body_${nodeIdx}`;
+      const capturedRec = capture.emittedBodies?.get(bodyName);
       return {
-        name: meta.name || `body_${nodeIdx}`,
+        name: bodyName,
         nodeIdx,
         side,
-        ...(meta.color ? { color: meta.color } : {}),
+        ...(meta.color ? { color: meta.color } : capturedRec?.color ? { color: capturedRec.color } : {}),
+        ...(capturedRec?.material ? { material: capturedRec.material } : {}),
+        ...(capturedRec?.faceColors ? { faceColors: { ...capturedRec.faceColors } } : {}),
+        ...(capturedRec?.faceMaterials ? { faceMaterials: { ...capturedRec.faceMaterials } } : {}),
+        ...(capturedRec?.partCount ? { partCount: capturedRec.partCount } : {}),
+        ...(capturedRec?.decalOf ? { decalOf: capturedRec.decalOf } : {}),
+        ...(capturedRec?.decalScaleTicks ? { decalScaleTicks: capturedRec.decalScaleTicks } : {}),
+        ...(capturedRec?.decalText ? { decalText: capturedRec.decalText } : {}),
       };
     });
-    return { nodes: subRes.doc.nodes, bodies: subBodies };
+    return {
+      nodes: subRes.doc.nodes,
+      bodies: subBodies,
+      ...(capture.bearingRows && capture.bearingRows.length > 0 ? { bearingRows: capture.bearingRows } : {}),
+      ...(capture.driveRows && capture.driveRows.length > 0 ? { driveRows: capture.driveRows } : {}),
+      ...(capture.oringRows && capture.oringRows.length > 0 ? { oringRows: capture.oringRows } : {}),
+      ...(capture.ringRows && capture.ringRows.length > 0 ? { ringRows: capture.ringRows } : {}),
+      ...(capture.connectorRows && capture.connectorRows.length > 0 ? { connectorRows: capture.connectorRows } : {}),
+      ...(capture.rawFlexPipes && capture.rawFlexPipes.length > 0 ? { rawFlexPipes: capture.rawFlexPipes } : {}),
+    };
   };
   const entryPath = options?.sourcePath ? normalizeImportPath(options.sourcePath) : undefined;
   const importSession: SubpartImportSession = parentSession
@@ -187,6 +224,7 @@ function compileBarocadInternal(
   const topEdgeSets = new Map<string, EdgeSetBinding>();
   const topSketches = new Map<string, SketchRecord>();
   const topFailedSketches = new Set<string>();
+  const topPlanes = new Map<string, PlaneRecord>();
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
@@ -214,6 +252,7 @@ function compileBarocadInternal(
     topEdgeSets,
     topSketches,
     topFailedSketches,
+    topPlanes,
     params,
     checks,
     deferredAssemblyChecks,
@@ -272,6 +311,9 @@ function compileBarocadInternal(
   const resolvedRawMateLines = datums.size > 0
     ? rewriteMateAxisDatumRefs(partitioned.rawMateLines, datums, errors)
     : partitioned.rawMateLines;
+  const resolvedTourBlocks = datums.size > 0
+    ? rewriteTourSectionDatumRefs(partitioned.tourBlocks, datums, errors)
+    : partitioned.tourBlocks;
   if (datums.size > 0) {
     for (const tpl of partitioned.partOrder) {
       const rewrittenBody = rewriteMirrorDatumRefs(rewriteSketchDatumRefs(tpl.bodyLines, datums, errors), datums, errors);
@@ -294,11 +336,16 @@ function compileBarocadInternal(
     rot: readonly [number, number, number],
     mirror?: 'xy' | 'xz' | 'yz',
   ) => {
-    const scratchNodes: ModelNode[] = [];
-    const scratchBodies = new Map<string, BodyRecord>();
+    const scratchNodes: ModelNode[] = [...nodes];
+    const scratchBodies = new Map<string, BodyRecord>(emittedBodies);
+    const scratchBearingRows = new Map(bearingRowsMap);
+    const scratchDriveRows = new Map(driveRowsMap);
+    const scratchOringRows = new Map(oringRowsMap);
+    const scratchRingRows = new Map(ringRowsMap);
+    const scratchConnectorRows = new Map(connectorRowsMap);
     const scratchSliceCtx = createSliceEvaluatorContext(
       scratchNodes, paramEnv, [], materialsMap,
-      new Map(), new Map(), new Map(), new Map(), new Map(), [],
+      scratchBearingRows, scratchDriveRows, scratchOringRows, scratchRingRows, scratchConnectorRows, [],
     );
     const scratchState: GeometryEmitterState = {
       topEnv,
@@ -307,6 +354,7 @@ function compileBarocadInternal(
       topEdgeSets: new Map(topEdgeSets),
       topSketches: new Map(topSketches),
       topFailedSketches: new Set(topFailedSketches),
+      topPlanes: new Map(topPlanes),
       params: [],
       checks: [],
       deferredAssemblyChecks: [],
@@ -316,11 +364,11 @@ function compileBarocadInternal(
       emittedBodies: scratchBodies,
       pendingGearsByExtrudeIdx: new Map(),
       pendingRacksByExtrudeIdx: new Map(),
-      bearingRowsMap: new Map(),
-      driveRowsMap: new Map(),
-      oringRowsMap: new Map(),
-      ringRowsMap: new Map(),
-      connectorRowsMap: new Map(),
+      bearingRowsMap: scratchBearingRows,
+      driveRowsMap: scratchDriveRows,
+      oringRowsMap: scratchOringRows,
+      ringRowsMap: scratchRingRows,
+      connectorRowsMap: scratchConnectorRows,
       flexPipesList: [],
       anchorsMap: new Map(anchorsMap),
       calloutsList: [],
@@ -416,7 +464,7 @@ function compileBarocadInternal(
   // Validate assembly mates, simulation study blocks, guided tour storyboards, and explode directive.
   const matesList = parseMateSpecs(resolvedRawMateLines, partsList, emittedBodies, gearNetwork, topEnv, errors, warnings, anchorsMap);
   const studiesList = parseStudySpecs(partitioned.studyBlocks, topEnv, errors);
-  const toursList = parseTourSpecs(partitioned.tourBlocks, topEnv, params, emittedBodies, partsList, anchorsMap, errors);
+  const toursList = parseTourSpecs(resolvedTourBlocks, topEnv, params, emittedBodies, partsList, anchorsMap, errors);
   const cutawaySpecs = parseCutawayDirectives(resolvedCutawayLines, topEnv, errors);
   const explodeDirective = parseExplodeDirective(explodeLines, topEnv, errors);
 
@@ -592,6 +640,15 @@ function compileBarocadInternal(
   registerCompiledSpecVersion(doc, partitioned.specVersion);
   registerCompiledDatums(doc, datums);
   registerCompiledVariants(doc, variantBlocks);
+  if (subCapture) {
+    subCapture.emittedBodies = emittedBodies;
+    subCapture.bearingRows = [...bearingRowsMap.values()];
+    subCapture.driveRows = [...driveRowsMap.values()];
+    subCapture.oringRows = [...oringRowsMap.values()];
+    subCapture.ringRows = [...ringRowsMap.values()];
+    subCapture.connectorRows = [...connectorRowsMap.values()];
+    subCapture.rawFlexPipes = flexPipesList;
+  }
   return {
     ok: true,
     ...(partitioned.specVersion ? { specVersion: partitioned.specVersion } : {}),

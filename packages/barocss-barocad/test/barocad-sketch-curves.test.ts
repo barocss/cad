@@ -3494,3 +3494,63 @@ test('GCS closed loop materializes inline before offset, hole_pattern, and corne
     assert.doesNotMatch(msg, /requires an outer sketch profile first/i);
   }
 });
+
+test('B6 sketch regressions (#6490, #6552): analytic arc preservation on project face= with |offset| >= r and sideTags.holes synchronization after union_2d/subtract_2d', () => {
+  // 1. #6490: project face=c0.hull.top from r=5 filleted box + inward offset d=-5.5 (|d| > r) shrinks to exact 69x49 sharp rectangle
+  const src6490 = [
+    'part base:',
+    '  box hull size=[80, 60, 10] anchor=base',
+    '  fillet hull r=5 edges=vertical',
+    'place base as c0',
+    'part deck:',
+    '  sketch s on xy at=[0, 0, 10]:',
+    '    project face=c0.hull.top',
+    '    offset d=-5.5',
+    '  extrude d from s depth=4',
+    'place deck as d1',
+  ].join('\n');
+  const v6490 = verifyBarocadScript(src6490, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6490.ok, true, `#6490 (|d|>r) failed: ${v6490.errors.join('; ')}`);
+  assert.equal(v6490.roundTripVolRelErr, 0);
+  const c6490 = compileBarocad(src6490);
+  assert.equal(c6490.ok, true);
+  if (c6490.ok) {
+    const ev = evaluateDoc(c6490.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      const deckVol = ev.bodies[1].volume ?? 0;
+      assert.ok(Math.abs(deckVol - 69 * 49 * 4) <= 1e-2, `expected exact 69*49*4=13524 mm^3, got ${deckVol}`);
+    }
+  }
+
+  // Also verify projected bottom face (CW -> CCW normalization) and |d| == r (`d=-5` -> 70*50*4 = 14000 mm^3)
+  const bot6490 = src6490.replace('project face=c0.hull.top', 'project face=c0.hull.bottom').replace('offset d=-5.5', 'offset d=-5');
+  const cBot = compileBarocad(bot6490);
+  assert.equal(cBot.ok, true, cBot.ok ? '' : cBot.errors.join('; '));
+  if (cBot.ok) {
+    const ev = evaluateDoc(cBot.doc, 1);
+    assert.equal(ev.ok, true);
+    if (ev.ok) assert.ok(Math.abs((ev.bodies[1].volume ?? 0) - 70 * 50 * 4) <= 1e-2);
+  }
+
+  // 2. #6552: union_2d + subtract_2d followed by both `hole:` curve chain and `hole circle` extrude cleanly
+  const src6552 = [
+    'part bool2d_plate:',
+    '  sketch sb on xy:',
+    '    rect w=70 h=50',
+    '    union_2d circle r=14 cx=35 cy=0',
+    '    subtract_2d rect w=16 h=12 cx=0 cy=22',
+    '    hole:',
+    '      move [-10, -8]',
+    '      line [10, -8]',
+    '      line [10, 8]',
+    '      line [-10, 8]',
+    '      close',
+    '    hole circle d=8 cx=28 cy=0',
+    '  extrude pl from sb depth=10',
+    'place bool2d_plate as p0',
+  ].join('\n');
+  const v6552 = verifyBarocadScript(src6552, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(v6552.ok, true, `#6552 failed: ${v6552.errors.join('; ')}`);
+  assert.equal(v6552.roundTripVolRelErr, 0);
+});

@@ -1855,6 +1855,98 @@ function tryPerFaceExtrudedPrismShell(
   return { brep: result };
 }
 
+/**
+ * Builds the exact world-space inner cavity B-rep for a single-slab extruded base prism under per-face
+ * wall thicknesses, used when a post-extrude convex fillet body (`part.history`) has fillets absorbed
+ * (`r <= wall`) or uniform-thickness edges on an uneven floor/ceiling shell (#6506).
+ */
+export function perFaceExtrudedPrismHollowBrep(
+  baseBrep: Brep,
+  walls: Readonly<Record<string, number>>,
+  open: readonly string[],
+  options: PerFaceShellOptions = {},
+): { readonly hollowBrep: Brep; readonly closed: boolean; readonly bottomTag: string; readonly topTag: string } | null {
+  const id = options.id ?? 'shell';
+  const join: ShellJoin = options.join ?? 'sharp';
+  const minT = options.minimumThicknessMM ?? MIN_THICKNESS_DEFAULT;
+  const namedBody = ensureFaceNames(baseBrep);
+  const resolved = resolveAndValidateInput(namedBody, walls, open, minT);
+  const frame = detectExtrudedPrismFrame(namedBody, resolved);
+  if (!frame) return null;
+  const { e1, e2, u, origin, z0, z1, bottomTag, topTag, stock } = frame;
+  const region = stock.slabs[0].regions[0];
+  const openBot = resolved.openSet.has(bottomTag);
+  const openTop = resolved.openSet.has(topTag);
+  const tBot = openBot ? 0 : resolved.wallMap.get(bottomTag)!;
+  const tTop = openTop ? 0 : resolved.wallMap.get(topTag)!;
+  const lo = openBot ? z0 - 1 : z0 + tBot;
+  const hi = openTop ? z1 + 1 : z1 - tTop;
+  if (!(hi > lo + resolved.tol)) {
+    failShell('PARAMETER', `[SHELL_NO_HOLLOW] Floor and ceiling thicknesses (${tBot} + ${tTop} mm) leave no cavity inside height ${+(z1 - z0).toFixed(4)} mm.`);
+  }
+  const rings = [region.outer, ...region.holes];
+  const cTol = curveTolerance(rings);
+  const erodedOuter = buildErodedRingClean(region.outer, resolved, join, id, cTol, false);
+  const erodedHoles = region.holes.map(h => buildErodedRingClean(h, resolved, join, id, cTol, true));
+  const allEroded = [erodedOuter, ...erodedHoles];
+  for (const r of allEroded) {
+    for (let i = 0; i < r.length; i++) {
+      for (let j = i + 2; j < r.length; j++) {
+        if (i === 0 && j === r.length - 1) continue;
+        if (intersectSegments(r[i], r[j], cTol).length > 0) {
+          failShell('PARAMETER', '[WALL_TOO_THIN] Opposite or adjacent wall offsets self-intersect inside this section.');
+        }
+      }
+    }
+  }
+  const wallPrefix = `${id}.in.`;
+  for (let i = 1; i < allEroded.length; i++) {
+    for (const a of allEroded[i]) {
+      if (!a.tag?.startsWith(wallPrefix)) continue;
+      for (let j = 0; j < i; j++) {
+        const b = allEroded[j].find(s => s.tag?.startsWith(wallPrefix) && intersectSegments(a, s, cTol).length > 0);
+        if (b) {
+          failShell('PARAMETER', `[WALL_TOO_THIN] Wall offsets for "${a.tag.slice(wallPrefix.length)}" and "${b.tag!.slice(wallPrefix.length)}" touch or cross between section boundaries.`);
+        }
+      }
+    }
+  }
+  const hollow2D = booleanCurveRegions([erodedOuter], erodedHoles, erodedHoles.length ? 'difference' : 'union', cTol);
+  if (hollow2D.length !== 1 || !(regionArea(hollow2D[0]) > cTol * cTol)) {
+    failShell('PARAMETER', '[SHELL_NO_HOLLOW] Wall thicknesses collapse or split the section cavity.');
+  }
+  const anySideOpen = rings.some(r => r.some(s => resolved.openSet.has(s.tag!)));
+  if (!anySideOpen) {
+    const outside = booleanCurveRegions(allEroded, [region.outer], 'difference', cTol);
+    if (outside.some(r => regionArea(r) > cTol * cTol)) {
+      failShell('PARAMETER', '[WALL_TOO_THIN] Inward wall offset crosses outside the section boundary.');
+    }
+  }
+  const shell2D = booleanCurveRegions([region.outer, ...region.holes], allEroded, 'difference', cTol);
+  if (!shell2D.length || shell2D.reduce((s, r) => s + regionArea(r), 0) <= cTol * cTol) {
+    failShell('PARAMETER', '[SHELL_NO_HOLLOW] Wall thicknesses consume the entire cross section.');
+  }
+  const hollowRings = hollow2D.flatMap(r => [r.outer, ...r.holes]);
+  const hollowBase = prismaticExtrude(hollowRings, lo, hi);
+  const hollowSolid: PrismaticSolid = {
+    ...hollowBase,
+    caps: [
+      { z: lo, regions: hollow2D, tag: `${id}.floor` },
+      { z: hi, regions: hollow2D, tag: `${id}.ceiling` },
+    ],
+  };
+  const localHollow = brepFromPrismatic(hollowSolid, { id: `${id}_in` });
+  const isIdentity = e1[0] === 1 && e1[1] === 0 && e1[2] === 0
+    && e2[0] === 0 && e2[1] === 1 && e2[2] === 0
+    && u[0] === 0 && u[1] === 0 && u[2] === 1
+    && origin[0] === 0 && origin[1] === 0 && origin[2] === 0;
+  const hollowBrep = isIdentity ? localHollow : transformBrep(localHollow, {
+    matrix: [e1[0], e2[0], u[0], e1[1], e2[1], u[1], e1[2], e2[2], u[2]],
+    offset: origin,
+  });
+  return { hollowBrep, closed: !openBot && !openTop && !anySideOpen, bottomTag, topTag };
+}
+
 // ============================================================================================================
 // Route 4: Wall Slab Union for Remaining Analytic Faces (#11 + #6)
 // ============================================================================================================

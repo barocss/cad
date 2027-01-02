@@ -1,5 +1,5 @@
 /**
- * Pure, zero-dependency desugaring preprocessor for `with <targetId>:` context blocks (#6381).
+ * Pure, zero-dependency desugaring preprocessor for `with <targetId>:` context blocks (#6381, #6541).
  *
  * Rewrites:
  *   with b:
@@ -22,6 +22,7 @@ const SKIP_TOP_BLOCK_RE = /^(?:variant|render|study|tour)\b.*:$/i;
  * Known single-target modifier commands that accept `<targetId>` immediately after the verb.
  */
 export const WITH_BLOCK_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
+  // Core solid & plastic modifiers
   'fillet',
   'chamfer',
   'shell',
@@ -38,8 +39,68 @@ export const WITH_BLOCK_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
   'engrave',
   'scale_ticks',
   'draft',
+  'transform',
+  'move',
+  'cut',
+  // Enclosure & joinery single-target modifiers
+  'cable_grommet',
+  'connector_opening',
+  'panel_cutout',
+  'keyhole_slot',
+  'captive_nut_slot',
+  'living_hinge',
+  'crush_rib',
+  'dogbone',
+  // Mechanical & seal single-target modifiers
+  'keyway',
+  'oring_gland',
+  // Sheet metal single-target modifiers
+  'sheet_convert',
+  'flange',
+  'hem',
+  'louver',
+  'corner_relief',
+  'sheet_jog',
+  'sheet_dimple',
+  'sheet_bead',
+  'sheet_gusset',
+  'sheet_extruded_hole',
+  'sheet_knockout',
+  'sheet_lance_tab',
+  'sheet_bridge_lance',
+  'sheet_perforate',
+  // Direct face & body shaping single-target modifiers
+  'split_face',
+  'paint_face',
+  'split',
+  'offset_face',
+  'delete_face',
+  // Surfacing & Sub-D single-target modifiers
+  'thicken',
+  'cap',
+  'offset_surface',
+  'trim_surface',
+  'extend_surface',
+  'replace_face',
+  'untrim_surface',
+  'unstitch_surface',
+  'reverse_surface',
+  'face_dome',
+  'face_fillet',
+  'full_round',
+  'transform_face',
+  'cylindrical_wrap',
+  'surface_emboss',
   'subd_crease',
   'subd_extrude',
+  'subd_scale',
+  'subd_move',
+  // Single-target feature & curve patterns
+  'linear_feature_pattern',
+  'circular_feature_pattern',
+  'fill_feature_pattern',
+  'curve_feature_pattern',
+  'curve_body_pattern',
 ]);
 
 interface ActiveWithBlock {
@@ -96,12 +157,13 @@ function rewriteWithBodyLine(rawLine: string, targetIndent: number, targetId: st
     return `${leading}${verb} ${targetId}`;
   }
 
-  // If the first token is a bare identifier (not key=value and not the trailing `as` keyword),
+  // If the first token is a bare identifier (not `key=value` / `key = value` and not the trailing `as` keyword),
   // an explicit targetId is already supplied — leave the modifier arguments untouched.
   const firstTokMatch = restTrimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)(\s|$)/);
   if (firstTokMatch) {
     const firstTok = firstTokMatch[1];
-    if (firstTok.toLowerCase() !== 'as') {
+    const afterFirstTok = restTrimmed.slice(firstTok.length);
+    if (firstTok.toLowerCase() !== 'as' && !/^\s*=/.test(afterFirstTok)) {
       return `${leading}${verb}${ws}${rest}`;
     }
   }

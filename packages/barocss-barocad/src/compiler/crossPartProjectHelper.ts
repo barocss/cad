@@ -432,6 +432,211 @@ function projectCylinderAsSketchNode(
   return shapeToSketchNode(shape, plane);
 }
 
+function fitCircle3Points2D(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  c: readonly [number, number],
+): { readonly cx: number; readonly cy: number; readonly r: number } | null {
+  const ax = a[0], ay = a[1];
+  const bx = b[0], by = b[1];
+  const cx0 = c[0], cy0 = c[1];
+  const d = 2 * (ax * (by - cy0) + bx * (cy0 - ay) + cx0 * (ay - by));
+  if (Math.abs(d) <= 1e-9) return null;
+  const a2 = ax * ax + ay * ay;
+  const b2 = bx * bx + by * by;
+  const c2 = cx0 * cx0 + cy0 * cy0;
+  const ux = (a2 * (by - cy0) + b2 * (cy0 - ay) + c2 * (ay - by)) / d;
+  const uy = (a2 * (cx0 - bx) + b2 * (ax - cx0) + c2 * (bx - ax)) / d;
+  const r = Math.hypot(ax - ux, ay - uy);
+  if (!Number.isFinite(r) || !(r > 1e-6)) return null;
+  return { cx: ux, cy: uy, r };
+}
+
+function cppSignedLoopArea2D(segs: readonly LoopSegment[]): number {
+  const pts: [number, number][] = [];
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    const next = segs[(i + 1) % segs.length];
+    const end = (s.kind === 'line' || s.kind === 'arc') && s.end ? s.end : next.start;
+    if (s.kind === 'arc') {
+      const cx = Number(s.center[0]), cy = Number(s.center[1]);
+      const sx = Number(s.start[0]), sy = Number(s.start[1]);
+      const ex = Number(end[0]), ey = Number(end[1]);
+      const r = Math.hypot(sx - cx, sy - cy);
+      const a0 = Math.atan2(sy - cy, sx - cx);
+      const a1 = Math.atan2(ey - cy, ex - cx);
+      const twoPi = Math.PI * 2;
+      const sweep = s.direction === 'cw'
+        ? -(((a0 - a1) % twoPi + twoPi) % twoPi || twoPi)
+        : (((a1 - a0) % twoPi + twoPi) % twoPi || twoPi);
+      const steps = 8;
+      for (let k = 0; k < steps; k++) {
+        const ang = a0 + (sweep * k) / steps;
+        pts.push([cx + r * Math.cos(ang), cy + r * Math.sin(ang)]);
+      }
+    } else {
+      pts.push([Number(s.start[0]), Number(s.start[1])]);
+    }
+  }
+  let area2 = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    area2 += p[0] * q[1] - q[0] * p[1];
+  }
+  return 0.5 * area2;
+}
+
+function reverseClosedLoopSegments2D(segs: readonly LoopSegment[]): LoopSegment[] {
+  const n = segs.length;
+  const out: LoopSegment[] = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const s = segs[i];
+    const next = segs[(i + 1) % n];
+    const endPt: [number, number] = (s.kind === 'line' || s.kind === 'arc') && s.end
+      ? [Number(s.end[0]), Number(s.end[1])]
+      : [Number(next.start[0]), Number(next.start[1])];
+    const startPt: [number, number] = [Number(s.start[0]), Number(s.start[1])];
+    if (s.kind === 'line') {
+      out.push({ kind: 'line', start: endPt, end: startPt });
+    } else if (s.kind === 'arc') {
+      out.push({
+        kind: 'arc',
+        start: endPt,
+        end: startPt,
+        center: [Number(s.center[0]), Number(s.center[1])],
+        direction: s.direction === 'cw' ? 'ccw' : 'cw',
+      });
+    } else {
+      out.push({
+        kind: 'nurbs',
+        start: endPt,
+        degree: s.degree,
+        knots: s.knots.map((kv) => 1 - kv).reverse(),
+        controlPoints: [...s.controlPoints].reverse().map((cp) => [Number(cp[0]), Number(cp[1])]),
+        ...(s.weights ? { weights: [...s.weights].reverse() } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+const cppXform = (
+  p: readonly [number, number, number],
+  scope: GeometryScopeSpec | undefined,
+  inWorldSpace: boolean,
+): [number, number, number] => (inWorldSpace ? worldPointToScopeLocal(p, scope) : [p[0], p[1], p[2]]);
+
+const cppToPlane2D = (
+  p3: readonly [number, number, number],
+  sp: SketchPlane,
+  yAxis: readonly [number, number, number],
+): [number, number] => {
+  const dx = p3[0] - sp.origin[0];
+  const dy = p3[1] - sp.origin[1];
+  const dz = p3[2] - sp.origin[2];
+  return [dot3([dx, dy, dz], sp.xAxis), dot3([dx, dy, dz], yAxis)];
+};
+
+const cppCcwDelta = (a0: number, a1: number): number => {
+  const twoPi = Math.PI * 2;
+  return ((a1 - a0) % twoPi + twoPi) % twoPi;
+};
+
+function extractParallelPlanarFaceLoops2D(
+  brep: Brep,
+  face: Brep['faces'][number],
+  sp: SketchPlane,
+  scope: GeometryScopeSpec | undefined,
+  inWorldSpace: boolean,
+): { readonly outer: LoopSegment[]; readonly holes: LoopSegment[][] } | null {
+  const loopById = new Map(brep.loops.map((l) => [l.id, l]));
+  const coedgeById = new Map(brep.coedges.map((c) => [c.id, c]));
+  const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
+  const vertexById = new Map(brep.vertices.map((v) => [v.id, v]));
+
+  const yAxis = cross3(sp.normal, sp.xAxis);
+
+  let outer: LoopSegment[] | null = null;
+  const holes: LoopSegment[][] = [];
+
+  for (const lid of face.loops) {
+    const loop = loopById.get(lid);
+    if (!loop) continue;
+    const segs: LoopSegment[] = [];
+    for (const cid of loop.coedges) {
+      const ce = coedgeById.get(cid);
+      const edge = ce ? edgeById.get(ce.edge) : undefined;
+      if (!edge) continue;
+      const isRev = ce!.sense === 'reversed';
+      if (edge.curve && edge.curve.degree >= 2) {
+        const steps = 16;
+        const u0 = edge.curve.knots[edge.curve.degree] ?? 0;
+        const u1 = edge.curve.knots[edge.curve.controlPoints.length] ?? 1;
+        const samples: [number, number][] = [];
+        for (let k = 0; k <= steps; k++) {
+          const frac = isRev ? 1 - k / steps : k / steps;
+          const p = evaluateCurve(edge.curve, u0 + (u1 - u0) * frac);
+          samples.push(cppToPlane2D(cppXform([p[0], p[1], p[2]], scope, inWorldSpace), sp, yAxis));
+        }
+        const q0 = samples[0];
+        const qMid = samples[steps >> 1];
+        const qEnd = samples[steps];
+        const endGap = Math.hypot(qEnd[0] - q0[0], qEnd[1] - q0[1]);
+        if (endGap <= 1e-5) {
+          // Closed single-coedge curve (e.g. full circle).
+          const fit = fitCircle3Points2D(samples[0], samples[5], samples[11]);
+          const tol = fit ? 1e-4 * Math.max(1, fit.r) : 0;
+          const isCircle = fit !== null && samples.every((q) => Math.abs(Math.hypot(q[0] - fit.cx, q[1] - fit.cy) - fit.r) <= tol);
+          if (isCircle && fit) {
+            const c2: [number, number] = [fit.cx, fit.cy];
+            const crossVal = (samples[0][0] - fit.cx) * (samples[4][1] - fit.cy) - (samples[0][1] - fit.cy) * (samples[4][0] - fit.cx);
+            const direction: 'ccw' | 'cw' = crossVal >= 0 ? 'ccw' : 'cw';
+            segs.push({ kind: 'arc', start: q0, end: qMid, center: c2, direction });
+            segs.push({ kind: 'arc', start: qMid, end: q0, center: c2, direction });
+            continue;
+          }
+        } else {
+          const fit = fitCircle3Points2D(q0, qMid, qEnd);
+          const tol = fit ? 1e-4 * Math.max(1, fit.r) : 0;
+          const isArc = fit !== null && samples.every((q) => Math.abs(Math.hypot(q[0] - fit.cx, q[1] - fit.cy) - fit.r) <= tol);
+          if (isArc && fit) {
+            const a0 = Math.atan2(q0[1] - fit.cy, q0[0] - fit.cx);
+            const aM = Math.atan2(qMid[1] - fit.cy, qMid[0] - fit.cx);
+            const aE = Math.atan2(qEnd[1] - fit.cy, qEnd[0] - fit.cx);
+            const direction: 'ccw' | 'cw' = cppCcwDelta(a0, aM) < cppCcwDelta(a0, aE) ? 'ccw' : 'cw';
+            segs.push({ kind: 'arc', start: q0, end: qEnd, center: [fit.cx, fit.cy], direction });
+            continue;
+          }
+        }
+        for (let k = 0; k < steps; k++) {
+          if (Math.hypot(samples[k + 1][0] - samples[k][0], samples[k + 1][1] - samples[k][1]) > 1e-8) {
+            segs.push({ kind: 'line', start: samples[k], end: samples[k + 1] });
+          }
+        }
+      } else {
+        const vStart = vertexById.get(isRev ? edge.vertices[1] : edge.vertices[0]);
+        const vEnd = vertexById.get(isRev ? edge.vertices[0] : edge.vertices[1]);
+        if (!vStart || !vEnd) continue;
+        const p0 = cppToPlane2D(cppXform([vStart.point[0], vStart.point[1], vStart.point[2]], scope, inWorldSpace), sp, yAxis);
+        const p1 = cppToPlane2D(cppXform([vEnd.point[0], vEnd.point[1], vEnd.point[2]], scope, inWorldSpace), sp, yAxis);
+        if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-8) {
+          segs.push({ kind: 'line', start: p0, end: p1 });
+        }
+      }
+    }
+    if (segs.length === 0) continue;
+    const oriented = cppSignedLoopArea2D(segs) < 0 ? reverseClosedLoopSegments2D(segs) : segs;
+    if (loop.kind === 'inner') {
+      holes.push(oriented);
+    } else if (!outer) {
+      outer = oriented;
+    } else {
+      holes.push(oriented);
+    }
+  }
+  return outer ? { outer, holes } : null;
+}
+
 function projectPlanarFaceNode(
   brep: Brep,
   face: Brep['faces'][number],
@@ -451,13 +656,38 @@ function projectPlanarFaceNode(
     face.analytic.normal[2] * faceSense,
   ];
   const fNormal = inWorldSpace ? worldDirToScopeLocal(rawNormal, scope) : rawNormal;
+  const sp = toSketchPlane(plane);
+  const fLen = Math.hypot(fNormal[0], fNormal[1], fNormal[2]) || 1;
+  const spLen = Math.hypot(sp.normal[0], sp.normal[1], sp.normal[2]) || 1;
+  const parallelCos = Math.abs(dot3(fNormal, sp.normal)) / (fLen * spLen);
+
+  // #6490: Preserve exact analytic circular fillet arcs on parallel planar projections so inward offsets
+  // with |d| >= r shrink/eliminate arcs cleanly without chord-flip artifacts.
+  if (parallelCos >= 1 - 1e-6) {
+    const exactLoops = extractParallelPlanarFaceLoops2D(brep, face, sp, scope, inWorldSpace);
+    if (exactLoops) {
+      let outerNode: Extract<ModelNode, { kind: 'sketch' }> = {
+        kind: 'sketch',
+        profile: 'loop',
+        segments: exactLoops.outer,
+        plane,
+      };
+      if (offsetDist !== undefined && Math.abs(offsetDist) > 1e-9) {
+        outerNode = shapeToSketchNode(buildOffsetShape(outerNode, offsetDist, 'round', 'project offset'), plane);
+      }
+      if (exactLoops.holes.length === 0) return outerNode;
+      const outerSegs = sketchNodeToClosedLoopSegments(outerNode);
+      return { kind: 'sketch', profile: 'loop', segments: outerSegs, holes: exactLoops.holes, plane };
+    }
+  }
+
   const loops3d = extractFaceLoops3D(brep, face, scope, inWorldSpace);
   if (loops3d.length === 0) {
     throw new Error(`project: face "${refLabel}" produced no valid closed boundary loops`);
   }
   const proj = project3DFaceToSketch(
     { outerLoop: loops3d[0], innerLoops: loops3d.slice(1), normal: fNormal },
-    toSketchPlane(plane),
+    sp,
   );
   if (proj.shapes.length === 0) {
     throw new Error(`project: face "${refLabel}" projects degenerately onto sketch plane`);

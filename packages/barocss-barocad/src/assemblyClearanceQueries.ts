@@ -7,6 +7,25 @@ import {
   evaluateBarocadExprDetailed,
   getOrAttachEnvSymbols,
 } from './expr.js';
+import {
+  DEFAULT_CONTACT_TOL_MM,
+  GROUNDED_Z_TOL_MM,
+  computeAssemblyConnectivity,
+  computeBodyMinZ,
+  type AssemblyConnectivityMetrics,
+  type AssemblyConnectivityOptions,
+  type AssemblyQueryPairMeasurement,
+  type PreparedAssemblyBodyRef,
+} from './assemblyConnectivity.js';
+export {
+  DEFAULT_CONTACT_TOL_MM,
+  GROUNDED_Z_TOL_MM,
+  computeAssemblyConnectivity,
+  type AssemblyConnectivityMetrics,
+  type AssemblyConnectivityOptions,
+  type AssemblyQueryPairMeasurement,
+  type PreparedAssemblyBodyRef,
+};
 import { measureMeshMinWallThickness, type MinWallMeasurement } from './compiler/minWallCheck.js';
 import type { BodyRecord } from './compiler/types.js';
 import type { BarocadCheckResult } from './types.js';
@@ -20,23 +39,6 @@ export interface DeferredAssemblyCheckSpec {
   readonly scopePrefix?: string;
   readonly env: Record<string, number>;
 }
-
-export interface PreparedAssemblyBodyRef {
-  readonly id: string;
-  readonly key: string;
-  readonly aabb?: {
-    readonly minX: number;
-    readonly minY: number;
-    readonly minZ: number;
-    readonly maxX: number;
-    readonly maxY: number;
-    readonly maxZ: number;
-  };
-  readonly mesh?: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> };
-}
-
-/** Floor/contact Z tolerance (mm) used by `check grounded` (matches joint contact tol). */
-export const GROUNDED_Z_TOL_MM = 0.25;
 
 /**
  * Linear Z comparison tolerance (mm) for `check min_z`.
@@ -63,16 +65,12 @@ function evaluateMinZComparison(lhs: number, op: string, rhs: number): boolean {
   }
 }
 
-export interface AssemblyQueryPairMeasurement {
-  readonly minClearanceMm: number;
-  readonly interferenceVolumeMm3: number;
-  readonly interfering: boolean;
-  readonly volumeDeferred?: boolean;
-  readonly exactVolumeDeferred?: boolean;
+export interface AssemblyPreparedBodiesHints {
+  readonly needNarrowphase?: boolean;
 }
 
 export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
-  readonly buildPreparedBodies: (doc: StudioDoc, evalRes: EvalResult) => TBody[];
+  readonly buildPreparedBodies: (doc: StudioDoc, evalRes: EvalResult, hints?: AssemblyPreparedBodiesHints) => TBody[];
   readonly measurePair: (
     a: TBody,
     b: TBody,
@@ -88,7 +86,6 @@ export interface AssemblyQueryDeps<TBody extends PreparedAssemblyBodyRef> {
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_.-]*$/;
 const VOLUME_DIM = 'compound:3:0' as const;
-export const DEFAULT_CONTACT_TOL_MM = 0.25;
 
 type AssemblyQueryFn =
   | 'clearance'
@@ -107,151 +104,6 @@ interface ParsedAssemblyQuery {
   readonly placeholder: string;
   readonly start: number;
   readonly end: number;
-}
-
-export interface AssemblyConnectivityMetrics {
-  readonly floatingParts: number;
-  readonly maxAirGapMm: number;
-}
-
-function computeBodyMinZ(body: PreparedAssemblyBodyRef): number | undefined {
-  // Prefer exact tessellated world mesh vertex Z bounds over conservative B-Rep
-  // control-point AABBs (rational NURBS fillet corners & revolved cylinders overshoot
-  // the true surface by ~0.4–0.5 * r, causing false min_z / grounded failures).
-  if (body.mesh && body.mesh.positions.length >= 3) {
-    let localMin = Infinity;
-    for (let i = 2; i < body.mesh.positions.length; i += 3) {
-      const z = body.mesh.positions[i];
-      if (Number.isFinite(z) && z < localMin) localMin = z;
-    }
-    if (Number.isFinite(localMin)) return localMin;
-  }
-  const aabbMinZ = body.aabb?.minZ;
-  return aabbMinZ !== undefined && Number.isFinite(aabbMinZ) ? aabbMinZ : undefined;
-}
-
-function isBodyGrounded(body: PreparedAssemblyBodyRef): { valid: boolean; grounded: boolean } {
-  const minZ = computeBodyMinZ(body);
-  if (minZ === undefined) return { valid: false, grounded: false };
-  return { valid: true, grounded: Math.abs(minZ) <= GROUNDED_Z_TOL_MM };
-}
-
-/**
- * Computes connected-component floating part count and Prim MST max air gap (mm)
- * across all prepared assembly bodies using a contact threshold (default `0.25 mm`,
- * matching `measureJoints`'s `air_gap` threshold).
- *
- * A connected component is grounded (NOT floating) if it contains at least one
- * body resting on `z = 0` (`|minZ| <= GROUNDED_Z_TOL_MM`). Multiple independent
- * grounded assemblies therefore report `floatingParts = 0`. Components with no
- * grounded body are counted as floating; if the entire assembly hovers (no
- * grounded body at all), all bodies are counted as floating.
- */
-export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
-  bodies: readonly TBody[],
-  measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
-  contactTolMm = DEFAULT_CONTACT_TOL_MM,
-): AssemblyConnectivityMetrics {
-  const n = bodies.length;
-  if (n === 0) {
-    return { floatingParts: 0, maxAirGapMm: 0 };
-  }
-  if (n === 1) {
-    const g = isBodyGrounded(bodies[0]);
-    return { floatingParts: g.valid && !g.grounded ? 1 : 0, maxAirGapMm: 0 };
-  }
-
-  const dist: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(Infinity));
-  for (let i = 0; i < n; i++) {
-    dist[i][i] = 0;
-  }
-
-  const adj: number[][] = Array.from({ length: n }, () => []);
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      const m = measurePairCached(bodies[i], bodies[j]);
-      if (!m) continue;
-      const d = m.interfering ? 0 : m.minClearanceMm;
-      if (!Number.isFinite(d)) {
-        throw new Error(
-          `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
-        );
-      }
-      const clamped = Math.max(0, d);
-      dist[i][j] = clamped;
-      dist[j][i] = clamped;
-      if (clamped <= contactTolMm) {
-        adj[i].push(j);
-        adj[j].push(i);
-      }
-    }
-  }
-
-  // Connected components via BFS on contact graph (edge iff surface distance <= contactTolMm)
-  const visited = new Uint8Array(n);
-  let largestComponentSize = 0;
-  let groundedBodyCount = 0;
-  let anyComponentGrounded = false;
-  let anyValidZ = false;
-  for (let start = 0; start < n; start++) {
-    if (visited[start]) continue;
-    visited[start] = 1;
-    let size = 0;
-    let compGrounded = false;
-    const queue: number[] = [start];
-    for (let qi = 0; qi < queue.length; qi++) {
-      const u = queue[qi];
-      size++;
-      const g = isBodyGrounded(bodies[u]);
-      if (g.valid) anyValidZ = true;
-      if (g.grounded) compGrounded = true;
-      for (const v of adj[u]) {
-        if (!visited[v]) {
-          visited[v] = 1;
-          queue.push(v);
-        }
-      }
-    }
-    if (size > largestComponentSize) largestComponentSize = size;
-    if (compGrounded) {
-      anyComponentGrounded = true;
-      groundedBodyCount += size;
-    }
-  }
-  const floatingParts = !anyValidZ
-    ? Math.max(0, n - largestComponentSize)
-    : anyComponentGrounded
-      ? Math.max(0, n - groundedBodyCount)
-      : n;
-
-  // Prim's MST max edge weight: 0 when all parts are flush-connected, exact gap between
-  // disconnected clusters or single floating parts (no false positives on 3-tier stacks).
-  const inMst = new Uint8Array(n);
-  const minEdge = new Float64Array(n).fill(Infinity);
-  minEdge[0] = 0;
-  let maxAirGapMm = 0;
-  for (let step = 0; step < n; step++) {
-    let u = -1;
-    let best = Infinity;
-    for (let i = 0; i < n; i++) {
-      if (!inMst[i] && minEdge[i] < best) {
-        best = minEdge[i];
-        u = i;
-      }
-    }
-    if (u < 0) {
-      throw new Error('Disconnected or unmeasurable body pair encountered during max_air_gap check');
-    }
-    inMst[u] = 1;
-    if (best > maxAirGapMm) maxAirGapMm = best;
-    for (let v = 0; v < n; v++) {
-      if (!inMst[v] && dist[u][v] < minEdge[v]) {
-        minEdge[v] = dist[u][v];
-      }
-    }
-  }
-
-  return { floatingParts, maxAirGapMm };
 }
 
 function normalizeGroundedBoolLiteral(raw: string): string {
@@ -505,7 +357,33 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
   warningsOut?: string[],
 ): void {
   if (deferredChecks.length === 0) return;
-  const preparedList = deps.buildPreparedBodies(doc, evalRes);
+
+  // Pre-scan query families (#6544): min_z / grounded / min_wall-only checks skip B-Rep/BVH
+  // narrowphase preparation and never run connectivity; floating_parts without max_air_gap skips MST.
+  let needsConnectivity = false;
+  let needsMaxAirGap = false;
+  let needsPairwiseClearance = false;
+  for (const dc of deferredChecks) {
+    try {
+      const scanIdx = { value: 0 };
+      const lScan = rewriteAssemblyQueries(dc.lhsRaw, scanIdx);
+      const rScan = rewriteAssemblyQueries(dc.rhsRaw, scanIdx);
+      for (const q of [...lScan.queries, ...rScan.queries]) {
+        if (q.fn === 'floating_parts') {
+          needsConnectivity = true;
+        } else if (q.fn === 'max_air_gap') {
+          needsConnectivity = true;
+          needsMaxAirGap = true;
+        } else if (q.fn === 'clearance' || q.fn === 'interference') {
+          needsPairwiseClearance = true;
+        }
+      }
+    } catch {
+      // Syntax/argument errors are caught and formatted per check below.
+    }
+  }
+  const needNarrowphase = needsConnectivity || needsPairwiseClearance;
+  const preparedList = deps.buildPreparedBodies(doc, evalRes, { needNarrowphase });
   const preparedByKey = new Map<string, TBody>();
   for (const p of preparedList) preparedByKey.set(p.key, p);
 
@@ -534,6 +412,10 @@ export function evaluateDeferredAssemblyChecksImpl<TBody extends PreparedAssembl
           return measureCached(a, b);
         },
         DEFAULT_CONTACT_TOL_MM,
+        {
+          needMaxAirGap: needsMaxAirGap,
+          ...(deps.isIntraFrameSibling ? { isZeroDistancePair: deps.isIntraFrameSibling } : {}),
+        },
       );
     }
     return connectivityCache;
