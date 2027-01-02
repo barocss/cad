@@ -42,7 +42,7 @@ const VALID_CIRCLE_HOLE_KEYS: ReadonlySet<string> = new Set([
   'r', 'radius', 'd', 'cx', 'cy',
 ]);
 
-export interface Wave1SketchHost extends CurveChainSketchHost {
+export interface ActiveSketchHost extends CurveChainSketchHost {
   readonly indent: number;
   failed?: boolean;
   holeChain?: {
@@ -178,7 +178,7 @@ export function parsePositiveRadiusFromKv(
 export function buildRectSketchRecord(
   rest: string,
   env: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_RECT_ROT_KEYS, 'rect');
@@ -244,7 +244,7 @@ export function buildRectSketchRecord(
 export function buildSlotSketchRecord(
   rest: string,
   env: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_SLOT_ROT_KEYS, 'slot');
@@ -305,7 +305,7 @@ export function buildSlotSketchRecord(
 export function buildEllipseSketchRecord(
   rest: string,
   env: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_ELLIPSE_ROT_KEYS, 'ellipse');

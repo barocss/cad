@@ -7,7 +7,7 @@ import {
   getUpstreamNodeRefs,
   remapNodeRefs,
 } from './compiler/pathAndSweepBuilders.js';
-import { collectRingsForNodes } from './compiler/wave7bMechanicalBuilders.js';
+import { collectRingsForNodes } from './compiler/retainingHardwareBuilders.js';
 import {
   getNodeParentBrepCached,
   partBrepsBarocadDocCached,

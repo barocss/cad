@@ -37,7 +37,7 @@ function fmtTrimPlaneArgs(origin: readonly [number, number, number], normal: rea
 }
 
 /**
- * Emits BaroCAD Wave-6D-2 Class-A surfacing statements for native `@barocss/cad-model` nodes:
+ * Emits BaroCAD Class-A surfacing statements for native `@barocss/cad-model` nodes:
  * `sew`, `offset-surface`, `trim-surface`, `blend-surface`, `network-surface`.
  */
 export function tryDecompileClassASurfacingNode(

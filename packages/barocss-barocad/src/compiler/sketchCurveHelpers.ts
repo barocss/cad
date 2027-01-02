@@ -17,7 +17,7 @@ import {
 } from './parseHelpers.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import { applyCurveChainCommand, flushCurveChainSketch } from './sketchCurveChain.js';
-import { materializeGcsSketch } from './sketchWave2Gcs.js';
+import { materializeGcsSketch } from './sketchGcsSolver.js';
 import { angleInArcSweep, evalNurbs2D } from './sketchLoopValidation2d.js';
 import {
   buildHoleLoopFromShape,
@@ -27,16 +27,16 @@ import {
   shapeToSketchNode,
   sketchNodeToClosedLoopSegments,
   validateNewHolesAgainstSketch,
-  type Wave1SketchHost,
-} from './sketchWave1Shapes.js';
+  type ActiveSketchHost,
+} from './sketchShapeHelpers.js';
 import type { SketchRecord, SourceLine } from './types.js';
 
 export {
   buildEllipseSketchRecord,
   buildRectSketchRecord,
   buildSlotSketchRecord,
-  type Wave1SketchHost,
-} from './sketchWave1Shapes.js';
+  type ActiveSketchHost,
+} from './sketchShapeHelpers.js';
 
 export const MAX_SKETCH_HOLES = 512;
 
@@ -104,7 +104,7 @@ function splitHolePatternArgs(rest: string): {
 }
 
 function ensureClosedOuterSketch(
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],
@@ -443,7 +443,7 @@ function buildEquationCurveSketchRecord(
   rest: string,
   env: Readonly<Record<string, number>>,
   paramEnv: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_EQUATION_CURVE_KEYS, 'equation_curve');
@@ -551,7 +551,7 @@ function buildEquationCurveSketchRecord(
 }
 
 export function flushPendingHoleChain(
-  activeSketch: Wave1SketchHost | null,
+  activeSketch: ActiveSketchHost | null,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],
@@ -577,12 +577,12 @@ export function flushPendingHoleChain(
   if (sk) appendHolesToSketch(sk, [chain.segments], paramEnv);
 }
 
-export function tryHandleWave1SketchStatement(
+export function tryHandleSketchShapeStatement(
   text: string,
   indent: number,
   env: Readonly<Record<string, number>>,
   paramEnv: Readonly<Record<string, number>>,
-  activeSketch: Wave1SketchHost,
+  activeSketch: ActiveSketchHost,
   sketches: Map<string, SketchRecord>,
   failedSketches: Set<string>,
   errors: string[],

@@ -197,7 +197,7 @@ export function matchSpecificGeometryRefusal(
     );
   }
 
-  // #6001: Sketch Wave 2 GCS solver conflicts / divergence (never syntax_error).
+  // #6001: Sketch GCS solver conflicts / divergence (never syntax_error).
   const gcsMatch = msg.match(/\bGCS solver failed on sketch "([^"]+)"\s*\[status=([a-z_]+)/i);
   if (gcsMatch) {
     const [, skName, status] = gcsMatch;
@@ -296,7 +296,7 @@ export function matchSpecificGeometryRefusal(
     );
   }
 
-  // #5954 / #5953: Wave 7B/7C kernel refusals previously misclassified as syntax_error.
+  // #5954 / #5953: Retaining-hardware and enclosure kernel refusals previously misclassified as syntax_error.
   if (codes.has('THICKNESS_MISMATCH')) {
     return geomRefused(
       'Match sheet_convert t= to the detected plate thickness on the target face (or omit t= to auto-detect).',

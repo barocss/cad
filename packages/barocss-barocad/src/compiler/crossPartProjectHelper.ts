@@ -24,7 +24,7 @@ import {
   buildOffsetShape,
   shapeToSketchNode,
   sketchNodeToClosedLoopSegments,
-} from './sketchWave1Shapes.js';
+} from './sketchShapeHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, Mat3, SketchRecord, SliceEvaluatorContext } from './types.js';
 
 const VALID_PROJECT_KEYS: ReadonlySet<string> = new Set(['face', 'edge', 'axis', 'offset', 'r', 'radius']);

@@ -161,7 +161,7 @@ function inferSemanticFaceName(
 }
 
 /**
- * Emits BaroCAD Wave-5B / Wave-6D-1 structural frame statements for native `@barocss/cad-model` nodes
+ * Emits BaroCAD structural frame statements for native `@barocss/cad-model` nodes
  * (`frame`, `gusset`, `end-cap`, `frame-base-plate`, `frame-corner-bracket`, `weld-bead`).
  */
 export function tryDecompileFrameNode(

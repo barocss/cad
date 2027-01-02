@@ -12,7 +12,7 @@ import { SHELL_OPEN_DIRS, type BodyRecord, type GeometryScopeSpec, type SliceBod
 
 export type BarocadConnectorRow = ConnectorRow;
 
-export const WAVE7C_DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> = {
+export const ENCLOSURE_DIR_VECTORS: Readonly<Record<string, readonly [number, number, number]>> = {
   top: [0, 0, 1], floor: [0, 0, 1], bottom: [0, 0, -1], front: [1, 0, 0], back: [-1, 0, 0], left: [0, 1, 0], right: [0, -1, 0],
 };
 
@@ -209,7 +209,7 @@ export function resolvePlanarSemanticFace(body: SliceBody, rawFace: string, targ
     return resolvePlanarSemanticFace(body, matchedName, targetId, construct);
   }
   const lower = cleaned.toLowerCase();
-  const dirVec = WAVE7C_DIR_VECTORS[lower] ?? SHELL_OPEN_DIRS[lower] ?? SHEET_DIR_VECTORS[lower];
+  const dirVec = ENCLOSURE_DIR_VECTORS[lower] ?? SHELL_OPEN_DIRS[lower] ?? SHEET_DIR_VECTORS[lower];
   if (dirVec) {
     const preferInner = lower === 'floor';
     let bestName: string | undefined;
@@ -311,7 +311,7 @@ const VALID_DOGBONE_KEYS = new Set(['bit_d', 'style', 'edges', 'edge', 'faces', 
 const VALID_TAB_AND_SLOT_KEYS = new Set(['edge', 'face', 'len', 'h', 'count', 'pitch', 'offset', 'clearance', 'through', 'depth', 'as']);
 
 /**
- * Compiles Wave 7C enclosure, joinery, and T-slot DSL statements into native `@barocss/cad-model` nodes.
+ * Compiles enclosure, joinery, and T-slot DSL statements into native `@barocss/cad-model` nodes.
  */
 export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, connectorRowsMap: Map<string, BarocadConnectorRow>, head: ParsedCommandHead = parseCommandHead(text)): boolean {
   if (!head.rest) return false;

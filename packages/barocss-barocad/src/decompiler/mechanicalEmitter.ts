@@ -11,7 +11,7 @@ interface MechanicalDecompileContext {
 }
 
 /**
- * Emits BaroCAD Wave-1 mechanical statements for native `@barocss/cad-model` mechanical nodes
+ * Emits BaroCAD mechanical statements for native `@barocss/cad-model` mechanical nodes
  * (`shaft`, `bearing`, `bevel-gear`, `worm-wheel`, `worm`, `cam`).
  */
 export function tryDecompileMechanicalNode(

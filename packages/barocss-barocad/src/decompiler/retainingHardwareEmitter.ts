@@ -3,22 +3,22 @@ import { placementSuffix, optDimArg } from './decompilerSharedHelpers.js';
 import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
 import { fmtNum, numDim, transformSuffix } from './transformFolding.js';
 
-export interface Wave7bDecompileState {
+export interface RetainingHardwareDecompileState {
   readonly emittedRingRows: Set<string>;
 }
 
-export function createWave7bDecompileState(): Wave7bDecompileState {
+export function createRetainingHardwareDecompileState(): RetainingHardwareDecompileState {
   return { emittedRingRows: new Set<string>() };
 }
 
-interface Wave7bDecompileContext {
+interface RetainingHardwareDecompileContext {
   readonly doc: StudioDoc;
   readonly params: Readonly<Record<string, number>>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly foldTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
   readonly peekTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
-  readonly wave7bState: Wave7bDecompileState;
+  readonly retainingHardwareState: RetainingHardwareDecompileState;
 }
 
 function eulerToMat3(rotDeg: readonly [number, number, number]): Mat3 {
@@ -109,18 +109,18 @@ function resolveRefId(
 }
 
 /**
- * Emits BaroCAD Wave-7B statements for native `@barocss/cad-model` mechanical, robotics,
+ * Emits BaroCAD retaining hardware & mechanical statements for native `@barocss/cad-model` mechanical, robotics,
  * and powertrain hardware nodes (`internal-gear`, `pipe-flange`, `lobed-knob`, `ratchet-wheel`,
  * `geneva-wheel`, `handwheel`, `eye-bolt`, `shaft-collar`, `t-slot-nut`, `pillow-block`,
  * `wing-nut`, `retaining-ring`, `pin`, `oring`).
  */
-export function tryDecompileWave7bMechanicalNode(
+export function tryDecompileRetainingHardwareNode(
   node: ModelNode,
   i: number,
-  ctx: Wave7bDecompileContext,
+  ctx: RetainingHardwareDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, params, bodyIdOfNode, foldTransformChain, peekTransformChain, lookSuffixFor, wave7bState } = ctx;
+  const { doc, params, bodyIdOfNode, foldTransformChain, peekTransformChain, lookSuffixFor, retainingHardwareState } = ctx;
   const nodes = doc.nodes ?? [];
 
   if (node.kind === 'internal-gear') {
@@ -388,8 +388,8 @@ export function tryDecompileWave7bMechanicalNode(
     if (node.row !== undefined) {
       const q = (s: string) => JSON.stringify(s);
       const row = doc.rings?.rows.find((r) => r.id === node.row);
-      if (row && !wave7bState.emittedRingRows.has(row.id)) {
-        wave7bState.emittedRingRows.add(row.id);
+      if (row && !retainingHardwareState.emittedRingRows.has(row.id)) {
+        retainingHardwareState.emittedRingRows.add(row.id);
         const srcArg = row.source ? ` source=${q(row.source)}` : '';
         rowArgs = `row=${q(row.id)} shaft_d=${fmtNum(row.shaftDiameter)} groove_d=${fmtNum(row.grooveDiameter)} groove_w=${fmtNum(row.grooveWidth)}${srcArg}`;
       } else {

@@ -209,7 +209,7 @@ function fmtExactNum(n: number): string {
 }
 
 /**
- * Emits BaroCAD Wave-5A/6A statements for native `@barocss/cad-model` surface & SubD nodes
+ * Emits BaroCAD surface & SubD statements for native `@barocss/cad-model` surface & SubD nodes
  * (`surface-extrude`, `surface-revolve`, `surface-loft`, `surface-sweep`, `surface-patch`, `thicken`, `cap-surface`, `subd`).
  */
 export function tryDecompileSurfaceOrSubdNode(

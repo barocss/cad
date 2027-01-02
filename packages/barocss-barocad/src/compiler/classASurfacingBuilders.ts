@@ -800,7 +800,7 @@ function emitNetworkSurface(
 }
 
 /**
- * Emits BaroCAD Wave-6D-2 Class-A surfacing statements using native `@barocss/cad-model` nodes:
+ * Emits BaroCAD Class-A surfacing statements using native `@barocss/cad-model` nodes:
  * `sew`, `offset_surface`, `trim_surface`, `blend_surface`, `network_surface`.
  */
 export function tryEmitClassASurfacingStatement(

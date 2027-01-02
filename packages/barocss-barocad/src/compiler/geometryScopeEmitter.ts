@@ -12,7 +12,7 @@ import { tryEmitGearOrRackStatement } from './gearAndRackBuilders.js';
 import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mechanicalElementBuilders.js';
 import { tryEmitDriveOrSpringStatement, type BarocadDriveRow } from './driveHardwareBuilders.js';
 import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHardwareBuilders.js';
-import { tryEmitWave7bMechanicalStatement, type BarocadRingRow } from './wave7bMechanicalBuilders.js';
+import { tryEmitRetainingHardwareStatement, type BarocadRingRow } from './retainingHardwareBuilders.js';
 import { tryEmitEnclosureJoineryStatement, type BarocadConnectorRow } from './enclosureJoineryBuilders.js';
 import { tryEmitSheetAndFrameExtStatement } from './sheetAndFrameExtBuilders.js';
 import { parseCommandHead } from './astDispatch.js';
@@ -23,11 +23,11 @@ import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
 import { parseBarocadMaterialDef } from './materialPresets.js';
 import { tryEmitClassASurfacingStatement } from './classASurfacingBuilders.js';
-import { tryEmitWave7AStatement } from './wave7aSurfacingBuilders.js';
+import { tryEmitAdvancedSurfacingStatement } from './advancedSurfacingBuilders.js';
 import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
 import { tryEmitSubpartImportStatement, type SubpartImportSession } from './subpartImport.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
-import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
+import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitFeaturePatternPlaneStatement } from './featurePatternPlaneBuilders.js';
 import {
   classifyParallelLoftFrame,
   elevateStraightPathForSectionLaw,
@@ -66,10 +66,10 @@ import { tryEmitScaleTicksStatement } from './scaleTicksBuilder.js';
 import { buildAxisAwareRevolveSplineProfile, splinePointsCrossRevolveAxis } from './revolveSplineProfile.js';
 import { buildPolygonSketchNode, buildSplineSketchSpec, computeProfileRadialExtent, offsetSketchToXYPlane } from './sketchBuilders.js';
 import { applyCurveChainCommand, flushCurveChainSketch, isCurveChainSketchCommand } from './sketchCurveChain.js';
-import { applyGcsSketchCommand, flushGcsSketch, isGcsSketchCommand } from './sketchWave2Gcs.js';
-import { flushPendingRegionChain, tryHandleWave2SketchStatement } from './sketchWave2Helpers.js';
+import { applyGcsSketchCommand, flushGcsSketch, isGcsSketchCommand } from './sketchGcsSolver.js';
+import { flushPendingRegionChain, tryHandleSketchRegionStatement } from './sketchRegionHelpers.js';
 import { formatOpenSketchProfileError, resolveClosedPathSketchForRevolve, validateClosedSketchProfileForSolidOp } from './sketchLoopDiagnostics.js';
-import { buildEllipseSketchRecord, buildRectSketchRecord, buildSlotSketchRecord, coalesceMultilineSketchLines, flushPendingHoleChain, tryHandleWave1SketchStatement, type Wave1SketchHost } from './sketchWave1Helpers.js';
+import { buildEllipseSketchRecord, buildRectSketchRecord, buildSlotSketchRecord, coalesceMultilineSketchLines, flushPendingHoleChain, tryHandleSketchShapeStatement, type ActiveSketchHost } from './sketchCurveHelpers.js';
 import type { AnalyticSectionSpec, BodyRecord, GeometryScopeSpec, LoftShellMeta, PendingGearPrim, PendingRackPrim, PlaneRecord, SketchRecord, SliceEvaluatorContext, SourceLine } from './types.js';
 
 export const MAX_TOTAL_DOC_NODES = 16384;
@@ -178,7 +178,7 @@ export function emitGeometryLines(
     anchors: state.anchorsMap,
     localAnchors,
   };
-  let activeSketch: Wave1SketchHost | null = null;
+  let activeSketch: ActiveSketchHost | null = null;
 
   for (const { lineNo, indent, text } of coalesceMultilineSketchLines(lines)) {
     const stmtMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+([A-Za-z_][A-Za-z0-9_]*))?/);
@@ -202,7 +202,7 @@ export function emitGeometryLines(
         const plane = activeSketch.plane;
         try {
           if (
-            tryHandleWave2SketchStatement(
+            tryHandleSketchRegionStatement(
               text,
               indent,
               env,
@@ -216,9 +216,9 @@ export function emitGeometryLines(
               scope,
             )
           ) {
-            // handled by Wave 2 sketch helper (region:, smooth_corners, fillet/chamfer v=, project, union_2d/subtract_2d, text, svg_path)
+            // handled by sketch region helper (region:, smooth_corners, fillet/chamfer v=, project, union_2d/subtract_2d, text, svg_path)
           } else if (
-            tryHandleWave1SketchStatement(
+            tryHandleSketchShapeStatement(
               text,
               indent,
               env,
@@ -229,7 +229,7 @@ export function emitGeometryLines(
               state.errors,
             )
           ) {
-            // handled by Wave 1 sketch helper (ngon, equation_curve, offset, mirror, hole, hole_pattern)
+            // handled by sketch shape helper (ngon, equation_curve, offset, mirror, hole, hole_pattern)
           } else if (isGcsSketchCommand(text)) {
             applyGcsSketchCommand(text, env, activeSketch, sketches);
           } else if (isCurveChainSketchCommand(text)) {
@@ -864,7 +864,7 @@ export function emitGeometryLines(
       if (tryEmitLinkageOrSealStatement(text, env, anchorScope, sliceCtx, localBodies, state.oringRowsMap)) {
         continue;
       }
-      if (tryEmitWave7bMechanicalStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap)) {
+      if (tryEmitRetainingHardwareStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap)) {
         continue;
       }
       if (tryEmitEnclosureJoineryStatement(text, env, scope, sliceCtx, localBodies, state.connectorRowsMap, head)) {
@@ -888,7 +888,7 @@ export function emitGeometryLines(
       if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
-      if (tryEmitWave7AStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches, head)) {
+      if (tryEmitAdvancedSurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches, head)) {
         continue;
       }
       if (tryEmitSubdSculptStatement(text, env, anchorScope, sliceCtx, localBodies, head)) {
@@ -900,7 +900,7 @@ export function emitGeometryLines(
       if (tryEmitSubpartImportStatement(text, env, scope, sliceCtx, localBodies, state.importSession, state)) {
         continue;
       }
-      if (tryEmitWave7dStatement(text, env, sliceCtx, localBodies, sketches, planes, head)) {
+      if (tryEmitFeaturePatternPlaneStatement(text, env, sliceCtx, localBodies, sketches, planes, head)) {
         continue;
       }
       if (tryEmitScaleTicksStatement(text, env, scope, sliceCtx, localBodies)) {

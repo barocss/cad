@@ -3,7 +3,7 @@ import {
   faceCentroidOfMesh,
   resolvePlanarSemanticFace,
   unquoteStr,
-  WAVE7C_DIR_VECTORS,
+  ENCLOSURE_DIR_VECTORS,
 } from './enclosureJoineryBuilders.js';
 import { clamp, dot3 } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
@@ -479,7 +479,7 @@ export function resolveSheetSkinSemanticFace(
 } {
   const cleaned = unquoteStr(rawFace);
   const lower = cleaned.toLowerCase();
-  const dirVec = WAVE7C_DIR_VECTORS[lower] ?? SHELL_OPEN_DIRS[lower] ?? SHEET_DIR_VECTORS[lower];
+  const dirVec = ENCLOSURE_DIR_VECTORS[lower] ?? SHELL_OPEN_DIRS[lower] ?? SHEET_DIR_VECTORS[lower];
   if (dirVec) {
     const preferInner = lower === 'floor';
     interface FaceCand {

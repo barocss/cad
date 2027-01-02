@@ -4,7 +4,7 @@ import { evaluateNodeParentBodyCached, getNodeParentBrepCached } from '../compil
 import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { detectPlaneSpec, fmtNum, fmtVec3, isZeroVec3, numDim } from './transformFolding.js';
 
-export interface Wave7dDecompileContext {
+export interface FeaturePatternPlaneDecompileContext {
   readonly doc: StudioDoc;
   readonly nodes: readonly ModelNode[];
   readonly params: Readonly<Record<string, number>>;
@@ -56,7 +56,7 @@ export function formatSketchPlaneHeader(
   return `sketch ${skId} on ${spec.planeName}${atArg}${rotArg}:`;
 }
 
-function resolveBodyId(nodeIdx: number, ctx: Wave7dDecompileContext): string | undefined {
+function resolveBodyId(nodeIdx: number, ctx: FeaturePatternPlaneDecompileContext): string | undefined {
   let cur = nodeIdx;
   const seen = new Set<number>();
   while (cur >= 0 && cur < ctx.nodes.length && !seen.has(cur)) {
@@ -110,7 +110,7 @@ function semanticCurvedFaceToken(
   return JSON.stringify(faceName);
 }
 
-function ensureSketchEmitted(skIdx: number, ctx: Wave7dDecompileContext, lines: string[]): string | null {
+function ensureSketchEmitted(skIdx: number, ctx: FeaturePatternPlaneDecompileContext, lines: string[]): string | null {
   const existing = ctx.sketchIdOfNode.get(skIdx);
   if (existing) return existing;
   const skNode = ctx.nodes[skIdx];
@@ -124,7 +124,7 @@ function ensureSketchEmitted(skIdx: number, ctx: Wave7dDecompileContext, lines: 
 
 function formatPlanarSourceArgs(
   src: PlanarFaceOrPlaneSource,
-  ctx: Wave7dDecompileContext,
+  ctx: FeaturePatternPlaneDecompileContext,
   key: 'from' | 'ref' | 'parallel',
 ): string | null {
   if (src.kind === 'plane') {
@@ -146,16 +146,16 @@ function fmtPt2List(pts: readonly (readonly [number, number])[]): string {
   return `[${pts.map(([x, y]) => `[${fmtNum(x)}, ${fmtNum(y)}]`).join(', ')}]`;
 }
 
-function sourceArg(node: { source?: { node: number } }, ctx: Wave7dDecompileContext): string {
+function sourceArg(node: { source?: { node: number } }, ctx: FeaturePatternPlaneDecompileContext): string {
   if (!node.source) return '';
   const srcId = resolveBodyId(node.source.node, ctx);
   return srcId ? ` source=${srcId}` : '';
 }
 
-export function tryDecompileWave7dNode(
+export function tryDecompileFeaturePatternPlaneNode(
   node: ModelNode,
   i: number,
-  ctx: Wave7dDecompileContext,
+  ctx: FeaturePatternPlaneDecompileContext,
   lines: string[],
 ): boolean {
   const { bodyIdOfNode, planeNameOfNode, params, resolveBranchAlias, emitTrailingTransformIfNeeded } = ctx;

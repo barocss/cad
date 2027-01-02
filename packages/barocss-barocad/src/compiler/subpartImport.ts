@@ -4,7 +4,7 @@ import type { BarocadFlexPipeSpec, BarocadMaterialDef } from '../types.js';
 import type { BarocadBearingRow } from './mechanicalElementBuilders.js';
 import type { BarocadDriveRow } from './driveHardwareBuilders.js';
 import type { BarocadOringRow } from './linkageHardwareBuilders.js';
-import type { BarocadRingRow } from './wave7bMechanicalBuilders.js';
+import type { BarocadRingRow } from './retainingHardwareBuilders.js';
 import type { BarocadConnectorRow } from './enclosureJoineryBuilders.js';
 import {
   assertAllowedKvKeys,

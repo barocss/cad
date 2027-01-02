@@ -53,7 +53,7 @@ function isUniqueOringFace(doc: StudioDoc, node: Extract<ModelNode, { kind: 'ori
 }
 
 /**
- * Emits BaroCAD Wave-6C-1 statements for native `@barocss/cad-model` linkage & seal nodes
+ * Emits BaroCAD linkage & seal statements for native `@barocss/cad-model` linkage & seal nodes
  * (`clevis-fork`, `rod-end`, `bellcrank`, `turnbuckle`, `oring-gland`).
  */
 export function tryDecompileLinkageOrSealNode(

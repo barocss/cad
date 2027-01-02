@@ -175,7 +175,7 @@ function formatPlasticAtArg(
 }
 
 /**
- * Emits BaroCAD Wave-2 plastic/enclosure statements for native `@barocss/cad-model` nodes
+ * Emits BaroCAD plastic/enclosure statements for native `@barocss/cad-model` nodes
  * (`rib`, `mounting-boss`, `lip-groove`, `snap-fit`, `vent`).
  */
 export function tryDecompilePlasticNode(

@@ -10,7 +10,7 @@ import { resolveFaceNameOnBody } from './directShapingBuilders.js';
 import { evalLengthExpr, parseIdent } from './parseHelpers.js';
 import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
 import { resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
-import { pushSketchNodeForRef } from './wave7dPatternsPlanesBuilders.js';
+import { pushSketchNodeForRef } from './featurePatternPlaneBuilders.js';
 import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
 

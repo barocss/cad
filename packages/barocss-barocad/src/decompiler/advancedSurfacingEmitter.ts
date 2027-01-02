@@ -1,4 +1,4 @@
-import { type SharedDecompileContext as Wave7ADecompileContext } from './decompilerSharedHelpers.js';
+import { type SharedDecompileContext as AdvancedSurfacingDecompileContext } from './decompilerSharedHelpers.js';
 import { bodyKey, type ModelNode } from '@barocss/cad-model/doc';
 import { getUpstreamNodeRefs } from '../compiler/pathAndSweepBuilders.js';
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
@@ -68,13 +68,13 @@ function emitSketchIfValid(
 }
 
 /**
- * Emits BaroCAD Wave-7A Class-A surfacing & direct-shaping statements for native
+ * Emits BaroCAD advanced surfacing & direct-shaping statements for native
  * `@barocss/cad-model` nodes.
  */
-export function tryDecompileWave7ANode(
+export function tryDecompileAdvancedSurfacingNode(
   node: ModelNode,
   i: number,
-  ctx: Wave7ADecompileContext,
+  ctx: AdvancedSurfacingDecompileContext,
   lines: string[],
 ): boolean {
   const {

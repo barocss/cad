@@ -849,9 +849,9 @@ function emitCylindricalWrap(
 }
 
 /**
- * Emits BaroCAD Wave-7A Class-A surfacing & direct-shaping statements backed by native `@barocss/cad-model` nodes.
+ * Emits BaroCAD advanced surfacing & direct-shaping statements backed by native `@barocss/cad-model` nodes.
  */
-export function tryEmitWave7AStatement(
+export function tryEmitAdvancedSurfacingStatement(
   text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord> = new Map(), failedSketches: ReadonlySet<string> = new Set(),
