@@ -1,4 +1,5 @@
 import type { LoftSection, ModelNode, Side } from '@barocss/cad-model/doc';
+import { parseBooleanAsTail, parseCommandHead, parseMirrorTail, parsePatternTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
 import {
   assertAllowedKvKeys,
   axisPlane,
@@ -108,11 +109,12 @@ export function tryEmitBodyModifierStatement(
   localBodies: Map<string, BodyRecord>,
   indent = 0,
   edgeSetBindings: ReadonlyMap<string, EdgeSetBinding> = new Map(),
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
   const colNo = indent + 1;
-  const draftMatch = text.match(/^draft\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (draftMatch) {
-    const [, targetId, rest] = draftMatch;
+  if (head.verb === 'draft' && head.id !== undefined) {
+    const targetId = head.id;
+    const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, 'draft');
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_DRAFT_KEYS, 'draft');
@@ -180,9 +182,11 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const cloneMatch = text.match(/^clone\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (cloneMatch) {
-    const [, newId, srcId, rest] = cloneMatch;
+  const cloneTail = head.verb === 'clone' && head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'from') : null;
+  if (cloneTail && head.id !== undefined) {
+    const newId = head.id;
+    const srcId = cloneTail.refId;
+    const rest = cloneTail.rest;
     const src = requireActiveBody(localBodies, srcId, 'clone');
     if (newId === srcId || localBodies.has(newId)) {
       throw new Error(`Duplicate body identifier "${newId}" in the same scope`);
@@ -218,15 +222,17 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const mirrorMatch = text.match(/^mirror\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:from\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+(?:across|plane=)\s*(xy|xz|yz)\b(.*)$/i);
-  if (mirrorMatch) {
-    const [, id, targetId, planeRaw, rest] = mirrorMatch;
+  const mirrorTail = head.verb === 'mirror' && head.id !== undefined ? parseMirrorTail(head.afterId ?? '') : null;
+  if (mirrorTail && head.id !== undefined) {
+    const id = head.id;
+    const targetId = mirrorTail.targetId;
+    const plane = mirrorTail.plane;
+    const rest = mirrorTail.rest;
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in mirror`);
     if (id !== targetId && localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
-    const plane = planeRaw.toLowerCase() as 'xy' | 'xz' | 'yz';
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_MIRROR_KEYS, 'mirror');
     const keep = parseStrictBoolOption(kv.keep, 'keep', 'mirror') ?? true;
@@ -305,10 +311,17 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const boolMatch = text.match(/^(union|subtract|intersect)\s+([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?$/i);
-  if (boolMatch) {
-    const [, opRaw, aId, bId, asId] = boolMatch;
-    const op = opRaw.toLowerCase();
+  const boolTail =
+    (head.verb === 'union' || head.verb === 'subtract' || head.verb === 'intersect') &&
+    head.id !== undefined &&
+    head.id2 !== undefined
+      ? parseBooleanAsTail(head.afterId2 ?? '')
+      : null;
+  if (boolTail?.ok && head.id !== undefined && head.id2 !== undefined) {
+    const op = head.verb;
+    const aId = head.id;
+    const bId = head.id2;
+    const asId = boolTail.asId;
     const a = requireActiveBody(localBodies, aId, op);
     const b = requireActiveBody(localBodies, bId, op);
     if (aId === bId || (a.nodeIdx === b.nodeIdx && (a.side ?? 'solid') === (b.side ?? 'solid'))) {
@@ -342,9 +355,9 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const shellMatch = text.match(/^shell\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (shellMatch) {
-    const [, targetId, rest] = shellMatch;
+  if (head.verb === 'shell' && head.id !== undefined) {
+    const targetId = head.id;
+    const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, 'shell');
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'shell');
@@ -488,9 +501,9 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const holeMatch = text.match(/^hole\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (holeMatch) {
-    const [, targetId, rest] = holeMatch;
+  if (head.verb === 'hole' && head.id !== undefined) {
+    const targetId = head.id;
+    const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, 'hole');
     const kv = parseKvArgs(rest);
     assertCommandSpecKeys(kv, 'hole');
@@ -616,16 +629,18 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const patternMatch = text.match(/^pattern\s+([A-Za-z_][A-Za-z0-9_]*)\s+(?:from\s+)?([A-Za-z_][A-Za-z0-9_]*)\s+(linear|circular)\b(.*)$/i);
-  if (patternMatch) {
-    const [, id, targetId, modeRaw, rest] = patternMatch;
+  const patternTail = head.verb === 'pattern' && head.id !== undefined ? parsePatternTail(head.afterId ?? '') : null;
+  if (patternTail && head.id !== undefined) {
+    const id = head.id;
+    const targetId = patternTail.targetId;
+    const mode = patternTail.mode;
+    const rest = patternTail.rest;
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in pattern`);
     if (id !== targetId && localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    const mode = modeRaw.toLowerCase() as 'linear' | 'circular';
     assertAllowedKvKeys(
       kv,
       mode === 'linear' ? VALID_LINEAR_PATTERN_KEYS : VALID_CIRCULAR_PATTERN_KEYS,
@@ -703,9 +718,9 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  const transformMatch = text.match(/^(?:transform|move)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (transformMatch) {
-    const [, targetId, rest] = transformMatch;
+  if ((head.verb === 'transform' || head.verb === 'move') && head.id !== undefined) {
+    const targetId = head.id;
+    const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, 'transform');
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
@@ -785,13 +800,13 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  if (tryEmitScaleModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
-  if (tryEmitDefeatureModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
+  if (head.verb === 'scale' && tryEmitScaleModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
+  if (head.verb === 'defeature' && tryEmitDefeatureModifier(lineNo, text, env, scope, ctx, localBodies)) return true;
 
-  const edgeOpMatch = text.match(/^(fillet|chamfer)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (edgeOpMatch) {
-    const [, opRaw, targetId, rest] = edgeOpMatch;
-    const op = opRaw.toLowerCase() as 'fillet' | 'chamfer';
+  if ((head.verb === 'fillet' || head.verb === 'chamfer') && head.id !== undefined) {
+    const op = head.verb;
+    const targetId = head.id;
+    const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, op);
     const kv = parseKvArgs(rest);
     assertAllowedKvKeys(kv, op === 'fillet' ? VALID_FILLET_KEYS : VALID_CHAMFER_KEYS, op);

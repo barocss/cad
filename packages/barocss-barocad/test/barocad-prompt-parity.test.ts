@@ -1,7 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
-import { parseCommandHead, parseFromBracketListTail } from '../src/compiler/astDispatch.js';
+import {
+  parseBooleanAsTail,
+  parseCommandHead,
+  parseFromBracketListTail,
+  parseHyphenatedIdHead,
+  parseMirrorTail,
+  parsePatternTail,
+  parsePrepositionIdTail,
+} from '../src/compiler/astDispatch.js';
 import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import { splitParamRhsSpec } from '../src/compiler/paramAndFormulaDeclarations.js';
 import {
@@ -1470,4 +1478,81 @@ test('DSL Phase 10: lexer-backed parseCommandHead & parseFromBracketListTail O(1
   const tslotBadId = compileBarocad('tslot t1-bad path=[[0,0,0],[10,0,0]]');
   assert.equal(tslotBadId.ok, false);
   assert.match(tslotBadId.errors[0] ?? '', /Invalid identifier "t1-bad"/);
+});
+
+test('DSL Phase 12: lexer-backed single-pass head dispatch across remaining geometryScope builders & modifiers', () => {
+  // 1. parsePrepositionIdTail
+  assert.deepEqual(parsePrepositionIdTail(' from sk1 depth=10', 'from'), { refId: 'sk1', rest: ' depth=10' });
+  assert.deepEqual(parsePrepositionIdTail(' on xy at=[0,0,5]', 'on'), { refId: 'xy', rest: ' at=[0,0,5]' });
+  assert.equal(parsePrepositionIdTail('from sk1 depth=10', 'from'), null);
+  assert.equal(parsePrepositionIdTail(' from 123 depth=10', 'from'), null);
+
+  // 2. parseHyphenatedIdHead (material dark-steel preset=...)
+  assert.deepEqual(parseHyphenatedIdHead('dark-steel preset=steel'), { name: 'dark-steel', rest: ' preset=steel' });
+  assert.deepEqual(parseHyphenatedIdHead('al_6061'), { name: 'al_6061', rest: '' });
+  assert.equal(parseHyphenatedIdHead('bad- preset=steel'), null);
+  assert.equal(parseHyphenatedIdHead('foo=bar'), null);
+  assert.equal(parseHyphenatedIdHead('9bad preset=steel'), null);
+
+  // 3. parseMirrorTail & parsePatternTail (including body literally named `from`)
+  assert.deepEqual(parseMirrorTail(' from b across yz keep=true'), { targetId: 'b', plane: 'yz', rest: ' keep=true' });
+  assert.deepEqual(parseMirrorTail(' b plane=xy'), { targetId: 'b', plane: 'xy', rest: '' });
+  assert.deepEqual(parseMirrorTail(' from across xz'), { targetId: 'from', plane: 'xz', rest: '' });
+  assert.equal(parseMirrorTail(' b across bad'), null);
+  assert.equal(parseMirrorTail(' b-bad across xy'), null);
+
+  assert.deepEqual(parsePatternTail(' from b linear count=3 step=[20,0,0]'), {
+    targetId: 'b',
+    mode: 'linear',
+    rest: ' count=3 step=[20,0,0]',
+  });
+  assert.deepEqual(parsePatternTail(' from circular count=4 axis=z'), {
+    targetId: 'from',
+    mode: 'circular',
+    rest: ' count=4 axis=z',
+  });
+  assert.equal(parsePatternTail(' b spiral count=3'), null);
+
+  // 4. parseBooleanAsTail (strict rejection of trailing illegal chars & malformed suffixes)
+  assert.deepEqual(parseBooleanAsTail(''), { ok: true });
+  assert.deepEqual(parseBooleanAsTail('   '), { ok: true });
+  assert.deepEqual(parseBooleanAsTail(' as merged'), { ok: true, asId: 'merged' });
+  assert.deepEqual(parseBooleanAsTail(' as merged ;'), { ok: false });
+  assert.deepEqual(parseBooleanAsTail(' as 123'), { ok: false });
+  assert.deepEqual(parseBooleanAsTail('-bad'), { ok: false });
+  assert.deepEqual(parseBooleanAsTail(' extra'), { ok: false });
+
+  // 5. End-to-end compile checks across migrated geometryScope commands (modifiers, boolean, material, sketch/extrude, hardware, sheet, frame)
+  const fullScript = [
+    'material dark-steel preset=stainless_brushed',
+    'sketch base on xy:',
+    '  rect w=40 h=20',
+    'extrude plate from base depth=6 material=dark-steel',
+    'clone plate2 from plate at=[60,0,0]',
+    'mirror plate_m from plate2 across yz keep=true',
+    'pattern pins from plate linear count=2 step=[0,40,0]',
+    'box b1 size=[10,10,10] at=[0,80,0]',
+    'box b2 size=[10,10,10] at=[5,80,0]',
+    'union b1 b2 as b_merged',
+    'bearing brg1 code=608 at=[0,-40,0]',
+    'sheet sh1 from base t=1.5 at=[100,0,0]',
+    'frame fr1 path=[[0,-80,0],[40,-80,0]] profile=round od=10 t=1.5',
+  ].join('\n');
+  const fullRes = compileBarocad(fullScript);
+  assert.equal(fullRes.ok, true, fullRes.ok ? '' : fullRes.errors.join('; '));
+
+  // Non-ASCII inside bracket list still routes to command identifier diagnostics
+  assert.deepEqual(parseFromBracketListTail(' from [s1, 스케치2] closed=true'), {
+    listText: 's1, 스케치2',
+    rest: 'closed=true',
+  });
+
+  // Negative regressions: malformed boolean tail, invalid identifier, illegal char after migrated command
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10] at=[5,0,0]\nunion a b as c ;').ok, false);
+  const badSheet = compileBarocad('sheet s1-bad from base t=2');
+  assert.equal(badSheet.ok, false);
+  assert.match(badSheet.errors[0] ?? '', /Invalid identifier "s1-bad"/);
+  const badExtrudeChar = compileBarocad('sketch s on xy:\n  rect w=10 h=10\nextrude b from s depth=5 ;');
+  assert.equal(badExtrudeChar.ok, false);
+  assert.match(badExtrudeChar.errors[0] ?? '', /Unexpected character ";"/);
 });

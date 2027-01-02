@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
@@ -614,10 +615,12 @@ export function tryEmitThreadOrTextModifier(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  const threadMatch = text.match(/^thread\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (threadMatch) {
-    const [, targetId, rest] = threadMatch;
+  if (head.id === undefined) return false;
+  const targetId = head.id;
+  const rest = head.afterId ?? '';
+  if (head.verb === 'thread') {
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in thread`);
     const kv = parseKvArgs(rest);
@@ -730,10 +733,8 @@ export function tryEmitThreadOrTextModifier(
     return true;
   }
 
-  const textOpMatch = text.match(/^(emboss|engrave)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (textOpMatch) {
-    const [, opRaw, targetId, rest] = textOpMatch;
-    const op = opRaw.toLowerCase() as 'emboss' | 'engrave';
+  if (head.verb === 'emboss' || head.verb === 'engrave') {
+    const op = head.verb;
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in ${op}`);
     const kv = parseKvArgs(rest);

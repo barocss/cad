@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
@@ -492,27 +493,20 @@ export function tryEmitLinkageOrSealStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   oringRowsMap: Map<string, BarocadOringRow>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^clevis_fork\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitClevisFork(m[1], m[2], env, scope, ctx, localBodies);
+  if (head.verb === 'oring_gland' && head.rest) {
+    emitOringGland(head.rest, env, ctx, localBodies, oringRowsMap);
     return true;
   }
-  if ((m = text.match(/^rod_end\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitRodEnd(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
+  switch (head.verb) {
+    case 'clevis_fork': emitClevisFork(id, rest, env, scope, ctx, localBodies); return true;
+    case 'rod_end': emitRodEnd(id, rest, env, scope, ctx, localBodies); return true;
+    case 'bellcrank': emitBellcrank(id, rest, env, scope, ctx, localBodies); return true;
+    case 'turnbuckle': emitTurnbuckle(id, rest, env, scope, ctx, localBodies); return true;
+    default: return false;
   }
-  if ((m = text.match(/^bellcrank\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitBellcrank(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^turnbuckle\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitTurnbuckle(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^oring_gland\s+(.+)$/i))) {
-    emitOringGland(m[1], env, ctx, localBodies, oringRowsMap);
-    return true;
-  }
-  return false;
 }

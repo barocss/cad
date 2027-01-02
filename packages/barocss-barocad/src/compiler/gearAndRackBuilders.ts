@@ -1,4 +1,5 @@
 import type { LoopSegment } from '@barocss/cad-model/doc';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import {
   assertAllowedKvKeys,
   clamp,
@@ -178,10 +179,12 @@ export function tryEmitGearOrRackStatement(
   localBodies: Map<string, BodyRecord>,
   pendingGearsByExtrudeIdx: Map<number, PendingGearPrim>,
   pendingRacksByExtrudeIdx: Map<number, PendingRackPrim>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  const gearMatch = text.match(/^gear\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (gearMatch) {
-    const [, id, rest] = gearMatch;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
+  if (head.verb === 'gear') {
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -326,9 +329,7 @@ export function tryEmitGearOrRackStatement(
     return true;
   }
 
-  const rackMatch = text.match(/^rack\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (rackMatch) {
-    const [, id, rest] = rackMatch;
+  if (head.verb === 'rack') {
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }

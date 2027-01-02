@@ -1,4 +1,5 @@
 import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import {
   assertAllowedKvKeys,
   composeAffine,
@@ -300,7 +301,11 @@ function buildInternalGear(kv: Kv, env: Env): (u: { from?: number; rotation?: nu
   });
 }
 
-const STATEMENT_RE = /^(internal_gear|pipe_flange|lobed_knob|ratchet_wheel|geneva_wheel|handwheel|eye_bolt|shaft_collar|t_slot_nut|pillow_block|wing_nut|retaining_ring|pin|oring)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
+const RETAINING_HARDWARE_VERBS: ReadonlySet<string> = new Set([
+  'internal_gear', 'pipe_flange', 'lobed_knob', 'ratchet_wheel', 'geneva_wheel',
+  'handwheel', 'eye_bolt', 'shaft_collar', 't_slot_nut', 'pillow_block',
+  'wing_nut', 'retaining_ring', 'pin', 'oring',
+]);
 
 export function tryEmitRetainingHardwareStatement(
   text: string,
@@ -309,12 +314,12 @@ export function tryEmitRetainingHardwareStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   ringRowsMap: Map<string, BarocadRingRow>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  const m = text.match(STATEMENT_RE);
-  if (!m) return false;
-  const cmd = m[1].toLowerCase() as keyof typeof VALID_KEYS;
-  const id = m[2];
-  const kv = prepareBody(cmd, id, m[3], localBodies);
+  if (head.id === undefined || !RETAINING_HARDWARE_VERBS.has(head.verb)) return false;
+  const cmd = head.verb as keyof typeof VALID_KEYS;
+  const id = head.id;
+  const kv = prepareBody(cmd, id, head.afterId ?? '', localBodies);
 
   if (cmd === 'internal_gear') {
     emitPlacedNode(id, cmd, kv, env, scope, ctx, localBodies, buildInternalGear(kv, env));

@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { parseBracketIntInRange as parsePositiveIntInRange, applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import { ISO_FASTENER_DIMS, type IsoFastenerDims, type LoopSegment, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import {
@@ -809,44 +810,26 @@ export function tryEmitMechanicalElementStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   bearingRowsMap: Map<string, BarocadBearingRow>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^bearing\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitBearing(m[1], m[2], env, scope, ctx, localBodies, bearingRowsMap);
+  if (head.id !== undefined) {
+    const id = head.id;
+    const rest = head.afterId ?? '';
+    switch (head.verb) {
+      case 'bearing': emitBearing(id, rest, env, scope, ctx, localBodies, bearingRowsMap); return true;
+      case 'shaft': emitShaft(id, rest, env, scope, ctx, localBodies); return true;
+      case 'bevel_gear': emitBevelGear(id, rest, env, scope, ctx, localBodies); return true;
+      case 'worm_wheel': emitWormWheel(id, rest, env, scope, ctx, localBodies); return true;
+      case 'worm': emitWorm(id, rest, env, scope, ctx, localBodies); return true;
+      case 'bolt': emitBolt(id, rest, env, scope, ctx, localBodies); return true;
+      case 'nut': emitNut(id, rest, env, scope, ctx, localBodies); return true;
+      case 'cam': emitCam(id, rest, env, scope, ctx, localBodies); return true;
+    }
+  }
+  if (tryEmitCotsHardwareStatement(text, env, scope, ctx, localBodies, head)) {
     return true;
   }
-  if ((m = text.match(/^shaft\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitShaft(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^bevel_gear\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitBevelGear(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^worm_wheel\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitWormWheel(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^worm\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitWorm(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^bolt\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitBolt(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^nut\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitNut(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^cam\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitCam(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if (tryEmitCotsHardwareStatement(text, env, scope, ctx, localBodies)) {
-    return true;
-  }
-  if (tryEmitModelingPrimitivesStatement(text, env, scope, ctx, localBodies)) {
+  if (tryEmitModelingPrimitivesStatement(text, env, scope, ctx, localBodies, head)) {
     return true;
   }
   return false;

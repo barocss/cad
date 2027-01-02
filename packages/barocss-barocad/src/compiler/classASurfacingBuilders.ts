@@ -1,3 +1,4 @@
+import { parseCommandHead, parseFromBracketListTail, type ParsedCommandHead } from './astDispatch.js';
 import { buildFaceSigMap } from './builderSharedHelpers.js';
 import { bodyKey, type BandSide, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
@@ -302,12 +303,15 @@ function emitSew(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead,
 ): void {
-  const m = text.match(/^sew\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+(\[[^\]]*\])(.*)$/i);
-  if (!m) {
+  const tail = head.id !== undefined ? parseFromBracketListTail(head.afterId ?? '') : null;
+  if (!tail || head.id === undefined) {
     throw new Error('sew requires syntax: sew <id> from [<b1>, <b2>, ...] [tol=<mm>] [open=true|false]');
   }
-  const [, id, listRaw, rest] = m;
+  const id = head.id;
+  const listRaw = `[${tail.listText}]`;
+  const rest = tail.rest;
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_SEW_KEYS, 'sew');
@@ -365,12 +369,13 @@ function emitOffsetSurface(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead,
 ): void {
-  const m = text.match(/^offset_surface\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) {
+  if (head.id === undefined) {
     throw new Error('offset_surface requires syntax: offset_surface <targetId> d=<mm> [face=<sel>|faces=[...]] [flip=true] as <id>');
   }
-  const [, targetId, restRaw] = m;
+  const targetId = head.id;
+  const restRaw = head.afterId ?? '';
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in offset_surface`);
   const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
@@ -443,12 +448,13 @@ function emitTrimSurface(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead,
 ): void {
-  const m = text.match(/^trim_surface\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) {
+  if (head.id === undefined) {
     throw new Error('trim_surface requires syntax: trim_surface <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]|tool=<id>} [at=<e>|origin=[x,y,z]] [keep=positive|negative|inside|outside|both] [as <id>]');
   }
-  const [, targetId, restRaw] = m;
+  const targetId = head.id;
+  const restRaw = head.afterId ?? '';
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in trim_surface`);
   const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
@@ -557,12 +563,13 @@ function emitBlendSurface(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead,
 ): void {
-  const m = text.match(/^blend_surface\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) {
+  if (head.id === undefined) {
     throw new Error('blend_surface requires syntax: blend_surface <id> a=<bA> edges_a=[...] b=<bB> edges_b=[...] [continuity=g0|g1|g2] [bulge1=<e>] [bulge2=<e>]');
   }
-  const [, id, rest] = m;
+  const id = head.id;
+  const rest = head.afterId ?? '';
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_BLEND_SURFACE_KEYS, 'blend_surface');
@@ -664,12 +671,13 @@ function emitNetworkSurface(
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord> = new Map(),
   failedSketches: ReadonlySet<string> = new Set(),
+  head: ParsedCommandHead = parseCommandHead(text),
 ): void {
-  const m = text.match(/^network_surface\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) {
+  if (head.id === undefined) {
     throw new Error('network_surface requires syntax: network_surface <id> [width=<e> depth=<e> u_crown=<e> v_crown=<e> center_h=<e> twist=<deg>] | u_sides=[...] v_sides=[...] | u_curves=[...] v_curves=[...] [mode=smooth|ruled]');
   }
-  const [, id, rest] = m;
+  const id = head.id;
+  const rest = head.afterId ?? '';
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
   assertAllowedKvKeys(kv, VALID_NETWORK_SURFACE_KEYS, 'network_surface');
@@ -811,26 +819,14 @@ export function tryEmitClassASurfacingStatement(
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord> = new Map(),
   failedSketches: ReadonlySet<string> = new Set(),
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  if (/^sew\b/i.test(text)) {
-    emitSew(text, env, scope, ctx, localBodies);
-    return true;
+  switch (head.verb) {
+    case 'sew': emitSew(text, env, scope, ctx, localBodies, head); return true;
+    case 'offset_surface': emitOffsetSurface(text, env, scope, ctx, localBodies, head); return true;
+    case 'trim_surface': emitTrimSurface(text, env, scope, ctx, localBodies, head); return true;
+    case 'blend_surface': emitBlendSurface(text, env, scope, ctx, localBodies, head); return true;
+    case 'network_surface': emitNetworkSurface(text, env, scope, ctx, localBodies, sketches, failedSketches, head); return true;
+    default: return false;
   }
-  if (/^offset_surface\b/i.test(text)) {
-    emitOffsetSurface(text, env, scope, ctx, localBodies);
-    return true;
-  }
-  if (/^trim_surface\b/i.test(text)) {
-    emitTrimSurface(text, env, scope, ctx, localBodies);
-    return true;
-  }
-  if (/^blend_surface\b/i.test(text)) {
-    emitBlendSurface(text, env, scope, ctx, localBodies);
-    return true;
-  }
-  if (/^network_surface\b/i.test(text)) {
-    emitNetworkSurface(text, env, scope, ctx, localBodies, sketches, failedSketches);
-    return true;
-  }
-  return false;
 }

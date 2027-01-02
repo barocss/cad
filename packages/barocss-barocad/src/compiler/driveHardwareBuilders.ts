@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { parseBracketIntInRange as parseIntInRange, applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import { vec3Near as vecNear, type BarocadDriveRow } from '../sharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
@@ -902,31 +903,21 @@ export function tryEmitDriveOrSpringStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   driveRowsMap: Map<string, BarocadDriveRow>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^sprocket\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitSprocket(m[1], m[2], env, scope, ctx, localBodies, driveRowsMap);
+  if (head.verb === 'keyway' && head.rest) {
+    emitKeyway(head.rest, env, ctx, localBodies);
     return true;
   }
-  if ((m = text.match(/^pulley\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitPulley(m[1], m[2], env, scope, ctx, localBodies, driveRowsMap);
-    return true;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
+  switch (head.verb) {
+    case 'sprocket': emitSprocket(id, rest, env, scope, ctx, localBodies, driveRowsMap); return true;
+    case 'pulley': emitPulley(id, rest, env, scope, ctx, localBodies, driveRowsMap); return true;
+    case 'belt': emitBelt(id, rest, env, scope, ctx, localBodies, driveRowsMap); return true;
+    case 'coupling': emitCoupling(id, rest, env, scope, ctx, localBodies, driveRowsMap); return true;
+    case 'spring': emitSpring(id, rest, env, scope, ctx, localBodies); return true;
+    default: return false;
   }
-  if ((m = text.match(/^belt\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitBelt(m[1], m[2], env, scope, ctx, localBodies, driveRowsMap);
-    return true;
-  }
-  if ((m = text.match(/^coupling\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitCoupling(m[1], m[2], env, scope, ctx, localBodies, driveRowsMap);
-    return true;
-  }
-  if ((m = text.match(/^keyway\s+(.+)$/i))) {
-    emitKeyway(m[1], env, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^spring\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitSpring(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  return false;
 }

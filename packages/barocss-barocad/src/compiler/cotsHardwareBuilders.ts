@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { pushDifference, pushUnion, registerHardwareAnchors as registerCotsAnchors, applyAxisAndTransforms as applyAxisRotAt, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { LoopSegment } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
@@ -769,27 +770,17 @@ export function tryEmitCotsHardwareStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^hex_fitting\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitHexFitting(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
+  switch (head.verb) {
+    case 'hex_fitting': emitHexFitting(id, rest, env, scope, ctx, localBodies); return true;
+    case 'elbow_fitting': emitElbowFitting(id, rest, env, scope, ctx, localBodies); return true;
+    case 'rubber_foot': emitRubberFoot(id, rest, env, scope, ctx, localBodies); return true;
+    case 'toggle_switch': emitToggleSwitch(id, rest, env, scope, ctx, localBodies); return true;
+    case 'control_knob': emitControlKnob(id, rest, env, scope, ctx, localBodies); return true;
+    default: return false;
   }
-  if ((m = text.match(/^elbow_fitting\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitElbowFitting(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^rubber_foot\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitRubberFoot(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^toggle_switch\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitToggleSwitch(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^control_knob\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitControlKnob(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  return false;
 }
