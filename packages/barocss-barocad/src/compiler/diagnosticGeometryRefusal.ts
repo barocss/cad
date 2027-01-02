@@ -23,6 +23,15 @@ const GENERIC_PARAM_ERROR_CODES: ReadonlySet<string> = new Set([
   'BAD_VALUE', 'PARAMETER', 'INVALID_ARGUMENT', 'INPUT_RANGE', 'INPUT_TYPE',
 ]);
 
+export function hasStructuredKernelLimit(kernelDiag: KernelDiagnostic | undefined): boolean {
+  return (
+    kernelDiag !== undefined &&
+    typeof kernelDiag.limit === 'number' &&
+    Number.isFinite(kernelDiag.limit) &&
+    kernelDiag.limit > 0
+  );
+}
+
 export function isGeometryRefusalSignal(
   msg: string,
   kernelCode: string | undefined,
@@ -89,9 +98,8 @@ export function extractKernelErrorInfo(rawErr: unknown): KernelErrorInfo {
         ? nestedDiag
         : undefined;
     const rawCode =
-      typeof obj.code === 'string' && obj.code.trim()
-        ? obj.code.trim().toUpperCase()
-        : diagnostic?.diagnosticCode.trim().toUpperCase();
+      diagnostic?.diagnosticCode.trim().toUpperCase()
+      ?? (typeof obj.code === 'string' && obj.code.trim() ? obj.code.trim().toUpperCase() : undefined);
     const primary = detail ?? message ?? title;
     const formatted = primary ? `${feature ? `[${feature}] ` : ''}${primary}` : 'Script evaluated to 0 solid bodies';
     return {

@@ -849,11 +849,11 @@ test('DSL Phase 5: structured kernel error propagation (code + KernelDiagnostic)
   assert.equal(codeOnlyDiag.kernelCode, 'TANGENT_FACES');
   assert.equal(codeOnlyDiag.remediation?.parameter, 'edges');
 
-  const upperBoundDiag = classifyBarocadError('Blend refused', {
-    statement: 'fillet b r=20',
+  const upperBoundDiag = classifyBarocadError('Line 2: fillet "b": [RADIUS_EXCEEDS_FACE] Fillet radius 20 mm exceeds face span (max 10 mm)', {
+    source: 'box b size=[20,20,20]\nfillet b r=20',
     kernelError: {
       code: 'RADIUS_EXCEEDS_FACE',
-      detail: 'Blend refused',
+      detail: '[RADIUS_EXCEEDS_FACE] Fillet radius 20 mm exceeds face span (max 10 mm)',
       diagnostic: {
         diagnosticCode: 'RADIUS_EXCEEDS_FACE',
         measured: 20,
@@ -866,13 +866,14 @@ test('DSL Phase 5: structured kernel error propagation (code + KernelDiagnostic)
   assert.equal(upperBoundDiag.kind, 'geometry_refused');
   assert.equal(upperBoundDiag.kernelCode, 'RADIUS_EXCEEDS_FACE');
   assert.equal(upperBoundDiag.kernelDiagnostic?.limit, 10);
+  assert.equal(upperBoundDiag.remediation?.parameter, 'r');
   assert.equal(upperBoundDiag.remediation?.suggestedValue, 9);
   assert.equal(upperBoundDiag.remediation?.hint, 'Reduce fillet radius below 10 mm.');
 
-  const lowerBoundDiag = classifyBarocadError('Wall check failed', {
+  const lowerBoundDiag = classifyBarocadError('[WALL_TOO_THIN] Wall 0.4 mm below 1.0 mm', {
     kernelError: {
       code: 'WALL_TOO_THIN',
-      detail: 'Wall check failed',
+      detail: '[WALL_TOO_THIN] Wall 0.4 mm below 1.0 mm',
       diagnostic: {
         diagnosticCode: 'WALL_TOO_THIN',
         measured: 0.4,
@@ -884,11 +885,24 @@ test('DSL Phase 5: structured kernel error propagation (code + KernelDiagnostic)
   assert.equal(lowerBoundDiag.kind, 'geometry_refused');
   assert.equal(lowerBoundDiag.remediation?.suggestedValue, 1);
 
-  // 3. End-to-end live compileBarocad kernel refusal populates diagnostic.kernelCode
+  // Coarse category code (`GEOMETRY`/`PARAMETER`) never shadows specific `diagnostic.diagnosticCode`
+  const coarseCategoryDiag = classifyBarocadError('Blend failed', {
+    kernelError: {
+      code: 'GEOMETRY',
+      message: 'Blend failed',
+      details: { diagnostic: { diagnosticCode: 'TANGENT_FACES', recoveryHint: 'Pick sharp edges' } },
+    },
+  });
+  assert.equal(coarseCategoryDiag.kind, 'geometry_refused');
+  assert.equal(coarseCategoryDiag.kernelCode, 'TANGENT_FACES');
+  assert.equal(coarseCategoryDiag.remediation?.action, 'adjust_value');
+  assert.equal(coarseCategoryDiag.remediation?.parameter, 'edges');
+
+  // 3. End-to-end live compileBarocad kernel refusal populates specific diagnostic.kernelCode (`SHELL_NO_HOLLOW`)
   const liveShellRefusal = compileBarocad('box b size=[10,10,10]\nshell b t=20 open=top');
   assert.equal(liveShellRefusal.ok, false);
   assert.equal(liveShellRefusal.diagnostic?.kind, 'geometry_refused');
-  assert.ok(liveShellRefusal.diagnostic?.kernelCode, 'expected structured kernelCode on live kernel refusal');
+  assert.equal(liveShellRefusal.diagnostic?.kernelCode, 'SHELL_NO_HOLLOW');
 
   // 4. Live parseStatement in cutawayBuilder (unit suffixes, quadrant, strict colon/comma/positional rejection)
   const cutOk = compileBarocad('box b size=[40,40,20]\ncutaway plane=x offset=5mm keep=positive exclude=[none]');

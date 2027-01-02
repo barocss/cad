@@ -253,9 +253,24 @@ export function desugarWithBlocks(source: string, errors: string[]): string {
         continue;
       }
       const lastTok = tokens && tokens.length >= 2 ? tokens[tokens.length - 2] : undefined;
-      const lastLen = lastTok ? (lastTok.kind === 'string' ? lastTok.value.length + 2 : lastTok.value.length) : 0;
+      let lastEnd = 0;
+      if (lastTok) {
+        const startIdx = lastTok.col - 1;
+        if (lastTok.kind === 'string') {
+          const q = rawLine[startIdx];
+          let j = startIdx + 1;
+          while (j < rawLine.length) {
+            if (rawLine[j] === '\\' && j + 1 < rawLine.length) { j += 2; continue; }
+            if (rawLine[j] === q) { j++; break; }
+            j++;
+          }
+          lastEnd = j;
+        } else {
+          lastEnd = startIdx + lastTok.value.length;
+        }
+      }
       const headerContent = tokens && lastTok
-        ? rawLine.slice(tokens[0].col - 1, lastTok.col - 1 + lastLen).trim()
+        ? rawLine.slice(tokens[0].col - 1, lastEnd).trim()
         : trimmed;
       const singleBadTarget = headerContent.match(/^with\s+([^\s:]+)\s*:$/i);
       if (singleBadTarget) {

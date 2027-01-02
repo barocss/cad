@@ -102,6 +102,7 @@ export function matchSpecificGeometryRefusal(
   msg: string,
   loc: DiagnosticLoc,
   structuredCode?: string,
+  hasStructuredLimit?: boolean,
 ): GeometryRefusalResult | null {
   if (LEXER_PARSER_SYNTAX_RE.test(msg)) return null;
   const { codes, hasUpperCode } = collectBracketCodes(msg, structuredCode);
@@ -624,7 +625,7 @@ export function matchSpecificGeometryRefusal(
   if (hasAnyBracketCode(codes, DOGBONE_CORNER_CODES) || /\bdogbone\s+(?:requires|failed)\b/i.test(msg)) {
     return geomRefused('Target concave 90-degree interior pocket edges/faces or reduce bit_d so the dogbone relief fits.', 'bit_d');
   }
-  if (hasUpperCode && ![...codes].some(isReduce50KernelCode)) {
+  if (hasUpperCode && !hasStructuredLimit && ![...codes].some(isReduce50KernelCode)) {
     return geomRefused('Adjust geometric parameters or target faces/edges to satisfy the kernel constraint reported above.');
   }
   return null;

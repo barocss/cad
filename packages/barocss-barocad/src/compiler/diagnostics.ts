@@ -9,6 +9,7 @@ import {
   buildGeometryRefusedDiagnostic,
   extractKernelErrorInfo,
   extractKnownRefusalCode,
+  hasStructuredKernelLimit,
   isGeometryRefusalSignal,
   REDUCE_PARAM_ORDER,
 } from './diagnosticGeometryRefusal.js';
@@ -928,7 +929,7 @@ function classifyBarocadErrorCore(
   }
 
   // 4. Geometry refusal (specific topological/sheet/surface/sketch/powertrain refusals first, then generic fillet/chamfer/shell/etc.).
-  const specific = matchSpecificGeometryRefusal(msg, loc, kernelCode);
+  const specific = matchSpecificGeometryRefusal(msg, loc, kernelCode, hasStructuredKernelLimit(kernelDiag));
   if (specific) return specific;
   if (isGeometryRefusalSignal(msg, kernelCode, bracketCode, kernelDiag)) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error', { code: kernelCode, diagnostic: kernelDiag });
