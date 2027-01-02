@@ -141,3 +141,13 @@ export {
   type Token,
   type TokenKind,
 } from './parser/lexer.js';
+export {
+  ParseError,
+  type Program,
+  type RecordEntry,
+  type Span,
+  type Statement,
+  type StatementArg,
+  type ValueExpr,
+} from './parser/ast.js';
+export { parse, parseStatement } from './parser/parse.js';

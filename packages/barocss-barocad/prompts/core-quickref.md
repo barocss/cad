@@ -1,0 +1,28 @@
+Core DSL Quick Reference:
+param <name> = <expr> [min..max] [type=length|angle|count|ratio] [unit=mm|cm|m|in|deg|rad] [label="<str>"]
+let <name> = <expr> | fn <name>(<p1>, ...) = <expr>
+variant <name>:
+  param <name> = <expr> | suppress <id1>[, ...] | override <id> material=<mat>  # inherits base param range/meta
+material <name> [preset=<id>] [base="#hex"] [metalness=0..1] [roughness=0.02..1] [opacity=0.05..1] [clearcoat=0..1] [finish=<id>]
+part <name> [material=<m>] [process="<str>"] [finish_spec="<str>"] [tol="<str>"] [at=[x,y,z]] [rot=[rx,ry,rz]]:
+  <geometry/let>
+place <tpl> [as <id>] [on <target>.<face> [gap=<e>|flush|flush=true]] [coaxial=<host>.<bore|axis>]
+  [at=[x,y,z]] [rot=[rx,ry,rz]] [mirror=xy|xz|yz [mirror_keep=true|false]] [material=<m>]
+cutaway {plane=x|y|z [offset=<e>] [keep=positive|negative] | quadrant=[±a,±b] [offset=[o1,o2]]} [exclude=[id,...]]
+explode {grid=true [z_ground=true|false] [gap=<e>] | axis=<x|y|z> [factor=<n>] [from=<id>]}
+repeat <count> circular [axis=z|x|y] [span=360] [start=0] [center=[cx,cy,cz]]: # place
+repeat <count> linear step=[dx,dy,dz]: # place
+mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<e>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]]
+datum <name> {plane=xy|xz|yz [x=|y=|z=<e>] | axis=x|y|z at=[x,y,z]}  # sketch on, cutaway plane=, render: section, mate axis=, mirror across
+offset_plane <id> from=<xy|xz|yz|planeId|bId> [face=<sel>] offset=<e> [flip=true]
+sketch <id> on <xy|xz|yz|planeId> [at=[x,y,z]] [rot=[rx,ry,rz]]:
+  rect w=<e> h=<e> [r=<e>] [cx=<e> cy=<e>] | circle r=<e> [d=<e>] [cx=<e> cy=<e>] | slot w=<e> h=<e> [cx=<e> cy=<e>]
+  polygon [[x1,y1], ...] [corner_r=<e>] | spline [[x1,y1], ...] [closed=true|false]
+  move [x,y] | line [x,y] | arc to=[x,y] {r=<e> [cw=true] [large=true] | via=[mx,my]} | bezier c1=[x,y] c2=[x,y] to=[x,y] | close
+  hole_pattern {circular count=<n> r=<e>|linear count=<n> step=[dx,dy]} <shape> ...
+extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] | revolve <id> from <sketchId> [axis=x|y|z] [angle=<e>]
+box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]
+sphere <id> r=<e> | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
+fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] | chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false] [edges=...]
+union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
+check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm

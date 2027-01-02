@@ -201,7 +201,7 @@ export function tokenize(source: string, options?: LexOptions): Token[] {
     if (ch === ':') { tokens.push({ kind: 'colon', value: ch, line, col }); i++; col++; continue; }
     if (ch === ',') { tokens.push({ kind: 'comma', value: ch, line, col }); i++; col++; continue; }
     if (ch === '.') { tokens.push({ kind: 'dot', value: ch, line, col }); i++; col++; continue; }
-    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%' || ch === '<' || ch === '>' || ch === '!' || ch === '?') {
+    if (ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '%' || ch === '<' || ch === '>' || ch === '!' || ch === '?' || ch === '|') {
       tokens.push({ kind: 'op', value: ch, line, col });
       i++;
       col++;
