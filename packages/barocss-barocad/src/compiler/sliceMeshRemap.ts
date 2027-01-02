@@ -90,8 +90,11 @@ export function renameNodePersistentRefs(
   if (node.kind === 'fillet' || node.kind === 'chamfer') {
     return { ...node, edges: node.edges.map((e) => renamePersistentName(e, idMap, knownSourceFaces)) };
   }
-  if (node.kind === 'draft') {
+  if (node.kind === 'draft' || node.kind === 'split-line') {
     return { ...node, faces: node.faces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
+  }
+  if (node.kind === 'defeature' && node.keepFaces?.length) {
+    return { ...node, keepFaces: node.keepFaces.map((f) => renamePersistentName(f, idMap, knownSourceFaces)) };
   }
   if (node.kind === 'offset-face') {
     const sigs = renameSigsMap((node as { sigs?: Record<string, unknown> }).sigs, idMap, knownSourceFaces);

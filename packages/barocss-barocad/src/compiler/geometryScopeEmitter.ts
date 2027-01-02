@@ -16,6 +16,7 @@ import { tryEmitWave7bMechanicalStatement, type BarocadRingRow } from './wave7bM
 import { tryEmitEnclosureJoineryStatement, type BarocadConnectorRow } from './enclosureJoineryBuilders.js';
 import { tryEmitSheetAndFrameExtStatement } from './sheetAndFrameExtBuilders.js';
 import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
+import { tryEmitSplitLineModifier } from './splitLineBuilder.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
 import { tryEmitSheetMetalStatement } from './sheetMetalBuilders.js';
 import { tryEmitFrameStatement } from './frameBuilders.js';
@@ -868,6 +869,9 @@ export function emitGeometryLines(
         continue;
       }
       if (tryEmitSheetAndFrameExtStatement(text, env, scope, sliceCtx, localBodies, sketches)) {
+        continue;
+      }
+      if (tryEmitSplitLineModifier(lineNo, text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
         continue;
       }
       if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches, planes)) {

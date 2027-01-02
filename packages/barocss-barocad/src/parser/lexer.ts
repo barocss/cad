@@ -244,3 +244,34 @@ export function tokenizeStatement(
   }
   return tokens;
 }
+
+/**
+ * Strips an unquoted `#` or `//` trailing comment from a single source line while
+ * validating balanced string quotes. Shared single source of truth for parser and compiler.
+ */
+export function stripLineComment(line: string): { text: string; unterminatedCol?: number } {
+  let quote: '"' | "'" | null = null;
+  let quoteStartCol = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (ch === '\\') {
+        if (i + 1 >= line.length) {
+          return { text: line, unterminatedCol: quoteStartCol };
+        }
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      quoteStartCol = i + 1;
+    } else if (ch === '#' || (ch === '/' && line[i + 1] === '/')) {
+      return { text: line.slice(0, i) };
+    }
+  }
+  if (quote !== null) {
+    return { text: line, unterminatedCol: quoteStartCol };
+  }
+  return { text: line };
+}

@@ -78,6 +78,7 @@ export const WITH_BLOCK_MODIFIER_COMMANDS: ReadonlySet<string> = new Set([
   'offset_face',
   'delete_face',
   'defeature',
+  'split_line',
   // Surfacing & Sub-D single-target modifiers
   'thicken',
   'cap',

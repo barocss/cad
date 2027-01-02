@@ -139,6 +139,7 @@ export {
 } from './designCraftPrompt.js';
 export {
   LexError,
+  stripLineComment,
   tokenize,
   tokenizeStatement,
   type LexOptions,

@@ -1,7 +1,7 @@
 import { matMul3 as mulMat3, buildStrutXAxis, cross3 } from '../sharedHelpers.js';
 import { extractKernelErrorInfo } from './diagnosticGeometryRefusal.js';
 import { suggestClosestIdentifier } from './diagnostics.js';
-import { LexError, tokenizeStatement, type Token } from '../parser/lexer.js';
+import { LexError, stripLineComment, tokenizeStatement, type Token } from '../parser/lexer.js';
 import type { DocPlane } from '@barocss/cad-model/doc';
 import {
   evaluateBarocadExprDetailed,
@@ -163,34 +163,7 @@ export function formatKernelEvalError(rawErr: unknown): string {
 }
 
 export function stripCommentWithQuoteCheck(line: string): { text: string; unterminatedCol?: number } {
-  let quote: '"' | "'" | null = null;
-  let quoteStartCol = 0;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote !== null) {
-      if (ch === '\\') {
-        if (i + 1 >= line.length) {
-          return { text: line, unterminatedCol: quoteStartCol };
-        }
-        i++;
-        continue;
-      }
-      if (ch === quote) {
-        quote = null;
-      }
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-      quoteStartCol = i + 1;
-    } else if (ch === '#') {
-      return { text: line.slice(0, i) };
-    } else if (ch === '/' && line[i + 1] === '/') {
-      return { text: line.slice(0, i) };
-    }
-  }
-  if (quote !== null) {
-    return { text: line, unterminatedCol: quoteStartCol };
-  }
-  return { text: line };
+  return stripLineComment(line);
 }
 
 export function stripComment(line: string): string {

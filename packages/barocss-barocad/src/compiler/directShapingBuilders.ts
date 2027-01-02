@@ -1,18 +1,13 @@
 import { splitTargetAndAlias } from './builderSharedHelpers.js';
 import { type ModelNode, type Side, type SweepCurvePath } from '@barocss/cad-model/doc';
 import { signaturesOf, toSig, type Sig } from '@barocss/cad-model/engine';
-import { assertAllowedKvKeys, dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
+import { dot3, evalLengthExpr, parseColor, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
 import { resolvePersistentFaceToken } from './edgeKeyMatching.js';
 import { formatFaceNotFoundHint, resolveSemanticCurvedOrFilletFaces } from './semanticRefHelpers.js';
 import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
 import { parseCurveSpec3D } from './sculptingHelpers.js';
 import { SHELL_OPEN_DIRS, type BodyRecord, type PlaneRecord, type SketchRecord, type SliceBody, type SliceEvaluatorContext } from './types.js';
-
-const VALID_SPLIT_KEYS: ReadonlySet<string> = new Set(['plane', 'axis', 'normal', 'at', 'tool', 'gap', 'keep', 'as']);
-const VALID_OFFSET_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'd', 'distance', 'as']);
-const VALID_DELETE_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'faces', 'generalized', 'expand_coaxial', 'as']);
-const VALID_SPLIT_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'pull', 'curve', 'curves', 'dir', 'names', 'as']);
-const VALID_PAINT_FACE_KEYS: ReadonlySet<string> = new Set(['face', 'faces', 'side', 'color', 'material']);
 
 function expandHex6(raw: string, label: string): string {
   const parsed = parseColor(raw);
@@ -75,7 +70,7 @@ function emitSplitFace(rawHeader: string, env: Readonly<Record<string, number>>,
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in split_face`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SPLIT_FACE_KEYS, 'split_face');
+  assertCommandSpecKeys(kv, 'split_face');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'split_face', localBodies);
   const hasPull = kv.pull !== undefined;
   const hasCurve = kv.curve !== undefined;
@@ -324,7 +319,7 @@ function emitPaintFace(rawHeader: string, ctx: SliceEvaluatorContext, localBodie
     throw new Error(`Unknown body "${targetId}" in paint_face`);
   }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_PAINT_FACE_KEYS, 'paint_face');
+  assertCommandSpecKeys(kv, 'paint_face');
   const hasFace = kv.face !== undefined;
   const hasFaces = kv.faces !== undefined;
   if (hasFace === hasFaces) {
@@ -564,7 +559,7 @@ function emitSplit(rawHeader: string, env: Readonly<Record<string, number>>, ctx
   }
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(effectiveHeader, 'split');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SPLIT_KEYS, 'split');
+  assertCommandSpecKeys(kv, 'split');
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) {
     const grp = targetRec?.splitGroup;
@@ -818,7 +813,7 @@ function emitSplit(rawHeader: string, env: Readonly<Record<string, number>>, ctx
 function emitOffsetFace(rawHeader: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'offset_face');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_OFFSET_FACE_KEYS, 'offset_face');
+  assertCommandSpecKeys(kv, 'offset_face');
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) {
     const grp = targetRec?.splitGroup;
@@ -879,7 +874,7 @@ function emitDeleteFace(rawHeader: string, env: Readonly<Record<string, number>>
   void env;
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'delete_face');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_DELETE_FACE_KEYS, 'delete_face');
+  assertCommandSpecKeys(kv, 'delete_face');
   const targetRec = localBodies.get(targetId);
   if (!targetRec) throw new Error(`Unknown body "${targetId}" in delete_face`);
   if ((kv.face === undefined) === (kv.faces === undefined)) throw new Error('delete_face requires exactly one of face=<name> or faces=["<k1>", ...]');

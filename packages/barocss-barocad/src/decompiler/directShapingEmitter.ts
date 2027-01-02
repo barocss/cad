@@ -2,13 +2,19 @@ import { bodyKey, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/
 import { formatCurveSpec3D } from '../compiler/sculptingHelpers.js';
 import { resolveSemanticCurvedOrFilletFaces } from '../compiler/semanticRefHelpers.js';
 import { evaluateNodeParentBodyCached } from '../compiler/sliceEvalCache.js';
+import { emitSketchPrimitiveLines } from './sketchAndLoopDetectors.js';
 import { SHELL_DIR_NAMES, composeEulerWithAxisRot, dot3, fmtNum, fmtVec3, isZeroVec3, numDim, rotateVec3, transformSuffix } from './transformFolding.js';
+import { formatSketchPlaneHeader } from './wave7dPatternsPlanesEmitter.js';
 
 interface DirectShapingDecompileContext {
   readonly doc: StudioDoc;
+  readonly nodes?: readonly ModelNode[];
   readonly params: Readonly<Record<string, number>>;
   readonly folded: Set<number>;
   readonly bodyIdOfNode: Map<number, string>;
+  readonly planeNameOfNode?: Map<number, string>;
+  readonly sketchIdOfNode?: Map<number, string>;
+  readonly nextSketchId?: () => string;
   readonly splitSideIds: Map<string, string>;
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
   readonly appearanceSuffixFor: (idx: number, side?: 'solid' | 'negative' | 'positive' | `part${number}`) => string;
@@ -33,7 +39,7 @@ function findTerminalSideKey(doc: StudioDoc, splitIdx: number, side: 'negative' 
       if (n.parent.node === curNode && (n.parent.side ?? 'solid') === curSide) {
         if (n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'shell' || n.kind === 'shell-walls' || n.kind === 'hole'
           || n.kind === 'draft' || n.kind === 'offset-face' || n.kind === 'delete-face' || n.kind === 'defeature'
-          || n.kind === 'translate' || n.kind === 'rotate' || n.kind === 'scale') {
+          || n.kind === 'split-line' || n.kind === 'translate' || n.kind === 'rotate' || n.kind === 'scale') {
           nexts.push(k);
         }
       }
@@ -148,6 +154,58 @@ function resolveSemanticKeepFaceToken(
     }
   }
   return JSON.stringify(faceName);
+}
+
+function formatSplitLineFaceArg(
+  doc: StudioDoc,
+  parentRef: { readonly node: number; readonly side: string },
+  faces: readonly string[],
+): string {
+  const parentBody = evaluateNodeParentBodyCached(doc, parentRef as BodyRef);
+  const faceSet = new Set(faces);
+  const tokens: string[] = [];
+  const consumedNative = new Set<string>();
+  if (parentBody) {
+    for (const mf of parentBody.mesh.faces) {
+      if (!mf.name || mf.kind !== 'curved') continue;
+      const nativeNames = mf.brepFaceNames?.length
+        ? mf.brepFaceNames
+        : mf.nativeFaces?.length
+          ? mf.nativeFaces.map((nf) => nf.name?.replace(/#\d+$/, '')).filter((n): n is string => Boolean(n))
+          : [];
+      if (nativeNames.length > 0 && nativeNames.every((n) => faceSet.has(n))) {
+        const tok = resolveSemanticKeepFaceToken(doc, parentRef, mf.name);
+        if (!tok.startsWith('"')) {
+          if (!tokens.includes(tok)) tokens.push(tok);
+          for (const n of nativeNames) consumedNative.add(n);
+        }
+      }
+    }
+  }
+  for (const f of faces) {
+    if (consumedNative.has(f)) continue;
+    const tok = resolveSemanticKeepFaceToken(doc, parentRef, f);
+    if (!tokens.includes(tok)) tokens.push(tok);
+  }
+  return tokens.length === 1 ? `face=${tokens[0]}` : `faces=[${tokens.join(', ')}]`;
+}
+
+function ensureDirectShapingSketchEmitted(
+  skIdx: number,
+  ctx: DirectShapingDecompileContext,
+  lines: string[],
+): string | null {
+  if (!ctx.sketchIdOfNode || !ctx.nextSketchId || !ctx.planeNameOfNode) return null;
+  const existing = ctx.sketchIdOfNode.get(skIdx);
+  if (existing) return existing;
+  const nodes = ctx.nodes ?? ctx.doc.nodes ?? [];
+  const skNode = nodes[skIdx];
+  if (!skNode || skNode.kind !== 'sketch') return null;
+  const skId = ctx.nextSketchId();
+  lines.push(formatSketchPlaneHeader(skId, skNode, ctx.planeNameOfNode));
+  lines.push(...emitSketchPrimitiveLines(skNode, ctx.params));
+  ctx.sketchIdOfNode.set(skIdx, skId);
+  return skId;
 }
 
 function formatDefeatureFilter(
@@ -377,6 +435,38 @@ export function tryDecompileDirectShapingNode(
       parts.push(`keep_faces=[${node.keepFaces.map((f) => resolveSemanticKeepFaceToken(doc, node.parent, f)).join(', ')}]`);
     }
     lines.push(`defeature ${effParent} ${parts.join(' ')}${effAsArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
+    return true;
+  }
+
+  if (node.kind === 'split-line') {
+    if (!node.faces?.length) return false;
+    const parentId = resolveParent(node.parent);
+    if (!parentId) return false;
+    let skArg = '';
+    if (node.mode === 'projection') {
+      if (node.sketch === undefined) return false;
+      const skId = ensureDirectShapingSketchEmitted(node.sketch, ctx, lines);
+      if (!skId) return false;
+      skArg = `sketch=${skId}`;
+    }
+    const { outId } = resolveBranchAlias(node.parent.node, i, parentId);
+    const effParent = ctx.consumeOrCloneRef(node.parent, parentId, i, lines);
+    const effAsArg = outId !== effParent ? ` as ${outId}` : '';
+    const faceArg = formatSplitLineFaceArg(doc, node.parent, node.faces);
+    const parts = [`split_line ${effParent}`, faceArg, `mode=${node.mode}`];
+    if (node.mode === 'intersection') {
+      parts.push(`axis=${node.planeAxis ?? 'x'}`);
+      const off = numDim(node.planeOffset, params, 0);
+      if (Math.abs(off) > 1e-9) parts.push(`offset=${fmtNum(off)}`);
+    } else if (node.mode === 'silhouette') {
+      parts.push(`pull=${node.pullAxis ?? 'z'}`);
+    } else {
+      parts.push(skArg);
+      if (node.pullAxis) parts.push(`pull=${node.pullAxis}`);
+    }
+    lines.push(`${parts.join(' ')}${effAsArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;
