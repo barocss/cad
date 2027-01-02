@@ -60,7 +60,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'arc_collar',
     domain: 'core',
     keys: ['r_in', 'r_out', 'h', 'span', 'start', 'axis', ...SOLID_COMMON_KEYS],
-    required: ['r_in', 'r_out', 'h'],
+    required: ['r_in', 'r_out', 'h', 'span'],
     aliases: { height: 'h' },
     example: 'arc_collar c r_in=10 r_out=16 h=8 span=180',
   },

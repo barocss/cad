@@ -160,7 +160,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     name: 'sheet_jog',
     domain: 'sheet_frame',
     keys: ['edge', 'offset', 'len', 'angle', 'r', 'dir', 'as'],
-    required: ['edge', 'offset'],
+    required: ['edge'],
     aliases: { length: 'len', bend_r: 'r' },
     example: 'sketch sk on xy:\n  rect w=80 h=60\nsheet sh from sk t=2 r=2\nsheet_jog sh edge=front offset=10 len=16 angle=90',
   },
@@ -168,6 +168,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     name: 'sheet_gusset',
     domain: 'sheet_frame',
     keys: ['w', 'leg1', 'leg2', 'profile', 'stamped', 'count', 'spacing', 'offset', 'face', 'as'],
+    required: ['w', 'leg1'],
     example: 'sketch sk on xy:\n  rect w=120 h=80 cx=60 cy=40\nsheet sh from sk t=2 r=3\nflange sh edge=front len=50 angle=90\nsheet_gusset sh w=10 leg1=14 leg2=14 profile=triangular stamped=true face=inner',
   },
   sheet_extruded_hole: {

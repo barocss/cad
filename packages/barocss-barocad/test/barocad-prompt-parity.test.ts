@@ -1738,4 +1738,10 @@ test('DSL Phase 14: modular specs/*.ts CommandSpec SSoT covers enclosure/sheet/f
   assert.equal(missingReq.ok, false);
   assert.equal(missingReq.issues[0]?.kind, 'missing_required_option');
   assert.equal(missingReq.issues[0]?.key, 'bit_d');
+
+  // Critic regressions: optional crush_rib dims, optional sheet_jog offset, and accurate crush_rib enum values
+  assert.equal(lintScript('crush_rib b count=3 face=inner').ok, true);
+  assert.equal(lintScript('sheet_jog sh edge=front len=16').ok, true);
+  const crushOk = compileBarocad('box b size=[40,40,12]\nhole b d=12 through=true at=[0,0,0] axis=z\ncrush_rib b count=3 profile=pointed end=+ face=inner');
+  assert.equal(crushOk.ok, true, crushOk.ok ? '' : crushOk.errors.join('; '));
 });

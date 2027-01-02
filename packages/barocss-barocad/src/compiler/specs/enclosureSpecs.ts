@@ -131,7 +131,6 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'crush_rib',
     domain: 'enclosure',
     keys: ['count', 'profile', 'h', 'w', 'lead_in', 'len', 'offset', 'angle', 'end', 'face', 'as'],
-    required: ['h', 'w', 'len'],
     example: 'box b size=[40,40,12]\nhole b d=12 through=true at=[0,0,0] axis=z\ncrush_rib b h=0.8 w=1.2 len=8 count=3 face=curved',
   },
   dogbone: {

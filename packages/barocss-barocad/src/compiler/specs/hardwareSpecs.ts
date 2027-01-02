@@ -50,6 +50,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'thread',
     domain: 'hardware',
     keys: ['spec', 'd', 'pitch', 'length', 'internal', 'axis', 'at'],
+    required: ['length'],
     aliases: { diameter: 'd', p: 'pitch', len: 'length', l: 'length' },
     example: 'cylinder s r=4 h=20 axis=z\nthread s spec="M8" length=12 axis=z',
   },

@@ -22,4 +22,4 @@ dogbone <targetId> bit_d=<e> [style=classic-dogbone|t-bone|minimal] [edges=...|w
 finger_joint <aId> <bId> [count=<n>|w=<e>] [clearance=<e> start_tab=true|false] [as <id>]
 tab_and_slot <aId> <bId> [edge=front|back|left|right|top|bottom|<key>] [face=front|back|left|right|top|bottom|<f>] len=<e> h=<e> [count=<n> pitch=<e> offset=<e> clearance=<e> through=true depth=<e>] [as <id>]
 living_hinge <targetId> len=<e> w=<e> slit_w=<e> pitch=<e> bridge=<e> [pattern=staggered|straight|lattice] [depth=<e> angle=<deg> at=[u,v]] [face=...] [as <id>]
-crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n> profile=triangular|rounded lead_in=<e> offset=<e> angle=<deg> end=top|bottom|both] [face=...] [as <id>]
+crush_rib <targetId> [h=<e> w=<e> len=<e>] [count=<n> profile=pointed|flat lead_in=<e> offset=<e> angle=<deg> end=+|-] [face=...] [as <id>]
