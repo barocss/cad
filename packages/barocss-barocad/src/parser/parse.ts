@@ -302,24 +302,36 @@ function splitTopLevelComma(tokens: readonly Token[], start: number, end: number
   return slices;
 }
 
+function isStandaloneDelimiter(tok: Token): boolean {
+  return tok.kind === 'eq' || tok.kind === 'colon' || (tok.kind === 'op' && tok.value === '|');
+}
+
 /**
  * Advances across one primary atom (literal, ident, dotted chain, call, bracketed group,
  * hyphenated kebab identifier like `dark-rim` or `closed-ground`, or unary +/- atom).
  */
-function scanAtomEnd(tokens: readonly Token[], start: number, end: number): number {
+function scanAtomEnd(tokens: readonly Token[], start: number, end: number, allowSpacedUnary = false): number {
   let i = start;
   if (i >= end) return i;
+  if (isStandaloneDelimiter(tokens[i])) return i + 1;
 
   // Unary prefix `-` / `+` / `!`
   // Only bind `+` / `-` as a unary prefix when immediately adjacent to its operand
-  // (e.g. `-10`, `+z`, `-(a+b)`), so standalone `+` / `-` option values like
-  // `face_knurl c end=+ depth=0.5` or `end=- as k` do not swallow the next argument.
+  // (e.g. `-10`, `+z`, `-(a+b)`), after a binary/ternary operator (`10 * - 5`, `a ? - 1 : - 2`),
+  // or before a number/parenthesized group (`depth=- 10`), so standalone `+` / `-` option values
+  // like `face_knurl c end=+ as k` or `end=- depth=0.5` do not swallow the next argument.
   if (tokens[i].kind === 'op' && (tokens[i].value === '-' || tokens[i].value === '+' || tokens[i].value === '!')) {
     if (i + 1 < end && !isKvStart(tokens, i + 1, end)) {
       const cur = tokens[i];
       const next = tokens[i + 1];
       const adjacent = next.line === cur.line && next.col === cur.col + 1;
-      if (cur.value === '!' || adjacent) {
+      if (
+        cur.value === '!' ||
+        adjacent ||
+        allowSpacedUnary ||
+        next.kind === 'number' ||
+        next.kind === 'lparen'
+      ) {
         i++;
       }
     }
@@ -391,7 +403,8 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
  * not linked by a binary operator).
  */
 function scanValueEnd(tokens: readonly Token[], start: number, end: number): number {
-  let i = scanAtomEnd(tokens, start, end);
+  if (start < end && isStandaloneDelimiter(tokens[start])) return start + 1;
+  let i = scanAtomEnd(tokens, start, end, false);
   let ternaryDepth = 0;
   while (i < end) {
     const tok = tokens[i];
@@ -410,7 +423,7 @@ function scanValueEnd(tokens: readonly Token[], start: number, end: number): num
       }
       if (tok.kind === 'op' && tok.value === '?') ternaryDepth++;
       else if (isTernaryColon) ternaryDepth--;
-      i = scanAtomEnd(tokens, i + 1, end);
+      i = scanAtomEnd(tokens, i + 1, end, true);
       continue;
     }
     break;

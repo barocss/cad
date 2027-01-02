@@ -55,13 +55,19 @@ function formatHeaderLine(stmt: Statement): string {
   }
 
   // `param <name> = <default> [min..max] [unit=...] [type=...] [label="..."]`
-  if (lowerCmd === 'param' && args.length >= 1 && args[0].kind === 'kv') {
-    const parts: string[] = [`${stmt.command} ${args[0].key} = ${formatValueExpr(args[0].value)}`];
+  if (lowerCmd === 'param' && args.length >= 1 && args[0].kind === 'kv' && !args[0].commaBefore) {
+    let line = `${stmt.command} ${args[0].key} = ${formatValueExpr(args[0].value)}`;
     for (let i = 1; i < args.length; i++) {
-      parts.push(formatArg(args[i]));
+      const arg = args[i];
+      if (isInlineColonArg(arg)) {
+        line += ':';
+        continue;
+      }
+      const piece = formatArg(arg);
+      line += arg.commaBefore ? `, ${piece}` : ` ${piece}`;
     }
-    const suffix = stmt.hasBlockColon ? ':' : '';
-    return `${parts.join(' ')}${suffix}`;
+    if (stmt.hasBlockColon) line += ':';
+    return line;
   }
 
   // `fn <name>(<p1>, ...) = <bodyExpr>`

@@ -1961,7 +1961,27 @@ test('DSL Phase 16: canonical AST formatter (formatScript/formatProgram/formatSt
   assert.equal(formatScript('LET a = 1 + 2\nFN f(x) = x * 2\nCHECK a > 0'), 'LET a = 1 + 2\nFN f(x) = x * 2\nCHECK a > 0');
   assert.equal(lintScript('SKETCH s on xy:\n  hole circle r=3\n  rect w=20 h=10\nextrude b from s depth=5').ok, true);
 
-  // 5. Escaped quotes in strings, multi-line arrays, custom indentSize, empty/comment-only scripts, and invalid options
+  // 5. Critic regression checks: delimiter isolation (`=`, `:`, `|`), spaced unary in expressions, and `param` comma preservation
+  for (const [label, src, expected] of [
+    ['render isolate=[a, b]', 'render:\n  isolate = [a, b] ghost_opacity=0.2', 'render:\n  isolate=[a, b] ghost_opacity=0.2'],
+    ['render exposure=(1 + 0.2)', 'render:\n  exposure = (1 + 0.2)', 'render:\n  exposure=(1 + 0.2)'],
+    ['render exposure=+1.2', 'render:\n  exposure = +1.2', 'render:\n  exposure=+1.2'],
+    ['render exposure=-0.5', 'render:\n  exposure=-0.5', 'render:\n  exposure=-0.5'],
+    ['tour inline colon array', 'step "A":[a, b]', 'step "A": [a, b]'],
+    ['tour inline colon neg', 'step "A":-1', 'step "A": -1'],
+    ['spaced unary mul', 'extrude b from s depth=10 * - 5', 'extrude b from s depth=10 * - 5'],
+    ['spaced unary ternary', 'extrude b from s depth=a ? - 1 : - 2', 'extrude b from s depth=a ? - 1 : - 2'],
+    ['spaced unary signed', 'extrude b from s depth=- 10', 'extrude b from s depth=-10'],
+    ['param comma', 'param w = 40, unit=mm', 'param w = 40, unit=mm'],
+  ] as const) {
+    const f1 = formatScript(src);
+    const f2 = formatScript(f1);
+    assert.equal(f1, expected, `unexpected formatScript on ${label}`);
+    assert.equal(f2, f1, `formatScript not idempotent on ${label}`);
+    assert.deepEqual(stripSpans(parse(f1)), stripSpans(parse(src)), `AST drift on ${label}`);
+  }
+
+  // 6. Escaped quotes in strings, multi-line arrays, custom indentSize, empty/comment-only scripts, and invalid options
   const escSrc = 'box b size=[40, 20, 10]\nemboss b text="A \\"B\\" C" face=top size=4 depth=1 mode=decal';
   assert.equal(formatScript(escSrc), escSrc);
   assert.equal(formatScript('polygon [\n  [0, 0],\n  [10, 0],\n  [10, 10]\n]'), 'polygon [[0, 0], [10, 0], [10, 10]]');
