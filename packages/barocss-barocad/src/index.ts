@@ -150,7 +150,7 @@ export {
   type StatementArg,
   type ValueExpr,
 } from './parser/ast.js';
-export { parse, parseStatement } from './parser/parse.js';
+export { parse, parseStatement, statementKvToStrings, valueExprToRaw } from './parser/parse.js';
 export {
   lintScript,
   validateStatement,

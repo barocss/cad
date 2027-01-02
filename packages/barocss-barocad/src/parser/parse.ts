@@ -120,6 +120,7 @@ function isBinaryContinuationOp(tok: Token): boolean {
       tok.value === '*' ||
       tok.value === '/' ||
       tok.value === '%' ||
+      tok.value === '^' ||
       tok.value === '<' ||
       tok.value === '>' ||
       tok.value === '<=' ||
@@ -194,6 +195,7 @@ function parseValueSlice(tokens: readonly Token[], start: number, end: number): 
         kind: 'range',
         min: parseValueSlice(tokens, innerStart, rangeOpIdx),
         max: parseValueSlice(tokens, rangeOpIdx + 1, innerEnd),
+        bracketed: true,
         line: first.line,
         col: first.col,
       };
@@ -242,6 +244,7 @@ function parseValueSlice(tokens: readonly Token[], start: number, end: number): 
       kind: 'range',
       min: parseValueSlice(tokens, start, bareRangeIdx),
       max: parseValueSlice(tokens, bareRangeIdx + 1, end),
+      bracketed: false,
       line: first.line,
       col: first.col,
     };
@@ -342,6 +345,19 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
         if (close >= 0) { i = close + 1; continue; }
       }
     }
+    if (cur.kind === 'ident') {
+      // Immediately adjacent unit suffix after a number or parenthesized group (e.g. `10mm`, `1.5cm`, `(10+5)mm`)
+      const prev = tokens[i - 1];
+      if (
+        (prev.kind === 'number' || prev.kind === 'rparen') &&
+        cur.line === prev.line &&
+        cur.col === prev.col + prev.value.length &&
+        !isKvStart(tokens, i, end)
+      ) {
+        i++;
+        continue;
+      }
+    }
     if (cur.kind === 'op' && cur.value === '-' && i + 1 < end && tokens[i + 1].kind === 'ident') {
       const prev = tokens[i - 1];
       const nxt = tokens[i + 1];
@@ -417,6 +433,7 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
   const args: StatementArg[] = [];
   const positional: ValueExpr[] = [];
   const kv: Record<string, ValueExpr> = Object.create(null);
+  let hasTopLevelComma = false;
 
   // Special full-expression statements (`check <expr>`, `let <name> = <expr>`, `fn <sig> = <expr>`)
   if (head.value === 'check' && end > 1) {
@@ -444,6 +461,7 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
     while (i < end) {
       // Skip optional top-level separator commas (e.g. `suppress a, b`)
       if (allTokens[i].kind === 'comma') {
+        hasTopLevelComma = true;
         i++;
         continue;
       }
@@ -478,6 +496,7 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
     kv,
     rawLine: lineText,
     hasBlockColon,
+    ...(hasTopLevelComma ? { hasTopLevelComma: true } : {}),
   };
 }
 
@@ -522,6 +541,49 @@ export function parse(source: string): Program {
     throw new ParseError(`Unexpected indentation (got ${stray.indent} spaces)`, stray.line, 1);
   }
   return { statements };
+}
+
+/**
+ * Formats a typed `ValueExpr` AST node back to a canonical BaroCAD value string
+ * so legacy `Record<string, string>` builders can incrementally migrate to `parseStatement`.
+ */
+export function valueExprToRaw(expr: ValueExpr): string {
+  switch (expr.kind) {
+    case 'number':
+      return expr.raw;
+    case 'string':
+      return JSON.stringify(expr.value);
+    case 'bool':
+      return expr.value ? 'true' : 'false';
+    case 'ident':
+      return expr.name;
+    case 'member':
+      return `${valueExprToRaw(expr.object)}.${expr.property}`;
+    case 'array':
+      return `[${expr.items.map(valueExprToRaw).join(', ')}]`;
+    case 'record':
+      return `{${expr.entries.map((e) => `${e.key}=${valueExprToRaw(e.value)}`).join(', ')}}`;
+    case 'call':
+      return `${expr.callee}(${expr.args.map(valueExprToRaw).join(', ')})`;
+    case 'range': {
+      const inner = `${valueExprToRaw(expr.min)}..${valueExprToRaw(expr.max)}`;
+      return expr.bracketed ? `[${inner}]` : inner;
+    }
+    case 'expr':
+      return expr.raw;
+  }
+}
+
+/**
+ * Projects a parsed `Statement`'s typed `kv` map into `Record<string, string>` for
+ * incremental compiler builder adoption.
+ */
+export function statementKvToStrings(stmt: Statement): Record<string, string> {
+  const out: Record<string, string> = Object.create(null);
+  for (const [k, v] of Object.entries(stmt.kv)) {
+    out[k] = valueExprToRaw(v);
+  }
+  return out;
 }
 
 // Re-export tokenize for callers importing solely from parser/parse
