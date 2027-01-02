@@ -151,3 +151,10 @@ export {
   type ValueExpr,
 } from './parser/ast.js';
 export { parse, parseStatement } from './parser/parse.js';
+export {
+  lintScript,
+  validateStatement,
+  type LintIssue,
+  type LintIssueKind,
+  type LintResult,
+} from './parser/lint.js';

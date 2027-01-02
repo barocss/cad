@@ -3,6 +3,8 @@
  * Keeps `diagnostics.ts` concise while parsing edge-length limits, face-span limits,
  * and surface-approximation refusals into actionable remediation hints.
  */
+import { refusalCodeOf } from '@barocss/cad-model/engine';
+
 export interface GeometryRefusedDiagnostic {
   readonly kind: 'geometry_refused';
   readonly severity: 'error' | 'warning' | 'info';
@@ -21,12 +23,45 @@ export const REDUCE_PARAM_ORDER: readonly string[] = [
   'r', 'radius', 'd', 'distance', 't', 'thickness', 'depth', 'wall', 'slot_w', 'collar_h', 'collar_wall', 'bore', 'count',
 ];
 
-function parsePositiveParam(text: string): { parameter: string; value: number } | undefined {
-  for (const param of REDUCE_PARAM_ORDER) {
-    const re = new RegExp(
+const REDUCE_PARAM_PATTERNS: readonly { readonly param: string; readonly re: RegExp }[] = REDUCE_PARAM_ORDER.map(
+  (param) => ({
+    param,
+    re: new RegExp(
       `(?:^|[\\s,(])${param}\\s*=\\s*(\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)(?=$|[\\s,;)]|(?:mm|cm|in)(?=$|[\\s,;)]))`,
       'i',
-    );
+    ),
+  }),
+);
+
+interface RefusalCodeRemediation {
+  readonly parameter?: string;
+  readonly useExtractedParam?: boolean;
+  readonly hint: string;
+}
+
+const REFUSAL_CODE_REMEDIATIONS: Readonly<Record<string, RefusalCodeRemediation>> = {
+  APPROX_TOLERANCE_NOT_MET: {
+    useExtractedParam: true,
+    parameter: 'r',
+    hint: 'Surface approximation hit the station limit across a multi-patch or high-curvature seam; slightly adjust the fillet radius or simplify/smooth the adjacent loft or sweep surface topology.',
+  },
+  TANGENT_FACES: {
+    parameter: 'edges',
+    hint: 'Selected edge joins tangent (smooth) faces and cannot be filleted or chamfered; target sharp edges (e.g. edges=top, edges=bottom, or explicit edges=[...]) instead.',
+  },
+  VERTEX_BLEND_UNSUPPORTED: {
+    hint: 'Unsupported multi-edge vertex blend topology; select specific edges=[...] that avoid the unsupported vertex or adjust corner=.',
+  },
+  FILLET_BUDGET_EXCEEDED: {
+    hint: 'Fillet edge batch exceeded the kernel evaluation time budget; split into smaller explicit edges=[...] batches or target top/bottom/vertical edges only.',
+  },
+  SHELL_FACE_KIND: {
+    hint: 'Shell before adding fillets/trims, or use supported analytic/untrimmed faces.',
+  },
+};
+
+function parsePositiveParam(text: string): { parameter: string; value: number } | undefined {
+  for (const { param, re } of REDUCE_PARAM_PATTERNS) {
     const m = text.match(re);
     if (!m) continue;
     const val = Number(m[1]);
@@ -60,9 +95,11 @@ export function buildGeometryRefusedDiagnostic(
   const isMissingEdges = /matched 0 edges|no edges found/i.test(msg);
   const isCountAtMin = extracted?.parameter.toLowerCase() === 'count' && extracted.value <= 1;
 
-  // [APPROX_TOLERANCE_NOT_MET]: surface/loft contact approximation missed station budget (#5896).
-  if (/\[APPROX_TOLERANCE_NOT_MET\]/i.test(msg)) {
-    const param = extracted?.parameter ?? 'r';
+  // Structured kernel refusal code table lookup (replaces per-code regex checks).
+  const refusalCode = refusalCodeOf(msg);
+  if (refusalCode && Object.prototype.hasOwnProperty.call(REFUSAL_CODE_REMEDIATIONS, refusalCode)) {
+    const rule = REFUSAL_CODE_REMEDIATIONS[refusalCode];
+    const param = rule.useExtractedParam ? (extracted?.parameter ?? rule.parameter) : rule.parameter;
     return {
       kind: 'geometry_refused',
       severity,
@@ -70,14 +107,13 @@ export function buildGeometryRefusedDiagnostic(
       ...loc,
       remediation: {
         action: 'adjust_value',
-        parameter: param,
-        hint: 'Surface approximation hit the station limit across a multi-patch or high-curvature seam; slightly adjust the fillet radius or simplify/smooth the adjacent loft or sweep surface topology.',
+        ...(param ? { parameter: param } : {}),
+        hint: rule.hint,
       },
     };
   }
 
-  // Cliff-to-end [CONTACT_LEAVES_FACE] (#5914), multi-face end / vertex-blend / budget / non-manifold (#6006),
-  // and [SHELL_FACE_KIND] (#5870): reducing radius/wall by 50% does not resolve topology/budget limits.
+  // Prose-only geometry refusal checks (when kernel message has no bracketed refusal code).
   if (/rolls along a sharp edge to the end of its run|its end meets more than one face|ending a general fillet there is not supported/i.test(msg)) {
     return {
       kind: 'geometry_refused',
@@ -90,7 +126,7 @@ export function buildGeometryRefusedDiagnostic(
       },
     };
   }
-  if (/\[TANGENT_FACES\]|\bmeet tangentially\b/i.test(msg)) {
+  if (/\bmeet tangentially\b/i.test(msg)) {
     return {
       kind: 'geometry_refused',
       severity,
@@ -99,31 +135,7 @@ export function buildGeometryRefusedDiagnostic(
       remediation: {
         action: 'adjust_value',
         parameter: 'edges',
-        hint: 'Selected edge joins tangent (smooth) faces and cannot be filleted or chamfered; target sharp edges (e.g. edges=top, edges=bottom, or explicit edges=[...]) instead.',
-      },
-    };
-  }
-  if (/\[VERTEX_BLEND_UNSUPPORTED\]/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity,
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Unsupported multi-edge vertex blend topology; select specific edges=[...] that avoid the unsupported vertex or adjust corner=.',
-      },
-    };
-  }
-  if (/\[FILLET_BUDGET_EXCEEDED\]/i.test(msg)) {
-    return {
-      kind: 'geometry_refused',
-      severity,
-      message: msg,
-      ...loc,
-      remediation: {
-        action: 'adjust_value',
-        hint: 'Fillet edge batch exceeded the kernel evaluation time budget; split into smaller explicit edges=[...] batches or target top/bottom/vertical edges only.',
+        hint: REFUSAL_CODE_REMEDIATIONS.TANGENT_FACES.hint,
       },
     };
   }
@@ -139,7 +151,7 @@ export function buildGeometryRefusedDiagnostic(
       },
     };
   }
-  if (/\[SHELL_FACE_KIND\]|cannot be untrimmed for shelling/i.test(msg)) {
+  if (/cannot be untrimmed for shelling/i.test(msg)) {
     return {
       kind: 'geometry_refused',
       severity,
@@ -147,7 +159,7 @@ export function buildGeometryRefusedDiagnostic(
       ...loc,
       remediation: {
         action: 'adjust_value',
-        hint: 'Shell before adding fillets/trims, or use supported analytic/untrimmed faces.',
+        hint: REFUSAL_CODE_REMEDIATIONS.SHELL_FACE_KIND.hint,
       },
     };
   }

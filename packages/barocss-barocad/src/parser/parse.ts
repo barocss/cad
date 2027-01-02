@@ -366,9 +366,10 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
  */
 function scanValueEnd(tokens: readonly Token[], start: number, end: number): number {
   let i = scanAtomEnd(tokens, start, end);
+  let ternaryDepth = 0;
   while (i < end) {
     const tok = tokens[i];
-    const isTernaryColon = tok.kind === 'colon' && i < end - 1;
+    const isTernaryColon = tok.kind === 'colon' && ternaryDepth > 0 && i < end - 1;
     if (isBinaryContinuationOp(tok) || isTernaryColon) {
       // Don't cross into a new `key=value` argument
       if (i + 1 < end && isKvStart(tokens, i + 1, end)) break;
@@ -382,6 +383,8 @@ function scanValueEnd(tokens: readonly Token[], start: number, end: number): num
         const attachedAfter = next.line === tok.line && next.col === tok.col + 1;
         if (spaceBefore && attachedAfter) break;
       }
+      if (tok.kind === 'op' && tok.value === '?') ternaryDepth++;
+      else if (isTernaryColon) ternaryDepth--;
       i = scanAtomEnd(tokens, i + 1, end);
       continue;
     }

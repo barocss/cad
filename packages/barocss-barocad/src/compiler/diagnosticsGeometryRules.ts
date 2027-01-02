@@ -28,7 +28,47 @@ export interface GeometryRefusalResult {
   };
 }
 
-const REDUCE_50_KERNEL_CODE_RE = /\[(?:SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT)\]/;
+const REDUCE_50_KERNEL_CODES: ReadonlySet<string> = new Set([
+  'SHELL_NO_HOLLOW', 'OFFSET_FOLDS', 'BEND_DOES_NOT_FIT', 'BEND_ANGLE', 'FLANGES_COLLIDE',
+  'EDGE_NOT_SHEET', 'RELIEF_REQUIRED', 'SHEET_IN_PIECES', 'NO_OPPOSING_SKIN',
+  'FLAT_CUT_OUTSIDE_SHEET', 'PLATES_DO_NOT_MATE', 'TABS_DO_NOT_FIT', 'TABS_OVERLAP',
+  'SLOTS_OVERLAP', 'SLOT_OUTSIDE_FACE', 'SLOT_TOO_DEEP', 'TAB_EXCEEDS_SLOT',
+]);
+
+const TAB_SLOT_JOINERY_CODES: ReadonlySet<string> = new Set([
+  'PLATES_DO_NOT_MATE', 'TABS_DO_NOT_FIT', 'TABS_OVERLAP', 'SLOTS_OVERLAP',
+  'SLOT_OUTSIDE_FACE', 'SLOT_TOO_DEEP', 'TAB_EXCEEDS_SLOT',
+]);
+
+const SWEEP_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'OPEN_SWEEP_RAIL', 'OPEN_SWEEP_CLEARANCE', 'OPEN_SWEEP_PROFILE', 'OPEN_SWEEP_BREP',
+  'SWEEP_SECTION_LAW', 'SWEEP_SELF_INTERSECTS', 'SWEEP_GUIDE', 'SWEEP_FRENET',
+  'SWEEP_BINORMAL', 'SWEEP_FIXED_FRAME', 'APPROX_TOLERANCE_NOT_MET',
+]);
+
+const DOGBONE_CORNER_CODES: ReadonlySet<string> = new Set([
+  'DOGBONE_DOES_NOT_FIT', 'CORNER_NOT_CONCAVE', 'CORNER_NOT_SQUARE',
+  'CORNER_NOT_CLEAR', 'CORNER_NOT_A_JOINT',
+]);
+
+const FULL_ROUND_CODES: ReadonlySet<string> = new Set([
+  'FULL_ROUND_NOT_CLEAR', 'FULL_ROUND_FACE', 'FULL_ROUND_PICK',
+]);
+
+function extractFirstBracketCode(msg: string): string | undefined {
+  const m = msg.match(/\[([A-Z][A-Z0-9_]{3,})\]/);
+  return m ? m[1] : undefined;
+}
+
+function isReduce50KernelCode(code: string | undefined): boolean {
+  if (!code) return false;
+  return (
+    REDUCE_50_KERNEL_CODES.has(code) ||
+    code.startsWith('PERFORATE_') ||
+    code.startsWith('GUSSET_')
+  );
+}
+
 const LEXER_PARSER_SYNTAX_RE = /^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?(?:Unrecognized statement\b|Syntax error:|Unexpected\s+(?:extra|token|character|end)\b|Unterminated\s+)/i;
 
 /**
@@ -41,6 +81,7 @@ export function matchSpecificGeometryRefusal(
   loc: DiagnosticLoc,
 ): GeometryRefusalResult | null {
   if (LEXER_PARSER_SYNTAX_RE.test(msg)) return null;
+  const code = extractFirstBracketCode(msg);
   const geomRefused = (hint: string, parameter?: string, suggestedValue?: number): GeometryRefusalResult => ({
     kind: 'geometry_refused',
     severity: 'error',
@@ -98,7 +139,7 @@ export function matchSpecificGeometryRefusal(
   }
 
   // #5918: sheet_bead path outside sheet skin (never suggest reducing depth by 50%).
-  if (/\[BEAD_OUT_OF_FACE\]/i.test(msg)) {
+  if (code === 'BEAD_OUT_OF_FACE') {
     return geomRefused(
       'Adjust bead path coordinates or reduce width w so the bead centerline and half-width stay inside the selected sheet face boundary.',
       'path',
@@ -218,13 +259,13 @@ export function matchSpecificGeometryRefusal(
   }
 
   // #5954: Reverse-direction remediation guards (never emit reduce_50 on radius or pitch).
-  if (/\[BEND_DOES_NOT_FIT\].*\b(?:reduce length or increase radius|hem return leg)\b/i.test(msg)) {
+  if (code === 'BEND_DOES_NOT_FIT' && /\b(?:reduce length or increase radius|hem return leg)\b/i.test(msg)) {
     return geomRefused(
       'Reduce hem len or increase bend radius r so the return leg clears the plate skin.',
       'len',
     );
   }
-  if (/\[PERFORATE_PITCH_TOO_SMALL\]|\bpitch\b.*\bmust exceed\b/i.test(msg)) {
+  if (code === 'PERFORATE_PITCH_TOO_SMALL' || /\bpitch\b.*\bmust exceed\b/i.test(msg)) {
     return geomRefused(
       'Increase pitch (or pitch_y) so it exceeds the perforation hole/slot dimensions, or reduce hole/slot_len.',
       'pitch',
@@ -232,18 +273,18 @@ export function matchSpecificGeometryRefusal(
   }
 
   // #5954 / #5953: Wave 7B/7C kernel refusals previously misclassified as syntax_error.
-  if (/\[THICKNESS_MISMATCH\]/i.test(msg)) {
+  if (code === 'THICKNESS_MISMATCH') {
     return geomRefused(
       'Match sheet_convert t= to the detected plate thickness on the target face (or omit t= to auto-detect).',
       't',
     );
   }
-  if (/\[BEAD_KIND\]/i.test(msg)) {
+  if (code === 'BEAD_KIND') {
     return geomRefused(
       'Place weld_bead at a member end that meets another member\'s flat face or at a gusset joint.',
     );
   }
-  if (/\[GLAND_DIMENSIONS\]/i.test(msg)) {
+  if (code === 'GLAND_DIMENSIONS') {
     return geomRefused(
       'Verify oring_gland d= is the groove bottom/reference diameter (Ø mm, same unit as seal=, NOT groove depth) and size w= and ring_id/ring_cs for valid squeeze and fill.',
       'd',
@@ -264,7 +305,7 @@ export function matchSpecificGeometryRefusal(
       mechParam[1],
     );
   }
-  if (/\[INVALID_INPUT\]/i.test(msg)) {
+  if (code === 'INVALID_INPUT') {
     if (/\bbody\b.*\blarger than its opening\b/i.test(msg)) {
       return geomRefused(
         'Increase connector_opening w/h or reduce body_w/body_h so the connector body fits inside its opening.',
@@ -273,7 +314,7 @@ export function matchSpecificGeometryRefusal(
     return geomRefused('Adjust the statement dimensions or options to satisfy the geometric input constraints.');
   }
 
-  if (/\bG2_FILLET_UNSUPPORTED_TOPOLOGY\b|G2 curvature continuity requires|G2 cross-section (?:strips|continuity)/i.test(msg)) {
+  if (code === 'G2_FILLET_UNSUPPORTED_TOPOLOGY' || /\bG2_FILLET_UNSUPPORTED_TOPOLOGY\b|G2 curvature continuity requires|G2 cross-section (?:strips|continuity)/i.test(msg)) {
     return {
       kind: 'geometry_refused',
       severity: 'error',
@@ -287,7 +328,7 @@ export function matchSpecificGeometryRefusal(
       },
     };
   }
-  if (/\[FULL_ROUND_(?:NOT_CLEAR|FACE|PICK)\]/i.test(msg)) {
+  if (code && FULL_ROUND_CODES.has(code)) {
     return geomRefused('Ensure the rounded face is clear above and both opposing side faces drop at least width/2 below it.');
   }
   if (/\bU\/V curves do not intersect within tolerance\b|\bcurves do not intersect within tolerance\b/i.test(msg)) {
@@ -323,19 +364,19 @@ export function matchSpecificGeometryRefusal(
       'angle',
     );
   }
-  if (/\[PATH_NOT_TANGENT\]|\bnot G1 tangent\b/i.test(msg)) {
+  if (code === 'PATH_NOT_TANGENT' || /\bnot G1 tangent\b/i.test(msg)) {
     return geomRefused('Round sharp path corners with corner_r=<mm> or use tangent arcs so consecutive segments are G1 continuous.', 'corner_r');
   }
-  if (/\[BEND_DOES_NOT_FIT\].*\barc radius\b.*\btoo tight\b/i.test(msg)) {
+  if (code === 'BEND_DOES_NOT_FIT' && /\barc radius\b.*\btoo tight\b/i.test(msg)) {
     return geomRefused('Increase path corner_r or reduce flange width so corner_r clears the swept flange cross-section.', 'width');
   }
-  if (/\[NOT_A_SHEET\]|\bcould not find opposing skin face\b/i.test(msg)) {
+  if (code === 'NOT_A_SHEET' || /\bcould not find opposing skin face\b/i.test(msg)) {
     return geomRefused('Target a planar sheet skin face with an opposing parallel skin at thickness T (not a thin edge face or non-sheet solid).', 'face');
   }
-  if (/\bfootprint extends outside the selected sheet face\b|\[SHEET_BEND_CLEARANCE\]/i.test(msg)) {
+  if (code === 'SHEET_BEND_CLEARANCE' || /\bfootprint extends outside the selected sheet face\b/i.test(msg)) {
     return geomRefused('Center the feature on the sheet face (omit at= or adjust at=[u,v]) or reduce feature size to clear edges and bends.', 'at');
   }
-  if (/\[PLATES_DO_NOT_MATE\]|\[TABS_DO_NOT_FIT\]|\[TABS_OVERLAP\]|\[SLOTS_OVERLAP\]|\[SLOT_OUTSIDE_FACE\]|\[SLOT_TOO_DEEP\]|\[TAB_EXCEEDS_SLOT\]|\b(?:tab_and_slot|finger_joint)\s+failed\b/i.test(msg)) {
+  if ((code && TAB_SLOT_JOINERY_CODES.has(code)) || /\b(?:tab_and_slot|finger_joint)\s+failed\b/i.test(msg)) {
     return geomRefused('Verify plate A edge faces plate B mating face with matching overlap, or adjust edge=/face=, offset=, len=, count=, or clearance=.');
   }
   if (/\bthe split plane\b.*\bdoes not cross the target\b/i.test(msg)) {
@@ -469,10 +510,10 @@ export function matchSpecificGeometryRefusal(
       'path',
     );
   }
-  if (/\[OPEN_SWEEP_RAIL\].*tangent kink/i.test(msg)) {
+  if (code === 'OPEN_SWEEP_RAIL' && /tangent kink/i.test(msg)) {
     return geomRefused('The sweep rail has a non-tangent join, which is unsupported with twist=/scale=. Adjust the arc via= point (or bezier handle) so tangents match at the join, set smooth=true on a polyline path, or remove twist=/scale=.');
   }
-  if (/\[(?:OPEN_SWEEP_(?:RAIL|CLEARANCE|PROFILE|BREP)|SWEEP_(?:SECTION_LAW|SELF_INTERSECTS|GUIDE|FRENET|BINORMAL|FIXED_FRAME)|APPROX_TOLERANCE_NOT_MET)\]/i.test(msg)) {
+  if (code && SWEEP_REFUSAL_CODES.has(code)) {
     return geomRefused('Ensure the sweep rail is C1-continuous with bend radius greater than the scaled profile radius, or adjust arc/bezier control points, scale=, or twist=.');
   }
   if (/\b(?:sweep|bellows|curve_feature_pattern)\s+path\s+"[^"]+"\s+must be\b/i.test(msg)) {
@@ -481,7 +522,7 @@ export function matchSpecificGeometryRefusal(
   if (/\bsegment \d+ must be a line or an arc with direction\b/i.test(msg)) {
     return invalidParam('Ensure each open loop segment is a valid line, arc (with direction ccw/cw), or cubic/quadratic nurbs curve.');
   }
-  if (/\[OFF_SURFACE\]|\bsplit_face\s+(?:failed|curve projection failed)\b|\bface split:/i.test(msg)) {
+  if (code === 'OFF_SURFACE' || /\bsplit_face\s+(?:failed|curve projection failed)\b|\bface split:/i.test(msg)) {
     return geomRefused('Ensure the split curve and projection direction intersect the target face cleanly and span across its boundaries.');
   }
   if (/\bsegment\s+\d+\s+must be a line, an arc/i.test(msg)) {
@@ -493,12 +534,12 @@ export function matchSpecificGeometryRefusal(
   if (/\bloft\b.*(?:must share the same (?:plane|orientation)|distinct offsets along the loft axis|require parallel section planes|sections with holes|cross or fold|folds back|coincident centroids|coplanar with zero separation|closed=true requires at least 3)/i.test(msg)) {
     return geomRefused('Place loft sections on separated non-crossing planes in progressive order along the loft path (or align planes when using guides/holes).');
   }
-  if (/\[UNSUPPORTED_PROFILE_SHIFT\]/i.test(msg)) {
+  if (code === 'UNSUPPORTED_PROFILE_SHIFT') {
     const mShift = msg.match(/\bx\s*=\s*([+-]?\d+(?:\.\d+)?)/i);
     const sv = mShift ? Number(mShift[1]) : undefined;
     return geomRefused(sv !== undefined ? `Set profile_shift=${sv} (or higher) so the ring tip circle clears the base circle.` : 'Increase profile_shift so the gear tip circle clears the base circle.', 'profile_shift', Number.isFinite(sv) ? sv : undefined);
   }
-  if (/\[RIM_INTERSECTION\]/i.test(msg)) {
+  if (code === 'RIM_INTERSECTION') {
     const mRim = msg.match(/at least\s*Ø\s*(\d+(?:\.\d+)?)/i);
     const sv = mRim ? Number(mRim[1]) : undefined;
     return geomRefused(sv !== undefined ? `Increase rim (outer diameter, not wall thickness) to at least ${sv} mm (or use rim_t=<wall>).` : 'Increase rim (outer diameter >= root_d + 4 mm, or use rim_t=<wall>).', 'rim', Number.isFinite(sv) ? sv : undefined);
@@ -506,7 +547,7 @@ export function matchSpecificGeometryRefusal(
   if (/\b(?:emboss|engrave)\s+color\/material requires mode=decal\b/i.test(msg)) {
     return { kind: 'invalid_params', severity: 'error', message: msg, ...loc, remediation: { action: 'adjust_value', parameter: 'mode', suggestedParameter: 'decal', candidates: ['decal'], hint: 'Add mode=decal when specifying color= or material= on emboss/engrave.' } };
   }
-  if (/\[KEY_FIT\]|\bkeyway target "[^"]+" has (?:no cylindrical|\d+ bores)\b/i.test(msg)) {
+  if (code === 'KEY_FIT' || /\bkeyway target "[^"]+" has (?:no cylindrical|\d+ bores)\b/i.test(msg)) {
     return geomRefused('Target a body with a valid cylindrical bore or external shaft face, and ensure keyway w= and depth= stay within the wall/chord limits.', 'depth');
   }
   if (/\bhandwheel\s+\w+\s+(?:must|leaves less than)\b/i.test(msg)) {
@@ -557,10 +598,10 @@ export function matchSpecificGeometryRefusal(
   if (/\bframe-corner-bracket\b.*\bboltDiameter\b|\bexceeds clear pocket width\b/i.test(msg)) {
     return geomRefused('Reduce bolt_d, widen the bracket w=, or switch style=center|none so the bolt fits between gussets.', 'bolt_d');
   }
-  if (/\bdogbone\s+(?:requires|failed)\b|\[(?:DOGBONE_DOES_NOT_FIT|CORNER_NOT_CONCAVE|CORNER_NOT_SQUARE|CORNER_NOT_CLEAR|CORNER_NOT_A_JOINT)\]/i.test(msg)) {
+  if ((code && DOGBONE_CORNER_CODES.has(code)) || /\bdogbone\s+(?:requires|failed)\b/i.test(msg)) {
     return geomRefused('Target concave 90-degree interior pocket edges/faces or reduce bit_d so the dogbone relief fits.', 'bit_d');
   }
-  if (/\[[A-Z][A-Z0-9_]{3,}\]/.test(msg) && !REDUCE_50_KERNEL_CODE_RE.test(msg)) {
+  if (code && !isReduce50KernelCode(code)) {
     return geomRefused('Adjust geometric parameters or target faces/edges to satisfy the kernel constraint reported above.');
   }
   return null;
