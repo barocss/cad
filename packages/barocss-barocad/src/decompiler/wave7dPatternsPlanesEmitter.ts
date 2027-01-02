@@ -267,7 +267,7 @@ export function tryDecompileWave7dNode(
     if (node.source.kind === 'sketch') {
       const skId = ensureSketchEmitted(node.source.sketch, ctx, lines);
       if (!skId) return false;
-      srcArg = `path=${skId}`;
+      srcArg = node.source.segment !== undefined ? `path=${skId} seg=${node.source.segment}` : `path=${skId}`;
     } else if (node.source.kind === 'edge') {
       const bId = resolveBodyId(node.source.parent.node, ctx);
       if (!bId) return false;

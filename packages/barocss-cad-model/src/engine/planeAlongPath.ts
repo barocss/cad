@@ -83,6 +83,152 @@ function fromSweepPath(path: SweepCurvePath, id: string): Curve {
   };
 }
 
+type HomogeneousPole = [number, number, number, number];
+
+function decomposePieceToBezierSpans(piece: {
+  readonly degree: number;
+  readonly knots: readonly number[];
+  readonly controlPoints: readonly Point[];
+  readonly weights: readonly number[];
+}): { degree: number; poles: HomogeneousPole[]; spanWidth: number }[] {
+  const p = piece.degree;
+  const U = [...piece.knots];
+  const H: HomogeneousPole[] = piece.controlPoints.map((cp, i) => {
+    const w = piece.weights[i] ?? 1;
+    return [cp[0] * w, cp[1] * w, cp[2] * w, w];
+  });
+  const uniqueKnots: number[] = [];
+  for (const u of U) {
+    if (!uniqueKnots.length || u - uniqueKnots[uniqueKnots.length - 1] > 1e-12) uniqueKnots.push(u);
+  }
+  for (let r = 1; r < uniqueKnots.length - 1; r++) {
+    const ur = uniqueKnots[r];
+    let mult = U.filter(u => Math.abs(u - ur) <= 1e-12).length;
+    while (mult < p) {
+      let k = p;
+      for (let j = p; j < U.length - p - 1; j++) {
+        if (U[j] <= ur + 1e-12 && ur < U[j + 1] - 1e-12) {
+          k = j;
+          break;
+        }
+      }
+      const nextH = H.map(h => [...h] as HomogeneousPole);
+      const inserted: HomogeneousPole[] = [];
+      for (let i = k - p + 1; i <= k - mult; i++) {
+        const denom = U[i + p] - U[i];
+        const alpha = denom > 1e-12 ? (ur - U[i]) / denom : 0;
+        const a = H[i - 1];
+        const b = H[i];
+        inserted.push([
+          (1 - alpha) * a[0] + alpha * b[0],
+          (1 - alpha) * a[1] + alpha * b[1],
+          (1 - alpha) * a[2] + alpha * b[2],
+          (1 - alpha) * a[3] + alpha * b[3],
+        ]);
+      }
+      nextH.splice(k - p + 1, inserted.length - 1, ...inserted);
+      H.length = 0;
+      H.push(...nextH);
+      U.splice(k + 1, 0, ur);
+      mult++;
+    }
+  }
+  const spans: { degree: number; poles: HomogeneousPole[]; spanWidth: number }[] = [];
+  const numSpans = uniqueKnots.length - 1;
+  for (let s = 0; s < numSpans; s++) {
+    const slice = H.slice(s * p, s * p + p + 1).map(h => [...h] as HomogeneousPole);
+    let polyLen = 0;
+    for (let i = 0; i < p; i++) {
+      const wa = slice[i][3], wb = slice[i + 1][3];
+      polyLen += Math.hypot(slice[i + 1][0] / wb - slice[i][0] / wa, slice[i + 1][1] / wb - slice[i][1] / wa, slice[i + 1][2] / wb - slice[i][2] / wa);
+    }
+    spans.push({ degree: p, poles: slice, spanWidth: Math.max(1e-6, polyLen) });
+  }
+  return spans;
+}
+
+function elevateHomogeneousBezierOnce(poles: readonly HomogeneousPole[]): HomogeneousPole[] {
+  const d = poles.length - 1;
+  const out: HomogeneousPole[] = [[...poles[0]] as HomogeneousPole];
+  for (let i = 1; i <= d; i++) {
+    const t = i / (d + 1);
+    const a = poles[i - 1], b = poles[i];
+    out.push([
+      t * a[0] + (1 - t) * b[0],
+      t * a[1] + (1 - t) * b[1],
+      t * a[2] + (1 - t) * b[2],
+      t * a[3] + (1 - t) * b[3],
+    ]);
+  }
+  out.push([...poles[d]] as HomogeneousPole);
+  return out;
+}
+
+function concatClampedNurbsPieces(
+  pieces: readonly { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] }[],
+  id: string,
+): Curve {
+  if (pieces.length === 1) {
+    const c: Curve = { kind: 'curve', id, ...pieces[0] };
+    try { validateCurve(c); } catch (cause) { throw refusal('VALUE', `Plane along path: ${cause instanceof Error ? cause.message : String(cause)}`); }
+    return c;
+  }
+  const targetDegree = pieces.reduce((m, p) => Math.max(m, p.degree), 1);
+  const bezierSpans: { poles: HomogeneousPole[]; spanWidth: number }[] = [];
+  for (const piece of pieces) {
+    for (const sp of decomposePieceToBezierSpans(piece)) {
+      let poles = sp.poles;
+      for (let d = sp.degree; d < targetDegree; d++) poles = elevateHomogeneousBezierOnce(poles);
+      bezierSpans.push({ poles, spanWidth: sp.spanWidth });
+    }
+  }
+  if (!bezierSpans.length) throw refusal('VALUE', 'Plane along path: curve loop has no usable spans.');
+  // Normalize homogeneous weight scale across consecutive spans and verify positional continuity.
+  const firstStartW = bezierSpans[0].poles[0][3];
+  if (firstStartW !== 1 && firstStartW > 0) {
+    for (const h of bezierSpans[0].poles) { h[0] /= firstStartW; h[1] /= firstStartW; h[2] /= firstStartW; h[3] /= firstStartW; }
+  }
+  for (let s = 1; s < bezierSpans.length; s++) {
+    const prevEnd = bezierSpans[s - 1].poles[targetDegree];
+    const curStart = bezierSpans[s].poles[0];
+    const prevPt: Point = [prevEnd[0] / prevEnd[3], prevEnd[1] / prevEnd[3], prevEnd[2] / prevEnd[3]];
+    const curPt: Point = [curStart[0] / curStart[3], curStart[1] / curStart[3], curStart[2] / curStart[3]];
+    const scale = Math.max(1, Math.hypot(...prevPt), Math.hypot(...curPt));
+    if (Math.hypot(curPt[0] - prevPt[0], curPt[1] - prevPt[1], curPt[2] - prevPt[2]) > 1e-4 * scale) {
+      throw refusal('VALUE', 'Plane along path: NURBS segments are disconnected; pick one segment by segmentIndex.');
+    }
+    const factor = prevEnd[3] / curStart[3];
+    for (const h of bezierSpans[s].poles) { h[0] *= factor; h[1] *= factor; h[2] *= factor; h[3] *= factor; }
+  }
+  const controlPoints: Point[] = [];
+  const weights: number[] = [];
+  const knots: number[] = Array.from({ length: targetDegree + 1 }, () => 0);
+  let accum = 0;
+  let totalWidth = 0;
+  for (const sp of bezierSpans) totalWidth += sp.spanWidth;
+  const h0 = bezierSpans[0].poles[0];
+  weights.push(h0[3]);
+  controlPoints.push([h0[0] / h0[3], h0[1] / h0[3], h0[2] / h0[3]]);
+  for (let s = 0; s < bezierSpans.length; s++) {
+    const sp = bezierSpans[s];
+    for (let j = 1; j <= targetDegree; j++) {
+      const h = sp.poles[j];
+      weights.push(h[3]);
+      controlPoints.push([h[0] / h[3], h[1] / h[3], h[2] / h[3]]);
+    }
+    accum += sp.spanWidth;
+    if (s === bezierSpans.length - 1) {
+      for (let m = 0; m <= targetDegree; m++) knots.push(1);
+    } else {
+      const u = accum / totalWidth;
+      for (let m = 0; m < targetDegree; m++) knots.push(u);
+    }
+  }
+  const curve: Curve = { kind: 'curve', id, degree: targetDegree, knots, controlPoints, weights };
+  try { validateCurve(curve); } catch (cause) { throw refusal('VALUE', `Plane along path: ${cause instanceof Error ? cause.message : String(cause)}`); }
+  return curve;
+}
+
 /** Convert a sketch's loop segments in its sketch plane into an exact degree-2 rational NURBS 3D curve. */
 function loopSegmentsToCurve(
   plane: SketchPlane,
@@ -118,7 +264,60 @@ function loopSegmentsToCurve(
     };
   }
   if (selected.some(s => s.kind === 'nurbs')) {
-    throw refusal('VALUE', 'Plane along path: pick one NURBS segment by segmentIndex or reference an equation-curve sketch directly.');
+    const pieces: { degree: number; knots: number[]; controlPoints: Point[]; weights: number[] }[] = [];
+    for (const idx of indices) {
+      const seg = segments[idx];
+      if (seg.kind === 'nurbs') {
+        pieces.push({
+          degree: seg.degree,
+          knots: [...seg.knots],
+          controlPoints: seg.controlPoints.map(cp => toWorld(plane, pt2(cp)) as Point),
+          weights: [...(seg.weights ?? seg.controlPoints.map(() => 1))],
+        });
+        continue;
+      }
+      const a2 = pt2(seg.start);
+      const rawEnd = ('end' in seg && seg.end) ? seg.end : (idx === n - 1 ? openEnd : undefined);
+      const hasExplicitEnd = rawEnd !== undefined;
+      const b2 = ((!closed || (n === 1 && hasExplicitEnd)) && idx === n - 1)
+        ? (rawEnd ? pt2(rawEnd) : pt2(segments[0].start))
+        : pt2(segments[(idx + 1) % n].start);
+      if (seg.kind === 'line') {
+        const A = toWorld(plane, a2) as Point;
+        const B = toWorld(plane, b2) as Point;
+        pieces.push({ degree: 1, knots: [0, 0, 1, 1], controlPoints: [A, B], weights: [1, 1] });
+      } else {
+        const c2 = pt2(seg.center);
+        const r = Math.hypot(a2[0] - c2[0], a2[1] - c2[1]);
+        if (!(r > 1e-9)) throw refusal('VALUE', 'Plane along path: sketch arc has zero radius.');
+        const t0 = Math.atan2(a2[1] - c2[1], a2[0] - c2[0]);
+        const t1 = Math.atan2(b2[1] - c2[1], b2[0] - c2[0]);
+        let sw = seg.direction === 'ccw' ? t1 - t0 : t0 - t1;
+        if ((closed && n === 1 && !hasExplicitEnd) || Math.abs(a2[0] - b2[0]) + Math.abs(a2[1] - b2[1]) < 1e-9) {
+          sw = 2 * Math.PI;
+        } else {
+          while (sw <= 1e-12) sw += 2 * Math.PI;
+          while (sw > 2 * Math.PI + 1e-12) sw -= 2 * Math.PI;
+        }
+        if (seg.direction === 'cw') sw = -sw;
+        const count = Math.max(1, Math.ceil(Math.abs(sw) / (Math.PI / 2) - 1e-9));
+        const d = sw / count;
+        for (let k = 0; k < count; k++) {
+          const a = t0 + d * k;
+          const b = a + d;
+          const m = (a + b) / 2;
+          const R = r / Math.cos(d / 2);
+          const at = (ang: number, rr: number) => toWorld(plane, [c2[0] + rr * Math.cos(ang), c2[1] + rr * Math.sin(ang)]) as Point;
+          pieces.push({
+            degree: 2,
+            knots: [0, 0, 0, 1, 1, 1],
+            controlPoints: [at(a, r), at(m, R), at(b, r)],
+            weights: [1, Math.cos(d / 2), 1],
+          });
+        }
+      }
+    }
+    return concatClampedNurbsPieces(pieces, id);
   }
 
   const spans: { p0: Vec3; p1: Vec3; p2: Vec3; w: number }[] = [];
@@ -243,6 +442,41 @@ function sketchNodeToCurve(
   }
   if (sk.profile === 'loop') {
     return loopSegmentsToCurve(plane, sk.segments, params, segmentIndex, id, sk.closed !== false, sk.end);
+  }
+  if (sk.profile === 'curve') {
+    if (!sk.curves.length) throw refusal('VALUE', 'Plane along path: curve sketch has no curves.');
+    const resolved = sk.curves.map(cur => ({
+      degree: cur.degree,
+      knots: [...cur.knots],
+      controlPoints: cur.controlPoints.map(cp => [
+        dimNumber(cp[0], params),
+        dimNumber(cp[1], params),
+        dimNumber(cp[2], params),
+      ] as Point),
+      weights: [...cur.weights],
+    }));
+    if (segmentIndex !== undefined) {
+      if (resolved.length === 1 && resolved[0].degree === 1 && resolved[0].controlPoints.length > 2) {
+        const pts = resolved[0].controlPoints;
+        const segCount = pts.length - 1;
+        if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= segCount) {
+          throw refusal('BAD_REFERENCE', `Plane along path: curve segment ${segmentIndex} is out of range (0..${segCount - 1}).`);
+        }
+        return {
+          kind: 'curve',
+          id,
+          degree: 1,
+          knots: [0, 0, 1, 1],
+          controlPoints: [pts[segmentIndex], pts[segmentIndex + 1]],
+          weights: [1, 1],
+        };
+      }
+      if (!Number.isInteger(segmentIndex) || segmentIndex < 0 || segmentIndex >= resolved.length) {
+        throw refusal('BAD_REFERENCE', `Plane along path: curve segment ${segmentIndex} is out of range (0..${resolved.length - 1}).`);
+      }
+      return concatClampedNurbsPieces([resolved[segmentIndex]], id);
+    }
+    return concatClampedNurbsPieces(resolved, id);
   }
   if (sk.profile === 'equation-curve') {
     const input = sk.mode === 'parametric'

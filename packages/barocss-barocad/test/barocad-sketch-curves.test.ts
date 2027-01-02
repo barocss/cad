@@ -3495,6 +3495,202 @@ test('GCS closed loop materializes inline before offset, hole_pattern, and corne
   }
 });
 
+test('#6545 3D sketch path [[x,y,z],...] preserves Z coordinates in plane_along_path and curve_body_pattern with exact round-trip', () => {
+  const papSrc = [
+    'part base_deck:',
+    '  box bd size=[120, 80, 8] anchor=base',
+    'part path_collar_part:',
+    '  sketch spine on xy:',
+    '    path [[-30, 0, 14], [0, 10, 14], [30, 0, 14]] smooth=true',
+    '  plane_along_path pap path=spine t=0.5',
+    '  sketch s_ring on pap:',
+    '    circle r=7',
+    '  extrude disc_b from s_ring depth=4',
+    'place base_deck as d0',
+    'place path_collar_part as pc0 at=[20, -18, 8]',
+  ].join('\n');
+  const papVerify = verifyBarocadScript(papSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(papVerify.ok, true, papVerify.errors.join('; '));
+  assert.equal(papVerify.bodyCount, 2);
+  assert.ok((papVerify.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${papVerify.roundTripVolRelErr}`);
+
+  const papCompiled = compileBarocad(papSrc);
+  assert.equal(papCompiled.ok, true);
+  if (!papCompiled.ok) return;
+  const papEval = evaluateDoc(papCompiled.doc, 1);
+  assert.equal(papEval.ok, true);
+  if (!papEval.ok) return;
+  const clearance = analyzeBarocadAssemblyClearance(papCompiled, papEval);
+  assert.equal(clearance.hasInterference, false, `expected 0 interference between deck and elevated collar: ${JSON.stringify(clearance.overlappingPairs)}`);
+  assert.equal(clearance.totalInterferenceVolumeMm3, 0);
+  const collarBody = papEval.bodies.find((b) => (b.volume ?? 0) < 5000);
+  assert.ok(collarBody, 'expected disc_b collar body');
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (let i = 2; i < collarBody.mesh.positions.length; i += 3) {
+    const z = collarBody.mesh.positions[i];
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  assert.ok(minZ >= 14.9 && maxZ <= 29.1, `expected collar Z in [15, 29] mm (z=14+8=22 center), got [${minZ.toFixed(3)}, ${maxZ.toFixed(3)}]`);
+
+  const cbpSrc = [
+    'box rib_seed size=[4, 6, 10] at=[24, 0, 6]',
+    'sketch rail on xy:',
+    '  path [[24, 0, 6], [48, 4, 6], [72, 12, 6], [96, 20, 6], [120, 28, 6]] smooth=true',
+    'curve_body_pattern rib_seed path=rail count=5 anchor=center as ribs',
+  ].join('\n');
+  const cbpVerify = verifyBarocadScript(cbpSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cbpVerify.ok, true, cbpVerify.errors.join('; '));
+  assert.ok((cbpVerify.roundTripVolRelErr ?? Infinity) <= 1e-6, `cbp rtErr=${cbpVerify.roundTripVolRelErr}`);
+  const cbpCompiled = compileBarocad(cbpSrc);
+  assert.equal(cbpCompiled.ok, true);
+  if (!cbpCompiled.ok) return;
+  const cbpEval = evaluateDoc(cbpCompiled.doc, 1);
+  assert.equal(cbpEval.ok, true);
+  if (!cbpEval.ok) return;
+  let cbpMinZ = Infinity;
+  let cbpMaxZ = -Infinity;
+  for (const b of cbpEval.bodies) {
+    for (let i = 2; i < b.mesh.positions.length; i += 3) {
+      const z = b.mesh.positions[i];
+      if (z < cbpMinZ) cbpMinZ = z;
+      if (z > cbpMaxZ) cbpMaxZ = z;
+    }
+  }
+  assert.ok(cbpMinZ >= 0.9 && cbpMaxZ <= 11.1, `expected patterned ribs Z in [1, 11] mm around z=6, got [${cbpMinZ.toFixed(3)}, ${cbpMaxZ.toFixed(3)}]`);
+
+  // Non-planar 3D filleted path (corner_r) in plane_along_path also preserves exact 3D Z and round-trips
+  const corner3DSrc = [
+    'sketch elbow3d on xy:',
+    '  path [[0, 0, 5], [30, 0, 20], [30, 30, 35]] corner_r=8',
+    'plane_along_path p_end path=elbow3d t=1',
+    'sketch cap_s on p_end:',
+    '  circle r=4',
+    'extrude cap_b from cap_s depth=3',
+  ].join('\n');
+  const corner3DVerify = verifyBarocadScript(corner3DSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(corner3DVerify.ok, true, corner3DVerify.errors.join('; '));
+  assert.ok((corner3DVerify.roundTripVolRelErr ?? Infinity) <= 1e-6);
+});
+
+test('#6561 plane_along_path evaluates multi-span 2D spline sketches directly and supports optional seg=<int> with round-trip', () => {
+  const fullSplineSrc = [
+    'part guide:',
+    '  sketch rail on xy at=[0, 0, 0]:',
+    '    spline [[-50, 0], [-20, 20], [20, -20], [50, 0]] closed=false',
+    '  plane_along_path p1 path=rail t=0.5',
+    '  sketch s1 on p1:',
+    '    circle r=8',
+    '  extrude block from s1 depth=12',
+    'place guide',
+  ].join('\n');
+  const fullRes = verifyBarocadScript(fullSplineSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(fullRes.ok, true, fullRes.errors.join('; '));
+  assert.equal(fullRes.bodyCount, 1);
+  assert.ok((fullRes.roundTripVolRelErr ?? Infinity) <= 1e-6, `rtErr=${fullRes.roundTripVolRelErr}`);
+
+  // Closed 2D spline without seg= and open 2D spline with explicit seg=2 both compile and round-trip
+  const segSplineSrc = [
+    'sketch rail on xy:',
+    '  spline [[-50, 0], [-20, 20], [20, -20], [50, 0]] closed=false',
+    'plane_along_path p_last path=rail seg=2 t=1.0',
+    'sketch s_end on p_last:',
+    '  circle r=5',
+    'extrude tip from s_end depth=6',
+  ].join('\n');
+  const segCompiled = compileBarocad(segSplineSrc);
+  assert.equal(segCompiled.ok, true, segCompiled.ok ? '' : segCompiled.errors.join('; '));
+  if (!segCompiled.ok) return;
+  const dec = decompileStudioDocToBarocad(segCompiled.doc);
+  assert.match(dec, /plane_along_path \w+ path=\w+ seg=2 t=1/);
+  const segVerify = verifyBarocadScript(segSplineSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(segVerify.ok, true, segVerify.errors.join('; '));
+  assert.ok((segVerify.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  const closedSplinePapSrc = [
+    'sketch loop_rail on xy at=[0, 0, 10]:',
+    '  spline [[25, 0], [0, 25], [-25, 0], [0, -25]] closed=true',
+    'plane_along_path p_loop path=loop_rail t=0.25',
+    'sketch s_loop on p_loop:',
+    '  rect w=6 h=6',
+    'extrude lug from s_loop depth=5',
+  ].join('\n');
+  const closedVerify = verifyBarocadScript(closedSplinePapSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(closedVerify.ok, true, closedVerify.errors.join('; '));
+  assert.ok((closedVerify.roundTripVolRelErr ?? Infinity) <= 1e-6);
+
+  // Out-of-range seg= refuses cleanly
+  const badSeg = compileBarocad([
+    'sketch rail on xy:',
+    '  spline [[-50, 0], [-20, 20], [20, -20], [50, 0]] closed=false',
+    'plane_along_path p_bad path=rail seg=5 t=0.5',
+    'sketch s on p_bad:',
+    '  circle r=4',
+    'extrude b from s depth=4',
+  ].join('\n'));
+  assert.equal(badSeg.ok, false);
+  if (!badSeg.ok) {
+    assert.match(badSeg.errors.join('; '), /out of range/i);
+  }
+});
+
+test('#6491 closed spline (closed=true) and circle sketches build C2 common-weight cubic rails/guides for sweep guide= and round-trip', () => {
+  const closedSplineGuideSrc = [
+    'part closed_ring:',
+    '  sketch prof on xz at=[30, 0, 3]:',
+    '    rect w=6 h=6',
+    '  sketch rail on xy at=[0, 0, 3]:',
+    '    spline [[30, 0], [21.213, 21.213], [0, 30], [-21.213, 21.213], [-30, 0], [-21.213, -21.213], [0, -30], [21.213, -21.213]] closed=true',
+    '  sketch gr on xy at=[0, 0, 3]:',
+    '    spline [[36, 0], [25.456, 25.456], [0, 36], [-25.456, 25.456], [-36, 0], [-25.456, -25.456], [0, -36], [25.456, -25.456]] closed=true',
+    '  sweep ring profile=prof path=rail guide=gr',
+    'place closed_ring as r1',
+  ].join('\n');
+  const spVerify = verifyBarocadScript(closedSplineGuideSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(spVerify.ok, true, spVerify.errors.join('; '));
+  assert.equal(spVerify.bodyCount, 1);
+  assert.ok((spVerify.roundTripVolRelErr ?? Infinity) <= 1e-6, `spline guide rtErr=${spVerify.roundTripVolRelErr}`);
+  const spComp = compileBarocad(closedSplineGuideSrc);
+  assert.equal(spComp.ok, true);
+  if (!spComp.ok) return;
+  const spEval = evaluateDoc(spComp.doc, 1);
+  assert.equal(spEval.ok, true);
+  if (!spEval.ok) return;
+  const spVol = spEval.bodies[0].volume ?? 0;
+  const expectedSplineVol = 6 * 6 * 2 * Math.PI * 30;
+  assert.ok(
+    Math.abs(spVol - expectedSplineVol) / expectedSplineVol < 0.01,
+    `expected closed guided spline ring volume ~${expectedSplineVol.toFixed(1)}, got ${spVol.toFixed(1)}`,
+  );
+
+  const circleGuideSrc = [
+    'sketch prof_c on xz at=[24, 0, 0]:',
+    '  rect w=5 h=5',
+    'sketch rail_c on xy:',
+    '  circle r=24',
+    'sketch gr_c on xy:',
+    '  circle r=29',
+    'sweep ring_c profile=prof_c path=rail_c guide=gr_c',
+  ].join('\n');
+  const cirVerify = verifyBarocadScript(circleGuideSrc, { strictBrep: true, checkRoundTrip: true });
+  assert.equal(cirVerify.ok, true, cirVerify.errors.join('; '));
+  assert.equal(cirVerify.bodyCount, 1);
+  assert.ok((cirVerify.roundTripVolRelErr ?? Infinity) <= 1e-6, `circle guide rtErr=${cirVerify.roundTripVolRelErr}`);
+  const cirComp = compileBarocad(circleGuideSrc);
+  assert.equal(cirComp.ok, true);
+  if (!cirComp.ok) return;
+  const cirEval = evaluateDoc(cirComp.doc, 1);
+  assert.equal(cirEval.ok, true);
+  if (!cirEval.ok) return;
+  const cirVol = cirEval.bodies[0].volume ?? 0;
+  const expectedCircleVol = 5 * 5 * 2 * Math.PI * 24;
+  assert.ok(
+    Math.abs(cirVol - expectedCircleVol) / expectedCircleVol < 0.005,
+    `expected closed guided circle ring volume ~${expectedCircleVol.toFixed(1)}, got ${cirVol.toFixed(1)}`,
+  );
+});
+
 test('B6 sketch regressions (#6490, #6552): analytic arc preservation on project face= with |offset| >= r and sideTags.holes synchronization after union_2d/subtract_2d', () => {
   // 1. #6490: project face=c0.hull.top from r=5 filleted box + inward offset d=-5.5 (|d| > r) shrinks to exact 69x49 sharp rectangle
   const src6490 = [

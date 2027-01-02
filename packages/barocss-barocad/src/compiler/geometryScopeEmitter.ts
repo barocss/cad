@@ -60,7 +60,7 @@ import {
   planeFor,
 } from './parseHelpers.js';
 import {
-  buildSweepCurvePathFromSketch,
+  buildExactOrGuidedSweepPaths,
   parsePathSpec,
 } from './pathAndSweepBuilders.js';
 import { computeMaxSweepBendExtent } from './sweepBendClearance.js';
@@ -810,16 +810,18 @@ export function emitGeometryLines(
         if (!pathSk) throw new Error(`Unknown path sketch "${pathId}" in sweep`);
         const guideSk = guideId ? sketches.get(guideId) : undefined;
         if (guideId && !guideSk) throw new Error(`Unknown guide sketch "${guideId}" in sweep`);
-        let curvePath: SweepCurvePath = buildSweepCurvePathFromSketch(
+        const builtSweepPaths = buildExactOrGuidedSweepPaths(
           pathSk,
           pathId,
+          guideSk,
+          guideId,
+          Boolean(sectionLaw),
           () => computeProfileRadialExtent(profileSk),
           explicitSmooth,
           (pts3D) => computeMaxSweepBendExtent(profileSk, pts3D),
         );
-        const guidePath = guideId && guideSk
-          ? buildSweepCurvePathFromSketch(guideSk, guideId, () => computeProfileRadialExtent(profileSk), explicitSmooth)
-          : undefined;
+        let curvePath: SweepCurvePath = builtSweepPaths.curvePath;
+        const guidePath = builtSweepPaths.guidePath;
         if (sectionLaw) {
           curvePath = elevateStraightPathForSectionLaw(curvePath);
           if (curvePath.degree !== 3 && curvePath.degree !== 2) {

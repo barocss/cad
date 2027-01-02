@@ -7,6 +7,7 @@ import {
 } from './enclosureJoineryBuilders.js';
 import { clamp, dot3 } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
+import { computeFilletedClosedPolylineSegments } from './sheetPathCornerFillet.js';
 import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import { SHELL_OPEN_DIRS, type SketchRecord, type SliceBody } from './types.js';
 
@@ -851,10 +852,53 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
       const pts2 = pNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
       resolveOpenPolyline(pts2, skRec.plane, skRec.pathCornerR);
     } else if (pNode.profile === 'loop' && pNode.closed === false) {
-      segments = loopSketchToPathSegments(pNode);
-      if (resolvedWidth === undefined) resolvedWidth = pickDefaultWidth(segments);
-      plane = skRec.plane;
-      resolvedClosed = false;
+      const rawSegs = loopSketchToPathSegments(pNode);
+      if (rawSegs.length >= 1 && rawSegs.every((s) => s.kind === 'line')) {
+        const pts2: [number, number][] = [
+          [Number(rawSegs[0].start[0]), Number(rawSegs[0].start[1])],
+          ...rawSegs.map((s) => { const e = s.end ?? s.start; return [Number(e[0]), Number(e[1])] as [number, number]; }),
+        ];
+        resolveOpenPolyline(pts2, skRec.plane, skRec.pathCornerR);
+      } else {
+        segments = rawSegs;
+        if (resolvedWidth === undefined) resolvedWidth = pickDefaultWidth(segments);
+        plane = skRec.plane;
+        resolvedClosed = false;
+      }
+    } else if (pNode.profile === 'rectangle') {
+      const x0 = Number(pNode.min[0]), y0 = Number(pNode.min[1]);
+      const x1 = Number(pNode.max[0]), y1 = Number(pNode.max[1]);
+      {
+      const closedRes = computeFilletedClosedPolylineSegments([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], skRec.plane, explicitCornerR ?? skRec.pathCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth, computeProfileMaxOutwardU, loopSketchToPathSegments,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      if (skRec.plane) plane = skRec.plane;
+      resolvedClosed = true;
+    }
+    } else if (pNode.profile === 'polygon') {
+      const pts2 = pNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
+      {
+      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR ?? skRec.pathCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth, computeProfileMaxOutwardU, loopSketchToPathSegments,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      if (skRec.plane) plane = skRec.plane;
+      resolvedClosed = true;
+    }
+    } else if (pNode.profile === 'loop' && pNode.segments.length >= 3 && pNode.segments.every((s) => s.kind === 'line')) {
+      const pts2 = pNode.segments.map((s) => [Number(s.start[0]), Number(s.start[1])] as [number, number]);
+      {
+      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR ?? skRec.pathCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth, computeProfileMaxOutwardU, loopSketchToPathSegments,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      if (skRec.plane) plane = skRec.plane;
+      resolvedClosed = true;
+    }
     } else {
       if (pNode.profile === 'loop') {
         const loopSegs = loopSketchToPathSegments(pNode);
@@ -871,8 +915,12 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
     }
   } else if (inlinePath) {
     if (closed === true) {
-      if (resolvedWidth === undefined) resolvedWidth = pickDefaultWidth();
-      path = inlinePath.map((p) => [p[0], p[1]]);
+      const closedRes = computeFilletedClosedPolylineSegments(inlinePath, undefined, explicitCornerR, {
+        thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth, computeProfileMaxOutwardU, loopSketchToPathSegments,
+      });
+      segments = closedRes.segments;
+      resolvedWidth = closedRes.resolvedWidth;
+      resolvedClosed = true;
     } else {
       resolveOpenPolyline(inlinePath, undefined, undefined);
     }

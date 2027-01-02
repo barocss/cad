@@ -155,6 +155,7 @@ const usesSharedPlan = (raw: RawNurbsPath): boolean => singleQuadratic(raw) || h
 function isOpenPathSketch(node: ModelNode | undefined): node is SketchNode {
   if (!node || node.kind !== 'sketch' || node.suppressed) return false;
   if ((node.profile === 'polygon' || node.profile === 'loop') && node.closed === false) return true;
+  if (node.profile === 'curve' && node.closed !== true) return true;
   if (node.profile === 'equation-curve' && !node.close) return true;
   return false;
 }

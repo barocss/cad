@@ -306,6 +306,14 @@ export function emitCurveSketchLine(
     numDim(y, params),
     numDim(z, params),
   ]);
+  const plane = sk.plane;
+  const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
+  const rawN: [number, number, number] = plane ? [plane.normal[0], plane.normal[1], plane.normal[2]] : [0, 0, 1];
+  const nLen = Math.hypot(rawN[0], rawN[1], rawN[2]) || 1;
+  const nUnit: [number, number, number] = [rawN[0] / nLen, rawN[1] / nLen, rawN[2] / nLen];
+  const isOffPlane = cps3.some(
+    (p) => Math.abs(dot3([p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]], nUnit)) > 1e-4,
+  );
   const isPiecewiseCubic =
     c0.degree === 3 &&
     cps3.length >= 4 &&
@@ -313,7 +321,7 @@ export function emitCurveSketchLine(
     c0.weights.every((w) => Math.abs(w - 1) < 1e-6) &&
     c0.knots.length === cps3.length + 4 &&
     c0.knots.slice(4, -4).every((k, idx, arr) => idx % 3 !== 0 || (arr[idx + 1] === k && arr[idx + 2] === k));
-  if (!isPiecewiseCubic && sk.closed !== true) {
+  if (isOffPlane || (!isPiecewiseCubic && sk.closed !== true)) {
     return [
       `  path ${formatExactNurbsCurveSpec({
         degree: c0.degree,
@@ -323,11 +331,6 @@ export function emitCurveSketchLine(
       })}`,
     ];
   }
-  const plane = sk.plane;
-  const origin: [number, number, number] = plane ? [plane.origin[0], plane.origin[1], plane.origin[2]] : [0, 0, 0];
-  const rawN: [number, number, number] = plane ? [plane.normal[0], plane.normal[1], plane.normal[2]] : [0, 0, 1];
-  const nLen = Math.hypot(rawN[0], rawN[1], rawN[2]) || 1;
-  const nUnit: [number, number, number] = [rawN[0] / nLen, rawN[1] / nLen, rawN[2] / nLen];
   const rawX: [number, number, number] = plane ? [plane.xAxis[0], plane.xAxis[1], plane.xAxis[2]] : [1, 0, 0];
   const xLen = Math.hypot(rawX[0], rawX[1], rawX[2]) || 1;
   const xUnit: [number, number, number] = [rawX[0] / xLen, rawX[1] / xLen, rawX[2] / xLen];
