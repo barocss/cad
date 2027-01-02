@@ -2874,5 +2874,28 @@ test('#6702: connector_opening name=<id> registers opening handle without pollut
   if (!rDup.ok) {
     assert.match(rDup.errors.join('\n'), /Ambiguous connector_opening name "usb_c"/i);
   }
+
+  // 5. Two distinct parts placed once with identical `name=usb` + intervening `fillet` + `connector_body`
+  // synthesize a distinct row ID alongside the synthesized handle so 3-stage flat RT hits exact fixed point
+  for (const withFillet of [true, false]) {
+    const twoPartSameNameSrc = [
+      'part left_box:',
+      '  box w size=[40, 30, 20] anchor=base',
+      '  connector_opening w face=front name=usb shape=rect w=10 h=5 depth=4 body_w=9 body_h=4 body_len=8',
+      ...(withFillet ? ['  fillet w edges=top r=1'] : []),
+      '  connector_body plug opening=usb',
+      'part right_box:',
+      '  box w size=[40, 30, 20] anchor=base',
+      '  connector_opening w face=front name=usb shape=rect w=10 h=5 depth=4 body_w=9 body_h=4 body_len=8',
+      ...(withFillet ? ['  fillet w edges=top r=1'] : []),
+      '  connector_body plug opening=usb',
+      'place left_box as lb at=[0, 0, 0]',
+      'place right_box as rb at=[80, 0, 0]',
+    ].join('\n');
+    const fpTwoPart = verifyBarocadRoundTripFixedPoint(twoPartSameNameSrc, { strictBrep: true, requireExactTextFixedPoint: true });
+    assert.equal(fpTwoPart.ok, true, `withFillet=${withFillet}: ${fpTwoPart.errors.join('; ')}`);
+    assert.equal(fpTwoPart.bodyCount, 4);
+    assert.equal(fpTwoPart.exactTextFixedPoint, true);
+  }
 });
 

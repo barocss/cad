@@ -240,19 +240,25 @@ export function tryDecompileEnclosureSheetFrameNode(
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const connState = getConnectorOpeningState(bodyIdOfNode);
     let emitName = row.name;
+    let emitRowId = row.id;
+    const hasConsumerBody = ctx.nodes.some((n, j) => j > i && n?.kind === 'connector-body' && n.opening === i);
     if (row.name && CONNECTOR_OPENING_HANDLE_RE.test(row.name) && !connState.usedHandles.has(row.name)) {
       connState.handleByNode.set(i, row.name);
       connState.usedHandles.add(row.name);
-    } else if (hasInterveningModifierBeforeConnectorBody(ctx.nodes, i)) {
+    } else if (
+      hasInterveningModifierBeforeConnectorBody(ctx.nodes, i) ||
+      (hasConsumerBody && Boolean(row.name) && connState.usedHandles.has(row.name!))
+    ) {
       let synth = `conn_op_${i}`;
       while (connState.usedHandles.has(synth)) synth = `${synth}_1`;
       connState.handleByNode.set(i, synth);
       connState.usedHandles.add(synth);
       emitName = synth;
+      emitRowId = `${row.id}_${synth}`;
     }
     const parts = [
       `connector_opening ${parentId}`,
-      `row=${JSON.stringify(row.id)}`,
+      `row=${JSON.stringify(emitRowId)}`,
       emitName ? `name=${JSON.stringify(emitName)}` : '',
       `shape=${row.opening.shape}`,
       `w=${fmtNum(row.opening.width)}`,
