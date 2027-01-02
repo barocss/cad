@@ -1,3 +1,4 @@
+import { parseAssignmentDecl, parseFnDecl } from './astDispatch.js';
 import {
   UNIT_SPECS,
   cloneEnvWithSymbols,
@@ -228,12 +229,12 @@ export function tryEmitParamLetOrFnDeclaration(
   params: BarocadParam[],
 ): boolean {
   if (/^param\b/i.test(text)) {
-    const paramMatch = text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-    if (!paramMatch) {
+    const paramDecl = parseAssignmentDecl(text, 'param');
+    if (!paramDecl) {
       const idErr = diagnoseStatementIdentifierError(text);
       throw new Error(idErr ?? `Invalid param syntax "${text}" (expected param <name> = <expr>)`);
     }
-    const [, name, rhsRaw] = paramMatch;
+    const { name, rhs: rhsRaw } = paramDecl;
     if (isPartScope) {
       throw new Error(`param "${name}" must be declared at top-level (use let inside part blocks)`);
     }
@@ -456,12 +457,12 @@ export function tryEmitParamLetOrFnDeclaration(
   }
 
   if (/^let\b/i.test(text)) {
-    const letMatch = text.match(/^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-    if (!letMatch) {
+    const letDecl = parseAssignmentDecl(text, 'let');
+    if (!letDecl) {
       const idErr = diagnoseStatementIdentifierError(text);
       throw new Error(idErr ?? `Invalid let syntax "${text}" (expected let <name> = <expr>)`);
     }
-    const [, name, rhsRaw] = letMatch;
+    const { name, rhs: rhsRaw } = letDecl;
     if (isReservedExprIdentifier(name)) {
       throw new Error(`Cannot declare let "${name}" ("${name}" is a reserved math constant or built-in function)`);
     }
@@ -495,12 +496,12 @@ export function tryEmitParamLetOrFnDeclaration(
   }
 
   if (/^fn\b/i.test(text)) {
-    const fnMatch = text.match(/^fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*=\s*(.+)$/i);
-    if (!fnMatch) {
+    const fnDecl = parseFnDecl(text);
+    if (!fnDecl) {
       const idErr = diagnoseStatementIdentifierError(text);
       throw new Error(idErr ?? `Invalid fn syntax "${text}" (expected fn <name>(<p1>, ...) = <expr>)`);
     }
-    const [, name, rawParams, bodyRaw] = fnMatch;
+    const { name, rawParams, bodyRaw } = fnDecl;
     if (isReservedExprIdentifier(name) || RESERVED_FN_UNIT_NAMES.has(name)) {
       throw new Error(`Cannot declare fn "${name}" ("${name}" is a reserved built-in function, constant, or unit)`);
     }

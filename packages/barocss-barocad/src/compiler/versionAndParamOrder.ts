@@ -1,3 +1,4 @@
+import { parseAssignmentDecl, parseCommandHead, parseFnDecl } from './astDispatch.js';
 import type { Side, StudioDoc } from '@barocss/cad-model/doc';
 import { getOrAttachEnvSymbols, isReservedExprIdentifier, UNIT_SPECS } from '../expr.js';
 import type { BarocadParam } from '../types.js';
@@ -22,8 +23,8 @@ export function parseVersionHeaderLine(
   text: string,
   existingVersion: string | undefined,
 ): string {
-  const m = text.match(/^version(?:\s+(.+))?$/i);
-  const raw = m?.[1]?.trim() ?? '';
+  const head = parseCommandHead(text);
+  const raw = head.verb === 'version' ? head.rest : '';
   if (!raw) {
     throw new Error(`Invalid version header "${text}" (expected version <major>.<minor>, e.g. version ${CURRENT_BAROCAD_SPEC_VERSION})`);
   }
@@ -195,21 +196,21 @@ export function hoistAndEvaluateTopLevelParams(
     }
     if (line.indent !== 0) continue;
 
-    const letMatch = line.text.match(/^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=/i);
-    if (letMatch) {
-      if (!topLetOrFnFirstLine.has(letMatch[1])) topLetOrFnFirstLine.set(letMatch[1], line.lineNo);
+    const letDecl = parseAssignmentDecl(line.text, 'let', true);
+    if (letDecl) {
+      if (!topLetOrFnFirstLine.has(letDecl.name)) topLetOrFnFirstLine.set(letDecl.name, line.lineNo);
       continue;
     }
-    const fnMatch = line.text.match(/^fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/i);
-    if (fnMatch) {
-      if (!topLetOrFnFirstLine.has(fnMatch[1])) topLetOrFnFirstLine.set(fnMatch[1], line.lineNo);
+    const fnDecl = parseFnDecl(line.text, false);
+    if (fnDecl) {
+      if (!topLetOrFnFirstLine.has(fnDecl.name)) topLetOrFnFirstLine.set(fnDecl.name, line.lineNo);
       continue;
     }
 
     if (!/^param\b/i.test(line.text)) continue;
-    const paramMatch = line.text.match(/^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-    if (!paramMatch) continue;
-    const [, name, rhsRaw] = paramMatch;
+    const paramDecl = parseAssignmentDecl(line.text, 'param');
+    if (!paramDecl) continue;
+    const { name, rhs: rhsRaw } = paramDecl;
     if (byName.has(name)) {
       // Leave duplicate declaration for sequential pass so exact existing line-order diagnostic fires.
       continue;

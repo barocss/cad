@@ -1,3 +1,4 @@
+import { parseCommandHead } from './astDispatch.js';
 import { collectPlacedPartNames, type NestedPlacementEntry, type NestedRepeatBlock } from './parseHelpers.js';
 import type {
   PartTemplate,
@@ -8,7 +9,6 @@ import type {
 } from './types.js';
 
 export const FORBIDDEN_VARIANT_NAMES: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
-const MATE_PARTS_RE = /^mate\s+\S+\s+\S+\s+(\S+)\s+(\S+)/i;
 
 export interface PartitionedVariantTargets {
   readonly partTemplates: Map<string, PartTemplate>;
@@ -379,9 +379,11 @@ function validateMatesAgainstSuppressedRefs(
   errors: string[],
 ): void {
   for (const mate of mates) {
-    const mateMatch = mate.text.match(MATE_PARTS_RE);
-    if (!mateMatch) continue;
-    for (const ref of [mateMatch[1], mateMatch[2]]) {
+    const head = parseCommandHead(mate.text);
+    if (head.verb !== 'mate' || !head.rest) continue;
+    const fields = head.rest.split(/\s+/);
+    if (fields.length < 4) continue;
+    for (const ref of [fields[2], fields[3]]) {
       const rootRef = ref.split('.')[0];
       if (variant.suppresses.has(ref)) {
         errors.push(

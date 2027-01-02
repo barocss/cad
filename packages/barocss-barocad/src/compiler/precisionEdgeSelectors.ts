@@ -3,6 +3,7 @@
  * reusable edge-set `let` bindings (`+` / `-`), 1.0 mm straight-edge linear overrun
  * recovery, and structured top-3 nearest candidate diagnostics (#6082).
  */
+import { parseAssignmentDecl } from './astDispatch.js';
 import { getOrAttachEnvSymbols, isReservedExprIdentifier } from '../expr.js';
 import { EDGE_FILTER_CANDIDATES, filterTargetEdges } from './edgeFilterClassification.js';
 import {
@@ -252,10 +253,9 @@ export function tryEmitEdgeSetLetDeclaration(
   declaredVars: Set<string>,
   edgeSetBindings: Map<string, EdgeSetBinding>,
 ): boolean {
-  const m = text.match(/^let\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i);
-  if (!m) return false;
-  const [, name, rhsRaw] = m;
-  const rhs = rhsRaw.trim();
+  const decl = parseAssignmentDecl(text, 'let');
+  if (!decl) return false;
+  const { name, rhs } = decl;
   const startsWithEdges = /^\(*\s*edges\s*\(/i.test(rhs);
   const firstIdentMatch = rhs.match(/^\(*\s*([A-Za-z_][A-Za-z0-9_]*)\b/);
   const startsWithEdgeSetRef = Boolean(firstIdentMatch && edgeSetBindings.has(firstIdentMatch[1]));

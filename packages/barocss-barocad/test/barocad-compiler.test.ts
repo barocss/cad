@@ -831,6 +831,7 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   const adj = new Map<string, string[]>();
   const lineLimitViolations: string[] = [];
   const waveNamingViolations: string[] = [];
+  const statementRegexViolations: string[] = [];
   const selfLoops: string[] = [];
 
   const hasHistoricalWaveName = (s: string): boolean =>
@@ -839,6 +840,11 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   assert.equal(hasHistoricalWaveName('tryEmitWave7AStatement'), true);
   assert.equal(hasHistoricalWaveName('WAVE_7C_VECTORS'), true);
   assert.equal(hasHistoricalWaveName('colorIndependentWaves'), false);
+
+  const hasStatementRegexDispatch = (s: string): boolean => /\btext\.match\s*\(/.test(s);
+  assert.equal(hasStatementRegexDispatch('const m = text.match(/^box\\s+/i);'), true);
+  assert.equal(hasStatementRegexDispatch('const m = line.text.match(PARAM_DECL_RE);'), true);
+  assert.equal(hasStatementRegexDispatch('const head = parseCommandHead(text);'), false);
 
   for (const file of files) {
     const rel = toRel(file);
@@ -849,6 +855,9 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     }
     if (hasHistoricalWaveName(rel) || hasHistoricalWaveName(text)) {
       waveNamingViolations.push(rel);
+    }
+    if (rel.startsWith('compiler/') && hasStatementRegexDispatch(text)) {
+      statementRegexViolations.push(rel);
     }
     assert.ok(lineCount <= 1000, `${rel} exceeded 1,000-line monolith guard (${lineCount} lines)`);
 
@@ -874,6 +883,11 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
 
   assert.deepEqual(lineLimitViolations, [], `files exceeding 980-line hard cap: ${lineLimitViolations.join(', ')}`);
   assert.deepEqual(waveNamingViolations, [], `historical waveN naming detected in src/: ${waveNamingViolations.join(', ')}`);
+  assert.deepEqual(
+    statementRegexViolations,
+    [],
+    `regex statement dispatch (text.match() detected in src/compiler/: ${statementRegexViolations.join(', ')}`,
+  );
   assert.deepEqual(selfLoops, [], `self-import loops detected: ${selfLoops.join(', ')}`);
 
   // Tarjan's Strongly Connected Components across ALL edges (runtime + type-only)

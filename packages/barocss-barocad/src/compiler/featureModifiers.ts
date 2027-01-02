@@ -307,7 +307,7 @@ export function tryEmitBodyModifierStatement(
     return true;
   }
 
-  if (tryEmitThreadOrTextModifier(text, env, scope, ctx, localBodies)) {
+  if (tryEmitThreadOrTextModifier(text, env, scope, ctx, localBodies, head)) {
     return true;
   }
 

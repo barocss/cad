@@ -1,3 +1,4 @@
+import { parseCommandHead, parseHyphenatedIdHead } from './astDispatch.js';
 import { unwrapTransformNodeIndex, type ModelNode } from '@barocss/cad-model/doc';
 import type { BarocadMaterialDef } from '../types.js';
 import { parseBarocadMaterialDef } from './materialPresets.js';
@@ -106,9 +107,12 @@ export interface SubpartMaterialBindings {
   readonly bodyMaterial: Map<string, string>;
 }
 
-const MATERIAL_DECL_RE = /^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i;
-const PART_DECL_RE = /^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*):$/i;
-const BODY_CMD_RE = /^(?:box|cylinder|sphere|cone|torus|capsule|prism|extrude|revolve|loft|sweep|sheet|gear|rack|spur_gear|helical_gear|bevel_gear|worm|worm_wheel|shaft|bearing|bolt|nut|cam|spring|pipe|strut|retaining_ring|pin|oring)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
+const SUBPART_BODY_VERBS: ReadonlySet<string> = new Set([
+  'box', 'cylinder', 'sphere', 'cone', 'torus', 'capsule', 'prism', 'extrude', 'revolve',
+  'loft', 'sweep', 'sheet', 'gear', 'rack', 'spur_gear', 'helical_gear', 'bevel_gear',
+  'worm', 'worm_wheel', 'shaft', 'bearing', 'bolt', 'nut', 'washer', 'cam', 'spring',
+  'oring', 'pipe', 'strut', 'retaining_ring', 'pin',
+]);
 
 function serializeMaterialDef(def: BarocadMaterialDef): string {
   return JSON.stringify({
@@ -158,30 +162,29 @@ export function extractSubpartMaterialBindings(source: string): SubpartMaterialB
     const indent = uncommented.length - uncommented.trimStart().length;
     if (indent === 0) currentPartMaterial = undefined;
 
-    const matMatch = text.match(MATERIAL_DECL_RE);
-    if (matMatch) {
-      const [, name, rest] = matMatch;
-      try {
-        defs.set(name, parseBarocadMaterialDef(name, rest.trim(), {}));
-      } catch {
-        // Skip materials requiring parent expression context.
+    const head = parseCommandHead(text);
+    if (head.verb === 'material' && head.rest) {
+      const matHead = parseHyphenatedIdHead(head.rest);
+      if (matHead) {
+        try {
+          defs.set(matHead.name, parseBarocadMaterialDef(matHead.name, matHead.rest.trim(), {}));
+        } catch {
+          // Skip materials requiring parent expression context.
+        }
+        continue;
       }
-      continue;
     }
 
-    const partMatch = text.match(PART_DECL_RE);
-    if (partMatch) {
-      const matName = extractMaterialAttr(partMatch[2]);
+    if (head.verb === 'part' && head.id !== undefined && text.endsWith(':')) {
+      const matName = extractMaterialAttr((head.afterId ?? '').slice(0, -1));
       if (matName) currentPartMaterial = matName;
       continue;
     }
 
-    const bodyMatch = text.match(BODY_CMD_RE);
-    if (bodyMatch) {
-      const [, bodyId, rest] = bodyMatch;
-      const matName = extractMaterialAttr(rest) ?? currentPartMaterial;
+    if (SUBPART_BODY_VERBS.has(head.verb) && head.id !== undefined) {
+      const matName = extractMaterialAttr(head.afterId ?? '') ?? currentPartMaterial;
       if (matName) {
-        bodyMaterial.set(bodyId, matName);
+        bodyMaterial.set(head.id, matName);
       }
     }
   }
