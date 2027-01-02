@@ -49,13 +49,14 @@ function isNodeHollowContainer(nodes: readonly ModelNode[], startIdx: number | u
       n.kind === 'chamfer' ||
       n.kind === 'draft' ||
       n.kind === 'mirror' ||
-      n.kind === 'hole'
+      n.kind === 'hole' ||
+      n.kind === 'difference'
     ) {
       cur = n.parent.node;
       continue;
     }
-    if (n.kind === 'boolean' && (n.op === 'subtract' || n.op === 'union' || n.op === 'intersect')) {
-      cur = n.target.node;
+    if (n.kind === 'union' || n.kind === 'intersect') {
+      cur = n.left.node;
       continue;
     }
     break;
