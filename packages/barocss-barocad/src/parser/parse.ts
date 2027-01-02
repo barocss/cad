@@ -342,6 +342,13 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
       i += 2;
       continue;
     }
+    if (cur.kind === 'number' && cur.value.startsWith('.')) {
+      const prev = tokens[i - 1];
+      if ((prev.kind === 'ident' || prev.kind === 'number') && cur.line === prev.line && cur.col === prev.col + prev.value.length) {
+        i++;
+        continue;
+      }
+    }
     if (cur.kind === 'lparen' || cur.kind === 'lbracket') {
       // Only attach `[...]` or `(...)` if immediately adjacent in source columns (no space)
       const prev = tokens[i - 1];

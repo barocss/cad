@@ -197,8 +197,26 @@ export function stripComment(line: string): string {
   return stripCommentWithQuoteCheck(line).text;
 }
 
-function tokenRawEndIndex(src: string, tok: Token): number {
-  const start = tok.col - 1;
+function computeKvLineStarts(src: string): readonly number[] {
+  const starts: number[] = [0];
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '\r') {
+      if (src[i + 1] === '\n') i++;
+      starts.push(i + 1);
+    } else if (ch === '\n') {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function tokenRawStartIndex(lineStarts: readonly number[], tok: Token): number {
+  return (lineStarts[tok.line - 1] ?? 0) + tok.col - 1;
+}
+
+function tokenRawEndIndex(src: string, lineStarts: readonly number[], tok: Token): number {
+  const start = tokenRawStartIndex(lineStarts, tok);
   if (tok.kind !== 'string') return start + tok.value.length;
   const q = src[start];
   let j = start + 1;
@@ -224,6 +242,7 @@ export function parseKvArgs(raw: string): Record<string, string> {
     throw err;
   }
 
+  const lineStarts = computeKvLineStarts(trimmed);
   const out: Record<string, string> = {};
   const end = tokens.length - 1; // exclude eof
   let i = 0;
@@ -231,7 +250,7 @@ export function parseKvArgs(raw: string): Record<string, string> {
     const keyTok = tokens[i];
     const eqTok = tokens[i + 1];
     if (keyTok.kind !== 'ident' || !STRICT_IDENT_RE.test(keyTok.value) || eqTok?.kind !== 'eq') {
-      const badTok = trimmed.slice(keyTok.col - 1).split(/\s+/)[0];
+      const badTok = trimmed.slice(tokenRawStartIndex(lineStarts, keyTok)).split(/\s+/)[0];
       throw new Error(`Unexpected token "${badTok}" (expected key=value)`);
     }
     const valStartIdx = i + 2;
@@ -239,15 +258,16 @@ export function parseKvArgs(raw: string): Record<string, string> {
       throw new Error(`Missing value for "${keyTok.value}="`);
     }
     const firstVal = tokens[valStartIdx];
+    const firstValStart = tokenRawStartIndex(lineStarts, firstVal);
     let nextIdx: number;
     if (firstVal.kind === 'string') {
-      const strEnd = tokenRawEndIndex(trimmed, firstVal);
+      const strEnd = tokenRawEndIndex(trimmed, lineStarts, firstVal);
       if (strEnd < trimmed.length && !/\s/.test(trimmed[strEnd])) {
         throw new Error(
-          `Unexpected extra "${trimmed[strEnd]}" after string literal in ${keyTok.value}=${trimmed.slice(firstVal.col - 1).split(/\s+/)[0]}`,
+          `Unexpected extra "${trimmed[strEnd]}" after string literal in ${keyTok.value}=${trimmed.slice(firstValStart).split(/\s+/)[0]}`,
         );
       }
-      out[keyTok.value] = trimmed.slice(firstVal.col - 1, strEnd);
+      out[keyTok.value] = trimmed.slice(firstValStart, strEnd);
       nextIdx = valStartIdx + 1;
     } else {
       let depth = 0;
@@ -259,18 +279,19 @@ export function parseKvArgs(raw: string): Record<string, string> {
         if (cur.kind === 'lparen' || cur.kind === 'lbrace') { depth++; j++; continue; }
         if (cur.kind === 'rbracket' || cur.kind === 'rparen' || cur.kind === 'rbrace') { depth--; j++; continue; }
         if (depth === 0) {
+          const curStart = tokenRawStartIndex(lineStarts, cur);
           if (cur.kind === 'string') {
-            throw new Error(`Unexpected quote "${trimmed[cur.col - 1]}" in ${keyTok.value}=${trimmed.slice(firstVal.col - 1).split(/\s+/)[0]}`);
+            throw new Error(`Unexpected quote "${trimmed[curStart]}" in ${keyTok.value}=${trimmed.slice(firstValStart).split(/\s+/)[0]}`);
           }
           if (cur.kind === 'comma' && sawBracket) {
-            throw new Error(`Unexpected "," in ${keyTok.value}=${trimmed.slice(firstVal.col - 1).split(/\s+/)[0]}`);
+            throw new Error(`Unexpected "," in ${keyTok.value}=${trimmed.slice(firstValStart).split(/\s+/)[0]}`);
           }
           if (
             j > valStartIdx &&
             cur.kind === 'ident' &&
             STRICT_IDENT_RE.test(cur.value) &&
             tokens[j + 1]?.kind === 'eq' &&
-            cur.col - 1 > tokenRawEndIndex(trimmed, tokens[j - 1])
+            curStart > tokenRawEndIndex(trimmed, lineStarts, tokens[j - 1])
           ) {
             break;
           }
@@ -278,7 +299,7 @@ export function parseKvArgs(raw: string): Record<string, string> {
         j++;
       }
       const lastVal = tokens[j - 1];
-      out[keyTok.value] = trimmed.slice(firstVal.col - 1, tokenRawEndIndex(trimmed, lastVal)).trim();
+      out[keyTok.value] = trimmed.slice(firstValStart, tokenRawEndIndex(trimmed, lineStarts, lastVal)).trim();
       nextIdx = j;
     }
     i = nextIdx;

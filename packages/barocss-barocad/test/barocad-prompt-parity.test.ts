@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
+import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import {
   BAROCAD_COMMAND_SPECS,
   BAROCAD_CORE_PROMPT,
@@ -1096,14 +1097,20 @@ test('DSL Phase 7: lexer-backed parseKvArgs, parseRenderSpec/parseMateSpecs AST,
   assert.equal(renderBad.ok, false);
   assert.doesNotMatch(renderBad.errors[0] ?? '', /^Line \d+: Line \d+:/);
 
-  // 3. mate AST handles dotted refs, axis/limits/at, and single Line N: errors
+  // 3. mate AST handles dotted numeric IDs (`hinge.1`), axis/limits/at, and single Line N: errors
   const mateOk = compileBarocad(
-    'part a:\n  box b1 size=[20,20,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa\nplace b as pb at=[30,0,0]\nmate hinge revolute pa pb axis=z at=[15,0,0] limits=[-45, 45]',
+    'part a:\n  box b1 size=[20,20,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa\nplace b as pb at=[30,0,0]\nmate hinge.1 revolute pa pb axis=z at=[15,0,0] limits=[-45, 45]',
   );
   assert.equal(mateOk.ok, true, mateOk.ok ? '' : mateOk.errors.join('; '));
+  assert.equal(valueExprToRaw(parseStatement('isolate part.1').positional[0]), 'part.1');
+  assert.equal(valueExprToRaw(parseStatement('isolate part.1.2').positional[0]), 'part.1.2');
   const mateBad = compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10]\nmate m1 revolute a b limits=[-45, 45');
   assert.equal(mateBad.ok, false);
   assert.doesNotMatch(mateBad.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // Multiline parseKvArgs preserves exact values without col-reset corruption
+  assert.deepEqual(parseKvArgs('a=10\nb=20'), { a: '10', b: '20' });
+  assert.deepEqual(parseKvArgs('size=[10,\n20, 30] x=1'), { size: '[10,\n20, 30]', x: '1' });
 
   // 4. Expanded core CommandSpec (transform, draft, material) validated by lintScript
   assert.equal(lintScript('transform b at=[10,0,0] rot=[0,0,45]').ok, true);
