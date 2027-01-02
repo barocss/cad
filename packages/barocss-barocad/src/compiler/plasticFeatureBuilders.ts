@@ -257,6 +257,22 @@ function ensureCCW2D(pts: [number, number][]): [number, number][] {
 
 type CornerLoopSegment = Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>['segments'][number];
 
+function pfbPushExtrudedPoly(
+  ctx: SliceEvaluatorContext,
+  bridgePlane: { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] },
+  vSign: 1 | -1,
+  totalH: number,
+  ptsUV: [number, number][],
+): number {
+  const skIdx = ctx.pushNode({
+    kind: 'sketch',
+    profile: 'polygon',
+    points: ensureCCW2D(ptsUV.map(([u, v]) => [u, v * vSign] as [number, number])),
+    plane: bridgePlane,
+  });
+  return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
+}
+
 function emitCornerBossBridgesAndBore(
   ctx: SliceEvaluatorContext,
   targetNodeIdx: number,
@@ -315,15 +331,6 @@ function emitCornerBossBridgesAndBore(
   };
 
   const toSk = (u: number, v: number): [number, number] => [u, v * vSign];
-  const pushExtrudedPoly = (ptsUV: [number, number][]): number => {
-    const skIdx = ctx.pushNode({
-      kind: 'sketch',
-      profile: 'polygon',
-      points: ensureCCW2D(ptsUV.map(([u, v]) => toSk(u, v))),
-      plane: bridgePlane,
-    });
-    return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
-  };
 
   const effEndU = endDu >= outerRadius
     ? endU
@@ -416,12 +423,12 @@ function emitCornerBossBridgesAndBore(
               [bx, by - dirV * outerRadius],
               [bx, by],
             ];
-        accIdx = pushUnion(ctx, accIdx, pushExtrudedPoly(lPolyUV));
+        accIdx = pushUnion(ctx, accIdx, pfbPushExtrudedPoly(ctx, bridgePlane, vSign, totalH, lPolyUV));
       } else {
         if (endDu > 1e-4) {
           const uMin = Math.min(bx, endU);
           const uMax = Math.max(bx, endU);
-          accIdx = pushUnion(ctx, accIdx, pushExtrudedPoly([
+          accIdx = pushUnion(ctx, accIdx, pfbPushExtrudedPoly(ctx, bridgePlane, vSign, totalH, [
             [uMin, by - outerRadius],
             [uMax, by - outerRadius],
             [uMax, by + outerRadius],
@@ -431,7 +438,7 @@ function emitCornerBossBridgesAndBore(
         if (endDv > 1e-4) {
           const vMin = Math.min(by, endV);
           const vMax = Math.max(by, endV);
-          accIdx = pushUnion(ctx, accIdx, pushExtrudedPoly([
+          accIdx = pushUnion(ctx, accIdx, pfbPushExtrudedPoly(ctx, bridgePlane, vSign, totalH, [
             [bx - outerRadius, vMin],
             [bx + outerRadius, vMin],
             [bx + outerRadius, vMax],
