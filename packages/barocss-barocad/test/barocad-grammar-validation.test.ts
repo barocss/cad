@@ -6820,3 +6820,69 @@ test('#6402/#6403 prompt parity: gusset clip>=leg for weld_bead and sheet_dimple
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   assert.ok(Math.max(...BAROCAD_CORE_PROMPT.split('\n').map((l) => l.length)) <= 240);
 });
+
+test('#6493: non-orthogonal rotated box planar face=front seats engrave mode=decal & solid flush without non-planar misdiagnosis', () => {
+  // 1. Exact #6493 repro: rot=[0,0,35] box + engrave mode=decal on face=front
+  const src = [
+    'material m_carbon preset=carbon_twill_gloss clearcoat=0.9',
+    'box p_skew size=[42,16,24] rot=[0,0,35] anchor=base material=m_carbon',
+    'engrave p_skew text="SKEW35-150" depth=0.3 size=3.0 face=front at=[0,2] mode=decal color="#ff6b6b"',
+  ].join('\n');
+  const res = compileBarocad(src);
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('; '));
+  if (!res.ok) return;
+  assert.ok(
+    !res.warnings.some((w) => /targets a non-planar surface/i.test(w)),
+    `rotated planar box face must not be misdiagnosed as curved: ${res.warnings.join('; ')}`,
+  );
+  // Quantitative 3D seating check: decal vertices must lie at [0.02, 0.07] mm off the rotated 35-deg front plane (n·p = 21)
+  const ev = evaluateDoc(res.doc, 0, 8, false);
+  assert.equal(ev.ok, true);
+  if (ev.ok) {
+    assert.equal(ev.bodies.length, 2);
+    const rad = (35 * Math.PI) / 180;
+    const nx = Math.cos(rad);
+    const ny = Math.sin(rad);
+    const decal = ev.bodies[1];
+    let minD = Infinity;
+    let maxD = -Infinity;
+    for (let i = 0; i < decal.mesh.positions.length; i += 3) {
+      const d = decal.mesh.positions[i] * nx + decal.mesh.positions[i + 1] * ny - 21;
+      if (d < minD) minD = d;
+      if (d > maxD) maxD = d;
+    }
+    assert.ok(Math.abs(minD - 0.02) < 1e-3, `expected decal min signed dist 0.02 mm, got ${minD}`);
+    assert.ok(Math.abs(maxD - 0.07) < 1e-3, `expected decal max signed dist 0.07 mm, got ${maxD}`);
+  }
+
+  // 2. Translated + rotated box with fitting text emits zero warnings
+  const fitSrc = [
+    'box p_skew size=[42,16,24] rot=[0,0,35] at=[50,-30,10] anchor=base',
+    'engrave p_skew text="OK" depth=0.3 size=3.0 face=front at=[0,2] mode=decal color="#ff6b6b"',
+  ].join('\n');
+  const fitRes = compileBarocad(fitSrc);
+  assert.equal(fitRes.ok, true, fitRes.ok ? '' : fitRes.errors.join('; '));
+  if (fitRes.ok) {
+    assert.equal(fitRes.warnings.length, 0, `expected 0 warnings, got: ${fitRes.warnings.join('; ')}`);
+  }
+
+  // 3. Solid boolean engrave on rotated box passes strict checkBrep
+  const solidRes = compileBarocad([
+    'box p_skew size=[42,16,24] rot=[0,0,35] anchor=base',
+    'engrave p_skew text="A" depth=0.4 size=4.0 face=front at=[0,0] mode=solid',
+  ].join('\n'));
+  assert.equal(solidRes.ok, true, solidRes.ok ? '' : solidRes.errors.join('; '));
+  if (solidRes.ok) {
+    const breps = partBreps(solidRes.doc);
+    assert.equal(breps.length, 1);
+    assert.equal(checkBrep(breps[0].brep, { strict: true }).valid, true);
+  }
+
+  // 4. Curved cylinder face=front still emits non-planar warning
+  const cylRes = compileBarocad('cylinder c d=30 h=20\nengrave c text="CYL" depth=0.3 size=3.0 face=front mode=decal');
+  assert.equal(cylRes.ok, true);
+  if (cylRes.ok) {
+    assert.ok(cylRes.warnings.some((w) => /targets a non-planar surface/i.test(w)));
+  }
+});
+
