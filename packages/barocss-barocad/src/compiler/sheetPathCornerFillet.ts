@@ -21,7 +21,7 @@ export function computeFilletedClosedPolylineSegments(
     readonly initialWidth: number | undefined;
     readonly pickDefaultWidth: (segments?: readonly SheetPathSegmentLike[], maxCornerCapR?: number) => number;
     readonly computeProfileMaxOutwardU: (thickness: number, bendRadius: number, effAngle: number, straightLeg: number) => number;
-    readonly loopSketchToPathSegments: (node: ModelNode) => SheetPathSegmentLike[];
+    readonly loopSketchToPathSegments: (node: Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>) => SheetPathSegmentLike[];
   },
 ): { segments: SheetPathSegmentLike[]; resolvedWidth: number | undefined } {
   const dedup: [number, number][] = rawPts.map(([x, y]) => [x, y]);
