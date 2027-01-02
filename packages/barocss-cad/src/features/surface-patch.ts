@@ -4,7 +4,7 @@
 // trimmed thin-plate biharmonic NURBS patches, and a star-center Coons fallback for folded loops.
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeSurface } from '../core/math.js';
-import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg, unitCross, midpoint3, div3 } from '../core/vec3.js';
+import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg, unitCross, midpoint3, div3, pointInPolygon2D, signedArea2D, minDistSqToPolygon2D } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, loopVectorArea, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse } from '../brep/brep-core.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
@@ -269,19 +269,6 @@ function measureSeamNormalDeviation(
   return maxDeg;
 }
 
-/** 2D even-odd ray-cast containment test (safe for non-convex L/U polygons). */
-function pointInPoly2D(px: number, py: number, poly: readonly (readonly [number, number])[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, yi] = poly[i];
-    const [xj, yj] = poly[j];
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
 function segsIntersect2D(
   a: readonly [number, number],
   b: readonly [number, number],
@@ -316,28 +303,6 @@ function sampleLoopPoly2D(
   return poly;
 }
 
-function signedArea2D(poly: readonly (readonly [number, number])[]): number {
-  let area2 = 0;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    area2 += poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1];
-  }
-  return 0.5 * area2;
-}
-
-function minDistSqToPoly2D(px: number, py: number, poly: readonly (readonly [number, number])[]): number {
-  let best = Infinity;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const ax = poly[j][0], ay = poly[j][1];
-    const dx = poly[i][0] - ax, dy = poly[i][1] - ay;
-    const l2 = dx * dx + dy * dy;
-    const t = l2 > 1e-24 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
-    const ex = px - (ax + dx * t), ey = py - (ay + dy * t);
-    const d2 = ex * ex + ey * ey;
-    if (d2 < best) best = d2;
-  }
-  return best;
-}
-
 function validatePatchHoleLoops(
   outerSegs: readonly LoopEdgeSeg[],
   holeSegsList: readonly (readonly LoopEdgeSeg[])[],
@@ -369,10 +334,10 @@ function validatePatchHoleLoops(
       throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} is degenerate with near-zero enclosed area`);
     }
     for (const pt of hPoly) {
-      if (minDistSqToPoly2D(pt[0], pt[1], outerPoly) <= touchTolSq) {
+      if (minDistSqToPolygon2D(pt, outerPoly) <= touchTolSq) {
         throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} touches or coincides with the patch outer boundary`);
       }
-      if (!pointInPoly2D(pt[0], pt[1], outerPoly)) {
+      if (!pointInPolygon2D(pt, outerPoly)) {
         throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} extends outside the patch outer boundary`);
       }
     }
@@ -387,11 +352,11 @@ function validatePatchHoleLoops(
     for (let prev = 0; prev < holePolys.length; prev++) {
       const prevPoly = holePolys[prev];
       for (const pt of hPoly) {
-        if (minDistSqToPoly2D(pt[0], pt[1], prevPoly) <= touchTolSq) {
+        if (minDistSqToPolygon2D(pt, prevPoly) <= touchTolSq) {
           throw new SurfacePatchError('GEOMETRY', `hole loops ${prev} and ${hi} touch or coincide`);
         }
       }
-      if (pointInPoly2D(hPoly[0][0], hPoly[0][1], prevPoly) || pointInPoly2D(prevPoly[0][0], prevPoly[0][1], hPoly)) {
+      if (pointInPolygon2D(hPoly[0], prevPoly) || pointInPolygon2D(prevPoly[0], hPoly)) {
         throw new SurfacePatchError('GEOMETRY', `hole loops ${prev} and ${hi} overlap or are nested`);
       }
       for (let i = 0; i < hPoly.length; i++) {

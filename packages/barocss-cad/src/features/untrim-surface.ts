@@ -6,7 +6,7 @@
 //   `[u0, u1] × [v0, v1]` via exact NURBS iso-curve extraction (handling collapsed poles and periodic seams).
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { dist, clone3, pointInPolygon2D, type Vec2 } from '../core/vec3.js';
+import { dist, clone3, pointInPolygon2D, minDistSqToPolygon2D, type Vec2 } from '../core/vec3.js';
 import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
 import { buildBrep, type Brep, type BrepBuildInput, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, flipSense, brepMaps, checkBrepStrict, brepOuterLoop } from '../brep/brep-core.js';
@@ -147,27 +147,13 @@ function sampleLoopUV(
   return poly;
 }
 
-function minDistSqToPoly2D(p: Vec2, poly: readonly Vec2[]): number {
-  let best = Infinity;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const ax = poly[j][0], ay = poly[j][1];
-    const dx = poly[i][0] - ax, dy = poly[i][1] - ay;
-    const l2 = dx * dx + dy * dy;
-    const t = l2 > 1e-24 ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / l2)) : 0;
-    const ex = p[0] - (ax + dx * t), ey = p[1] - (ay + dy * t);
-    const d2 = ex * ex + ey * ey;
-    if (d2 < best) best = d2;
-  }
-  return best;
-}
-
 function isLoopSubsumedByHoleUV(islandUV: readonly Vec2[], holeUV: readonly Vec2[], uvTol: number): boolean {
   if (islandUV.length < 3 || holeUV.length < 3) return false;
   const uvTolSq = uvTol * uvTol;
   let anyStrictlyInside = false;
   for (let i = 0; i < islandUV.length; i++) {
     const pt = islandUV[i];
-    const onBnd = minDistSqToPoly2D(pt, holeUV) <= uvTolSq;
+    const onBnd = minDistSqToPolygon2D(pt, holeUV) <= uvTolSq;
     if (onBnd) continue;
     if (!pointInPolygon2D(pt, holeUV)) return false;
     anyStrictlyInside = true;

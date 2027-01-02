@@ -1264,12 +1264,6 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       if (lIn <= tol * 5 || lOut <= tol * 5) continue;
       const uIn = div3(dIn, lIn);
       const uOut = div3(dOut, lOut);
-      if (dot(uIn, uOut) < -0.95) {
-        throw new SurfaceLoftError(
-          'GEOMETRY',
-          `[SELF_INTERSECTION] closed loft folds back 180° at section ${k}, causing self-intersection`,
-        );
-      }
       const sumT: Point = [uIn[0] + uOut[0], uIn[1] + uOut[1], uIn[2] + uOut[2]];
       const sumLen = len(sumT);
       const tangent = sumLen > 1e-6 ? div3(sumT, sumLen) : uOut;
@@ -1763,6 +1757,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     const ref = evaluateSurface(patches[0][0].surface, 0, 0);
     const nSub = 4;
     let signedVol6 = 0;
+    let area2 = 0;
     for (let vs = 0; vs < vSectorCount; vs++) {
       for (let us = 0; us < actualUStripCount; us++) {
         const surf = patches[vs][us].surface;
@@ -1783,11 +1778,13 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
             const c = grid[iu + 1][iv + 1];
             const d = grid[iu][iv + 1];
             signedVol6 += dot(a, cross(b, c)) + dot(a, cross(c, d));
+            area2 += len(cross(sub(b, a), sub(c, a))) + len(cross(sub(c, a), sub(d, a)));
           }
         }
       }
     }
-    if (Math.abs(signedVol6) <= tol * tol * tol) {
+    const effectiveThickness = area2 > tol * tol ? Math.abs(signedVol6) / (3 * area2) : 0;
+    if (Math.abs(signedVol6) <= tol * tol * tol || effectiveThickness <= Math.max(tol * 2, 1e-4)) {
       throw new SurfaceLoftError(
         'GEOMETRY',
         '[SELF_INTERSECTION] closed loft collapsed to zero enclosed volume',

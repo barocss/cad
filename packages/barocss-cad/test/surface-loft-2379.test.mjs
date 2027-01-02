@@ -198,18 +198,27 @@ test('#6581: closed=true loft and surface-loft refuse tangent-plane, coplanar, a
   const lVol = massPropertiesOf(lRing).volume;
   assert.ok(lVol > 3500 && lVol < 6000, `expected 3-section L-ring volume in (3500, 6000), got ${lVol}`);
 
-  // 6. 180° hairpin fold-back closed surface-loft (collinear sections doubling back) -> [SELF_INTERSECTION]
-  const hairpin = [
+  // 6. True degenerate 180° fold-back closed surface-loft (coaxial identical-radius sections collapsing to zero volume) -> [SELF_INTERSECTION]
+  const degenerateFoldback = [
     { id: 'hp0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: yz([0, 0, 0]) },
-    { id: 'hp1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: yz([20, 0, 0]) },
-    { id: 'hp2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: yz([40, 0, 0]) },
+    { id: 'hp1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: yz([20, 0, 0]) },
+    { id: 'hp2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: yz([40, 0, 0]) },
   ];
   for (const smooth of [true, false]) {
     assert.throws(
-      () => evalPart([...hairpin, { id: 'hp_s', kind: 'surface-loft', sections: ['hp0', 'hp1', 'hp2'], smooth, closed: true }]),
+      () => evalPart([...degenerateFoldback, { id: 'hp_s', kind: 'surface-loft', sections: ['hp0', 'hp1', 'hp2'], smooth, closed: true }]),
       /\[SELF_INTERSECTION\]/,
-      `expected [SELF_INTERSECTION] for 180° hairpin surface-loft smooth=${smooth}`,
+      `expected [SELF_INTERSECTION] for zero-volume coaxial fold-back surface-loft smooth=${smooth}`,
     );
   }
+
+  // 7. Non-degenerate coaxial hollow-barrel closed surface-loft (AnTT surface_loft_closed_implies_open_valid) -> valid
+  const [hollowBarrel] = evalPart([
+    { id: 'hb0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: xyPlane([0, 0, 0]) },
+    { id: 'hb1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 14, plane: xyPlane([0, 0, 15]) },
+    { id: 'hb2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10, plane: xyPlane([0, 0, 30]) },
+    { id: 'hb_s', kind: 'surface-loft', sections: ['hb0', 'hb1', 'hb2'], smooth: true, closed: true },
+  ]);
+  assert.equal(checkBrep(hollowBarrel.brep, { strict: true }).valid, true);
 });
 
