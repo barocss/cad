@@ -301,10 +301,24 @@ function registerOrVerifyConnectorRow(connectorRowsMap: Map<string, BarocadConne
   return row;
 }
 
+export interface ConnectorOpeningHandle {
+  readonly nodeIdx: number;
+  readonly duplicate: boolean;
+}
+
 /**
  * Compiles enclosure, joinery, and T-slot DSL statements into native `@barocss/cad-model` nodes.
  */
-export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Record<string, number>>, scope: GeometryScopeSpec, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>, connectorRowsMap: Map<string, BarocadConnectorRow>, head: ParsedCommandHead = parseCommandHead(text)): boolean {
+export function tryEmitEnclosureJoineryStatement(
+  text: string,
+  env: Readonly<Record<string, number>>,
+  scope: GeometryScopeSpec,
+  ctx: SliceEvaluatorContext,
+  localBodies: Map<string, BodyRecord>,
+  connectorRowsMap: Map<string, BarocadConnectorRow>,
+  head: ParsedCommandHead = parseCommandHead(text),
+  connectorOpeningHandles?: Map<string, ConnectorOpeningHandle>,
+): boolean {
   if (!head.rest) return false;
   if (head.verb === 'cable_grommet') {
     const { targetId, aliasId, rest } = splitTargetAndAsAlias(head.rest, 'cable_grommet');
@@ -376,11 +390,12 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
       const koDepth = parseStrictPositiveLength(kv.keepout_depth, env, 'connector_opening keepout_depth');
       keepOut = { margin, depth: koDepth };
     }
+    const rowName = kv.name !== undefined ? unquoteStr(kv.name) : undefined;
+    const rowNameTag = rowName ? `_n_${rowName.replace(/[^A-Za-z0-9_]/g, '_')}` : '';
     const rowId = kv.row !== undefined
       ? unquoteStr(kv.row)
-      : `conn_${openingSec.shape}_${Math.round(w * 1e6)}_${Math.round(h * 1e6)}_${Math.round(depth * 1e6)}${r !== undefined ? `_r${Math.round(r * 1e6)}` : ''}${bodySec ? `_b${Math.round(bodySec.width * 1e6)}x${Math.round(bodySec.height * 1e6)}x${Math.round(bodySec.length * 1e6)}_${bodySec.shape}` : ''}${keepOut ? `_k${Math.round(keepOut.margin * 1e6)}x${Math.round(keepOut.depth * 1e6)}` : ''}`;
+      : `conn_${openingSec.shape}_${Math.round(w * 1e6)}_${Math.round(h * 1e6)}_${Math.round(depth * 1e6)}${r !== undefined ? `_r${Math.round(r * 1e6)}` : ''}${bodySec ? `_b${Math.round(bodySec.width * 1e6)}x${Math.round(bodySec.height * 1e6)}x${Math.round(bodySec.length * 1e6)}_${bodySec.shape}` : ''}${keepOut ? `_k${Math.round(keepOut.margin * 1e6)}x${Math.round(keepOut.depth * 1e6)}` : ''}${rowNameTag}`;
     if (!rowId) throw new Error('connector_opening row id must be non-empty');
-    const rowName = kv.name !== undefined ? unquoteStr(kv.name) : undefined;
     registerOrVerifyConnectorRow(connectorRowsMap, {
       id: rowId,
       ...(rowName ? { name: rowName } : {}),
@@ -442,6 +457,14 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     }
     const idx = emitProbeAndPush(ctx, node, 'connector_opening');
     finalizeTargetModifier(localBodies, targetId, outId, target, idx);
+    if (connectorOpeningHandles) {
+      const registerHandle = (handle: string): void => {
+        const prev = connectorOpeningHandles.get(handle);
+        connectorOpeningHandles.set(handle, { nodeIdx: idx, duplicate: prev !== undefined });
+      };
+      if (rowName) registerHandle(rowName);
+      if (outId !== targetId && outId !== rowName) registerHandle(outId);
+    }
     return true;
   }
 
@@ -452,15 +475,24 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     assertCommandSpecKeys(kv, 'connector_body');
     const openingId = parseIdent(kv.opening);
     if (!openingId) throw new Error('connector_body requires opening=<openingBodyId>');
-    const openingRec = localBodies.get(openingId);
-    if (!openingRec) throw new Error(`Unknown connector_opening "${openingId}" in connector_body`);
-    let openingIdx = openingRec.nodeIdx;
-    while (openingIdx >= 0 && openingIdx < ctx.nodes.length) {
-      const cand = ctx.nodes[openingIdx];
-      if (cand?.kind === 'translate' || cand?.kind === 'rotate') {
-        openingIdx = cand.parent.node;
-      } else {
-        break;
+    const namedHandle = connectorOpeningHandles?.get(openingId);
+    let openingIdx: number;
+    if (namedHandle) {
+      if (namedHandle.duplicate) {
+        throw new Error(`Ambiguous connector_opening name "${openingId}" in connector_body (use unique name=<id> per opening)`);
+      }
+      openingIdx = namedHandle.nodeIdx;
+    } else {
+      const openingRec = localBodies.get(openingId);
+      if (!openingRec) throw new Error(`Unknown connector_opening "${openingId}" in connector_body`);
+      openingIdx = openingRec.nodeIdx;
+      while (openingIdx >= 0 && openingIdx < ctx.nodes.length) {
+        const cand = ctx.nodes[openingIdx];
+        if (cand?.kind === 'translate' || cand?.kind === 'rotate') {
+          openingIdx = cand.parent.node;
+        } else {
+          break;
+        }
       }
     }
     const openingNode = ctx.nodes[openingIdx];

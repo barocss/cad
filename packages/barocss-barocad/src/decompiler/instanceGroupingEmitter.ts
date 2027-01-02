@@ -887,6 +887,12 @@ export function tryDecompileInstancesSection(
         break;
       }
     }
+    // #6702: Map emitted placed instance prefixes so assembly mates preserve part-level targets
+    // (e.g. `mate m_pod fastened hub_1 pod_1`) instead of binding to a renamed internal body alias,
+    // without adding the prefix to `usedIds` so multi-body `check clearance(sub_1, ...)` still expands.
+    if (!partPrefixToBodyId.has(inst.instanceName)) {
+      partPrefixToBodyId.set(inst.instanceName, remappedInstPrefix);
+    }
     for (const bid of inst.bodyIds) {
       const remappedBid = bid === inst.instanceName
         ? remappedInstPrefix

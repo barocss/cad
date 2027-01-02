@@ -5336,3 +5336,163 @@ test('#6677 #6680 #6683: multi-body cutaway Stage 3 fixed-point, host-cut decal 
   assert.ok(fpFlex.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${fpFlex.maxAabbDiffMm}`);
 });
 
+test('#6717: explode radial=true and axis= resolve unique part-scoped internal body IDs and refuse ambiguous targets', () => {
+  // 1. Exact #6717 repro: unplaced part internal body `yaw_post` as radial explode anchor
+  const radialSrc = [
+    'part gimbal:',
+    '  cylinder yaw_post r=8 h=28 axis=z anchor=base at=[0, 0, 0]',
+    '  box arm size=[40, 10, 10] anchor=base at=[30, 0, 0]',
+    'explode radial=true factor=1.6 from=yaw_post z_ground=true',
+  ].join('\n');
+  const rRadial = compileBarocad(radialSrc);
+  assert.equal(rRadial.ok, true, rRadial.ok ? '' : rRadial.errors.join('; '));
+  if (rRadial.ok) {
+    assert.equal(rRadial.evaluatedBodyCount, 2);
+    const armBody = rRadial.evalResult.bodies.find((b) => rRadial.doc.bodies?.[b.key]?.name === 'gimbal.arm');
+    const postBody = rRadial.evalResult.bodies.find((b) => rRadial.doc.bodies?.[b.key]?.name === 'gimbal.yaw_post');
+    assert.ok(armBody && postBody);
+    const aabbOf = (pos: ArrayLike<number>) => {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity;
+      for (let i = 0; i < pos.length; i += 3) {
+        if (pos[i] < minX) minX = pos[i];
+        if (pos[i] > maxX) maxX = pos[i];
+        if (pos[i + 2] < minZ) minZ = pos[i + 2];
+      }
+      return { cx: 0.5 * (minX + maxX), minZ };
+    };
+    const postBox = aabbOf(postBody.mesh.positions);
+    const armBox = aabbOf(armBody.mesh.positions);
+    // Anchor yaw_post stays at cx=0; arm (cx=30) shifts radially by (30 - 0) * (1.6 - 1) = +18 -> cx=48, and z_ground lifts minZ to 0
+    assert.ok(Math.abs(postBox.cx) <= 1e-3, `expected yaw_post anchored at cx=0, got ${postBox.cx}`);
+    assert.ok(Math.abs(armBox.cx - 48) <= 1e-2, `expected arm shifted to cx=48, got ${armBox.cx}`);
+    assert.ok(Math.min(postBox.minZ, armBox.minZ) >= -1e-4, `expected z_ground >= 0`);
+  }
+  const fpRadial = verifyBarocadRoundTripFixedPoint(radialSrc, { strictBrep: true });
+  assert.equal(fpRadial.ok, true, fpRadial.errors.join('; '));
+  assert.ok(fpRadial.maxAabbDiffMm <= 1e-3);
+
+  // 2. Placed single-instance part internal body with axis=x explode
+  const placedAxisSrc = [
+    'part gimbal:',
+    '  cylinder yaw_post r=8 h=28 axis=z anchor=base at=[0, 0, 0]',
+    '  box arm size=[40, 10, 10] anchor=base at=[30, 0, 0]',
+    'place gimbal as g1 at=[10, 0, 0]',
+    'explode axis=x factor=2.0 from=yaw_post',
+  ].join('\n');
+  const rAxis = compileBarocad(placedAxisSrc);
+  assert.equal(rAxis.ok, true, rAxis.ok ? '' : rAxis.errors.join('; '));
+  const fpAxis = verifyBarocadRoundTripFixedPoint(placedAxisSrc, { strictBrep: true });
+  assert.equal(fpAxis.ok, true, fpAxis.errors.join('; '));
+
+  // 3. Ambiguous unqualified internal body across two parts must refuse with candidates
+  const ambigSrc = [
+    'part p1:',
+    '  box post size=[10, 10, 10] anchor=base at=[0, 0, 0]',
+    'part p2:',
+    '  box post size=[10, 10, 10] anchor=base at=[40, 0, 0]',
+    'explode radial=true factor=1.5 from=post',
+  ].join('\n');
+  const rAmbig = compileBarocad(ambigSrc);
+  assert.equal(rAmbig.ok, false, 'ambiguous explode from=post must fail');
+  if (!rAmbig.ok) {
+    assert.match(rAmbig.errors.join('\n'), /ambiguous.*p1\.post.*p2\.post/i);
+  }
+
+  // 4. Qualifying ambiguous target (`from=p1.post`) succeeds
+  const qualSrc = ambigSrc.replace('from=post', 'from=p1.post');
+  const rQual = compileBarocad(qualSrc);
+  assert.equal(rQual.ok, true, rQual.ok ? '' : rQual.errors.join('; '));
+});
+
+test('#6714: variant suppress and override material= resolve part-scoped internal bodies (unqualified, qualified, and instance-cloned)', () => {
+  // 1. Exact #6714 repro: unplaced part with internal bodies `body` and `fin`
+  const baseSrc = [
+    'material m_al preset=aluminum_champagne',
+    'material m_carb preset=carbon_twill_gloss',
+    'part housing material=m_al:',
+    '  box body size=[50, 40, 20] anchor=base at=[0, 0, 0]',
+    '  box fin size=[6, 30, 10] anchor=base at=[0, 0, 20]',
+    '  fillet fin r=1',
+    'variant stealth:',
+    '  suppress fin',
+    '  override body material=m_carb',
+  ].join('\n');
+  const rDefault = compileBarocad(baseSrc, 'vp');
+  assert.equal(rDefault.ok, true, rDefault.ok ? '' : rDefault.errors.join('; '));
+  if (rDefault.ok) assert.equal(rDefault.evaluatedBodyCount, 2);
+
+  const rStealth = compileBarocad(baseSrc, 'vp', { variant: 'stealth' });
+  assert.equal(rStealth.ok, true, rStealth.ok ? '' : rStealth.errors.join('; '));
+  if (rStealth.ok) {
+    assert.equal(rStealth.evaluatedBodyCount, 1);
+    const names = Object.values(rStealth.doc.bodies ?? {}).map((b) => b.name);
+    assert.deepEqual(names, ['housing.body']);
+    const bodyKey = Object.keys(rStealth.doc.bodies ?? {})[0];
+    assert.equal(rStealth.doc.render?.appearances?.[bodyKey]?.finish?.kind, 'carbon_weave');
+    // Decompile RT preserves baked variant state cleanly
+    const dec = decompileStudioDocToBarocad(rStealth.doc);
+    const rt = compileBarocad(dec, 'vp-rt', { variant: 'stealth' });
+    assert.equal(rt.ok, true, rt.ok ? '' : rt.errors.join('; '));
+    if (rt.ok) assert.equal(rt.evaluatedBodyCount, 1);
+  }
+
+  // 2. Multi-instance placement: qualified `h1.fin` / `h1.body` clones part template so `h2` is untouched
+  const multiInstSrc = [
+    'material m_al preset=aluminum_champagne',
+    'material m_carb preset=carbon_twill_gloss',
+    'part housing material=m_al:',
+    '  box body size=[30, 20, 10] anchor=base',
+    '  box fin size=[4, 14, 6] anchor=base at=[0, 0, 10]',
+    'place housing as h1 at=[0, 0, 0]',
+    'place housing as h2 at=[50, 0, 0]',
+    'variant h1_only:',
+    '  suppress h1.fin',
+    '  override h1.body material=m_carb',
+  ].join('\n');
+  const rH1 = compileBarocad(multiInstSrc, 'vp', { variant: 'h1_only' });
+  assert.equal(rH1.ok, true, rH1.ok ? '' : rH1.errors.join('; '));
+  if (rH1.ok) {
+    assert.equal(rH1.evaluatedBodyCount, 3);
+    const names = Object.values(rH1.doc.bodies ?? {}).map((b) => b.name).sort();
+    assert.deepEqual(names, ['h1.body', 'h2.body', 'h2.fin']);
+    const h1Key = Object.entries(rH1.doc.bodies ?? {}).find(([, m]) => m.name === 'h1.body')?.[0];
+    const h2Key = Object.entries(rH1.doc.bodies ?? {}).find(([, m]) => m.name === 'h2.body')?.[0];
+    assert.ok(h1Key && h2Key);
+    assert.equal(rH1.doc.render?.appearances?.[h1Key]?.finish?.kind, 'carbon_weave');
+    assert.notEqual(rH1.doc.render?.appearances?.[h2Key]?.finish?.kind, 'carbon_weave');
+  }
+
+  // 3. Ambiguous unqualified internal body across two parts refuses with qualified candidates; qualified succeeds
+  const ambigSrc = [
+    'material m_carb preset=carbon_twill_gloss',
+    'part p1:',
+    '  box deck_plate size=[20, 20, 4] anchor=base at=[0, 0, 0]',
+    'part p2:',
+    '  box deck_plate size=[20, 20, 4] anchor=base at=[40, 0, 0]',
+    'variant lw:',
+    '  override deck_plate material=m_carb',
+  ].join('\n');
+  const rAmbig = compileBarocad(ambigSrc, 'vp', { variant: 'lw' });
+  assert.equal(rAmbig.ok, false);
+  if (!rAmbig.ok) {
+    assert.match(rAmbig.errors.join('\n'), /ambiguous.*p1\.deck_plate.*p2\.deck_plate/i);
+  }
+  const rQual = compileBarocad(ambigSrc.replace('override deck_plate', 'override p1.deck_plate'), 'vp', { variant: 'lw' });
+  assert.equal(rQual.ok, true, rQual.ok ? '' : rQual.errors.join('; '));
+
+  // 4. Refusal: cannot override material on suppressed part-internal body, and mate referencing suppressed body fails
+  const conflictRes = compileBarocad([
+    'material m_carb preset=carbon_twill_gloss',
+    'part housing:',
+    '  box body size=[30, 20, 10] anchor=base',
+    '  box fin size=[4, 14, 6] anchor=base at=[0, 0, 10]',
+    'variant bad:',
+    '  suppress fin',
+    '  override fin material=m_carb',
+  ].join('\n'), 'vp', { variant: 'bad' });
+  assert.equal(conflictRes.ok, false);
+  if (!conflictRes.ok) {
+    assert.match(conflictRes.errors.join('\n'), /cannot override material on suppressed target "fin"/i);
+  }
+});
+

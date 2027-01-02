@@ -2789,3 +2789,113 @@ test('#6682: tslot + end_cap + explode defers tslot transform until after end_ca
   assert.ok(fp.maxAabbDiffMm <= 1e-9, `maxAabbDiffMm=${fp.maxAabbDiffMm}`);
 });
 
+test('#6702: connector_opening name=<id> registers opening handle without polluting host ID and preserves assembly mate decompile RT', () => {
+  // 1. Exact #6702 repro: top-level `name=usb_c` referenced by `connector_body opening=usb_c`
+  const topSrc = [
+    'box ch size=[80, 60, 28] anchor=base',
+    'shell ch t=2.5 open=top',
+    'connector_opening ch w=12 h=6.5 depth=5 shape=stadium face=front at=[40, 0, 12] body_w=11 body_h=5.8 body_len=14 name=usb_c',
+    'connector_body usb_plug opening=usb_c',
+  ].join('\n');
+  const rTop = compileBarocad(topSrc);
+  assert.equal(rTop.ok, true, rTop.ok ? '' : rTop.errors.join('; '));
+  if (rTop.ok) {
+    assert.equal(rTop.evaluatedBodyCount, 2);
+    const names = Object.values(rTop.doc.bodies ?? {}).map((b) => b.name).sort();
+    assert.deepEqual(names, ['ch', 'usb_plug']);
+  }
+  const fpTop = verifyBarocadRoundTripFixedPoint(topSrc, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fpTop.ok, true, fpTop.errors.join('; '));
+  assert.equal(fpTop.exactTextFixedPoint, true);
+
+  // 2. Multiple identical-sized openings with distinct `name=` + intervening `cable_grommet ch` on unpolluted `ch`
+  // inside a multi-instance BOM part + assembly `mate m_pod fastened hub_1 pod_1`
+  const asmSrc = [
+    'part hub process="CNC":',
+    '  box ch size=[80, 60, 28] anchor=base',
+    '  shell ch t=2.5 open=top',
+    '  connector_opening ch w=12 h=6.5 depth=5 shape=stadium face=front at=[40, -12, 12] body_w=11 body_h=5.8 body_len=14 name=usb_c_1',
+    '  connector_opening ch w=12 h=6.5 depth=5 shape=stadium face=front at=[40, 12, 12] body_w=11 body_h=5.8 body_len=14 name=usb_c_2',
+    '  cable_grommet ch bore=8 face=back at=[0, 0]',
+    '  connector_body plug_1 opening=usb_c_1',
+    '  connector_body plug_2 opening=usb_c_2',
+    'part pod:',
+    '  box p size=[20, 20, 20] anchor=base',
+    'place hub as hub_1 at=[0, 0, 0]',
+    'place hub as hub_2 at=[0, 90, 0]',
+    'place pod as pod_1 at=[100, 0, 0]',
+    'mate m_pod fastened hub_1 pod_1',
+  ].join('\n');
+  const rAsm = compileBarocad(asmSrc);
+  assert.equal(rAsm.ok, true, rAsm.ok ? '' : rAsm.errors.join('; '));
+  if (rAsm.ok) {
+    assert.equal(rAsm.evaluatedBodyCount, 7);
+    const dec = decompileStudioDocToBarocad(rAsm.doc);
+    assert.match(dec, /^mate m_pod fastened hub_1 pod_1$/m, dec);
+    assert.match(dec, /connector_body plug_1 opening=usb_c_1/);
+    assert.match(dec, /connector_body plug_2 opening=usb_c_2/);
+  }
+  const fpAsm = verifyBarocadRoundTripFixedPoint(asmSrc, { strictBrep: true });
+  assert.equal(fpAsm.ok, true, fpAsm.errors.join('; '));
+
+  // 3. `as usb_c` workaround + intervening `cable_grommet` + assembly `mate m_pod fastened hub_1 pod_1` still round-trips cleanly
+  const asWorkaroundSrc = [
+    'part hub process="CNC":',
+    '  box ch size=[80, 60, 28] anchor=base',
+    '  shell ch t=2.5 open=top',
+    '  connector_opening ch w=12 h=6.5 depth=5 shape=stadium face=front at=[40, 0, 12] body_w=11 body_h=5.8 body_len=14 as usb_c',
+    '  cable_grommet usb_c bore=8 face=back at=[0, 0]',
+    '  connector_body usb_plug opening=usb_c',
+    'part pod:',
+    '  box p size=[20, 20, 20] anchor=base',
+    'place hub as hub_1 at=[0, 0, 0]',
+    'place pod as pod_1 at=[100, 0, 0]',
+    'mate m_pod fastened hub_1 pod_1',
+  ].join('\n');
+  const rAs = compileBarocad(asWorkaroundSrc);
+  assert.equal(rAs.ok, true, rAs.ok ? '' : rAs.errors.join('; '));
+  if (rAs.ok) {
+    const dec = decompileStudioDocToBarocad(rAs.doc);
+    assert.match(dec, /^mate m_pod fastened hub_1 pod_1$/m, dec);
+  }
+  const fpAs = verifyBarocadRoundTripFixedPoint(asWorkaroundSrc, { strictBrep: true });
+  assert.equal(fpAs.ok, true, fpAs.errors.join('; '));
+
+  // 4. Negative guard: duplicate `name=usb_c` referenced by `connector_body` fails with ambiguity diagnostic
+  const dupNameSrc = [
+    'box ch size=[80, 60, 28] anchor=base',
+    'shell ch t=2.5 open=top',
+    'connector_opening ch w=12 h=6.5 depth=5 shape=stadium face=front at=[40, -12, 12] body_w=11 body_h=5.8 body_len=14 name=usb_c',
+    'connector_opening ch w=12 h=6.5 depth=5 shape=stadium face=front at=[40, 12, 12] body_w=11 body_h=5.8 body_len=14 name=usb_c',
+    'connector_body usb_plug opening=usb_c',
+  ].join('\n');
+  const rDup = compileBarocad(dupNameSrc);
+  assert.equal(rDup.ok, false);
+  if (!rDup.ok) {
+    assert.match(rDup.errors.join('\n'), /Ambiguous connector_opening name "usb_c"/i);
+  }
+
+  // 5. Two distinct parts placed once with identical `name=usb` + intervening `fillet` + `connector_body`
+  // synthesize a distinct row ID alongside the synthesized handle so 3-stage flat RT hits exact fixed point
+  for (const withFillet of [true, false]) {
+    const twoPartSameNameSrc = [
+      'part left_box:',
+      '  box w size=[40, 30, 20] anchor=base',
+      '  connector_opening w face=front name=usb shape=rect w=10 h=5 depth=4 body_w=9 body_h=4 body_len=8',
+      ...(withFillet ? ['  fillet w edges=top r=1'] : []),
+      '  connector_body plug opening=usb',
+      'part right_box:',
+      '  box w size=[40, 30, 20] anchor=base',
+      '  connector_opening w face=front name=usb shape=rect w=10 h=5 depth=4 body_w=9 body_h=4 body_len=8',
+      ...(withFillet ? ['  fillet w edges=top r=1'] : []),
+      '  connector_body plug opening=usb',
+      'place left_box as lb at=[0, 0, 0]',
+      'place right_box as rb at=[80, 0, 0]',
+    ].join('\n');
+    const fpTwoPart = verifyBarocadRoundTripFixedPoint(twoPartSameNameSrc, { strictBrep: true, requireExactTextFixedPoint: true });
+    assert.equal(fpTwoPart.ok, true, `withFillet=${withFillet}: ${fpTwoPart.errors.join('; ')}`);
+    assert.equal(fpTwoPart.bodyCount, 4);
+    assert.equal(fpTwoPart.exactTextFixedPoint, true);
+  }
+});
+

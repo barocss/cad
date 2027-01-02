@@ -13,7 +13,7 @@ import { tryEmitMechanicalElementStatement, type BarocadBearingRow } from './mec
 import { tryEmitDriveOrSpringStatement, type BarocadDriveRow } from './driveHardwareBuilders.js';
 import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHardwareBuilders.js';
 import { tryEmitRetainingHardwareStatement, type BarocadRingRow } from './retainingHardwareBuilders.js';
-import { tryEmitEnclosureJoineryStatement, type BarocadConnectorRow } from './enclosureJoineryBuilders.js';
+import { tryEmitEnclosureJoineryStatement, type BarocadConnectorRow, type ConnectorOpeningHandle } from './enclosureJoineryBuilders.js';
 import { tryEmitSheetAndFrameExtStatement } from './sheetAndFrameExtBuilders.js';
 import { parseCommandHead, parseFromBracketListTail, parseHyphenatedIdHead, parsePrepositionIdTail } from './astDispatch.js';
 import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
@@ -83,6 +83,8 @@ export interface GeometryEmitterState {
   readonly topSketches?: Map<string, SketchRecord>;
   readonly topFailedSketches?: Set<string>;
   readonly topPlanes?: Map<string, PlaneRecord>;
+  readonly topLocalBodies?: Map<string, BodyRecord>;
+  readonly topConnectorOpeningHandles?: Map<string, ConnectorOpeningHandle>;
   readonly params: BarocadParam[];
   readonly checks: BarocadCheckResult[];
   readonly deferredAssemblyChecks?: DeferredAssemblyCheckSpec[];
@@ -165,7 +167,8 @@ export function emitGeometryLines(
   const failedSketches: Set<string> = scope.isPartScope ? new Set(topFailedSketches) : topFailedSketches;
   const topPlanes = state.topPlanes ?? new Map<string, PlaneRecord>();
   const planes: Map<string, PlaneRecord> = scope.isPartScope ? new Map(topPlanes) : topPlanes;
-  const localBodies = new Map<string, BodyRecord>();
+  const localBodies = scope.isPartScope ? new Map<string, BodyRecord>() : (state.topLocalBodies ?? new Map<string, BodyRecord>());
+  const connectorOpeningHandles = scope.isPartScope ? new Map<string, ConnectorOpeningHandle>() : (state.topConnectorOpeningHandles ?? new Map<string, ConnectorOpeningHandle>());
   const localAnchors = new Map<string, BarocadAnchorSpec>();
   const anchorScope: GeometryScopeSpec = {
     ...scope,
@@ -869,7 +872,7 @@ export function emitGeometryLines(
       if (tryEmitRetainingHardwareStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap, head)) {
         continue;
       }
-      if (tryEmitEnclosureJoineryStatement(text, env, scope, sliceCtx, localBodies, state.connectorRowsMap, head)) {
+      if (tryEmitEnclosureJoineryStatement(text, env, scope, sliceCtx, localBodies, state.connectorRowsMap, head, connectorOpeningHandles)) {
         continue;
       }
       if (tryEmitSheetAndFrameExtStatement(text, env, scope, sliceCtx, localBodies, sketches, head)) {
@@ -944,7 +947,7 @@ export function emitGeometryLines(
   const tailLineNo = lines.length > 0 ? lines[lines.length - 1].lineNo : undefined;
   const emittedNames: string[] = [];
   for (const [childId, rec] of localBodies) {
-    if (rec.consumed) continue;
+    if (rec.consumed) { if (!scope.prefix) state.emittedBodies.delete(childId); continue; }
     if (sliceCtx.nodes.length > MAX_TOTAL_DOC_NODES) {
       recordNodeBudgetError(state.errors, tailLineNo);
       return;

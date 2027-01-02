@@ -4,7 +4,9 @@ import {
   detectSubassemblyCycles,
   instantiateAssemblyAndRepeats,
   partitionBarocadSourceLines,
+  type DeferredTopLevelBlock,
 } from './compiler/assemblyAndRepeat.js';
+import { parseCommandHead } from './compiler/astDispatch.js';
 import { measureEmittedTargetAabb } from './compiler/placeTransforms.js';
 import { measureEmittedCoaxialAxis } from './compiler/placeCoaxialHelper.js';
 import { anchorsMapToRecord } from './compiler/anchorHelpers.js';
@@ -30,9 +32,10 @@ import type { BarocadBearingRow } from './compiler/mechanicalElementBuilders.js'
 import type { BarocadDriveRow } from './compiler/driveHardwareBuilders.js';
 import type { BarocadOringRow } from './compiler/linkageHardwareBuilders.js';
 import type { BarocadRingRow } from './compiler/retainingHardwareBuilders.js';
-import type { BarocadConnectorRow } from './compiler/enclosureJoineryBuilders.js';
+import type { BarocadConnectorRow, ConnectorOpeningHandle } from './compiler/enclosureJoineryBuilders.js';
 import {
   buildBarocadDownloadFilename,
+  collectPlacedPartNames,
   extractBarocadBlock,
   formatKernelEvalError,
   stripBarocadBlock,
@@ -74,7 +77,7 @@ import {
   type CachedSubpartBuild,
   type SubpartImportSession,
 } from './compiler/subpartImport.js';
-import type { BodyRecord, PendingGearPrim, PendingRackPrim, PlaneRecord, SketchRecord } from './compiler/types.js';
+import type { BodyRecord, PendingGearPrim, PendingRackPrim, PlaneRecord, SketchRecord, SourceLine } from './compiler/types.js';
 import type {
   BarocadAnchorSpec,
   BarocadCalloutSpec,
@@ -110,6 +113,42 @@ interface SubpartCompileCapture {
   ringRows?: readonly BarocadRingRow[];
   connectorRows?: readonly BarocadConnectorRow[];
   rawFlexPipes?: readonly BarocadFlexPipeSpec[];
+}
+
+const PRE_ASSEMBLY_DECL_VERBS: ReadonlySet<string> = new Set([
+  'param', 'let', 'fn', 'material', 'anchor', 'check', 'callout',
+]);
+
+function splitTopLevelForAssemblyOrder(
+  topLevelLines: readonly SourceLine[],
+  earliestAssemblyLine: number,
+): { preAssemblyTopLines: SourceLine[]; deferredTopBlocks: DeferredTopLevelBlock[] } {
+  if (!Number.isFinite(earliestAssemblyLine) || topLevelLines.length === 0) {
+    return { preAssemblyTopLines: [...topLevelLines], deferredTopBlocks: [] };
+  }
+  const blocks: DeferredTopLevelBlock[] = [];
+  let current: SourceLine[] | null = null;
+  for (const line of topLevelLines) {
+    if (line.indent === 0 || current === null) {
+      if (current) blocks.push({ lineNo: current[0].lineNo, lines: current });
+      current = [line];
+    } else {
+      current.push(line);
+    }
+  }
+  if (current) blocks.push({ lineNo: current[0].lineNo, lines: current });
+
+  const preAssemblyTopLines: SourceLine[] = [];
+  const deferredTopBlocks: DeferredTopLevelBlock[] = [];
+  for (const block of blocks) {
+    const verb = parseCommandHead(block.lines[0].text).verb;
+    if (PRE_ASSEMBLY_DECL_VERBS.has(verb) || block.lineNo < earliestAssemblyLine) {
+      preAssemblyTopLines.push(...block.lines);
+    } else {
+      deferredTopBlocks.push(block);
+    }
+  }
+  return { preAssemblyTopLines, deferredTopBlocks };
 }
 
 export function compileBarocad(
@@ -230,6 +269,8 @@ function compileBarocadInternal(
   const topSketches = new Map<string, SketchRecord>();
   const topFailedSketches = new Set<string>();
   const topPlanes = new Map<string, PlaneRecord>();
+  const topLocalBodies = new Map<string, BodyRecord>();
+  const topConnectorOpeningHandles = new Map<string, ConnectorOpeningHandle>();
   const nodes: ModelNode[] = [];
   const emittedBodies = new Map<string, BodyRecord>();
   const pendingGearsByExtrudeIdx = new Map<number, PendingGearPrim>();
@@ -258,6 +299,8 @@ function compileBarocadInternal(
     topSketches,
     topFailedSketches,
     topPlanes,
+    topLocalBodies,
+    topConnectorOpeningHandles,
     params,
     checks,
     deferredAssemblyChecks,
@@ -328,8 +371,24 @@ function compileBarocadInternal(
   if (errors.length > 0) return { ok: false, errors, kernelErrors, diagnostic: classifyBarocadError(errors[0], { source }) };
   precomputePlacedAnchors(partitioned, topEnv, anchorsMap, maxTotalInstances);
 
-  // Pass 2: Evaluate top-level params/lets/materials/checks/flat geometry first.
-  emitGeometryLines(topLevelLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
+  // Pass 2: Evaluate top-level params/lets/materials/checks/pre-assembly geometry first,
+  // deferring post-assembly top-level geometry/sketch blocks to interleave in source order (#6704).
+  const placedNamesForOrder = new Set<string>(collectPlacedPartNames(partitioned.placementEntries).map((p) => p.partName));
+  for (const sub of partitioned.subassemblyOrder) {
+    for (const pl of collectPlacedPartNames(sub.entries)) placedNamesForOrder.add(pl.partName);
+  }
+  let earliestAssemblyLine = Infinity;
+  for (const entry of partitioned.placementEntries) {
+    if (entry.lineNo < earliestAssemblyLine) earliestAssemblyLine = entry.lineNo;
+  }
+  for (const part of partitioned.partOrder) {
+    if (!placedNamesForOrder.has(part.name) && part.lineNo < earliestAssemblyLine) earliestAssemblyLine = part.lineNo;
+  }
+  for (const sub of partitioned.subassemblyOrder) {
+    if (!placedNamesForOrder.has(sub.name) && sub.lineNo < earliestAssemblyLine) earliestAssemblyLine = sub.lineNo;
+  }
+  const { preAssemblyTopLines, deferredTopBlocks } = splitTopLevelForAssemblyOrder(topLevelLines, earliestAssemblyLine);
+  emitGeometryLines(preAssemblyTopLines, { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] }, emitterState);
 
   // Parse `render:` block after params are evaluated.
   const initialRenderSpec = parseRenderSpec(resolvedRenderLines, topEnv, warnings, errors);
@@ -360,6 +419,8 @@ function compileBarocadInternal(
       topSketches: new Map(topSketches),
       topFailedSketches: new Set(topFailedSketches),
       topPlanes: new Map(topPlanes),
+      topLocalBodies: new Map(topLocalBodies),
+      topConnectorOpeningHandles: new Map(topConnectorOpeningHandles),
       params: [],
       checks: [],
       deferredAssemblyChecks: [],
@@ -442,6 +503,7 @@ function compileBarocadInternal(
     {
       anchorsOut: anchorsMap,
       validateSubassemblyAnchors: true,
+      ...(deferredTopBlocks.length > 0 ? { deferredTopBlocks } : {}),
       measureTargetWorldAabb: (prefix) => measureEmittedTargetAabb(emittedBodies, sliceCtx, prefix),
       measureTargetCoaxialAxis: (prefix, ref, preferredAxis) =>
         measureEmittedCoaxialAxis(
