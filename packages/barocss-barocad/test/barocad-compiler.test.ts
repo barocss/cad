@@ -833,6 +833,13 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   const waveNamingViolations: string[] = [];
   const selfLoops: string[] = [];
 
+  const hasHistoricalWaveName = (s: string): boolean =>
+    /(?:\b|_)wave[-_ ]*[0-9]/i.test(s) || /[a-z]Wave[-_ ]*[0-9]/.test(s);
+  assert.equal(hasHistoricalWaveName('sketchWave1Helpers.ts'), true);
+  assert.equal(hasHistoricalWaveName('tryEmitWave7AStatement'), true);
+  assert.equal(hasHistoricalWaveName('WAVE_7C_VECTORS'), true);
+  assert.equal(hasHistoricalWaveName('colorIndependentWaves'), false);
+
   for (const file of files) {
     const rel = toRel(file);
     const text = readFileSync(file, 'utf8');
@@ -840,7 +847,7 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     if (lineCount > 980) {
       lineLimitViolations.push(`${rel} (${lineCount} lines > 980 hard cap)`);
     }
-    if (/\bwave[- ]*[0-9]/i.test(rel) || /\bwave[- ]*[0-9]/i.test(text)) {
+    if (hasHistoricalWaveName(rel) || hasHistoricalWaveName(text)) {
       waveNamingViolations.push(rel);
     }
     assert.ok(lineCount <= 1000, `${rel} exceeded 1,000-line monolith guard (${lineCount} lines)`);
