@@ -12,7 +12,7 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
   const label = kind === 'offset-face' ? 'Offset face' : 'Replace face';
   if (!textRecord(input) || input.kind !== kind) return kind === 'offset-face'
     ? 'Offset face: an offset recipe is required.' : 'Replace face: a replacement recipe is required.';
-  const allowed = new Set(['kind', 'parent', 'faces', 'target', ...(kind === 'offset-face' ? ['distance'] : ['sheet']), ...NODE_EXTRA_FIELDS]);
+  const allowed = new Set(['kind', 'parent', 'faces', 'target', ...(kind === 'offset-face' ? ['distance'] : ['sheet', 'consume']), ...NODE_EXTRA_FIELDS]);
   for (const key of Object.keys(input)) if (!allowed.has(key)) return `${label}: unknown field ${key}.`;
   const parent = input.parent;
   const validParentSide = parent && textRecord(parent)
@@ -26,6 +26,9 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
   if (kind === 'replace-face' && !Object.hasOwn(input, 'target') && !Object.hasOwn(input, 'sheet')) return 'Replace face: a reference plane or open surface sheet is required.';
   if (kind === 'replace-face' && Object.hasOwn(input, 'sheet')) {
     if (Object.hasOwn(input, 'target')) return 'Replace face: give one reference plane or one open surface sheet, not both.';
+    if (Object.hasOwn(input, 'consume') && input.consume !== undefined && typeof input.consume !== 'boolean') {
+      return 'Replace face: consume must be a boolean.';
+    }
     const sheet = input.sheet;
     if (!textRecord(sheet) || Object.keys(sheet).sort().join(',') !== 'node,side' ||
         (sheet.side !== 'solid' && sheet.side !== 'sheet') ||
@@ -33,6 +36,9 @@ export function faceEditNodeProblem(input: unknown, index: number, kind: 'offset
       return 'Replace face: pick one preceding open surface sheet body.';
     }
   } else if (Object.hasOwn(input, 'target')) {
+    if (kind === 'replace-face' && Object.hasOwn(input, 'consume') && input.consume !== undefined) {
+      return 'Replace face: consume is only supported with an open surface sheet target.';
+    }
     const target = input.target;
     if (Object.hasOwn(input, 'distance') || !textRecord(target) ||
         Object.keys(target).sort().join(',') !== 'body,face,feature,localAnchor,localSupport,normal') {

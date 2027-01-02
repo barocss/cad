@@ -479,6 +479,22 @@ export function pointInPolygon2D(p: Vec2, ring: readonly Vec2[]): boolean {
   return inside;
 }
 
+/** Minimum squared Euclidean distance from 2D point `p` to the boundary segments of closed polygon `poly`. */
+export function minDistSqToPolygon2D(p: Vec2, poly: readonly Vec2[]): number {
+  let best = Infinity;
+  const px = p[0], py = p[1];
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const ax = poly[j][0], ay = poly[j][1];
+    const dx = poly[i][0] - ax, dy = poly[i][1] - ay;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 1e-24 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
+    const ex = px - (ax + dx * t), ey = py - (ay + dy * t);
+    const d2 = ex * ex + ey * ey;
+    if (d2 < best) best = d2;
+  }
+  return best;
+}
+
 /** Exact 3×3 linear solver `rows · x = b` via Cramer's rule, or `null` when `|det| < eps`. */
 export function solve3(
   rows: readonly [V, V, V] | readonly V[],

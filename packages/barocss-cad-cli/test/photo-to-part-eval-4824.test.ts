@@ -542,4 +542,201 @@ describe('fitParametersToPicture Reverse-CAD parameter fitter', () => {
       /forbidden prototype-polluting key/,
     );
   });
+
+  it('#6606 rejects unreferenced parameters upfront, warns & short-circuits geometrically inert parameters, guards Pass 2 silhouette floor, and keeps evaluations invariant across artifact output', async () => {
+    const plateSpec = getBuiltInPhotoToPartCorpusCases().find(c => c.id === 'simple-mounting-plate')!;
+    const refPhoto = await renderCorpusReferencePhotoPng(plateSpec, 128);
+
+    // 1a. Constant-folded / unreferenced parameter in doc.parameters must be rejected upfront (zero silent spin)
+    const bakedDoc = emptyDoc();
+    bakedDoc.parameters = { baked_w: 80, baked_h: 10 };
+    bakedDoc.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 40] },
+      { kind: 'extrude', sketch: 0, height: 10 },
+    ];
+    await assert.rejects(
+      () =>
+        fitParametersToPicture(bakedDoc, {
+          referenceBytes: refPhoto.bytes,
+          view: plateSpec.view,
+          renderSize: 128,
+          parameters: [{ name: 'baked_w', min: 40, max: 120 }],
+        }),
+      /is not referenced by any node/,
+    );
+
+    // 1b. Parameter referenced ONLY by another unused parameter expression is still rejected upfront
+    const deadChainDoc = emptyDoc();
+    deadChainDoc.parameters = { raw_w: 40, derived_w: 80 };
+    deadChainDoc.parameterExpressions = { derived_w: 'raw_w * 2' };
+    deadChainDoc.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 40] },
+      { kind: 'extrude', sketch: 0, height: 10 },
+    ];
+    await assert.rejects(
+      () =>
+        fitParametersToPicture(deadChainDoc, {
+          referenceBytes: refPhoto.bytes,
+          view: plateSpec.view,
+          renderSize: 128,
+          parameters: [{ name: 'raw_w', min: 20, max: 60 }],
+        }),
+      /is not referenced by any node/,
+    );
+
+    // 1c. Transitive parameter via parameterExpressions feeding doc.nodes MUST still be accepted and optimize cleanly
+    const transitiveDoc = emptyDoc();
+    transitiveDoc.parameters = { half_w: 25, full_w: 50 };
+    transitiveDoc.parameterExpressions = { full_w: 'half_w * 2' };
+    transitiveDoc.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'full_w' }, 40] },
+      { kind: 'extrude', sketch: 0, height: 10 },
+    ];
+    const gtTransEv = evaluateDoc(
+      withParameters(transitiveDoc, { half_w: 40 }),
+      0,
+      8,
+      false,
+    );
+    assert.equal(gtTransEv.ok, true);
+    if (!gtTransEv.ok) return;
+    const transRef = await renderPictureView(
+      withParameters(transitiveDoc, { half_w: 40 }),
+      gtTransEv.bodies,
+      { view: 'top', size: 128, padding: 12 },
+    );
+    assert.ok(typeof transRef !== 'string');
+    const transRes = await fitParametersToPicture(transitiveDoc, {
+      referenceBytes: transRef.png,
+      view: 'top',
+      renderSize: 128,
+      padding: 12,
+      parameters: [{ name: 'half_w', min: 20, max: 60, initial: 25, pass: 1, minStepMm: 1 }],
+    });
+    assert.equal(transRes.completed, true);
+    assert.ok(Math.abs(transRes.fittedParameters.half_w - 40) <= 1.5, `half_w=${transRes.fittedParameters.half_w}`);
+
+    // 1d. Syntactically referenced but geometrically inert parameter (cancelling expr `inert - inert + 80`)
+    // must be detected via identical geometryDigest on iter 1, emit a warning note, and terminate without spinning.
+    const inertDoc = emptyDoc();
+    inertDoc.parameters = { inert_p: 30 };
+    inertDoc.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ expr: 'inert_p - inert_p + 80' }, 40] },
+      { kind: 'extrude', sketch: 0, height: 10 },
+    ];
+    const inertRes = await fitParametersToPicture(inertDoc, {
+      referenceBytes: transRef.png,
+      view: 'top',
+      renderSize: 128,
+      padding: 12,
+      maxIterationsPerPass: 20,
+      parameters: [{ name: 'inert_p', min: 10, max: 60, initial: 30, pass: 1, minStepMm: 0.1 }],
+    });
+    assert.ok(
+      inertRes.notes.some(n => /inert_p/.test(n) && /identical geometry digest/i.test(n)),
+      `expected identical-geometry-digest warning note, got: ${JSON.stringify(inertRes.notes)}`,
+    );
+    assert.equal(
+      inertRes.evaluations,
+      3,
+      `expected inert parameter to stop after initial + 2 iter-1 probes (3 evals across both passes), got ${inertRes.evaluations}`,
+    );
+
+    // 2. Pass 2 silhouette regression guard:
+    // Adversarial coupled model: Pass 2 parameter `boss_r` improves inner-edge match to reference boss (r=14)
+    // while simultaneously shrinking outer plate width (`80 - (boss_r - 4) * 2.5`) so silhouetteIoU drops below
+    // minPass1IoU=0.95. Pass 2 MUST reject any candidate whose silhouetteIoU < minPass1IoU and stay completed=true.
+    const refBossDoc = emptyDoc();
+    refBossDoc.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [80, 40] },
+      { kind: 'extrude', sketch: 0, height: 10 },
+      { kind: 'sketch', profile: 'circle', center: [40, 20], radius: 14 },
+      { kind: 'extrude', sketch: 2, height: 18 },
+    ];
+    const refBossEv = evaluateDoc(refBossDoc, 0, 8, false);
+    assert.equal(refBossEv.ok, true);
+    if (!refBossEv.ok) return;
+    const refBossImg = await renderPictureView(refBossDoc, refBossEv.bodies, { view: 'top', size: 128, padding: 12 });
+    assert.ok(typeof refBossImg !== 'string');
+
+    const coupledDoc = emptyDoc();
+    coupledDoc.parameters = { boss_r: 4, plate_l: 80 };
+    coupledDoc.parameterExpressions = { plate_l: '80 - (boss_r - 4) * 2.5' };
+    coupledDoc.nodes = [
+      { kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [{ parameter: 'plate_l' }, 40] },
+      { kind: 'extrude', sketch: 0, height: 10 },
+      { kind: 'sketch', profile: 'circle', center: [40, 20], radius: { parameter: 'boss_r' } },
+      { kind: 'extrude', sketch: 2, height: 18 },
+    ];
+    const regGuardFloor = 0.95;
+    const regGuardReport = await fitParametersToPicture(coupledDoc, {
+      referenceBytes: refBossImg.png,
+      view: 'top',
+      renderSize: 128,
+      padding: 12,
+      minPass1IoU: regGuardFloor,
+      parameters: [{ name: 'boss_r', min: 4, max: 16, initial: 4, pass: 2, minStepMm: 1 }],
+    });
+    assert.equal(regGuardReport.pass1GatePassed, true);
+    assert.equal(regGuardReport.pass2Executed, true);
+    assert.equal(regGuardReport.completed, true);
+    assert.ok(
+      regGuardReport.finalMetrics.meanSilhouetteIoU >= regGuardFloor,
+      `Pass 2 regressed silhouetteIoU=${regGuardReport.finalMetrics.meanSilhouetteIoU} < ${regGuardFloor}`,
+    );
+    for (const entry of regGuardReport.trace) {
+      if (entry.pass === 2) {
+        assert.ok(
+          entry.meanSilhouetteIoU >= regGuardFloor,
+          `Pass 2 iter ${entry.iteration} regressed silhouetteIoU=${entry.meanSilhouetteIoU} < ${regGuardFloor}`,
+        );
+      }
+    }
+
+    // 3. Artifact output isolation: identical run WITH diffOut + edgeOverlayOut must NOT increment evaluations or cacheHits
+    const perturbedPlate = withParameters(plateSpec.buildReferenceParametricDoc(), {
+      plate_wid: 36,
+      plate_thk: 12,
+      hole_r: 2.5,
+    });
+    const minPass1Floor = 0.90;
+    const noArtReport = await fitParametersToPicture(perturbedPlate, {
+      referenceBytes: refPhoto.bytes,
+      view: plateSpec.view,
+      renderSize: 128,
+      minPass1IoU: minPass1Floor,
+      parameters: [
+        { name: 'plate_wid', min: 24, max: 56, initial: 36, pass: 1, minStepMm: 0.5 },
+        { name: 'plate_thk', min: 6, max: 22, initial: 12, pass: 1, minStepMm: 0.5 },
+        { name: 'hole_r', min: 2, max: 6, initial: 2.5, pass: 2, minStepMm: 0.5 },
+      ],
+    });
+    const dir = mkdtempSync(join(tmpdir(), 'barocss-fit-params-6606-'));
+    try {
+      const diffPath = join(dir, 'diff.png');
+      const overlayPath = join(dir, 'overlay.png');
+      const withArtReport = await fitParametersToPicture(perturbedPlate, {
+        referenceBytes: refPhoto.bytes,
+        view: plateSpec.view,
+        renderSize: 128,
+        minPass1IoU: minPass1Floor,
+        diffOut: diffPath,
+        edgeOverlayOut: overlayPath,
+        parameters: [
+          { name: 'plate_wid', min: 24, max: 56, initial: 36, pass: 1, minStepMm: 0.5 },
+          { name: 'plate_thk', min: 6, max: 22, initial: 12, pass: 1, minStepMm: 0.5 },
+          { name: 'hole_r', min: 2, max: 6, initial: 2.5, pass: 2, minStepMm: 0.5 },
+        ],
+      });
+      assert.equal(withArtReport.evaluations, noArtReport.evaluations);
+      assert.equal(withArtReport.cacheHits, noArtReport.cacheHits);
+      assert.deepEqual(withArtReport.fittedParameters, noArtReport.fittedParameters);
+      assert.equal(existsSync(diffPath), true);
+      assert.equal(existsSync(overlayPath), true);
+      assert.match(withArtReport.views[0]!.diffImageSha256 ?? '', /^[a-f0-9]{64}$/);
+      assert.match(withArtReport.views[0]!.edgeOverlaySha256 ?? '', /^[a-f0-9]{64}$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

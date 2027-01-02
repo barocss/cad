@@ -658,13 +658,47 @@ export function validateExportMesh(
   });
 }
 
+function parseBinaryStlSlice(
+  view: DataView,
+  triStart: number,
+  triCount: number,
+): {
+  readonly positions: Float64Array;
+  readonly indices: Uint32Array;
+  readonly facetNormals: Float64Array;
+} {
+  const positions = new Float64Array(triCount * 9);
+  const indices = new Uint32Array(triCount * 3);
+  const facetNormals = new Float64Array(triCount * 3);
+  for (let t = 0; t < triCount; t++) {
+    const base = 84 + 50 * (triStart + t);
+    facetNormals[t * 3] = view.getFloat32(base, true);
+    facetNormals[t * 3 + 1] = view.getFloat32(base + 4, true);
+    facetNormals[t * 3 + 2] = view.getFloat32(base + 8, true);
+    for (let v = 0; v < 3; v++) {
+      const vOff = base + 12 + v * 12;
+      const pIdx = (t * 3 + v) * 3;
+      positions[pIdx] = view.getFloat32(vOff, true);
+      positions[pIdx + 1] = view.getFloat32(vOff + 4, true);
+      positions[pIdx + 2] = view.getFloat32(vOff + 8, true);
+      indices[t * 3 + v] = t * 3 + v;
+    }
+  }
+  return { positions, indices, facetNormals };
+}
+
 /**
  * Parse and validate an encoded binary STL byte buffer.
  * Validates the exact serialized Float32 triangles and stored facet normals.
+ * When `bodyTriangleCounts` is provided for a multi-body STL export, each solid body slice is
+ * validated independently before aggregating metrics so touching manifold bodies (e.g. mitered
+ * frames) are not falsely welded across body boundaries (#6708).
  */
 export function validateBinaryStlMesh(
   bytes: Uint8Array,
-  options: Omit<MeshValidationOptions, 'format' | 'facetNormals' | 'vertexNormals'> = {},
+  options: Omit<MeshValidationOptions, 'format' | 'facetNormals' | 'vertexNormals'> & {
+    readonly bodyTriangleCounts?: readonly number[];
+  } = {},
 ): MeshValidationReport {
   const policy: MeshValidationMode = options.policy ?? DEFAULT_MESH_EXPORT_VALIDATION_POLICY.stl;
   const sha256 = options.sha256 ?? computeExportSha256(bytes);
@@ -689,26 +723,106 @@ export function validateBinaryStlMesh(
     return finalizeReport('stl', policy, emptyMetrics(0), { sha256 });
   }
 
-  const positions = new Float64Array(count * 9);
-  const indices = new Uint32Array(count * 3);
-  const facetNormals = new Float64Array(count * 3);
-  for (let t = 0; t < count; t++) {
-    const base = 84 + 50 * t;
-    facetNormals[t * 3] = view.getFloat32(base, true);
-    facetNormals[t * 3 + 1] = view.getFloat32(base + 4, true);
-    facetNormals[t * 3 + 2] = view.getFloat32(base + 8, true);
-    for (let v = 0; v < 3; v++) {
-      const vOff = base + 12 + v * 12;
-      const pIdx = (t * 3 + v) * 3;
-      positions[pIdx] = view.getFloat32(vOff, true);
-      positions[pIdx + 1] = view.getFloat32(vOff + 4, true);
-      positions[pIdx + 2] = view.getFloat32(vOff + 8, true);
-      indices[t * 3 + v] = t * 3 + v;
+  const { bodyTriangleCounts, ...meshOptions } = options;
+  if (bodyTriangleCounts !== undefined) {
+    if (!Array.isArray(bodyTriangleCounts) || bodyTriangleCounts.length === 0) {
+      return finalizeReport('stl', policy, emptyMetrics(0), {
+        invalidFormat: 'bodyTriangleCounts must be a non-empty array of positive integer triangle counts.',
+        sha256,
+      });
+    }
+    let sliceSum = 0;
+    for (let i = 0; i < bodyTriangleCounts.length; i++) {
+      const c = bodyTriangleCounts[i];
+      if (typeof c !== 'number' || !Number.isSafeInteger(c) || c <= 0) {
+        return finalizeReport('stl', policy, emptyMetrics(0), {
+          invalidFormat: `bodyTriangleCounts[${i}] must be a positive safe integer (got ${String(c)}).`,
+          sha256,
+        });
+      }
+      sliceSum += c;
+    }
+    if (sliceSum !== count) {
+      return finalizeReport('stl', policy, emptyMetrics(0), {
+        invalidFormat: `bodyTriangleCounts sum (${sliceSum}) does not match STL header triangle count (${count}).`,
+        sha256,
+      });
+    }
+    if (bodyTriangleCounts.length > 1) {
+      let triangleCount = 0;
+      let vertexCount = 0;
+      let weldedVertexCount = 0;
+      let edgeCount = 0;
+      let componentCount = 0;
+      let openBoundaryEdgeCount = 0;
+      let nonManifoldEdgeCount = 0;
+      let inconsistentWindingEdgeCount = 0;
+      let storedNormalMismatchCount = 0;
+      let globallyInvertedComponentCount = 0;
+      let degenerateTriangleCount = 0;
+      let invalidIndexCount = 0;
+      let nonFiniteCount = 0;
+      let signedVolumeSum = 0;
+      let hasAllSignedVolumes = true;
+      let triOffset = 0;
+      for (const sliceTris of bodyTriangleCounts) {
+        const { positions, indices, facetNormals } = parseBinaryStlSlice(view, triOffset, sliceTris);
+        triOffset += sliceTris;
+        const sub = validateExportMesh(positions, indices, {
+          ...meshOptions,
+          format: 'stl',
+          policy,
+          facetNormals,
+        });
+        triangleCount += sub.metrics.triangleCount;
+        vertexCount += sub.metrics.vertexCount;
+        weldedVertexCount += sub.metrics.weldedVertexCount;
+        edgeCount += sub.metrics.edgeCount;
+        componentCount += sub.metrics.componentCount;
+        openBoundaryEdgeCount += sub.metrics.openBoundaryEdgeCount;
+        nonManifoldEdgeCount += sub.metrics.nonManifoldEdgeCount;
+        inconsistentWindingEdgeCount += sub.metrics.inconsistentWindingEdgeCount;
+        storedNormalMismatchCount += sub.metrics.storedNormalMismatchCount;
+        globallyInvertedComponentCount += sub.metrics.globallyInvertedComponentCount;
+        degenerateTriangleCount += sub.metrics.degenerateTriangleCount;
+        for (const issue of sub.issues) {
+          if (issue.code === 'MESH_INVALID_INDEX') invalidIndexCount += issue.count;
+          if (issue.code === 'MESH_NON_FINITE_COORDINATE') nonFiniteCount += issue.count;
+        }
+        if (sub.metrics.signedVolume !== undefined) {
+          signedVolumeSum += sub.metrics.signedVolume;
+        } else {
+          hasAllSignedVolumes = false;
+        }
+      }
+      const invertedNormalCount =
+        inconsistentWindingEdgeCount + storedNormalMismatchCount + globallyInvertedComponentCount;
+      const metrics: MeshValidationMetrics = {
+        triangleCount,
+        vertexCount,
+        weldedVertexCount,
+        edgeCount,
+        componentCount,
+        openBoundaryEdgeCount,
+        nonManifoldEdgeCount,
+        inconsistentWindingEdgeCount,
+        storedNormalMismatchCount,
+        globallyInvertedComponentCount,
+        invertedNormalCount,
+        degenerateTriangleCount,
+        ...(hasAllSignedVolumes ? { signedVolume: signedVolumeSum } : {}),
+      };
+      return finalizeReport('stl', policy, metrics, {
+        invalidIndexCount,
+        nonFiniteCount,
+        sha256,
+      });
     }
   }
 
+  const { positions, indices, facetNormals } = parseBinaryStlSlice(view, 0, count);
   return validateExportMesh(positions, indices, {
-    ...options,
+    ...meshOptions,
     format: 'stl',
     policy,
     facetNormals,

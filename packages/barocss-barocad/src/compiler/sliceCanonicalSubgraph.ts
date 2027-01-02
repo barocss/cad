@@ -553,7 +553,7 @@ export function filterConsumedReplaceFaceSheets(doc: StudioDoc, res: EvalResult)
   if (!res.ok || !doc.bodies || Object.keys(doc.bodies).length === 0) return res;
   const sheetNodes = new Set<number>();
   for (const node of doc.nodes) {
-    if (node.kind === 'replace-face' && node.sheet) sheetNodes.add(node.sheet.node);
+    if (node.kind === 'replace-face' && node.sheet && node.consume !== false) sheetNodes.add(node.sheet.node);
   }
   if (sheetNodes.size === 0) return res;
   const filtered = res.bodies.filter(

@@ -715,7 +715,7 @@ export async function handleDocExportTool(
         ...(args.includeBase64 === true ? { base64: readFileSync(res.out).toString('base64') } : {}),
       });
     }
-    const { bytes, triangles } = buildDocumentStlBytes(target.doc, {
+    const { bytes, triangles, bodyTriangleCounts } = buildDocumentStlBytes(target.doc, {
       ...(typeof args.body === 'string' && args.body.trim() ? { body: args.body } : {}),
     });
     const { sha256Hex } = await import('@barocss/cad-model/util/digest');
@@ -726,7 +726,11 @@ export async function handleDocExportTool(
     } = await import('@barocss/cad/io');
     const sha256 = sha256Hex(bytes);
     const policy = meshValidationMode ?? DEFAULT_MESH_EXPORT_VALIDATION_POLICY.stl;
-    const meshValidation = validateBinaryStlMesh(bytes, { policy, sha256 });
+    const meshValidation = validateBinaryStlMesh(bytes, {
+      policy,
+      sha256,
+      ...(bodyTriangleCounts.length > 1 ? { bodyTriangleCounts } : {}),
+    });
     if (policy === 'refuse' && !meshValidation.ok) {
       const primary = meshValidation.issues[0];
       return toolRefusal({

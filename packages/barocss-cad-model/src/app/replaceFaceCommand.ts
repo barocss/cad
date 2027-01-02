@@ -138,8 +138,9 @@ export function editSavedReplaceFaceCommand(doc: StudioDoc, index: number): Comm
       }
       const target = captureOffsetPlane(ctx, values, node.parent, index, 'Replace face');
       const nodes = [...doc.nodes];
-      const { sheet: _s, ...rest } = node as Record<string, unknown>;
+      const { sheet: _s, consume: _c, ...rest } = node as Record<string, unknown>;
       void _s;
+      void _c;
       nodes[index] = { ...rest, kind: 'replace-face', parent: node.parent, faces: node.faces, target } as typeof node;
       return { ...doc, nodes };
     },

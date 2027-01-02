@@ -373,6 +373,7 @@ function emitReplaceFace(rawHeader: string, ctx: SliceEvaluatorContext, localBod
   const node: ModelNode = {
     kind: 'replace-face', parent: { node: targetRec.nodeIdx, side: targetRec.side ?? 'solid' },
     faces: [faceName] as [string], sheet: { node: sheetRec.nodeIdx, side: sheetRec.side ?? 'solid' },
+    ...(consume ? { consume: true } : {}),
     ...(Object.keys(sigs).length > 0 ? { sigs } : {}),
   } as ModelNode;
   const probe = ctx.tryExtraNodeSlice(node);

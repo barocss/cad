@@ -433,7 +433,11 @@ function exportProjectedDrawing(
   };
 }
 
-function combineMeshesToStl(bodies: readonly BodyResult[], header: string): Uint8Array {
+function combineMeshesToStl(bodies: readonly BodyResult[], header: string): {
+  readonly bytes: Uint8Array;
+  readonly bodyKeys: readonly string[];
+  readonly bodyTriangleCounts: readonly number[];
+} {
   const valid = bodies
     .filter(b => b.mesh.positions.length >= 9 && b.mesh.indices.length >= 3)
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -442,26 +446,35 @@ function combineMeshesToStl(bodies: readonly BodyResult[], header: string): Uint
   }
   let totalPos = 0;
   let totalIdx = 0;
+  const bodyTriangleCounts: number[] = [];
   for (const b of valid) {
+    const triCount = Math.floor(b.mesh.indices.length / 3);
     totalPos += b.mesh.positions.length;
-    totalIdx += b.mesh.indices.length;
+    totalIdx += triCount * 3;
+    bodyTriangleCounts.push(triCount);
   }
   const positions = new Float64Array(totalPos);
   const indices = new Uint32Array(totalIdx);
   let posOffset = 0;
   let idxOffset = 0;
-  for (const b of valid) {
+  for (let bIdx = 0; bIdx < valid.length; bIdx++) {
+    const b = valid[bIdx];
     const p = b.mesh.positions;
     const idx = b.mesh.indices;
+    const usedIdxLen = bodyTriangleCounts[bIdx] * 3;
     const vBase = posOffset / 3;
     positions.set(p, posOffset);
-    for (let i = 0; i < idx.length; i++) {
+    for (let i = 0; i < usedIdxLen; i++) {
       indices[idxOffset + i] = vBase + idx[i];
     }
     posOffset += p.length;
-    idxOffset += idx.length;
+    idxOffset += usedIdxLen;
   }
-  return encodeBinaryStl(positions, indices, header);
+  return {
+    bytes: encodeBinaryStl(positions, indices, header),
+    bodyKeys: valid.map(b => b.key),
+    bodyTriangleCounts,
+  };
 }
 
 function sanitizeExportTargetPath(outPath: string): string {
@@ -728,6 +741,7 @@ export function buildDocumentStlBytes(
   readonly bytes: Uint8Array;
   readonly bodyKeys: readonly string[];
   readonly triangles: number;
+  readonly bodyTriangleCounts: readonly number[];
 } {
   let bodies: readonly BodyResult[];
   if (options.preEvaluated) {
@@ -744,7 +758,8 @@ export function buildDocumentStlBytes(
   }
   const stlHeaderStem = sanitizeExportFileStem(options.name || doc.drawing?.title || 'part');
   let stlBytes: Uint8Array;
-  let bodyKeys: string[];
+  let bodyKeys: readonly string[];
+  let bodyTriangleCounts: readonly number[];
   if (options.body) {
     const target = bodies.find(b => b.key === options.body);
     if (!target) {
@@ -755,19 +770,29 @@ export function buildDocumentStlBytes(
     }
     stlBytes = options.preEvaluated ? meshToStl(target.mesh, target.key) : (stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key));
     bodyKeys = [target.key];
+    const triCount = stlBytes.byteLength >= 84
+      ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
+      : 0;
+    bodyTriangleCounts = triCount > 0 ? [triCount] : [];
   } else if (bodies.length === 1) {
     const target = bodies[0];
     stlBytes = options.preEvaluated ? meshToStl(target.mesh, target.key) : (stlFor(doc, target.key) ?? meshToStl(target.mesh, target.key));
     bodyKeys = [target.key];
+    const triCount = stlBytes.byteLength >= 84
+      ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
+      : 0;
+    bodyTriangleCounts = triCount > 0 ? [triCount] : [];
   } else {
     const sortedBodies = [...bodies].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
-    stlBytes = combineMeshesToStl(sortedBodies, `barocss-cad ${stlHeaderStem}`);
-    bodyKeys = sortedBodies.map(b => b.key);
+    const combined = combineMeshesToStl(sortedBodies, `barocss-cad ${stlHeaderStem}`);
+    stlBytes = combined.bytes;
+    bodyKeys = combined.bodyKeys;
+    bodyTriangleCounts = combined.bodyTriangleCounts;
   }
   const triangles = stlBytes.byteLength >= 84
     ? new DataView(stlBytes.buffer, stlBytes.byteOffset, stlBytes.byteLength).getUint32(80, true)
     : 0;
-  return { bytes: stlBytes, bodyKeys, triangles };
+  return { bytes: stlBytes, bodyKeys, triangles, bodyTriangleCounts };
 }
 
 /** Exports an evaluated `StudioDoc` to STEP, STL, GLB, SVG, DXF, or PDF cleanly and atomically. */
@@ -898,12 +923,15 @@ function exportDocumentInner(doc: StudioDoc, options: ExportOptions): ExportResu
 
   if (format === 'stl') {
     const meshPolicy = resolveMeshValidationMode('stl', options.meshValidationMode);
-    const { bytes: stlBytes, bodyKeys, triangles: triangleCount } = buildDocumentStlBytes(doc, {
+    const { bytes: stlBytes, bodyKeys, triangles: triangleCount, bodyTriangleCounts } = buildDocumentStlBytes(doc, {
       ...(options.body ? { body: options.body } : {}),
       ...(options.name ? { name: options.name } : {}),
       ...(options.preEvaluated ? { preEvaluated: options.preEvaluated } : {}),
     });
-    const meshValidation = validateBinaryStlMesh(stlBytes, { policy: meshPolicy });
+    const meshValidation = validateBinaryStlMesh(stlBytes, {
+      policy: meshPolicy,
+      ...(bodyTriangleCounts.length > 1 ? { bodyTriangleCounts } : {}),
+    });
     enforceMeshValidationPolicy(meshValidation, meshPolicy);
     const written = writeAtomicBytes(safeOut, stlBytes);
     const determinism = buildExportDeterminismReport({

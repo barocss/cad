@@ -224,4 +224,71 @@ describe('Surface -> Edit -> Untrim multi-shell & weld tolerance parity (#3725)'
       /finite positive/i,
     );
   });
+
+  it('(f) #6590: untrim mode=internal and mode=all drop co-surfacial island caps left by dome+cylinder trim so mesh stays manifold and thicken succeeds', async () => {
+    const { tessellateBrep, massPropertiesOf } = await import('../dist/index.js');
+    const { weldPositions27 } = await import('../dist/core/spatial-vertex-welder.js');
+    const countManifold = (mesh) => {
+      const { remap } = weldPositions27(mesh.positions, 1e-4);
+      const counts = new Map();
+      for (let t = 0; t < mesh.indices.length; t += 3) {
+        const tri = [remap[mesh.indices[t]], remap[mesh.indices[t + 1]], remap[mesh.indices[t + 2]]];
+        for (let e = 0; e < 3; e++) {
+          const a = tri[e], b = tri[(e + 1) % 3];
+          const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+          counts.set(k, (counts.get(k) ?? 0) + 1);
+        }
+      }
+      let nm = 0, bnd = 0;
+      for (const c of counts.values()) {
+        if (c > 2) nm++;
+        else if (c === 1) bnd++;
+      }
+      return { nm, bnd };
+    };
+
+    // Dome network_surface (width=44, depth=32, uCrown=5, vCrown=3, translated +8 -> apex Z=24 > cylinder top Z=23)
+    const domeTrimBase = [
+      { id: 'sheet_raw', kind: 'network-surface', width: 44, depth: 32, uCrown: 5, vCrown: 3, mode: 'smooth' },
+      { id: 'sheet_a', kind: 'translate', target: 'sheet_raw', offset: [0, 0, 8] },
+      { id: 'cyl_sk', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 10 },
+      { id: 'cutter', kind: 'extrude', sketch: 'cyl_sk', from: -7, height: 30 },
+      { id: 'perf_sheet', kind: 'trim-surface', target: 'sheet_a', tool: { kind: 'target', target: 'cutter' }, keep: 'outside' },
+    ];
+
+    // Verify input trimmed sheet really has the 2 co-surfacial faces (punctured outer + apex island cap)
+    const trimmed = evalOut(domeTrimBase, 'perf_sheet');
+    assert.equal(trimmed.brep.faces.length, 2, 'trimmed dome should contain outer punctured face + apex island cap');
+
+    // 1. untrim mode=internal drops the subsumed island cap -> 1 manifold face -> thicken succeeds cleanly
+    const healedInternal = evalOut([
+      ...domeTrimBase,
+      { id: 'healed_sheet', kind: 'untrim-surface', target: 'perf_sheet', mode: 'internal' },
+    ], 'healed_sheet');
+    assert.equal(checkBrep(healedInternal.brep, { strict: true }).valid, true);
+    assert.equal(healedInternal.brep.faces.length, 1, 'co-surfacial apex island cap must be removed on untrim');
+    assert.equal(healedInternal.brep.loops.filter(l => l.kind === 'inner').length, 0);
+    assert.equal(countManifold(tessellateBrep(healedInternal.brep)).nm, 0, 'healed_sheet must have 0 non-manifold edges');
+
+    const thickened = evalOut([
+      ...domeTrimBase,
+      { id: 'healed_sheet', kind: 'untrim-surface', target: 'perf_sheet', mode: 'internal' },
+      { id: 'healed_solid', kind: 'thicken', target: 'healed_sheet', thickness: 2.2, side: 'both' },
+    ], 'healed_solid');
+    assert.equal(checkBrep(thickened.brep, { strict: true }).valid, true);
+    const thickTopo = countManifold(tessellateBrep(thickened.brep));
+    assert.equal(thickTopo.nm, 0, 'thickened solid must have 0 non-manifold edges');
+    assert.equal(thickTopo.bnd, 0, 'thickened solid must be watertight (0 boundary edges)');
+    assert.ok(massPropertiesOf(thickened).volume > 3000, `expected positive dome shell volume, got ${massPropertiesOf(thickened).volume}`);
+
+    // 2. untrim mode=all also deduplicates co-surfacial fragments into 1 clean face
+    const healedAll = evalOut([
+      ...domeTrimBase,
+      { id: 'healed_all', kind: 'untrim-surface', target: 'perf_sheet', mode: 'all' },
+    ], 'healed_all');
+    assert.equal(checkBrep(healedAll.brep, { strict: true }).valid, true);
+    assert.equal(healedAll.brep.faces.length, 1);
+    assert.equal(countManifold(tessellateBrep(healedAll.brep)).nm, 0);
+  });
 });
+

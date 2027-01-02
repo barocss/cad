@@ -172,7 +172,7 @@ export function partBrepsBarocadDocCached(doc: StudioDoc): { key: string; brep: 
   const sheetNodes = new Set<number>();
   if (doc.bodies && Object.keys(doc.bodies).length > 0) {
     for (const node of doc.nodes) {
-      if (node.kind === 'replace-face' && node.sheet) sheetNodes.add(node.sheet.node);
+      if (node.kind === 'replace-face' && node.sheet && node.consume !== false) sheetNodes.add(node.sheet.node);
     }
   }
 
