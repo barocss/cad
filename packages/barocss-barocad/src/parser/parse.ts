@@ -293,6 +293,7 @@ function splitTopLevelComma(tokens: readonly Token[], start: number, end: number
   if (start >= end) return slices;
   let segStart = start;
   let depth = 0;
+  let lastCommaTok: Token | undefined;
   for (let i = start; i < end; i++) {
     const k = tokens[i].kind;
     if (k === 'lbracket' || k === 'lparen' || k === 'lbrace') depth++;
@@ -303,7 +304,11 @@ function splitTopLevelComma(tokens: readonly Token[], start: number, end: number
       }
       slices.push([segStart, i]);
       segStart = i + 1;
+      lastCommaTok = tokens[i];
     }
+  }
+  if (lastCommaTok && segStart >= end) {
+    throw new ParseError('Unexpected trailing ","', lastCommaTok.line, lastCommaTok.col);
   }
   if (end > segStart) slices.push([segStart, end]);
   return slices;

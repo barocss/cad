@@ -47,7 +47,6 @@ import {
   evalScalarExpr,
   parseAngleVec2,
   parseColor,
-  parseKvArgs,
   parseScalarVec3,
   parseStrictBool,
   parseVec2,
@@ -120,166 +119,134 @@ export function parseRenderSpec(
 
   for (const { lineNo, text } of renderLines) {
     try {
-      const kvMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(?:=|\s)\s*(.+)$/);
-      if (!kvMatch) throw new Error(`Invalid render directive "${text}"`);
-      const key = kvMatch[1].toLowerCase();
-      const rawRest = kvMatch[2].trim();
-      const rawVal = rawRest.replace(/^["']|["']$/g, '').trim();
+      const normalized = text.replace(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*/, '$1 ');
+      const stmt = parseStatement(normalized, lineNo);
+      if (stmt.hasBlockColon || stmt.hasTopLevelComma || (stmt.positional.length === 0 && Object.keys(stmt.kv).length === 0)) {
+        throw new Error(`Invalid render directive "${text}"`);
+      }
+      const key = stmt.command.toLowerCase();
+      const kv = statementKvToStrings(stmt);
+      const kvCount = Object.keys(kv).length;
+      const singleVal = (): string => {
+        if (stmt.positional.length !== 1 || kvCount > 0) throw new Error(`Invalid render ${key} "${text}"`);
+        const p = stmt.positional[0];
+        return (p.kind === 'string' ? p.value : valueExprToRaw(p)).trim();
+      };
       if (key === 'look') {
+        const rawVal = singleVal();
         const cand = rawVal.toLowerCase() as BarocadRenderLook;
         if (!VALID_RENDER_LOOKS.has(cand)) {
           throw new Error(`Unknown render look "${rawVal}" (expected dark-rim | studio-white | matte-black | warm-hero | cad-clay)`);
         }
         look = cand;
       } else if (key === 'exposure') {
+        const rawVal = singleVal();
         const val = evalScalarExpr(rawVal, env, 'render exposure');
-        if (!Number.isFinite(val) || val < 0.3 || val > 2.5) {
-          throw new Error(`Invalid render exposure "${rawVal}" (expected 0.3..2.5)`);
-        }
+        if (!Number.isFinite(val) || val < 0.3 || val > 2.5) throw new Error(`Invalid render exposure "${rawVal}" (expected 0.3..2.5)`);
         exposure = val;
       } else if (key === 'rim') {
+        const rawVal = singleVal();
         const val = evalScalarExpr(rawVal, env, 'render rim');
-        if (!Number.isFinite(val) || val < 0 || val > 3) {
-          throw new Error(`Invalid render rim "${rawVal}" (expected 0..3)`);
-        }
+        if (!Number.isFinite(val) || val < 0 || val > 3) throw new Error(`Invalid render rim "${rawVal}" (expected 0..3)`);
         rim = val;
       } else if (key === 'roughness') {
+        const rawVal = singleVal();
         const val = evalScalarExpr(rawVal, env, 'render roughness');
-        if (!Number.isFinite(val) || val < 0.02 || val > 1) {
-          throw new Error(`Invalid render roughness "${rawVal}" (expected 0.02..1)`);
-        }
+        if (!Number.isFinite(val) || val < 0.02 || val > 1) throw new Error(`Invalid render roughness "${rawVal}" (expected 0.02..1)`);
         roughness = val;
       } else if (key === 'edge_bevel' || key === 'edgebevel') {
+        const rawVal = singleVal();
         const val = evalLengthExpr(rawVal, env, 'render edge_bevel');
-        if (!Number.isFinite(val) || val < 0 || val > 1.5) {
-          throw new Error(`Invalid render edge_bevel "${rawVal}" (expected 0..1.5 mm)`);
-        }
+        if (!Number.isFinite(val) || val < 0 || val > 1.5) throw new Error(`Invalid render edge_bevel "${rawVal}" (expected 0..1.5 mm)`);
         edgeBevelMm = val;
       } else if (key === 'camera') {
-        const camMatch = rawRest.match(/^([^\s]+)(.*)$/);
-        if (!camMatch) throw new Error(`Invalid render camera "${rawRest}"`);
-        const cand = camMatch[1].toLowerCase() as BarocadRenderCamera;
+        if (stmt.positional.length !== 1) throw new Error(`Invalid render camera "${text}"`);
+        const rawCam = stmt.positional[0].kind === 'string' ? stmt.positional[0].value : valueExprToRaw(stmt.positional[0]);
+        const cand = rawCam.trim().toLowerCase() as BarocadRenderCamera;
         if (!VALID_RENDER_CAMERAS.has(cand)) {
-          throw new Error(`Unknown render camera "${camMatch[1]}" (expected iso | front | back | left | right | top | bottom | side | hero-low)`);
+          throw new Error(`Unknown render camera "${rawCam}" (expected iso | front | back | left | right | top | bottom | side | hero-low)`);
         }
         camera = cand;
-        const camKv = parseKvArgs(camMatch[2]);
-        assertAllowedKvKeys(camKv, VALID_RENDER_CAMERA_KEYS, 'render camera');
-        if (camKv.pos !== undefined) cameraPos = parseVec3(camKv.pos, env, [0, 0, 0], 'length', 'render camera pos');
-        if (camKv.target !== undefined) cameraTarget = parseVec3(camKv.target, env, [0, 0, 0], 'length', 'render camera target');
+        assertAllowedKvKeys(kv, VALID_RENDER_CAMERA_KEYS, 'render camera');
+        if (kv.pos !== undefined) cameraPos = parseVec3(kv.pos, env, [0, 0, 0], 'length', 'render camera pos');
+        if (kv.target !== undefined) cameraTarget = parseVec3(kv.target, env, [0, 0, 0], 'length', 'render camera target');
       } else if (key === 'background') {
+        const rawVal = singleVal();
         const hex = parseColor(rawVal);
         if (!hex) throw new Error(`Invalid render background "${rawVal}" (expected #hex)`);
         background = hex;
       } else if (key === 'fov') {
+        const rawVal = singleVal();
         const val = evalAngleExpr(rawVal, env, 'render fov');
-        if (!Number.isFinite(val) || val < 10 || val > 120) {
-          throw new Error(`Invalid render fov "${rawVal}" (expected 10..120)`);
-        }
+        if (!Number.isFinite(val) || val < 10 || val > 120) throw new Error(`Invalid render fov "${rawVal}" (expected 10..120)`);
         fov = val;
       } else if (key === 'ground_shadow' || key === 'groundshadow') {
-        groundShadow = parseStrictBool(rawVal, 'render ground_shadow', true);
+        groundShadow = parseStrictBool(singleVal(), 'render ground_shadow', true);
       } else if (key === 'section') {
-        const secMatch = rawRest.match(/^([^\s]+)(.*)$/);
-        if (!secMatch) throw new Error(`Invalid render section "${rawRest}" (expected section <x|y|z> offset=<mm>)`);
-        const axis = secMatch[1].toLowerCase() as 'x' | 'y' | 'z';
-        if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
-          throw new Error(`Invalid render section axis "${secMatch[1]}" (expected x | y | z)`);
-        }
-        const secKv = parseKvArgs(secMatch[2]);
-        assertAllowedKvKeys(secKv, VALID_RENDER_SECTION_KEYS, 'render section');
-        if (secKv.offset === undefined) {
-          throw new Error('render section requires offset=<mm>');
-        }
-        const offset = evalLengthExpr(secKv.offset, env, 'render section offset');
-        if (!Number.isFinite(offset)) {
-          throw new Error(`Invalid render section offset "${secKv.offset}"`);
-        }
-        const flip = secKv.flip !== undefined ? parseStrictBool(secKv.flip, 'render section flip', false) : undefined;
+        if (stmt.positional.length !== 1) throw new Error(`Invalid render section "${text}" (expected section <x|y|z> offset=<mm>)`);
+        const rawAxis = valueExprToRaw(stmt.positional[0]);
+        const axis = rawAxis.toLowerCase() as 'x' | 'y' | 'z';
+        if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw new Error(`Invalid render section axis "${rawAxis}" (expected x | y | z)`);
+        assertAllowedKvKeys(kv, VALID_RENDER_SECTION_KEYS, 'render section');
+        if (kv.offset === undefined) throw new Error('render section requires offset=<mm>');
+        const offset = evalLengthExpr(kv.offset, env, 'render section offset');
+        if (!Number.isFinite(offset)) throw new Error(`Invalid render section offset "${kv.offset}"`);
+        const flip = kv.flip !== undefined ? parseStrictBool(kv.flip, 'render section flip', false) : undefined;
         let outline: string | undefined;
-        if (secKv.outline !== undefined) {
-          outline = parseColor(secKv.outline.replace(/^["']|["']$/g, '').trim());
-          if (!outline) throw new Error(`Invalid render section outline "${secKv.outline}" (expected #hex)`);
+        if (kv.outline !== undefined) {
+          outline = parseColor(kv.outline.replace(/^["']|["']$/g, '').trim());
+          if (!outline) throw new Error(`Invalid render section outline "${kv.outline}" (expected #hex)`);
         }
         let outlineWidth: number | undefined;
-        if (secKv.outline_width !== undefined) {
-          const ow = evalScalarExpr(secKv.outline_width, env, 'render section outline_width');
-          if (!Number.isFinite(ow) || ow < 0.5 || ow > 8) {
-            throw new Error(`Invalid render section outline_width "${secKv.outline_width}" (expected 0.5..8)`);
-          }
+        if (kv.outline_width !== undefined) {
+          const ow = evalScalarExpr(kv.outline_width, env, 'render section outline_width');
+          if (!Number.isFinite(ow) || ow < 0.5 || ow > 8) throw new Error(`Invalid render section outline_width "${kv.outline_width}" (expected 0.5..8)`);
           outlineWidth = ow;
         }
-        section = {
-          axis,
-          offset,
-          ...(flip ? { flip: true } : {}),
-          ...(outline ? { outline } : {}),
-          ...(outlineWidth !== undefined ? { outlineWidth } : {}),
-        };
+        section = { axis, offset, ...(flip ? { flip: true } : {}), ...(outline ? { outline } : {}), ...(outlineWidth !== undefined ? { outlineWidth } : {}) };
       } else if (key === 'isolate') {
-        let targets: string[] = [];
-        let tail = '';
-        const listMatch = rawRest.match(/^\[([^\]]*)\](.*)$/);
-        if (listMatch) {
-          targets = listMatch[1].split(',').map((s) => s.replace(/^["']|["']$/g, '').trim()).filter(Boolean);
-          tail = listMatch[2];
-        } else {
-          const singleMatch = rawRest.match(/^([^\s]+)(.*)$/);
-          if (singleMatch) {
-            targets = [singleMatch[1].replace(/^["']|["']$/g, '').trim()].filter(Boolean);
-            tail = singleMatch[2];
-          }
-        }
+        if (stmt.positional.length !== 1) throw new Error(`Invalid render isolate target "${text}" (expected isolate <id | [a, b]> [ghost_opacity=<0.02..0.6>])`);
+        const p0 = stmt.positional[0];
+        const targets = p0.kind === 'array'
+          ? p0.items.map((it) => (it.kind === 'string' ? it.value : valueExprToRaw(it)).trim()).filter(Boolean)
+          : [(p0.kind === 'string' ? p0.value : valueExprToRaw(p0)).trim()].filter(Boolean);
         if (targets.length === 0 || targets.some((t) => !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(t))) {
-          throw new Error(`Invalid render isolate target "${rawRest}" (expected isolate <id | [a, b]> [ghost_opacity=<0.02..0.6>])`);
+          throw new Error(`Invalid render isolate target "${text}" (expected isolate <id | [a, b]> [ghost_opacity=<0.02..0.6>])`);
         }
-        const isoKv = parseKvArgs(tail);
-        assertAllowedKvKeys(isoKv, VALID_RENDER_ISOLATE_KEYS, 'render isolate');
+        assertAllowedKvKeys(kv, VALID_RENDER_ISOLATE_KEYS, 'render isolate');
         let ghostOpacity: number | undefined;
-        if (isoKv.ghost_opacity !== undefined) {
-          const go = evalScalarExpr(isoKv.ghost_opacity, env, 'render isolate ghost_opacity');
-          if (!Number.isFinite(go) || go < 0.02 || go > 0.6) {
-            throw new Error(`Invalid render isolate ghost_opacity "${isoKv.ghost_opacity}" (expected 0.02..0.6)`);
-          }
+        if (kv.ghost_opacity !== undefined) {
+          const go = evalScalarExpr(kv.ghost_opacity, env, 'render isolate ghost_opacity');
+          if (!Number.isFinite(go) || go < 0.02 || go > 0.6) throw new Error(`Invalid render isolate ghost_opacity "${kv.ghost_opacity}" (expected 0.02..0.6)`);
           ghostOpacity = go;
         }
         isolate = { targets, ...(ghostOpacity !== undefined ? { ghostOpacity } : {}) };
       } else if (key === 'floor' || key === 'grid') {
+        const rawVal = singleVal();
         const cand = rawVal.toLowerCase() as BarocadRenderFloorMode;
-        if (!VALID_RENDER_FLOORS.has(cand)) {
-          throw new Error(`Invalid render ${key} "${rawVal}" (expected solid | dots | none)`);
-        }
+        if (!VALID_RENDER_FLOORS.has(cand)) throw new Error(`Invalid render ${key} "${rawVal}" (expected solid | dots | none)`);
         floor = cand;
       } else if (key === 'turntable') {
-        const ttMatch = rawRest.match(/^([^\s]+)(.*)$/);
-        if (!ttMatch) throw new Error(`Invalid render turntable "${rawRest}" (expected true | false [seconds=<1..60>])`);
-        const enabled = parseStrictBool(ttMatch[1], 'render turntable', false);
-        const ttKv = parseKvArgs(ttMatch[2]);
-        assertAllowedKvKeys(ttKv, VALID_RENDER_TURNTABLE_KEYS, 'render turntable');
+        if (stmt.positional.length !== 1) throw new Error(`Invalid render turntable "${text}" (expected true | false [seconds=<1..60>])`);
+        const enabled = parseStrictBool(valueExprToRaw(stmt.positional[0]), 'render turntable', false);
+        assertAllowedKvKeys(kv, VALID_RENDER_TURNTABLE_KEYS, 'render turntable');
         let seconds: number | undefined;
-        if (ttKv.seconds !== undefined) {
-          const s = evalScalarExpr(ttKv.seconds, env, 'render turntable seconds');
-          if (!Number.isFinite(s) || s < 1 || s > 60) {
-            throw new Error(`Invalid render turntable seconds "${ttKv.seconds}" (expected 1..60)`);
-          }
+        if (kv.seconds !== undefined) {
+          const s = evalScalarExpr(kv.seconds, env, 'render turntable seconds');
+          if (!Number.isFinite(s) || s < 1 || s > 60) throw new Error(`Invalid render turntable seconds "${kv.seconds}" (expected 1..60)`);
           seconds = s;
         }
         turntable = { enabled, ...(seconds !== undefined ? { seconds } : {}) };
       } else if (key === 'output') {
-        const outMatch = rawRest.match(/^([^\s]+)(.*)$/);
-        if (!outMatch) throw new Error(`Invalid render output "${rawRest}" (expected 1k | 2k | 4k [format=png|webp|mp4])`);
-        const res = outMatch[1].toLowerCase() as BarocadRenderResolution;
-        if (!VALID_RENDER_RESOLUTIONS.has(res)) {
-          throw new Error(`Invalid render output resolution "${outMatch[1]}" (expected 1k | 2k | 4k)`);
-        }
-        const outKv = parseKvArgs(outMatch[2]);
-        assertAllowedKvKeys(outKv, VALID_RENDER_OUTPUT_KEYS, 'render output');
+        if (stmt.positional.length !== 1) throw new Error(`Invalid render output "${text}" (expected 1k | 2k | 4k [format=png|webp|mp4])`);
+        const rawRes = valueExprToRaw(stmt.positional[0]);
+        const res = rawRes.toLowerCase() as BarocadRenderResolution;
+        if (!VALID_RENDER_RESOLUTIONS.has(res)) throw new Error(`Invalid render output resolution "${rawRes}" (expected 1k | 2k | 4k)`);
+        assertAllowedKvKeys(kv, VALID_RENDER_OUTPUT_KEYS, 'render output');
         let format: BarocadRenderFormat | undefined;
-        if (outKv.format !== undefined) {
-          const fmt = outKv.format.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadRenderFormat;
-          if (!VALID_RENDER_FORMATS.has(fmt)) {
-            throw new Error(`Invalid render output format "${outKv.format}" (expected png | webp | mp4)`);
-          }
+        if (kv.format !== undefined) {
+          const fmt = kv.format.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadRenderFormat;
+          if (!VALID_RENDER_FORMATS.has(fmt)) throw new Error(`Invalid render output format "${kv.format}" (expected png | webp | mp4)`);
           format = fmt;
         }
         output = { resolution: res, ...(format ? { format } : {}) };
@@ -287,7 +254,8 @@ export function parseRenderSpec(
         warnings.push(`Line ${lineNo}: ignored unknown render property "${key}"`);
       }
     } catch (err) {
-      errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${lineNo}: ${msg}`);
     }
   }
 
@@ -332,11 +300,22 @@ export function parseMateSpecs(
 
   for (const { lineNo, text, prefix, parentRot, parentAt } of rawMateLines) {
     try {
-      const m = text.match(/^mate\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\s+([A-Za-z_][A-Za-z0-9_.-]*)\b(.*)$/i);
-      if (!m) {
+      const stmt = parseStatement(text, lineNo);
+      if (stmt.hasBlockColon || stmt.hasTopLevelComma || stmt.command.toLowerCase() !== 'mate' || stmt.positional.length !== 4) {
         throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<expr>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
       }
-      const [, rawId, kindRaw, rawPartA, rawPartB, rest] = m;
+      const rawId = valueExprToRaw(stmt.positional[0]);
+      const kindRaw = valueExprToRaw(stmt.positional[1]);
+      const rawPartA = valueExprToRaw(stmt.positional[2]);
+      const rawPartB = valueExprToRaw(stmt.positional[3]);
+      if (
+        !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(rawId) ||
+        !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(kindRaw) ||
+        !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(rawPartA) ||
+        !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(rawPartB)
+      ) {
+        throw new Error('Invalid mate syntax (expected mate <id> <fastened|revolute|slider|cylindrical|gear> <partA> <partB> [ratio=<expr>] [axis=x|y|z] [at=[x,y,z]] [limits=[min,max]])');
+      }
       const id = prefix ? `${prefix}.${rawId}` : rawId;
       const partA = prefix ? `${prefix}.${rawPartA}` : rawPartA;
       const partB = prefix ? `${prefix}.${rawPartB}` : rawPartB;
@@ -353,7 +332,7 @@ export function parseMateSpecs(
       if (partA === partB) {
         throw new Error(`mate "${id}" cannot connect part "${partA}" to itself`);
       }
-      const kv = parseKvArgs(rest);
+      const kv = statementKvToStrings(stmt);
       assertCommandSpecKeys(kv, 'mate');
       let axis: 'x' | 'y' | 'z' | undefined;
       if (kv.axis !== undefined) {
@@ -515,7 +494,8 @@ export function parseMateSpecs(
         ...(damping !== undefined ? { damping } : {}),
       });
     } catch (err) {
-      errors.push(`Line ${lineNo}: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${lineNo}: ${msg}`);
     }
   }
   return matesList;
