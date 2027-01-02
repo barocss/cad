@@ -924,6 +924,10 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     false,
     'compiler/programPartition.ts must dispatch on Statement.command AST, not keyword regexes',
   );
+  // Single-lexer invariant: expr.ts must use parser/exprAst.ts (shared parser/lexer.ts), never a duplicate local tokenizer
+  const exprSrc = readFileSync(join(srcRoot, 'expr.ts'), 'utf8');
+  assert.ok(exprSrc.includes('./parser/exprAst.js'), 'expr.ts must parse expressions via ./parser/exprAst.js');
+  assert.equal(/\bfunction\s+tokenizeExpr\b/.test(exprSrc), false, 'expr.ts must not duplicate a local tokenizer');
   assert.deepEqual(selfLoops, [], `self-import loops detected: ${selfLoops.join(', ')}`);
 
   // Tarjan's Strongly Connected Components across ALL edges (runtime + type-only)

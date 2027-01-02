@@ -172,6 +172,14 @@ export {
   type FormatOptions,
 } from './parser/format.js';
 export {
+  collectExprIdentifiers,
+  parseExpr,
+  type ExprBinaryOp,
+  type ExprIdentifierRefs,
+  type ExprNode,
+  type ExprUnaryOp,
+} from './parser/exprAst.js';
+export {
   lintScript,
   validateStatement,
   type LintIssue,
