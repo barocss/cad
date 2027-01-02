@@ -391,7 +391,7 @@ export function partitionBarocadSourceLines(
   source: string,
   errors: string[],
 ): PartitionedBarocadSource {
-  const { program, errors: parseErrors } = parseWithRecovery(source);
+  const { program, errors: parseErrors } = parseWithRecovery(source, { collectStatementErrors: false });
   for (const err of parseErrors) errors.push(err);
   if (program.statements.length === 0 && parseErrors.length > 0) {
     return {

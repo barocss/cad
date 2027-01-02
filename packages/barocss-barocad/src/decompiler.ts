@@ -770,7 +770,17 @@ export function decompileStudioDocToBarocad(
       const toolId = refId(node.tool);
       if (!parentId || !toolId) continue;
       const effParent = tf.consumeOrCloneRef(node.parent, parentId, i, lines);
-      const effTool = tf.consumeOrCloneRef(node.tool, toolId, i, lines);
+      const rawTool = nodes[node.tool.node];
+      const zeroCloneTool = rawTool?.kind === 'translate'
+        && isZeroVec3([numDim(rawTool.offset[0], params), numDim(rawTool.offset[1], params), numDim(rawTool.offset[2], params)]);
+      let effTool = tf.consumeOrCloneRef(zeroCloneTool ? rawTool.parent : node.tool, toolId, i, lines);
+      if (node.keepTool && effTool === toolId) {
+        let cl = `cl_${toolId}`;
+        for (let k = 2; usedIds.has(cl); k++) cl = `cl_${toolId}_${k}`;
+        usedIds.add(cl);
+        lines.push(`clone ${cl} from ${toolId}`);
+        effTool = cl;
+      }
       const { terminalIdx, rot, at } = tf.foldTransformChain(i);
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);

@@ -326,6 +326,22 @@ function parseExprPostfix(st: ExprParseState): ExprNode {
     !(st.tokens[st.pos + 1]?.kind === 'op' && st.tokens[st.pos + 1]?.value === '(')
   ) {
     const unit = String(st.tokens[st.pos++].value);
+    // Compound unit powers such as `57.6 mm^2`, `10 cm^2`, `2 cm^3`, `10 mm^-1` bind `^`
+    // to the unit itself (`cur * (1 <unit>)^exp`), whereas `(10 cm)^2` parenthesizes the
+    // scalar+unit before `^` so `(10 cm)^2 = 10000` (#6710).
+    if (st.tokens[st.pos]?.kind === 'op' && st.tokens[st.pos].value === '^') {
+      st.pos++;
+      if (++st.depth > 64) throw new Error('Expression nesting too deep');
+      const exponent = parseExprUnary(st);
+      st.depth--;
+      const unitOne: ExprNode = { kind: 'unit', operand: { kind: 'number', value: 1 }, unit };
+      return {
+        kind: 'binary',
+        op: '*',
+        left: cur,
+        right: { kind: 'binary', op: '^', left: unitOne, right: exponent },
+      };
+    }
     return { kind: 'unit', operand: cur, unit };
   }
   return cur;

@@ -162,6 +162,7 @@ export {
   resolveStatementForLine,
   statementKvToStrings,
   valueExprToRaw,
+  type ParseRecoveryOptions,
   type ParseRecoveryResult,
 } from './parser/parse.js';
 export {

@@ -2093,6 +2093,18 @@ test('DSL Phase 17: single-frontend parseWithRecovery -> partitionProgramAst -> 
   assert.ok(unclosedTop.program.statements[0].parseError !== undefined);
   assert.equal(unclosedTop.program.statements[1].parseError, undefined);
   assert.equal(unclosedTop.program.statements[1].command, 'cylinder');
+  assert.equal(unclosedTop.errors.length, 1);
+
+  // #6711: parseWithRecovery propagates all malformed top-level & nested statement parseErrors into top-level `errors`
+  const rec6711 = parseWithRecovery('box broken size=[20, , 10]\ninvalid_verb foo=bar baz=[1,2');
+  assert.equal(rec6711.errors.length, 2, JSON.stringify(rec6711.errors));
+  assert.match(rec6711.errors[0], /Line 1/);
+  assert.match(rec6711.errors[1], /Line 2/);
+  const recNested = parseWithRecovery('part p:\n  box bad size=[10, , 10]\nbox ok size=[5,5,5]');
+  assert.equal(recNested.errors.length, 1, JSON.stringify(recNested.errors));
+  assert.match(recNested.errors[0], /Line 2/);
+  // Opt-out collectStatementErrors: false preserves compiler contextual-validator behavior
+  assert.equal(parseWithRecovery('box broken size=[20, , 10]', { collectStatementErrors: false }).errors.length, 0);
 
   // 4. End-to-end compile parity via single AST frontend
   const compiled = compileBarocad(src);
@@ -2288,6 +2300,23 @@ test('DSL Phase 19: lintScript sub-block allowlists (BAROCAD_SUBCOMMAND_KEYS), C
   assert.equal(evaluateBarocadExpr('1.e2mm', {}), 100);
   assert.equal(evaluateBarocadExpr('1.E2cm', {}), 1000);
   assert.throws(() => parseExpr('1.e2foo'), /Invalid number/);
+
+  // 6. #6710: compound unit powers (`57.6 mm^2`, `10 cm^2`, `2 cm^3`) bind `^` to the unit, while `(10 cm)^2` squares the whole quantity
+  assert.equal(evaluateBarocadExpr('57.6 mm^2', {}), 57.6);
+  assert.equal(evaluateBarocadExpr('10 cm^2', {}), 1000);
+  assert.equal(evaluateBarocadExpr('10cm^2', {}), 1000);
+  assert.equal(evaluateBarocadExpr('2 cm^3', {}), 2000);
+  assert.equal(evaluateBarocadExpr('(10 cm)^2', {}), 10000);
+  assert.equal(evaluateBarocadExpr('(1 cm)^3', {}), 1000);
+  assert.equal(evaluateBarocadExpr('-10 cm^2', {}), -1000);
+  assert.equal(evaluateBarocadExpr('10 cm^-1', {}), 1);
+  assert.equal(evaluateBarocadExpr('(2 + 3) cm^2', {}), 500);
+  const c6710 = compileBarocad('param w = 240 unit=mm\nlet area_k = (w ^ 2) / 1000\nbox b size=[10,10,10] anchor=base at=[0,0,0]\ncheck area_k == 57.6 mm^2');
+  assert.equal(c6710.ok, true, c6710.ok ? '' : c6710.errors.join('; '));
+  if (c6710.ok) {
+    assert.equal(c6710.checks.length, 1);
+    assert.equal(c6710.checks[0].passed, true, JSON.stringify(c6710.checks[0]));
+  }
 });
 
 test('DSL Phase 20: deterministic zero-LLM repairScript / preflightScript & slimmed diagnostics.ts', () => {

@@ -581,6 +581,15 @@ export function parse(source: string): Program {
   return { statements };
 }
 
+export interface ParseRecoveryOptions {
+  /**
+   * When `true` (default), propagates every malformed statement's `parseError` into
+   * the top-level `errors` array in source order alongside fatal lex errors (#6711).
+   * Pass `false` when downstream contextual validators handle `statement.parseError`.
+   */
+  readonly collectStatementErrors?: boolean;
+}
+
 export interface ParseRecoveryResult {
   readonly program: Program;
   readonly errors: readonly string[];
@@ -732,13 +741,27 @@ function parseIndentedBlockRecovery(
   return { statements, nextIdx: i };
 }
 
+function collectStatementParseErrors(statements: readonly Statement[], out: string[]): void {
+  for (const stmt of statements) {
+    if (stmt.parseError !== undefined) {
+      out.push(stmt.parseError);
+    }
+    if (stmt.body && stmt.body.length > 0) {
+      collectStatementParseErrors(stmt.body, out);
+    }
+  }
+}
+
 /**
  * Error-recovering recursive-descent parser serving as the single compiler frontend.
  * Preserves exact NUL-byte and unterminated-string diagnostics while building a full
- * indentation-scoped `Program` AST tree and attaching `parseError` on malformed lines
- * so downstream contextual validators can report rich domain diagnostics.
+ * indentation-scoped `Program` AST tree, attaching `parseError` on malformed lines,
+ * and propagating statement parse errors into `errors` by default (#6711).
  */
-export function parseWithRecovery(source: string): ParseRecoveryResult {
+export function parseWithRecovery(
+  source: string,
+  options?: ParseRecoveryOptions,
+): ParseRecoveryResult {
   const errors: string[] = [];
   const nulIdx = source.indexOf('\0');
   if (nulIdx >= 0) {
@@ -751,6 +774,9 @@ export function parseWithRecovery(source: string): ParseRecoveryResult {
   }
   const lines = collectLogicalLinesWithRecovery(source, errors);
   const { statements } = parseIndentedBlockRecovery(lines, 0, -1);
+  if (options?.collectStatementErrors !== false) {
+    collectStatementParseErrors(statements, errors);
+  }
   return { program: { statements }, errors };
 }
 
