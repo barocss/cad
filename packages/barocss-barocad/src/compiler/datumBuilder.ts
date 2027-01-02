@@ -6,6 +6,7 @@ import {
   planeFor,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import type {
   BarocadDatumAxisSpec,
   BarocadDatumPlaneSpec,
@@ -14,7 +15,6 @@ import type {
 import type { ScopedMateLine, SourceLine, TourBlock } from './types.js';
 
 const DATUM_LINE_RE = /^datum\b/i;
-const DATUM_HEADER_RE = /^datum\s+(\S+)(?:\s+(.*))?$/i;
 const DATUM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SKETCH_ON_RE = /^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
 const SECTION_LINE_RE = /^section(?:\s*=\s*|\s+)([^\s]+)(.*)$/i;
@@ -128,14 +128,22 @@ export function parseDatumDeclarations(
   const datums = new Map<string, BarocadDatumSpec>();
   for (const line of datumLines) {
     try {
-      const m = line.text.match(DATUM_HEADER_RE);
-      if (!m) {
+      const stmt = parseStatement(line.text, line.lineNo, line.indent);
+      if (stmt.hasBlockColon) {
+        throw new Error(`Unexpected trailing ":" on datum`);
+      }
+      if (stmt.hasTopLevelComma) {
+        throw new Error(`Unexpected "," in datum (use space-separated key=value options)`);
+      }
+      if (stmt.positional.length === 0) {
         throw new Error(
           `Invalid datum syntax "${line.text}" (expected datum <name> plane=xy|xz|yz [x=|y=|z=<expr>] or datum <name> axis=x|y|z at=[x,y,z])`,
         );
       }
-      const name = m[1];
-      const rest = (m[2] ?? '').trim();
+      if (stmt.positional.length > 1) {
+        throw new Error(`Unexpected token "${valueExprToRaw(stmt.positional[1])}" (expected key=value)`);
+      }
+      const name = valueExprToRaw(stmt.positional[0]);
       if (!DATUM_NAME_RE.test(name)) {
         throw new Error(`Invalid datum name "${name}" (must match [A-Za-z_][A-Za-z0-9_]*)`);
       }
@@ -145,11 +153,11 @@ export function parseDatumDeclarations(
       if (datums.has(name)) {
         throw new Error(`Duplicate datum "${name}"`);
       }
-      if (!rest) {
+
+      const kv = statementKvToStrings(stmt);
+      if (Object.keys(kv).length === 0) {
         throw new Error(`datum "${name}" requires either plane=xy|xz|yz or axis=x|y|z at=[x,y,z]`);
       }
-
-      const kv = parseKvArgs(rest);
       const hasPlane = kv.plane !== undefined;
       const hasAxis = kv.axis !== undefined;
       if (hasPlane && hasAxis) {
@@ -227,7 +235,7 @@ export function parseDatumDeclarations(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      errors.push(msg.startsWith(`Line ${line.lineNo}:`) ? msg : `Line ${line.lineNo}: ${msg}`);
+      errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${line.lineNo}: ${msg}`);
     }
   }
   return datums;

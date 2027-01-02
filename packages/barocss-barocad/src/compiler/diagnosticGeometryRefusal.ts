@@ -3,11 +3,135 @@
  * Keeps `diagnostics.ts` concise while parsing edge-length limits, face-span limits,
  * and surface-approximation refusals into actionable remediation hints.
  */
-import { CAD_REFUSAL_CODES } from '@barocss/cad-model/engine';
+import { CAD_ERROR_CODES, CAD_REFUSAL_CODES, type KernelDiagnostic } from '@barocss/cad-model/engine';
 
+export const KNOWN_REFUSAL_CODE_SET: ReadonlySet<string> = new Set<string>([...CAD_ERROR_CODES, 'BAD_VALUE']);
 const CAD_REFUSAL_CODE_SET: ReadonlySet<string> = new Set<string>(CAD_REFUSAL_CODES);
 
-function findRefusalRemediationCode(msg: string): string | undefined {
+const FACE_EDIT_PREFIX_RE = /\b(?:Offset|Replace|Delete|Transform)\s+face:/i;
+const FAILED_OP_NAME_RE = /\b([a-z_]+)\s+failed\b/gi;
+const FAILED_GEOMETRY_OPS: ReadonlySet<string> = new Set([
+  'sheet_path_flange', 'sheet_dimple', 'sheet_bead', 'sheet_gusset', 'sheet_jog',
+  'sheet_knockout', 'sheet_lance_tab', 'sheet_bridge_lance', 'sheet_extruded_hole',
+  'sheet_perforate', 'sheet_lofted_flange', 'sheet_convert',
+  'tab_and_slot', 'finger_joint', 'untrim_surface', 'unstitch_surface',
+]);
+const GEOMETRY_REFUSAL_PROSE_RE =
+  /\b(?:fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i;
+
+const GENERIC_PARAM_ERROR_CODES: ReadonlySet<string> = new Set([
+  'BAD_VALUE', 'PARAMETER', 'INVALID_ARGUMENT', 'INPUT_RANGE', 'INPUT_TYPE',
+]);
+
+export function isGeometryRefusalSignal(
+  msg: string,
+  kernelCode: string | undefined,
+  bracketCode: string | undefined,
+  kernelDiag: KernelDiagnostic | undefined,
+): boolean {
+  if (bracketCode !== undefined || kernelDiag !== undefined) return true;
+  if (kernelCode !== undefined && !GENERIC_PARAM_ERROR_CODES.has(kernelCode) && KNOWN_REFUSAL_CODE_SET.has(kernelCode)) {
+    return true;
+  }
+  return isGeometryRefusalProse(msg);
+}
+
+export function isGeometryRefusalProse(msg: string): boolean {
+  if (FACE_EDIT_PREFIX_RE.test(msg)) return true;
+  for (const m of msg.matchAll(FAILED_OP_NAME_RE)) {
+    if (FAILED_GEOMETRY_OPS.has(m[1].toLowerCase())) return true;
+  }
+  return GEOMETRY_REFUSAL_PROSE_RE.test(msg);
+}
+
+export interface KernelErrorInfo {
+  readonly code?: string;
+  readonly feature?: string;
+  readonly diagnostic?: KernelDiagnostic;
+  readonly message: string;
+}
+
+function isKernelDiagnosticShape(value: unknown): value is KernelDiagnostic {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const d = value as Record<string, unknown>;
+  return typeof d.diagnosticCode === 'string' && d.diagnosticCode.trim().length > 0;
+}
+
+/**
+ * Extracts structured `code`, `feature`, `diagnostic` (`KernelDiagnostic`), and concise
+ * human-readable `message` from a kernel `FriendlyError`, `BarocssError`, or generic error.
+ */
+export function extractKernelErrorInfo(rawErr: unknown): KernelErrorInfo {
+  if (typeof rawErr === 'string' && rawErr.trim()) {
+    return { message: rawErr.trim() };
+  }
+  if (rawErr && typeof rawErr === 'object') {
+    const obj = rawErr as {
+      detail?: unknown;
+      message?: unknown;
+      title?: unknown;
+      feature?: unknown;
+      code?: unknown;
+      diagnostic?: unknown;
+      details?: unknown;
+    };
+    const detail = typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : undefined;
+    const message = typeof obj.message === 'string' && obj.message.trim() ? obj.message.trim() : undefined;
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined;
+    const feature = typeof obj.feature === 'string' && obj.feature.trim() ? obj.feature.trim() : undefined;
+    const nestedDiag =
+      obj.details && typeof obj.details === 'object'
+        ? (obj.details as { diagnostic?: unknown }).diagnostic
+        : undefined;
+    const diagnostic = isKernelDiagnosticShape(obj.diagnostic)
+      ? obj.diagnostic
+      : isKernelDiagnosticShape(nestedDiag)
+        ? nestedDiag
+        : undefined;
+    const rawCode =
+      typeof obj.code === 'string' && obj.code.trim()
+        ? obj.code.trim().toUpperCase()
+        : diagnostic?.diagnosticCode.trim().toUpperCase();
+    const primary = detail ?? message ?? title;
+    const formatted = primary ? `${feature ? `[${feature}] ` : ''}${primary}` : 'Script evaluated to 0 solid bodies';
+    return {
+      ...(rawCode ? { code: rawCode } : {}),
+      ...(feature ? { feature } : {}),
+      ...(diagnostic ? { diagnostic } : {}),
+      message: formatted,
+    };
+  }
+  return { message: 'Script evaluated to 0 solid bodies' };
+}
+
+export function extractKnownRefusalCode(msg: string): string | undefined {
+  for (const m of msg.matchAll(/\[([A-Za-z][A-Za-z0-9_]+)\]/g)) {
+    const code = m[1].toUpperCase();
+    if (KNOWN_REFUSAL_CODE_SET.has(code)) return code;
+  }
+  return undefined;
+}
+
+export function attachKernelDiagnosticMeta<
+  T extends { readonly kernelCode?: string; readonly kernelDiagnostic?: KernelDiagnostic },
+>(diag: T, kernelCode?: string, kernelDiagnostic?: KernelDiagnostic): T {
+  const addCode = kernelCode && !diag.kernelCode;
+  const addDiag = kernelDiagnostic && !diag.kernelDiagnostic;
+  if (!addCode && !addDiag) return diag;
+  return {
+    ...diag,
+    ...(addCode ? { kernelCode } : {}),
+    ...(addDiag ? { kernelDiagnostic } : {}),
+  };
+}
+
+function findRefusalRemediationCode(msg: string, structuredCode?: string): string | undefined {
+  if (structuredCode) {
+    const upper = structuredCode.toUpperCase();
+    if (CAD_REFUSAL_CODE_SET.has(upper) && Object.prototype.hasOwnProperty.call(REFUSAL_CODE_REMEDIATIONS, upper)) {
+      return upper;
+    }
+  }
   for (const m of msg.matchAll(/\[([A-Za-z][A-Za-z0-9_]+)\]/g)) {
     const code = m[1].toUpperCase();
     if (CAD_REFUSAL_CODE_SET.has(code) && Object.prototype.hasOwnProperty.call(REFUSAL_CODE_REMEDIATIONS, code)) {
@@ -23,6 +147,8 @@ export interface GeometryRefusedDiagnostic {
   readonly message: string;
   readonly line?: number;
   readonly statement?: string;
+  readonly kernelCode?: string;
+  readonly kernelDiagnostic?: KernelDiagnostic;
   readonly remediation: {
     readonly action: 'adjust_value' | 'check_syntax' | 'reduce_50';
     readonly parameter?: string;
@@ -102,13 +228,20 @@ export function buildGeometryRefusedDiagnostic(
   msg: string,
   loc: { line?: number; statement?: string },
   severity: 'error' | 'warning' | 'info',
+  kernelInfo?: { readonly code?: string; readonly diagnostic?: KernelDiagnostic },
 ): GeometryRefusedDiagnostic {
   const extracted = parsePositiveParam(msg) ?? (loc.statement ? parsePositiveParam(loc.statement) : undefined);
   const isMissingEdges = /matched 0 edges|no edges found/i.test(msg);
   const isCountAtMin = extracted?.parameter.toLowerCase() === 'count' && extracted.value <= 1;
+  const kernelCode = kernelInfo?.code ?? extractKnownRefusalCode(msg);
+  const kernelDiagnostic = kernelInfo?.diagnostic;
+  const meta = {
+    ...(kernelCode ? { kernelCode } : {}),
+    ...(kernelDiagnostic ? { kernelDiagnostic } : {}),
+  };
 
-  // Structured kernel refusal code table lookup across all bracketed codes in msg.
-  const refusalCode = findRefusalRemediationCode(msg);
+  // 1. Structured kernel refusal code table lookup (direct structured code first, then bracketed codes in msg).
+  const refusalCode = findRefusalRemediationCode(msg, kernelCode);
   if (refusalCode) {
     const rule = REFUSAL_CODE_REMEDIATIONS[refusalCode];
     const param = rule.useExtractedParam ? (extracted?.parameter ?? rule.parameter) : rule.parameter;
@@ -117,10 +250,43 @@ export function buildGeometryRefusedDiagnostic(
       severity,
       message: msg,
       ...loc,
+      ...meta,
       remediation: {
         action: 'adjust_value',
         ...(param ? { parameter: param } : {}),
         hint: rule.hint,
+      },
+    };
+  }
+
+  // 2. Structured KernelDiagnostic payload with an explicit numeric limit from @barocss/cad.
+  const diagLimit =
+    kernelDiagnostic && typeof kernelDiagnostic.limit === 'number' && Number.isFinite(kernelDiagnostic.limit) && kernelDiagnostic.limit > 0
+      ? kernelDiagnostic.limit
+      : undefined;
+  if (kernelDiagnostic && diagLimit !== undefined) {
+    const measured = typeof kernelDiagnostic.measured === 'number' && Number.isFinite(kernelDiagnostic.measured)
+      ? kernelDiagnostic.measured
+      : undefined;
+    const suggestedValue = measured !== undefined && measured < diagLimit
+      ? formatSafeDimension(diagLimit)
+      : formatSafeDimension(diagLimit * 0.9);
+    const unit = kernelDiagnostic.unit ? ` ${kernelDiagnostic.unit}` : '';
+    const hint = kernelDiagnostic.recoveryHint
+      ?? (measured !== undefined && measured < diagLimit
+        ? `Measured ${measured}${unit} is below kernel minimum ${diagLimit}${unit}; increase to >= ${suggestedValue}${unit} and retry.`
+        : `Kernel limit is ${diagLimit}${unit}; adjust ${extracted?.parameter ?? 'value'} to <= ${suggestedValue}${unit} and retry.`);
+    return {
+      kind: 'geometry_refused',
+      severity,
+      message: msg,
+      ...loc,
+      ...meta,
+      remediation: {
+        action: 'adjust_value',
+        ...(extracted ? { parameter: extracted.parameter } : {}),
+        suggestedValue,
+        hint,
       },
     };
   }
@@ -229,12 +395,13 @@ export function buildGeometryRefusedDiagnostic(
       ? 'Adjust count or slot dimensions and retry.'
       : extracted && suggestedValue !== undefined
         ? `Reduce ${extracted.parameter} from ${extracted.value} to ${suggestedValue} (50%) and retry.`
-        : 'Reduce feature radius/distance/thickness by 50% or increase local clearance/wall thickness.';
+        : (kernelDiagnostic?.recoveryHint ?? 'Reduce feature radius/distance/thickness by 50% or increase local clearance/wall thickness.');
   return {
     kind: 'geometry_refused',
     severity,
     message: msg,
     ...loc,
+    ...meta,
     remediation: {
       action: isMissingEdges ? 'check_syntax' : 'reduce_50',
       ...(extracted ? { parameter: extracted.parameter } : {}),
