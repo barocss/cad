@@ -1,7 +1,6 @@
 import type { LoftSection, ModelNode, Side } from '@barocss/cad-model/doc';
 import { parseBooleanAsTail, parseCommandHead, parseMirrorTail, parsePatternTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
 import {
-  assertAllowedKvKeys,
   axisPlane,
   clamp,
   dot3,
@@ -41,19 +40,12 @@ import {
   warnIfHoleMissedStock,
   warnIfSubtractMissedStock,
 } from './versionAndParamOrder.js';
-import { assertCommandSpecKeys } from './commandSpec.js';
+import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
 import { tryEmitDefeatureModifier } from './defeatureBuilder.js';
 import { tryEmitScaleModifier } from './scaleModifierBuilder.js';
 import { compileShellMultiThickness, parseFaceThicknessOverrides } from './shellMultiThickness.js';
 import {
   SHELL_OPEN_DIRS,
-  VALID_CHAMFER_KEYS,
-  VALID_CIRCULAR_PATTERN_KEYS,
-  VALID_DRAFT_KEYS,
-  VALID_FILLET_KEYS,
-  VALID_LINEAR_PATTERN_KEYS,
-  VALID_MIRROR_KEYS,
-  VALID_TRANSFORM_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
   type SliceEvaluatorContext,
@@ -117,7 +109,7 @@ export function tryEmitBodyModifierStatement(
     const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, 'draft');
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_DRAFT_KEYS, 'draft');
+    assertCommandSpecKeys(kv, 'draft');
     const angle = evalAngleExpr(kv.angle ?? '', env, 'draft angle');
     if (!Number.isFinite(angle) || Math.abs(angle) <= 1e-6 || angle < -45 || angle > 45) {
       throw new Error('draft requires non-zero angle in [-45, 45] degrees');
@@ -234,7 +226,7 @@ export function tryEmitBodyModifierStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_MIRROR_KEYS, 'mirror');
+    assertCommandSpecKeys(kv, 'mirror');
     const keep = parseStrictBoolOption(kv.keep, 'keep', 'mirror') ?? true;
     const rawOffset = kv.offset !== undefined
       ? evalLengthExpr(kv.offset, env, 'mirror offset')
@@ -641,11 +633,7 @@ export function tryEmitBodyModifierStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(
-      kv,
-      mode === 'linear' ? VALID_LINEAR_PATTERN_KEYS : VALID_CIRCULAR_PATTERN_KEYS,
-      `pattern ${mode}`,
-    );
+    assertSubcommandSpecKeys(kv, mode === 'linear' ? 'pattern:linear' : 'pattern:circular', `pattern ${mode}`);
     const separate = parseStrictBoolOption(kv.separate, 'separate', `pattern ${mode}`) ?? false;
     const countRaw = evalScalarExpr(kv.count ?? '', env, 'pattern count');
     const count = Math.round(countRaw);
@@ -723,7 +711,7 @@ export function tryEmitBodyModifierStatement(
     const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, 'transform');
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_TRANSFORM_KEYS, 'transform');
+    assertCommandSpecKeys(kv, 'transform');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'transform rot');
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'transform at');
     const hasRot = Math.abs(rot[0]) > 1e-9 || Math.abs(rot[1]) > 1e-9 || Math.abs(rot[2]) > 1e-9;
@@ -809,7 +797,7 @@ export function tryEmitBodyModifierStatement(
     const rest = head.afterId ?? '';
     const target = requireActiveBody(localBodies, targetId, op);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, op === 'fillet' ? VALID_FILLET_KEYS : VALID_CHAMFER_KEYS, op);
+    assertCommandSpecKeys(kv, op);
     let val = 0;
     let filletSpec: FilletRadiusSpec | undefined;
     let chamferProfile: ChamferProfileSpec | undefined;

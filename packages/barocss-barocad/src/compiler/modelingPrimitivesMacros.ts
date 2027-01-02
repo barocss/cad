@@ -4,7 +4,6 @@ import type { LoopSegment } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
-  assertAllowedKvKeys,
   evalLengthExpr,
   evalScalarExpr,
   parseAngleVec3,
@@ -19,12 +18,6 @@ type Env = Readonly<Record<string, number>>;
 type TubeAnchor = 'center' | 'bottom' | 'top' | 'base';
 type ClampAnchor = 'center' | 'bottom' | 'top' | 'ear_mid' | 'base';
 type PanelSocketAnchor = 'flange_bottom' | 'center' | 'top' | 'base';
-
-const PLACE_KEYS = ['axis', 'at', 'rot', 'anchor', 'color', 'material'] as const;
-const makeKeySet = (fields: readonly string[]): ReadonlySet<string> => new Set([...fields, ...PLACE_KEYS]);
-
-const VALID_TUBE_KEYS = makeKeySet(['od', 'r_out', 'id', 'r_in', 'h', 'height', 'depth', 'chamfer']);
-const VALID_CLAMP_RING_KEYS = makeKeySet(['id', 'od', 'h', 'height', 'slit', 'ear_len', 'ear_h', 'ear_t', 'bolt_d']);
 
 const q6 = (v: number): number => Number(v.toFixed(6));
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
@@ -170,7 +163,7 @@ function emitTube(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_TUBE_KEYS, construct);
+  assertCommandSpecKeys(kv, 'tube', construct);
 
   if (kv.od !== undefined && kv.r_out !== undefined) {
     throw new Error(`Invalid dimension in ${construct}: specify either od or r_out, not both`);
@@ -259,7 +252,7 @@ function emitClampRing(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CLAMP_RING_KEYS, 'clamp_ring');
+  assertCommandSpecKeys(kv, 'clamp_ring');
 
   const idVal = reqPosLen(kv, 'id', env, 'clamp_ring');
   const odVal = reqPosLen(kv, 'od', env, 'clamp_ring');

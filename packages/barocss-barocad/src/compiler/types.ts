@@ -1,3 +1,6 @@
+import { buildCommandKeySet } from './specs/specTypes.js';
+import { ENCLOSURE_COMMAND_SPECS } from './specs/enclosureSpecs.js';
+import { HARDWARE_COMMAND_SPECS } from './specs/hardwareSpecs.js';
 import { type Mat3 } from '../sharedHelpers.js';
 import type { DocPlane, ModelNode, Side, StudioDoc, SweepCurvePath } from '@barocss/cad-model/doc';
 import type { Brep, evaluateDoc } from '@barocss/cad-model/engine';
@@ -60,46 +63,6 @@ export const VALID_FACE_DIRECTIONS: ReadonlySet<BarocadFaceDirection> = new Set(
   'right',
 ]);
 
-export const VALID_GEAR_KEYS: ReadonlySet<string> = new Set([
-  'teeth',
-  'n',
-  'module',
-  'm',
-  'h',
-  'thickness',
-  'height',
-  'depth',
-  'bore',
-  'internal',
-  'rim',
-  'pressure_angle',
-  'phase',
-  'axis',
-  'anchor',
-  'at',
-  'rot',
-  'color',
-  'material',
-]);
-
-export const VALID_RACK_KEYS: ReadonlySet<string> = new Set([
-  'teeth',
-  'n',
-  'module',
-  'm',
-  'h',
-  'thickness',
-  'height',
-  'depth',
-  'base_h',
-  'pressure_angle',
-  'phase',
-  'at',
-  'rot',
-  'color',
-  'material',
-]);
-
 export const VALID_STRUT_KEYS: ReadonlySet<string> = new Set([
   'from',
   'to',
@@ -113,42 +76,10 @@ export const VALID_STRUT_KEYS: ReadonlySet<string> = new Set([
   'material',
 ]);
 
-export const VALID_SHELL_KEYS: ReadonlySet<string> = new Set([
-  't',
-  'thickness',
-  'open',
-  'floor_t',
-  'ceiling_t',
-  'face_thickness',
-]);
-
-export const VALID_DRAFT_KEYS: ReadonlySet<string> = new Set([
-  'angle',
-  'axis',
-]);
-
-export const VALID_MIRROR_KEYS: ReadonlySet<string> = new Set([
-  'keep',
-  'offset',
-  'rot',
-  'at',
-  'color',
-  'material',
-]);
-
-export const VALID_THREAD_KEYS: ReadonlySet<string> = new Set([
-  'spec',
-  'd',
-  'diameter',
-  'pitch',
-  'p',
-  'length',
-  'len',
-  'l',
-  'internal',
-  'axis',
-  'at',
-]);
+// Derived legacy re-exports (SSoT lives in compiler/specs/*.ts)
+export const VALID_SHELL_KEYS: ReadonlySet<string> = buildCommandKeySet(ENCLOSURE_COMMAND_SPECS.shell);
+export const VALID_HOLE_KEYS: ReadonlySet<string> = buildCommandKeySet(ENCLOSURE_COMMAND_SPECS.hole);
+export const VALID_PIPE_KEYS: ReadonlySet<string> = buildCommandKeySet(HARDWARE_COMMAND_SPECS.pipe);
 
 export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
   'text',
@@ -167,127 +98,8 @@ export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
   'rot',
 ]);
 
-export const VALID_HOLE_KEYS: ReadonlySet<string> = new Set([
-  'd',
-  'diameter',
-  'r',
-  'radius',
-  'thread',
-  'axis',
-  'at',
-  'through',
-  'depth',
-  'cb_d',
-  'cb_depth',
-  'countersink_d',
-  'cs_d',
-  'countersink_angle',
-  'cs_angle',
-  'side',
-]);
-
-export const VALID_LINEAR_PATTERN_KEYS: ReadonlySet<string> = new Set([
-  'count',
-  'step',
-  'separate',
-  'rot',
-  'at',
-  'color',
-  'material',
-]);
-
-export const VALID_CIRCULAR_PATTERN_KEYS: ReadonlySet<string> = new Set([
-  'count',
-  'axis',
-  'angle',
-  'center',
-  'separate',
-  'rot',
-  'at',
-  'color',
-  'material',
-]);
-
-export const VALID_TRANSFORM_KEYS: ReadonlySet<string> = new Set([
-  'rot',
-  'at',
-  'pivot',
-  'color',
-  'material',
-]);
-
-export const VALID_FILLET_KEYS: ReadonlySet<string> = new Set([
-  'r',
-  'radius',
-  'r1',
-  'r2',
-  'edges',
-  'continuity',
-  'corner',
-  'corner_solution',
-  'setback',
-]);
-
-export const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set([
-  'd',
-  'distance',
-  'd1',
-  'd2',
-  'angle',
-  'along',
-  'flip',
-  'edges',
-]);
-
 export const VALID_STUDY_LOAD_KEYS: ReadonlySet<string> = new Set([
   'dir',
-]);
-
-export const VALID_PIPE_KEYS: ReadonlySet<string> = new Set([
-  'path',
-  'r',
-  'radius',
-  'wall',
-  't',
-  'thickness',
-  'corner_r',
-  'bend_r',
-  'smooth',
-  'at',
-  'rot',
-  'color',
-  'material',
-]);
-
-export const VALID_DOME_KEYS: ReadonlySet<string> = new Set([
-  'r',
-  'radius',
-  'h',
-  'height',
-  'cap_height',
-  'rise',
-  'wall',
-  't',
-  'thickness',
-  'angle',
-  'at',
-  'rot',
-  'color',
-  'material',
-]);
-
-export const VALID_ARC_COLLAR_KEYS: ReadonlySet<string> = new Set([
-  'r_in',
-  'r_out',
-  'h',
-  'height',
-  'span',
-  'start',
-  'axis',
-  'at',
-  'rot',
-  'color',
-  'material',
 ]);
 
 export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([

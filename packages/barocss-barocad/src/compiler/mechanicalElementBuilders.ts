@@ -1,6 +1,7 @@
 import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { parseBracketIntInRange as parsePositiveIntInRange, applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import { ISO_FASTENER_DIMS, type IsoFastenerDims, type LoopSegment, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
   evalAngleExpr,
@@ -37,13 +38,6 @@ export const STANDARD_BEARING_ROWS: Readonly<Record<string, BarocadBearingRow>> 
   '6206': Object.freeze({ id: '6206', designation: '6206', bore: 30, outside: 62, width: 16, chamfer: 1.0, daMin: 35, DaMax: 57, raMax: 1.0, source: 'ISO 15:2017 nominal envelope dimensions' }),
 });
 
-const VALID_BEARING_KEYS: ReadonlySet<string> = new Set([
-  'code', 'od', 'id', 'w', 'width', 'chamfer', 'type', 'shaft', 'step', 'against',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SHAFT_KEYS: ReadonlySet<string> = new Set([
-  'steps', 'grooves', 'holes', 'axis', 'chamfer', 'at', 'rot', 'color', 'material',
-]);
 const VALID_BEVEL_GEAR_KEYS: ReadonlySet<string> = new Set([
   'teeth', 'n', 'mate_teeth', 'mate', 'module', 'm', 'face', 'bore',
   'pressure_angle', 'shaft_angle', 'axis', 'at', 'rot', 'color', 'material',
@@ -55,12 +49,6 @@ const VALID_WORM_WHEEL_KEYS: ReadonlySet<string> = new Set([
 const VALID_WORM_KEYS: ReadonlySet<string> = new Set([
   'module', 'm', 'starts', 'length', 'len', 'l', 'wheel', 'd1', 'hand', 'form',
   'bore', 'phase', 'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_BOLT_KEYS: ReadonlySet<string> = new Set([
-  'size', 'length', 'len', 'l', 'head', 'modelled', 'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_NUT_KEYS: ReadonlySet<string> = new Set([
-  'size', 'modelled', 'axis', 'at', 'rot', 'color', 'material',
 ]);
 const VALID_CAM_KEYS: ReadonlySet<string> = new Set([
   'base_r', 'lift', 'h', 'thickness', 'height', 'profile', 'bore',
@@ -161,7 +149,7 @@ function emitBearing(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BEARING_KEYS, 'bearing');
+  assertCommandSpecKeys(kv, 'bearing');
   if (kv.type !== undefined) {
     const bType = (parseQuotedString(kv.type) ?? kv.type).trim().toLowerCase();
     if (bType !== 'ball' && bType !== 'roller' && bType !== 'thrust') {
@@ -331,7 +319,7 @@ function emitShaft(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SHAFT_KEYS, 'shaft');
+  assertCommandSpecKeys(kv, 'shaft');
   const steps = parseShaftSteps(kv.steps, env);
   attachShaftGrooves(steps, kv.grooves, env);
   const holes = parseShaftHoles(kv.holes, env);
@@ -651,7 +639,7 @@ function emitBolt(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BOLT_KEYS, 'bolt');
+  assertCommandSpecKeys(kv, 'bolt');
   const { size } = parseIsoFastener(kv.size, 'bolt');
   const lenRaw = kv.length ?? kv.len ?? kv.l;
   if (lenRaw === undefined) throw new Error('bolt requires length=<mm>');
@@ -693,7 +681,7 @@ function emitNut(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_NUT_KEYS, 'nut');
+  assertCommandSpecKeys(kv, 'nut');
   const { size } = parseIsoFastener(kv.size, 'nut');
   const modelled = parseStrictBool(kv.modelled, 'modelled', false);
   const axis = parseAxisOpt(kv.axis, 'nut');

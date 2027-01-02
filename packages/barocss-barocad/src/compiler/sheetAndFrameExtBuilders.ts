@@ -17,7 +17,6 @@ import {
 } from './enclosureJoineryBuilders.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -206,17 +205,6 @@ function parseFrameAttachmentHeader(
   return { id: m[1], targetId: m[2], rest: m[3].trim() };
 }
 
-const VALID_TSLOT_KEYS = new Set(['path', 'segments', 'size', 'cells', 'open_slots', 'opening', 'lip', 'undercut', 'depth', 'bore', 'corner', 'closed', 'at', 'rot', 'color', 'material']);
-const VALID_SHEET_JOG_KEYS = new Set(['edge', 'offset', 'len', 'length', 'angle', 'r', 'bend_r', 'dir', 'as']);
-const VALID_SHEET_GUSSET_KEYS = new Set(['w', 'leg1', 'leg2', 'profile', 'stamped', 'count', 'spacing', 'offset', 'face', 'as']);
-const VALID_SHEET_EXTRUDED_HOLE_KEYS = new Set(['d', 'h', 'wall', 'flare', 'count', 'spacing', 'angle', 'dir', 'at', 'face', 'as']);
-const VALID_SHEET_LANCE_TAB_KEYS = new Set(['len', 'w', 'bend_angle', 'hole_d', 'angle', 'dir', 'at', 'face', 'as']);
-const VALID_SHEET_BRIDGE_LANCE_KEYS = new Set(['len', 'w', 'h', 'leg_angle', 'count', 'spacing', 'angle', 'dir', 'at', 'face', 'as']);
-const VALID_SHEET_PATH_FLANGE_KEYS = new Set(['from', 'path', 'closed', 'side', 'dir', 'width', 'len', 'length', 'angle', 't', 'thickness', 'r', 'bend_r', 'k', 'corner_r', 'measure', 'position', 'at', 'rot', 'color', 'material']);
-const VALID_FRAME_CLAMP_KEYS = new Set(['member', 'face', 'center', 'at', 'style', 'tube_d', 'band_w', 't', 'ear_len', 'bolt_d', 'standoff', 'angle', 'join', 'color', 'material']);
-const VALID_FRAME_LUG_KEYS = new Set(['member', 'face', 'center', 'at', 'style', 'w', 'h', 't', 'hole_d', 'clevis_gap', 'angle', 'join', 'color', 'material']);
-const VALID_FRAME_SPLICE_KEYS = new Set(['member', 'face', 'center', 'at', 'len', 'w', 't', 'chamfer', 'bolt_d', 'bolts_per_side', 'rows', 'seam_span', 'pitch', 'row_gauge', 'angle', 'join', 'color', 'material']);
-
 /**
  * Compiles sheet-metal forming/flange and frame attachment DSL statements into native `@barocss/cad-model` nodes.
  */
@@ -234,7 +222,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const id = head.id;
     assertUniqueId(id, localBodies, 'tslot');
     const kv = parseKvArgs(head.afterIdSpaced);
-    assertAllowedKvKeys(kv, VALID_TSLOT_KEYS, 'tslot');
+    assertCommandSpecKeys(kv, 'tslot');
     const points = parsePointList3D(kv.path, env, 'tslot');
     const closed = kv.closed !== undefined ? parseStrictBool(kv.closed, 'tslot closed', false) : false;
     const rawSegs = parseSegmentList(kv.segments, points.length, closed, 'tslot');
@@ -282,7 +270,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_jog`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_JOG_KEYS, 'sheet_jog');
+    assertCommandSpecKeys(kv, 'sheet_jog');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     if (!kv.edge) throw new Error('sheet_jog requires edge=<front|back|left|right|name>');
     const offset = kv.offset !== undefined ? parseStrictPositiveLength(kv.offset, env, 'sheet_jog offset') : undefined;
@@ -453,7 +441,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_gusset`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_GUSSET_KEYS, 'sheet_gusset');
+    assertCommandSpecKeys(kv, 'sheet_gusset');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const width = parseStrictPositiveLength(kv.w, env, 'sheet_gusset w');
     const leg1 = parseStrictPositiveLength(kv.leg1, env, 'sheet_gusset leg1');
@@ -493,7 +481,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_extruded_hole`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_EXTRUDED_HOLE_KEYS, 'sheet_extruded_hole');
+    assertCommandSpecKeys(kv, 'sheet_extruded_hole');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const innerDiameter = parseStrictPositiveLength(kv.d, env, 'sheet_extruded_hole d');
     const height = parseStrictPositiveLength(kv.h, env, 'sheet_extruded_hole h');
@@ -575,7 +563,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_lance_tab`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_LANCE_TAB_KEYS, 'sheet_lance_tab');
+    assertCommandSpecKeys(kv, 'sheet_lance_tab');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const length = parseStrictPositiveLength(kv.len, env, 'sheet_lance_tab len');
     const width = parseStrictPositiveLength(kv.w, env, 'sheet_lance_tab w');
@@ -616,7 +604,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in sheet_bridge_lance`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SHEET_BRIDGE_LANCE_KEYS, 'sheet_bridge_lance');
+    assertCommandSpecKeys(kv, 'sheet_bridge_lance');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const length = parseStrictPositiveLength(kv.len, env, 'sheet_bridge_lance len');
     const width = parseStrictPositiveLength(kv.w, env, 'sheet_bridge_lance w');
@@ -754,7 +742,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const id = head.id;
     assertUniqueId(id, localBodies, 'sheet_path_flange');
     const kv = parseKvArgs(head.afterIdSpaced);
-    assertAllowedKvKeys(kv, VALID_SHEET_PATH_FLANGE_KEYS, 'sheet_path_flange');
+    assertCommandSpecKeys(kv, 'sheet_path_flange');
     if ((kv.from !== undefined) === (kv.path !== undefined)) {
       throw new Error('sheet_path_flange requires exactly one of from=<sketchId> or path=[[x1,y1],...]');
     }
@@ -825,7 +813,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_clamp`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FRAME_CLAMP_KEYS, 'frame_clamp');
+    assertCommandSpecKeys(kv, 'frame_clamp');
     const style = kv.style ? unquoteStr(kv.style).toLowerCase() : undefined;
     if (style !== undefined && style !== 'u-strap' && style !== 'p-clip') {
       throw new Error(`Invalid frame_clamp style "${kv.style}" (expected u-strap | p-clip)`);
@@ -869,7 +857,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_lug`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FRAME_LUG_KEYS, 'frame_lug');
+    assertCommandSpecKeys(kv, 'frame_lug');
     const style = kv.style ? unquoteStr(kv.style).toLowerCase() : undefined;
     if (style !== undefined && style !== 'single' && style !== 'clevis') {
       throw new Error(`Invalid frame_lug style "${kv.style}" (expected single | clevis)`);
@@ -911,7 +899,7 @@ export function tryEmitSheetAndFrameExtStatement(
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown target "${targetId}" in frame_splice`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_FRAME_SPLICE_KEYS, 'frame_splice');
+    assertCommandSpecKeys(kv, 'frame_splice');
     const length = parseStrictPositiveLength(kv.len, env, 'frame_splice len');
     const width = parseStrictPositiveLength(kv.w, env, 'frame_splice w');
     const thickness = parseStrictPositiveLength(kv.t, env, 'frame_splice t');

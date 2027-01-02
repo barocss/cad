@@ -4,7 +4,7 @@ import { emitProbeAndPush, splitTargetAndAsAlias } from './builderSharedHelpers.
 import type { ConnectorRow, ConnectorSection } from '@barocss/cad';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
-import { assertAllowedKvKeys, dot3, evalAngleExpr, evalLengthExpr, evalScalarExpr, parseAngleVec3, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
+import { dot3, evalAngleExpr, evalLengthExpr, evalScalarExpr, parseAngleVec3, parseIdent, parseKvArgs, parseQuotedString, parseStrictBool, parseVec3, splitTopLevelCommas } from './parseHelpers.js';
 import { SHEET_DIR_VECTORS } from './sheetEdgeFrame.js';
 import { resolveCylinderFaceOnTarget, resolveDogboneEdges } from './semanticRefHelpers.js';
 import { evaluateFaceSelectorDsl, isFaceSelectorDsl } from './selectorDsl.js';
@@ -301,15 +301,6 @@ function registerOrVerifyConnectorRow(connectorRowsMap: Map<string, BarocadConne
   return row;
 }
 
-const VALID_CONNECTOR_OPENING_KEYS = new Set(['w', 'h', 'depth', 'shape', 'r', 'body_w', 'body_h', 'body_len', 'body_shape', 'body_r', 'keepout_margin', 'keepout_depth', 'name', 'row', 'at', 'rot', 'face', 'as']);
-const VALID_CONNECTOR_BODY_KEYS = new Set(['opening', 'at', 'rot', 'color', 'material']);
-const VALID_PANEL_CUTOUT_KEYS = new Set(['style', 'd', 'flat', 'key_w', 'key_d', 'mount_d', 'mount_spacing', 'depth', 'angle', 'at', 'face', 'as']);
-const VALID_KEYHOLE_SLOT_KEYS = new Set(['style', 'head_d', 'neck_w', 'len', 'depth', 'ledge', 'angle', 'at', 'face', 'as']);
-const VALID_CAPTIVE_NUT_KEYS = new Set(['entry', 'af', 'nut_d', 'bolt_d', 'seat', 'len', 'depth', 'angle', 'at', 'face', 'as']);
-const VALID_CRUSH_RIB_KEYS = new Set(['count', 'profile', 'h', 'w', 'lead_in', 'len', 'offset', 'angle', 'end', 'face', 'as']);
-const VALID_DOGBONE_KEYS = new Set(['bit_d', 'style', 'edges', 'edge', 'faces', 'flip', 'as']);
-const VALID_TAB_AND_SLOT_KEYS = new Set(['edge', 'face', 'len', 'h', 'count', 'pitch', 'offset', 'clearance', 'through', 'depth', 'as']);
-
 /**
  * Compiles enclosure, joinery, and T-slot DSL statements into native `@barocss/cad-model` nodes.
  */
@@ -362,7 +353,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in connector_opening`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CONNECTOR_OPENING_KEYS, 'connector_opening');
+    assertCommandSpecKeys(kv, 'connector_opening');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const w = parseStrictPositiveLength(kv.w, env, 'connector_opening w');
     const h = parseStrictPositiveLength(kv.h, env, 'connector_opening h');
@@ -458,7 +449,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const id = head.id;
     assertUniqueId(id, localBodies, 'connector_body');
     const kv = parseKvArgs(head.afterIdSpaced);
-    assertAllowedKvKeys(kv, VALID_CONNECTOR_BODY_KEYS, 'connector_body');
+    assertCommandSpecKeys(kv, 'connector_body');
     const openingId = parseIdent(kv.opening);
     if (!openingId) throw new Error('connector_body requires opening=<openingBodyId>');
     const openingRec = localBodies.get(openingId);
@@ -497,7 +488,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in panel_cutout`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_PANEL_CUTOUT_KEYS, 'panel_cutout');
+    assertCommandSpecKeys(kv, 'panel_cutout');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const style = kv.style ? unquoteStr(kv.style).toLowerCase() : 'double-d';
     if (style !== 'double-d' && style !== 'd-flat' && style !== 'keyed') {
@@ -539,7 +530,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in keyhole_slot`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_KEYHOLE_SLOT_KEYS, 'keyhole_slot');
+    assertCommandSpecKeys(kv, 'keyhole_slot');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const style = kv.style ? unquoteStr(kv.style).toLowerCase() : 'through';
     if (style !== 'through' && style !== 'stepped') {
@@ -580,7 +571,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in captive_nut_slot`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CAPTIVE_NUT_KEYS, 'captive_nut_slot');
+    assertCommandSpecKeys(kv, 'captive_nut_slot');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const entry = kv.entry ? unquoteStr(kv.entry).toLowerCase() : 'top';
     if (entry !== 'top' && entry !== 'side') {
@@ -660,7 +651,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in crush_rib`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CRUSH_RIB_KEYS, 'crush_rib');
+    assertCommandSpecKeys(kv, 'crush_rib');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const profile = kv.profile ? unquoteStr(kv.profile).toLowerCase() : undefined;
     if (profile !== undefined && profile !== 'pointed' && profile !== 'flat') {
@@ -702,7 +693,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in dogbone`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_DOGBONE_KEYS, 'dogbone');
+    assertCommandSpecKeys(kv, 'dogbone');
     const outId = parseOptionalAsId(kv, aliasId, targetId, localBodies);
     const bitDiameter = parseStrictPositiveLength(kv.bit_d, env, 'dogbone bit_d');
     const style = kv.style ? unquoteStr(kv.style).toLowerCase() : undefined;
@@ -788,7 +779,7 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     if (!plateA || plateA.consumed) throw new Error(`Unknown body "${aId}" in tab_and_slot`);
     if (!plateB || plateB.consumed) throw new Error(`Unknown body "${bId}" in tab_and_slot`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_TAB_AND_SLOT_KEYS, 'tab_and_slot');
+    assertCommandSpecKeys(kv, 'tab_and_slot');
     const outId = parseOptionalAsId(kv, aliasId, aId, localBodies);
     const length = parseStrictPositiveLength(kv.len, env, 'tab_and_slot len');
     const height = parseStrictPositiveLength(kv.h, env, 'tab_and_slot h');
