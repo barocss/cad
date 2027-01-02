@@ -25,7 +25,7 @@ extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [pivot=...
 sweep <id> profile=<sId> path=<pId> [guide=<gId>] [smooth=true] [twist=<deg>] [scale=<e>] | loft <id> from [<s1>,<s2>,...] [smooth=true] [start_continuity=...] [end_continuity=...] [guide=...|guides=...]
 box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y|z] [anchor=center|base]  # solids accept [at=...] [rot=...] [color=...] [material=...]
 sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | torus <id> R=<e> r=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
-strut <id> from=[x,y,z] to=[x,y,z] {r=<e>|size=[w,h]} [wall=<t>] | bellows <id> r_base=<e> r_tip=<e> ribs=<n> {length=<e>|path=[...]} [wall=<t> amplitude=<e> profile=...]
+strut <id> from=[x,y,z] to=[x,y,z] {r=<e>|size=[w,h]} [wall=<t>] | bellows <id> r_base=<e> r_tip=<e> ribs=<n> {length=<e>|path=<sId>} [wall=<t> amplitude=<e> profile=...]
 emboss|engrave <targetId> text="<str>" [depth=<e> size=<e> face=<sel> at=[u,v] mode=solid|decal rot=<deg> arc_r=<e> arc_start=<deg> clockwise=true axis=x|y|z]
 scale_ticks <targetId> [face=curved|conical|planar side=...] count=<n> [major_every=<m> r=<e> h=<e> width=<e> depth=<e> mode=decal|engrave axis=x|y|z start=<deg> span=<deg> clockwise=true]
   [labels=... label_every=<n> label_size=<e> label_min=<e> label_max=<e> label_decimals=<n> label_orientation=... label_up=... label_r=<e>]

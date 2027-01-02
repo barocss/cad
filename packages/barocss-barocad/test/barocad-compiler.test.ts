@@ -848,9 +848,12 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   assert.equal(hasStatementRegexDispatch('const head = parseCommandHead(text);'), false);
 
   const hasScatteredValidKeySet = (s: string): boolean =>
-    /\bconst\s+VALID_[A-Z0-9_]*KEYS\b[^=\n]*=\s*(?:new\s+Set\s*\(|makeKeySet\s*\()/.test(s) ||
+    /\bconst\s+VALID_[A-Z0-9_]*KEYS\b[^=\n]*=\s*(?:new\s+Set(?:\s*<[^>]*>)?\s*\(|makeKeySet\s*\(|\{)/.test(s) ||
     /\bassertAllowedKvKeys\s*\(/.test(s);
   assert.equal(hasScatteredValidKeySet('const VALID_FOO_KEYS = new Set(["a"]);'), true);
+  assert.equal(hasScatteredValidKeySet('const VALID_FOO_KEYS = new Set<string>(["a"]);'), true);
+  assert.equal(hasScatteredValidKeySet('const VALID_FOO_KEYS = makeKeySet(["a"]);'), true);
+  assert.equal(hasScatteredValidKeySet('const VALID_KEYS = { foo: new Set(["a"]) };'), true);
   assert.equal(hasScatteredValidKeySet('assertAllowedKvKeys(kv, s, "foo");'), true);
   assert.equal(hasScatteredValidKeySet('export const VALID_HOLE_KEYS = buildCommandKeySet(SPEC);'), false);
   assert.equal(hasScatteredValidKeySet('assertCommandSpecKeys(kv, "foo");'), false);

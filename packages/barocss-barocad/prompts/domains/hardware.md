@@ -16,7 +16,7 @@ belt <id> wheels=[<w1>,<w2>] [rounding=whole|even]
 coupling <id> bore=[d1,d2] od=<e> len=<e> [step=<e>] [type="..." part_number="..." supplier="..."]
 keyway <targetId> w=<e> depth=<e> [t2=<e>] [face=...] [angle=<deg>] [as <id>]
 spring <id> [type=compression|extension|torsion] wire=<e> d=<e> coils=<N> [pitch=<e>|free_len=<e>] [hand=right|left]
-  [ends=open|closed|closed-ground] [hooks=machine-loop|crossover] [initial_tension=<e> legs=[l1,l2] G=<e> E=<e> load=<e> moment=<e> G_est=<e> E_est=<e>]
+  [ends=open|closed|closed-ground] [hooks=machine-loop|crossover] [initial_tension=<e> legs=[l1,l2] G=<e> E=<e> load=<e> moment=<e> G_est=true|false E_est=true|false]
 bearing <id> [code="608"|od=<e> id=<e> w=<e>] [chamfer=<e>] [type=ball|roller|thrust] [shaft=<sId> step=<1..N> against=start|end]
 shaft <id> steps=[[d1,l1],...] [grooves=[[step,d,w,at],...]] [holes=[[d,at,angle?],...]] [chamfer=<e>] [axis=x|y|z]
 ratchet_wheel <id> od=<e> teeth=<N> tooth_d=<e> t=<e> [tip_land=<e> rake=<deg> bore=<e> kw_w=<e> kw_d=<e>]
@@ -26,7 +26,7 @@ shaft_collar <id> bore=<e> od=<e> w=<e> [style=split-clamp slit_w=<e> screw_d=<e
 retaining_ring <id> shaft=<sId> groove=<1..N> {t=<e> od=<e>|row="<id>"} [shaft_d=<e> groove_d=<e> groove_w=<e>]
 pin <id> shaft=<sId> hole=<1..N> [d=<e> len=<e> fit=...]
 oring <id> gland=<gId>
-oring_gland <targetId> type=piston|rod|face [ring_id=<e> ring_cs=<e>|ring="<id>"|dash="<id>"] d=<grooveDia> w=<e>
+oring_gland <targetId> type=piston|rod|face [ring_id=<e> ring_cs=<e> [dash="<id>"]|ring="<id>"] d=<grooveDia> w=<e>
   [at=<e> seal=<e>|depth=<e> center=[x,y,z]] [seal_class="..." groove_class="..."] [face=...] [as <id>]
 bolt <id> size="M3..M20" length=<e> [head=hex|socket|button] [modelled=true|false] [axis=x|y|z]
 nut <id> size="M3..M20" [modelled=true|false] [axis=x|y|z]
