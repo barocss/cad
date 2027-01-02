@@ -329,45 +329,45 @@ export function tryEmitSheetMetalStatement(
   if (head.verb === 'sheet' && head.id !== undefined) {
     const tail = parsePrepositionIdTail(head.afterId ?? '', 'from');
     if (tail) {
-    const id = head.id;
-    const skName = tail.refId;
-    const rest = tail.rest;
-    if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
-    const skRec = sketches.get(skName);
-    if (!skRec || skRec.isPath) {
-      throw new Error(`sheet "${id}" requires a closed sketch "${skName}"`);
-    }
-    const kv = parseKvArgs(rest);
-    assertCommandSpecKeys(kv, 'sheet');
-    const tRaw = kv.t ?? kv.thickness;
-    if (tRaw === undefined) throw new Error('sheet requires thickness t=<mm>');
-    const thickness = evalLengthExpr(tRaw, env, 'sheet t');
-    if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('sheet t must be > 0 mm');
-    const rRaw = kv.r ?? kv.bend_r;
-    const bendRadius = rRaw !== undefined ? evalLengthExpr(rRaw, env, 'sheet r') : thickness;
-    if (!Number.isFinite(bendRadius) || bendRadius <= 0) throw new Error('sheet r must be > 0 mm');
-    const kFactor = kv.k !== undefined ? evalScalarExpr(kv.k, env, 'sheet k') : 0.5;
-    if (!Number.isFinite(kFactor) || kFactor <= 0 || kFactor >= 1) {
-      throw new Error('sheet k (K-factor) must be strictly between 0 and 1');
-    }
-    const reverse = parseStrictBool(kv.reverse, 'reverse', false);
-    const skIdx = ctx.pushNode(skRec.profileNode);
-    const sheetIdx = ctx.pushNode({
-      kind: 'sheet-base',
-      sketch: skIdx,
-      thickness,
-      bendRadius,
-      kFactor,
-      ...(reverse ? { reverse: true } : {}),
-    });
-    const finalIdx = ctx.applyTransforms(
-      sheetIdx,
-      parseAngleVec3(kv.rot, env, [0, 0, 0], 'sheet rot'),
-      parseVec3(kv.at, env, [0, 0, 0], 'length', 'sheet at'),
-    );
-    const look = ctx.resolveAppearance(kv, scope);
-    localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sheetIdx, color: look.color, material: look.material });
-    return true;
+      const id = head.id;
+      const skName = tail.refId;
+      const rest = tail.rest;
+      if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
+      const skRec = sketches.get(skName);
+      if (!skRec || skRec.isPath) {
+        throw new Error(`sheet "${id}" requires a closed sketch "${skName}"`);
+      }
+      const kv = parseKvArgs(rest);
+      assertCommandSpecKeys(kv, 'sheet');
+      const tRaw = kv.t ?? kv.thickness;
+      if (tRaw === undefined) throw new Error('sheet requires thickness t=<mm>');
+      const thickness = evalLengthExpr(tRaw, env, 'sheet t');
+      if (!Number.isFinite(thickness) || thickness <= 0) throw new Error('sheet t must be > 0 mm');
+      const rRaw = kv.r ?? kv.bend_r;
+      const bendRadius = rRaw !== undefined ? evalLengthExpr(rRaw, env, 'sheet r') : thickness;
+      if (!Number.isFinite(bendRadius) || bendRadius <= 0) throw new Error('sheet r must be > 0 mm');
+      const kFactor = kv.k !== undefined ? evalScalarExpr(kv.k, env, 'sheet k') : 0.5;
+      if (!Number.isFinite(kFactor) || kFactor <= 0 || kFactor >= 1) {
+        throw new Error('sheet k (K-factor) must be strictly between 0 and 1');
+      }
+      const reverse = parseStrictBool(kv.reverse, 'reverse', false);
+      const skIdx = ctx.pushNode(skRec.profileNode);
+      const sheetIdx = ctx.pushNode({
+        kind: 'sheet-base',
+        sketch: skIdx,
+        thickness,
+        bendRadius,
+        kFactor,
+        ...(reverse ? { reverse: true } : {}),
+      });
+      const finalIdx = ctx.applyTransforms(
+        sheetIdx,
+        parseAngleVec3(kv.rot, env, [0, 0, 0], 'sheet rot'),
+        parseVec3(kv.at, env, [0, 0, 0], 'length', 'sheet at'),
+      );
+      const look = ctx.resolveAppearance(kv, scope);
+      localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sheetIdx, color: look.color, material: look.material });
+      return true;
     }
   }
 

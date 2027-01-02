@@ -1,3 +1,4 @@
+import { parseCommandHead } from './astDispatch.js';
 import {
   type DocPlane,
   type LoopSegment,
@@ -552,14 +553,16 @@ export function tryHandleSketchRegionStatement(
 
   if (/^(union_2d|subtract_2d)\b/i.test(text)) {
     const sk = ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, text.split(/\s+/)[0]);
-    const opM = text.match(/^(union_2d|subtract_2d)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!opM) throw new Error('union_2d / subtract_2d requires a shape (circle | rect | slot | ellipse | ngon | polygon)');
-    const op = opM[1].toLowerCase() === 'union_2d' ? 'union' : 'subtract';
+    const head = parseCommandHead(text);
+    if ((head.verb !== 'union_2d' && head.verb !== 'subtract_2d') || head.id === undefined) {
+      throw new Error('union_2d / subtract_2d requires a shape (circle | rect | slot | ellipse | ngon | polygon)');
+    }
+    const op = head.verb === 'union_2d' ? 'union' : 'subtract';
     const segsA = sketchNodeToClosedLoopSegments(sk.profileNode);
     const holesA = sk.profileNode.profile === 'loop' || sk.profileNode.profile === 'polygon' || sk.profileNode.profile === 'rectangle' || sk.profileNode.profile === 'circle'
       ? (sk.profileNode.holes ?? [])
       : [];
-    const segsB = buildHoleLoopFromShape(opM[2], opM[3].trim(), env, activeSketch.plane);
+    const segsB = buildHoleLoopFromShape(head.id, (head.afterId ?? '').trim(), env, activeSketch.plane);
     sk.profileNode = booleanLoopPair(segsA, holesA, segsB, op, activeSketch.plane);
     sk.analyticSpec = undefined;
     activeSketch.cornerVertexMap = undefined;

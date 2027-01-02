@@ -1,3 +1,4 @@
+import { parseCommandHead, parseQuotedArgHead } from './astDispatch.js';
 import { suggestClosestIdentifier } from './diagnostics.js';
 import { cloneEnvWithSymbols, getOrAttachEnvSymbols } from '../expr.js';
 import type { BarocadAnchorSpec, BarocadCalloutSpec } from '../types.js';
@@ -96,14 +97,15 @@ export function parseAnchorLine(
   existingInScope: ReadonlyMap<string, BarocadAnchorSpec>,
   scope?: AnchorLookupScope,
 ): { readonly name: string; readonly def: BarocadAnchorSpec } {
-  const m = text.match(/^anchor\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) {
+  const head = parseCommandHead(text);
+  if (head.verb !== 'anchor' || head.id === undefined) {
     const idErr = diagnoseStatementIdentifierError(text);
     throw new Error(
       idErr ?? `Invalid anchor syntax "${text}" (expected anchor <name> at=[x,y,z] [dir=[dx,dy,dz]])`,
     );
   }
-  const [, name, rest] = m;
+  const name = head.id;
+  const rest = head.afterId ?? '';
   if (existingInScope.has(name)) {
     throw new Error(`Duplicate anchor "${name}" in the same scope`);
   }
@@ -170,13 +172,13 @@ export function tryEmitCalloutStatement(
   calloutsOut: BarocadCalloutSpec[] | undefined,
 ): boolean {
   if (!/^callout\b/i.test(text)) return false;
-  const m = text.match(/^callout\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')(?:\s+(.*)|$)$/i);
-  if (!m) {
+  const quoted = parseQuotedArgHead(text, 'callout');
+  if (!quoted) {
     throw new Error(`Invalid callout syntax "${text}" (expected callout "<label>" at=[x,y,z]|<anchor> [offset=[dx,dy,dz]] [color="#hex"])`);
   }
-  const rawLabel = (m[1] ?? m[2] ?? '').replace(/\\(["'\\])/g, '$1').trim();
+  const rawLabel = quoted.inner.replace(/\\(["'\\])/g, '$1').trim();
   if (!rawLabel) throw new Error('callout label must not be empty');
-  const kv = parseKvArgs(m[3]);
+  const kv = parseKvArgs(quoted.after.trim());
   assertAllowedKvKeys(kv, VALID_CALLOUT_KEYS, 'callout');
   if (kv.at === undefined) throw new Error(`callout "${rawLabel}" requires at=[x,y,z]|<anchor>`);
   const lookup: AnchorLookupScope = { anchors: globalAnchors, localAnchors };

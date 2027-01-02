@@ -1,3 +1,4 @@
+import { parsePlaceHead } from './astDispatch.js';
 import { measureEmittedTargetStructuralFootprint } from './textHostFaceHelper.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
@@ -232,14 +233,14 @@ function parsePlaceOnTarget(targetToken: string): PlaceOnSpec {
  */
 export function parsePlaceLine(lineNo: number, text: string): PlaceStatement | null {
   if (!/^place\b/i.test(text)) return null;
-  const m = text.match(/^place\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?(?:\s+(.*))?$/i);
-  if (!m) {
+  const parsed = parsePlaceHead(text);
+  if (!parsed) {
     const idErr = diagnoseStatementIdentifierError(text);
     throw new Error(idErr ?? `Invalid place syntax "${text}" (expected place <partOrSubasm> [as <alias>] ...)`);
   }
-  const [, partName, leadingAlias, rawRest] = m;
+  const { partName, leadingAlias } = parsed;
   let alias = leadingAlias;
-  let kvSource = rawRest?.trim() ?? '';
+  let kvSource = parsed.rest;
 
   if (kvSource) {
     const asHits = findTopLevelAsClauses(kvSource);

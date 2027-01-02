@@ -1,4 +1,11 @@
 import {
+  findKvDatumValueSpan,
+  parseCommandHead,
+  parseDirectiveHead,
+  parseMirrorDatumRef,
+  parsePrepositionIdTail,
+} from './astDispatch.js';
+import {
   assertAllowedKvKeys,
   evalLengthExpr,
   parseKvArgs,
@@ -16,11 +23,6 @@ import type { ScopedMateLine, SourceLine, TourBlock } from './types.js';
 
 const DATUM_LINE_RE = /^datum\b/i;
 const DATUM_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const SKETCH_ON_RE = /^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
-const SECTION_LINE_RE = /^section(?:\s*=\s*|\s+)([^\s]+)(.*)$/i;
-const CUTAWAY_PLANE_RE = /(\bplane\s*=\s*)([^\s]+)/i;
-const MATE_AXIS_RE = /(\baxis\s*=\s*)([^\s]+)/i;
-const MIRROR_PLANE_RE = /^(mirror\s+[A-Za-z_][A-Za-z0-9_]*\s+(?:from\s+)?[A-Za-z_][A-Za-z0-9_]*\s+(?:across|plane=)\s*)([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i;
 
 const RESERVED_DATUM_NAMES: ReadonlySet<string> = new Set([
   '__proto__',
@@ -371,12 +373,15 @@ export function rewriteSketchDatumRefs(
   if (datums.size === 0) return [...lines];
   const out: SourceLine[] = [];
   for (const line of lines) {
-    const m = line.text.match(SKETCH_ON_RE);
-    if (!m) {
+    const head = parseCommandHead(line.text);
+    const onTail = head.verb === 'sketch' && head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'on') : null;
+    if (!onTail || head.id === undefined) {
       out.push(line);
       continue;
     }
-    const [, id, target, restRaw] = m;
+    const id = head.id;
+    const target = onTail.refId;
+    const restRaw = onTail.rest;
     const datum = datums.get(target);
     if (!datum) {
       out.push(line);
@@ -407,12 +412,12 @@ export function rewriteCutawayDatumRefs(
   if (datums.size === 0) return [...lines];
   const out: SourceLine[] = [];
   for (const line of lines) {
-    const pm = line.text.match(CUTAWAY_PLANE_RE);
-    if (!pm) {
+    const span = findKvDatumValueSpan(line.text, 'plane');
+    if (!span) {
       out.push(line);
       continue;
     }
-    const target = datumStripQuotes(pm[2]);
+    const target = datumStripQuotes(span.rawValue);
     const datum = datums.get(target);
     if (!datum) {
       out.push(line);
@@ -431,7 +436,7 @@ export function rewriteCutawayDatumRefs(
       continue;
     }
     const normalAxis = PLANE_OFFSET_KEY[datum.plane];
-    const replaced = line.text.replace(CUTAWAY_PLANE_RE, `$1${normalAxis} offset=${datumFmtNum(datum.offset)}`);
+    const replaced = `${line.text.slice(0, span.valStart)}${normalAxis} offset=${datumFmtNum(datum.offset)}${line.text.slice(span.valEnd)}`;
     out.push({ ...line, text: replaced });
   }
   return out;
@@ -446,12 +451,15 @@ function rewriteSectionDatumLines(
   if (datums.size === 0) return [...lines];
   const out: SourceLine[] = [];
   for (const line of lines) {
-    const sm = line.text.match(SECTION_LINE_RE);
-    if (!sm) {
+    const dir = parseDirectiveHead(line.text);
+    if (!dir || dir.key !== 'section') {
       out.push(line);
       continue;
     }
-    const target = datumStripQuotes(sm[1]);
+    const wsIdx = dir.rest.search(/\s/);
+    const rawTarget = wsIdx < 0 ? dir.rest : dir.rest.slice(0, wsIdx);
+    const tail = wsIdx < 0 ? '' : dir.rest.slice(wsIdx);
+    const target = datumStripQuotes(rawTarget);
     const datum = datums.get(target);
     if (!datum) {
       out.push(line);
@@ -462,7 +470,6 @@ function rewriteSectionDatumLines(
       out.push(line);
       continue;
     }
-    const tail = sm[2];
     const kv = parseKvArgs(tail);
     if (kv.offset !== undefined) {
       errors.push(`Line ${line.lineNo}: ${contextLabel} "${target}" cannot also specify offset=`);
@@ -517,12 +524,12 @@ export function rewriteMirrorDatumRefs(
   if (datums.size === 0) return [...lines];
   const out: SourceLine[] = [];
   for (const line of lines) {
-    const m = line.text.match(MIRROR_PLANE_RE);
-    if (!m) {
+    const ref = parseMirrorDatumRef(line.text);
+    if (!ref) {
       out.push(line);
       continue;
     }
-    const [, prefix, target, tail] = m;
+    const { prefix, target, tail } = ref;
     const datum = datums.get(target);
     if (!datum) {
       out.push(line);
@@ -560,12 +567,12 @@ export function rewriteMateAxisDatumRefs(
   if (datums.size === 0) return [...rawMateLines];
   const out: ScopedMateLine[] = [];
   for (const line of rawMateLines) {
-    const am = line.text.match(MATE_AXIS_RE);
-    if (!am) {
+    const span = findKvDatumValueSpan(line.text, 'axis');
+    if (!span) {
       out.push(line);
       continue;
     }
-    const target = datumStripQuotes(am[2]);
+    const target = datumStripQuotes(span.rawValue);
     const datum = datums.get(target);
     if (!datum) {
       out.push(line);
@@ -577,7 +584,7 @@ export function rewriteMateAxisDatumRefs(
       continue;
     }
     const hasExplicitAt = /\bat\s*=/i.test(line.text);
-    const replaced = line.text.replace(MATE_AXIS_RE, `$1${datum.axis}`);
+    const replaced = `${line.text.slice(0, span.valStart)}${datum.axis}${line.text.slice(span.valEnd)}`;
     const atSuffix = hasExplicitAt
       ? ''
       : ` at=[${datumFmtNum(datum.at[0])}, ${datumFmtNum(datum.at[1])}, ${datumFmtNum(datum.at[2])}]`;

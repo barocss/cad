@@ -1,3 +1,4 @@
+import { parseCommandHead, parseRepeatHeaderParts } from './astDispatch.js';
 import { matMul3 as mulMat3, buildStrutXAxis, cross3 } from '../sharedHelpers.js';
 import { extractKernelErrorInfo } from './diagnosticGeometryRefusal.js';
 import { suggestClosestIdentifier } from './diagnostics.js';
@@ -69,10 +70,11 @@ const DASH_IDENT_KEYWORDS = new Set(['material', 'study', 'mate']);
  * returning a targeted diagnostic message instead of falling through to `Unrecognized statement`.
  */
 export function diagnoseStatementIdentifierError(text: string): string | null {
-  const m = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+(.*))?$/);
-  if (!m) return null;
-  const kw = m[1].toLowerCase();
-  const rest = (m[2] ?? '').trim();
+  const head = parseCommandHead(text);
+  if (!head.verb) return null;
+  if (!head.rest && text.trim().length !== head.verb.length) return null;
+  const kw = head.verb;
+  const rest = head.rest;
   const isStrict = STRICT_IDENT_KEYWORDS.has(kw);
   const isDash = DASH_IDENT_KEYWORDS.has(kw);
   if (!isStrict && !isDash) return null;
@@ -872,22 +874,20 @@ export function buildSketchPlane(
 }
 
 export function parseRepeatHeader(text: string, lineNo: number): Omit<RepeatBlock, 'places'> {
-  const ptsMatch = text.match(/^repeat\s+(?:points\s+)?(at\s*=\s*.+?):\s*$/i);
-  if (ptsMatch) {
-    const kv = parseKvArgs(ptsMatch[1]);
+  const parsed = parseRepeatHeaderParts(text);
+  if (!parsed) {
+    throw new Error(
+      `Invalid repeat syntax "${text}" (expected "repeat <count> circular ...", "repeat <count> linear step=[dx,dy,dz]:", or "repeat at=[[x,y,z], ...]:")`,
+    );
+  }
+  if (parsed.kind === 'points') {
+    const kv = parseKvArgs(parsed.kvSource);
     for (const key of Object.keys(kv)) {
       if (key !== 'at') throw new Error(`Unknown option "${key}" on repeat at=...`);
     }
     return { kind: 'repeat', lineNo, countRaw: '0', mode: 'points', kv };
   }
-  const m = text.match(/^repeat\s+(.+?)\s+(circular|linear)\b(.*):\s*$/i);
-  if (!m) {
-    throw new Error(
-      `Invalid repeat syntax "${text}" (expected "repeat <count> circular ...", "repeat <count> linear step=[dx,dy,dz]:", or "repeat at=[[x,y,z], ...]:")`,
-    );
-  }
-  const [, countRaw, modeRaw, restRaw] = m;
-  const mode = modeRaw.toLowerCase() as 'circular' | 'linear';
+  const { countRaw, mode, restRaw } = parsed;
   const kv = parseKvArgs(restRaw);
   const validKeys = mode === 'circular'
     ? new Set(['axis', 'span', 'angle', 'start', 'center'])

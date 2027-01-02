@@ -1,3 +1,4 @@
+import { parsePrepositionIdTail, parseQuotedArgHead } from './astDispatch.js';
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import { featureId, renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import type { BarocadFlexPipeSpec, BarocadMaterialDef } from '../types.js';
@@ -384,11 +385,14 @@ export function tryEmitSubpartImportStatement(
 ): boolean {
   // 1. `import "<path>" as <alias> [params={...}] [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]`
   if (/^import\b/i.test(text)) {
-    const m = text.match(/^import\s+((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))\s+as\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+    const quoted = parseQuotedArgHead(text, 'import');
+    const asTail = quoted ? parsePrepositionIdTail(quoted.after, 'as') : null;
+    if (!quoted || !asTail) {
       throw new Error(`Invalid import syntax "${text}" (expected import "<path>" as <alias> [params={...}] [at=[x,y,z]] [rot=[rx,ry,rz]])`);
     }
-    const [, rawPath, alias, rest] = m;
+    const rawPath = quoted.rawQuoted;
+    const alias = asTail.refId;
+    const rest = asTail.rest;
     const specifier = parseQuotedString(rawPath);
     if (!specifier) throw new Error(`Invalid import path ${rawPath}`);
     const kv = rest.trim() ? parseKvArgs(rest) : {};

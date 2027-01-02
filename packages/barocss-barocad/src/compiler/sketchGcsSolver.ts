@@ -1,3 +1,4 @@
+import { parseCommandHead } from './astDispatch.js';
 import type { LoopSegment } from '@barocss/cad-model/doc';
 import {
   solveGcs2D,
@@ -198,10 +199,10 @@ export function applyGcsSketchCommand(
 ): boolean {
   if (!isGcsSketchCommand(text)) return false;
   const state = getOrInitGcsState(activeSketch, sketches);
-  const m = text.match(/^(pt|seg|circ|constrain)\b(.*)$/i);
-  if (!m) return false;
-  const cmd = m[1].toLowerCase();
-  const rest = m[2].trim();
+  const head = parseCommandHead(text);
+  const cmd = head.verb;
+  if (cmd !== 'pt' && cmd !== 'seg' && cmd !== 'circ' && cmd !== 'constrain') return false;
+  const rest = head.rest;
 
   if (cmd === 'pt') {
     const pm = rest.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+([\s\S]+)$/);

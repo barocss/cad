@@ -206,9 +206,9 @@ const REFUSAL_CODE_REMEDIATIONS: Readonly<Record<string, RefusalCodeRemediation>
   },
 };
 
-function parsePositiveParam(text: string): { parameter: string; value: number } | undefined {
+function parsePositiveParam(errorMsg: string): { parameter: string; value: number } | undefined {
   for (const { param, re } of REDUCE_PARAM_PATTERNS) {
-    const m = text.match(re);
+    const m = errorMsg.match(re);
     if (!m) continue;
     const val = Number(m[1]);
     if (Number.isFinite(val) && val > 0) {

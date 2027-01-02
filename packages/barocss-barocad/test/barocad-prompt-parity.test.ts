@@ -2,13 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import {
+  findKvDatumValueSpan,
+  parseAssignmentDecl,
   parseBooleanAsTail,
+  parseColonHeader,
   parseCommandHead,
+  parseDirectiveHead,
+  parseFnDecl,
   parseFromBracketListTail,
   parseHyphenatedIdHead,
+  parseMirrorDatumRef,
   parseMirrorTail,
   parsePatternTail,
+  parsePlaceHead,
   parsePrepositionIdTail,
+  parseQuotedArgHead,
+  parseRepeatHeaderParts,
 } from '../src/compiler/astDispatch.js';
 import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import { splitParamRhsSpec } from '../src/compiler/paramAndFormulaDeclarations.js';
@@ -1555,4 +1564,108 @@ test('DSL Phase 12: lexer-backed single-pass head dispatch across remaining geom
   const badExtrudeChar = compileBarocad('sketch s on xy:\n  rect w=10 h=10\nextrude b from s depth=5 ;');
   assert.equal(badExtrudeChar.ok, false);
   assert.match(badExtrudeChar.errors[0] ?? '', /Unexpected character ";"/);
+});
+
+test('DSL Phase 13: zero text.match() in src/compiler — lexer-backed declarations, headers, repeat, datum rewrites & imports', () => {
+  // 1. parseAssignmentDecl & parseFnDecl
+  assert.deepEqual(parseAssignmentDecl('param w = 40 [20..80]', 'param'), { name: 'w', rhs: '40 [20..80]' });
+  assert.deepEqual(parseAssignmentDecl('let x = 2 * w', 'let'), { name: 'x', rhs: '2 * w' });
+  assert.equal(parseAssignmentDecl('param w =', 'param'), null);
+  assert.deepEqual(parseAssignmentDecl('let x =', 'let', true), { name: 'x', rhs: '' });
+  assert.equal(parseAssignmentDecl('param 9bad = 1', 'param'), null);
+  assert.deepEqual(parseFnDecl('fn area(w, h) = w * h'), { name: 'area', rawParams: 'w, h', bodyRaw: 'w * h' });
+  assert.equal(parseFnDecl('fn area(w, h) ='), null);
+  assert.deepEqual(parseFnDecl('fn area(w, h)', false), { name: 'area', rawParams: '', bodyRaw: '' });
+
+  // 2. parsePlaceHead, parseQuotedArgHead, parseColonHeader, parseDirectiveHead
+  assert.deepEqual(parsePlaceHead('place wheel as fl at=[10,0,0]'), { partName: 'wheel', leadingAlias: 'fl', rest: 'at=[10,0,0]' });
+  assert.deepEqual(parsePlaceHead('place wheel at=[10,0,0]'), { partName: 'wheel', rest: 'at=[10,0,0]' });
+  assert.equal(parsePlaceHead('place wheel-bad at=[0,0,0]'), null);
+  assert.deepEqual(parsePlaceHead('place sub-part as sub-1', true), { partName: 'sub-part', leadingAlias: 'sub-1', rest: '' });
+
+  assert.deepEqual(parseQuotedArgHead('callout "Top Port" at=[0,0,10]', 'callout'), {
+    rawQuoted: '"Top Port"',
+    inner: 'Top Port',
+    after: ' at=[0,0,10]',
+  });
+  assert.equal(parseQuotedArgHead('callout "Top Port"bad at=[0,0,10]', 'callout'), null);
+
+  assert.deepEqual(parseColonHeader('study load-case-1:', 'study', false), { name: 'load-case-1' });
+  assert.deepEqual(parseColonHeader('tour:', 'tour', true), {});
+  assert.deepEqual(parseColonHeader('tour overview-1:', 'tour', true), { name: 'overview-1' });
+  assert.equal(parseColonHeader('study:', 'study', false), null);
+  assert.equal(parseColonHeader('study bad name:', 'study', false), null);
+
+  assert.deepEqual(parseDirectiveHead('caption = "Hello"'), { key: 'caption', rest: '"Hello"' });
+  assert.deepEqual(parseDirectiveHead('section mid_plane'), { key: 'section', rest: 'mid_plane' });
+  assert.equal(parseDirectiveHead('caption='), null);
+
+  // 3. parseRepeatHeaderParts
+  assert.deepEqual(parseRepeatHeaderParts('repeat 4 circular axis=z:'), {
+    kind: 'pattern',
+    countRaw: '4',
+    mode: 'circular',
+    restRaw: ' axis=z',
+  });
+  assert.deepEqual(parseRepeatHeaderParts('repeat (n + 1) linear step=[20,0,0]:'), {
+    kind: 'pattern',
+    countRaw: '(n + 1)',
+    mode: 'linear',
+    restRaw: ' step=[20,0,0]',
+  });
+  assert.deepEqual(parseRepeatHeaderParts('repeat points at=[[0,0,0],[10,0,0]]:'), {
+    kind: 'points',
+    kvSource: 'at=[[0,0,0],[10,0,0]]',
+  });
+  assert.equal(parseRepeatHeaderParts('repeat 4 spiral axis=z:'), null);
+
+  // 4. parseMirrorDatumRef & findKvDatumValueSpan
+  assert.deepEqual(parseMirrorDatumRef('mirror m from b across mid_p keep=true'), {
+    prefix: 'mirror m from b across ',
+    target: 'mid_p',
+    tail: ' keep=true',
+  });
+  const planeSpan = findKvDatumValueSpan('cutaway plane=mid_p keep=positive', 'plane');
+  assert.ok(planeSpan);
+  assert.equal(planeSpan.rawValue, 'mid_p');
+  assert.equal('cutaway plane=mid_p keep=positive'.slice(planeSpan.valStart, planeSpan.valEnd), 'mid_p');
+  const quotedSpan = findKvDatumValueSpan('mate m1 revolute a b axis="hinge_ax"', 'axis');
+  assert.ok(quotedSpan);
+  assert.equal(quotedSpan.rawValue, 'hinge_ax');
+
+  // 5. parseFromBracketListTail leading whitespace guard
+  assert.equal(parseFromBracketListTail('from [s1, s2]'), null);
+
+  // 6. End-to-end compile across all migrated Phase 13 constructs
+  const script = [
+    'version 1.1',
+    'param w = 30 [10..60]',
+    'let half = w / 2',
+    'fn double(v) = v * 2',
+    'datum mid_p plane=xy z=5',
+    'datum hinge_ax axis=z at=[0,0,0]',
+    'material mat-a preset=stainless_brushed',
+    'part pin material=mat-a:',
+    '  anchor tip at=[0,0,10]',
+    '  callout "Pin Top" at=tip',
+    '  sketch s on mid_p:',
+    '    move [0, 0]',
+    '    line [10, 0]',
+    '    line [10, 10]',
+    '    line [0, 10]',
+    '    close',
+    '  extrude body from s depth=10',
+    '  mirror body_m from body across mid_p keep=true',
+    'repeat 2 linear step=[double(half), 0, 0]:',
+    '  place pin',
+    'mate m1 revolute pin_1 pin_2 axis=hinge_ax',
+    'variant heavy-duty:',
+    '  param w = 40',
+    'tour overview-1:',
+    '  step "Front":',
+    '    section mid_p',
+    '    caption = "Front cutaway"',
+  ].join('\n');
+  const compiled = compileBarocad(script, undefined, { variant: 'heavy-duty' });
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
 });

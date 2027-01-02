@@ -1,3 +1,4 @@
+import { parseAssignmentDecl, parseCommandHead, parseHyphenatedIdHead, parsePlaceHead } from './astDispatch.js';
 import { splitParamRhsSpec } from './paramAndFormulaDeclarations.js';
 import { tokenizeStatement } from '../parser/lexer.js';
 import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
@@ -23,11 +24,11 @@ export type {
 const VARIANT_NAME_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const MATERIAL_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_-]*$/;
 const TARGET_PATH_RE = /^[A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_][A-Za-z0-9_-]*)*$/;
-const PARAM_DECL_RE = /^param\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$/i;
-const PLACE_LINE_RE = /^place\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_-]*))?\b/i;
-const PART_HEADER_RE = /^part\s+([A-Za-z_][A-Za-z0-9_-]*)\b.*:$/i;
-const SUBASM_HEADER_RE = /^subassembly\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
-const BODY_DECL_RE = /^(box|cylinder|sphere|cone|torus|wedge|prism|capsule|tube|plate|beam|extrude|revolve|sweep|loft|mirror|pattern|gear|rack|bearing|bolt|nut|washer|spring|oring|pipe|flange|profile)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
+const VARIANT_BODY_DECL_VERBS: ReadonlySet<string> = new Set([
+  'box', 'cylinder', 'sphere', 'cone', 'torus', 'wedge', 'prism', 'capsule', 'tube', 'plate', 'beam',
+  'extrude', 'revolve', 'sweep', 'loft', 'mirror', 'pattern', 'gear', 'rack', 'bearing', 'bolt',
+  'nut', 'washer', 'spring', 'oring', 'pipe', 'flange', 'profile',
+]);
 const MATERIAL_KV_REPLACE_RE = /(\bmaterial\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s:]+)/i;
 
 export interface ExtractedVariantsResult {
@@ -88,8 +89,12 @@ export function extractVariantBlocks(
         }
       } catch {
         // Malformed tokens (e.g. `variant bad@name:`) fall through to header/name check below.
-        const fallback = line.text.match(/^variant\s+([^\s:]+)\s*:$/i);
-        if (fallback) name = fallback[1];
+        const trimmed = line.text.trimEnd();
+        if (trimmed.endsWith(':')) {
+          const head = parseCommandHead(trimmed.slice(0, -1));
+          const cand = head.verb === 'variant' ? head.rest.trim() : '';
+          if (cand && !/[\s:]/.test(cand)) name = cand;
+        }
       }
       if (!name) {
         errors.push(
@@ -145,8 +150,8 @@ function validateVariantBodyLine(
     return;
   }
 
-  const paramMatch = line.text.match(PARAM_DECL_RE);
-  if (!paramMatch) {
+  const paramDecl = parseAssignmentDecl(line.text, 'param');
+  if (!paramDecl) {
     if (/^param\b/i.test(line.text)) {
       errors.push(
         `Line ${line.lineNo}: Invalid param override "${line.text}" in variant "${variant.name}" (expected param <name> = <expr>)`,
@@ -159,7 +164,7 @@ function validateVariantBodyLine(
     return;
   }
 
-  const [, paramName, rhsRaw] = paramMatch;
+  const { name: paramName, rhs: rhsRaw } = paramDecl;
   if (variant.overrides.has(paramName)) {
     errors.push(
       `Line ${line.lineNo}: Duplicate param override "${paramName}" in variant "${variant.name}"`,
@@ -331,17 +336,18 @@ function validateOverrideLine(
 }
 
 function matchTargetStatement(text: string): { targetId: string; isPartHeader: boolean } | null {
-  const placeMatch = text.match(PLACE_LINE_RE);
-  if (placeMatch) {
-    return { targetId: placeMatch[2] ?? placeMatch[1], isPartHeader: false };
+  const placeHead = parsePlaceHead(text, true);
+  if (placeHead) {
+    return { targetId: placeHead.leadingAlias ?? placeHead.partName, isPartHeader: false };
   }
-  const partMatch = text.match(PART_HEADER_RE);
-  if (partMatch) {
-    return { targetId: partMatch[1], isPartHeader: true };
+  const head = parseCommandHead(text);
+  if (head.verb === 'part' && head.rest && text.endsWith(':')) {
+    const partName = parseHyphenatedIdHead(head.rest.slice(0, -1).trimEnd());
+    if (partName) return { targetId: partName.name, isPartHeader: true };
   }
-  const bodyMatch = text.match(BODY_DECL_RE);
-  if (bodyMatch) {
-    return { targetId: bodyMatch[2], isPartHeader: false };
+  if (VARIANT_BODY_DECL_VERBS.has(head.verb) && head.rest) {
+    const bodyName = parseHyphenatedIdHead(head.rest);
+    if (bodyName) return { targetId: bodyName.name, isPartHeader: false };
   }
   return null;
 }
@@ -400,9 +406,9 @@ export function applyVariantOverrides(
       continue;
     }
 
-    const paramMatch = line.text.match(PARAM_DECL_RE);
-    if (paramMatch) {
-      const [, paramName, rhsRaw] = paramMatch;
+    const paramDecl = parseAssignmentDecl(line.text, 'param');
+    if (paramDecl) {
+      const { name: paramName, rhs: rhsRaw } = paramDecl;
       const override = variant.overrides.get(paramName);
       if (!override) {
         out.push(line);
@@ -575,8 +581,6 @@ export function emitDecompiledVariants(
   }
 }
 
-const PLACE_ALIAS_RE = /^place\s+\S+\s+as\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
-
 /**
  * Normalizes re-emitted `variant` blocks against the final (flattened, baked) decompiled text (#6460, #6505).
  */
@@ -590,16 +594,26 @@ export function finalizeDecompiledVariants(lines: string[]): string[] {
     inVariant = false;
     if (/^\s/.test(ln)) {
       if (inSubassembly) {
-        const subAlias = PLACE_ALIAS_RE.exec(ln.trim());
-        if (subAlias) targets.add(subAlias[1]);
+        const subPlace = parsePlaceHead(ln.trim(), true);
+        if (subPlace?.leadingAlias) targets.add(subPlace.leadingAlias);
       }
       continue;
     }
-    inSubassembly = SUBASM_HEADER_RE.test(ln);
-    const m = BODY_DECL_RE.exec(ln) ?? PART_HEADER_RE.exec(ln) ?? SUBASM_HEADER_RE.exec(ln);
-    if (m) targets.add(m[m.length - 1]);
-    const alias = PLACE_ALIAS_RE.exec(ln);
-    if (alias) targets.add(alias[1]);
+    const head = parseCommandHead(ln);
+    const subName = head.verb === 'subassembly' && head.rest
+      ? parseHyphenatedIdHead(ln.endsWith(':') ? head.rest.slice(0, -1).trimEnd() : head.rest)
+      : null;
+    inSubassembly = Boolean(subName);
+    if (subName) {
+      targets.add(subName.name);
+    } else if (head.verb !== 'place') {
+      const targetStmt = matchTargetStatement(ln);
+      if (targetStmt) {
+        targets.add(targetStmt.targetId);
+      }
+    }
+    const placeHead = parsePlaceHead(ln, true);
+    if (placeHead?.leadingAlias) targets.add(placeHead.leadingAlias);
   }
   inVariant = false;
   return lines.map((ln) => {

@@ -1,3 +1,4 @@
+import { parseColonHeader, parseCommandHead } from './astDispatch.js';
 import type { BarocadAnchorSpec, BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
 import { parseAnchorLine, resolvePlaceAtPoint, transformAnchor, type SubPlaceAnchorFrame } from './anchorHelpers.js';
 import { parsePartManufacturingMeta } from './partMetaHelpers.js';
@@ -275,27 +276,27 @@ export function partitionBarocadSourceLines(
       }
 
       if (/^study\b/i.test(text)) {
-        const studyMatch = text.match(/^study\s+([A-Za-z_][A-Za-z0-9_-]*)\s*:$/i);
-        if (!studyMatch) {
+        const studyHdr = parseColonHeader(text, 'study', false);
+        if (!studyHdr || !studyHdr.name) {
           const idErr = diagnoseStatementIdentifierError(text);
           errors.push(`Line ${lineNo}: ${idErr ?? `Invalid study header "${text}" (expected study <name>:)`}`);
           skipRejectedBlock = true;
           continue;
         }
-        currentStudy = { name: studyMatch[1], lineNo, bodyLines: [] };
+        currentStudy = { name: studyHdr.name, lineNo, bodyLines: [] };
         studyBlocks.push(currentStudy);
         continue;
       }
 
       if (/^tour\b/i.test(text)) {
-        const tourMatch = text.match(/^tour(?:\s+([A-Za-z_][A-Za-z0-9_-]*))?\s*:$/i);
-        if (!tourMatch) {
+        const tourHdr = parseColonHeader(text, 'tour', true);
+        if (!tourHdr) {
           const idErr = diagnoseStatementIdentifierError(text);
           errors.push(`Line ${lineNo}: ${idErr ?? `Invalid tour header "${text}" (expected tour: or tour <name>:)`}`);
           skipRejectedBlock = true;
           continue;
         }
-        currentTour = { name: tourMatch[1] ?? 'default', lineNo, bodyLines: [] };
+        currentTour = { name: tourHdr.name ?? 'default', lineNo, bodyLines: [] };
         tourBlocks.push(currentTour);
         continue;
       }
@@ -320,14 +321,15 @@ export function partitionBarocadSourceLines(
       }
 
       if (/^subassembly\b/i.test(text)) {
-        const subasmMatch = text.match(/^subassembly\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-        if (!subasmMatch || !text.endsWith(':')) {
+        const subHead = parseCommandHead(text);
+        if (subHead.verb !== 'subassembly' || subHead.id === undefined || !text.endsWith(':')) {
           const idErr = diagnoseStatementIdentifierError(text);
           errors.push(`Line ${lineNo}: ${idErr ?? `Invalid subassembly header "${text}" (expected subassembly <name> ...:)`}`);
           skipRejectedBlock = true;
           continue;
         }
-        const [, name, restRaw] = subasmMatch;
+        const name = subHead.id;
+        const restRaw = subHead.afterId ?? '';
         if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
           const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
           errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);
@@ -353,14 +355,15 @@ export function partitionBarocadSourceLines(
       }
 
       if (/^part\b/i.test(text)) {
-        const partMatch = text.match(/^part\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-        if (!partMatch || !text.endsWith(':')) {
+        const partHead = parseCommandHead(text);
+        if (partHead.verb !== 'part' || partHead.id === undefined || !text.endsWith(':')) {
           const idErr = diagnoseStatementIdentifierError(text);
           errors.push(`Line ${lineNo}: ${idErr ?? `Invalid part header "${text}" (expected part <name> ...:)`}`);
           skipRejectedBlock = true;
           continue;
         }
-        const [, name, restRaw] = partMatch;
+        const name = partHead.id;
+        const restRaw = partHead.afterId ?? '';
         if (partTemplates.has(name) || subassemblyTemplates.has(name)) {
           const existingKind = partTemplates.has(name) ? 'part' : 'subassembly';
           errors.push(`Line ${lineNo}: Duplicate template name "${name}" (already declared as a ${existingKind})`);

@@ -1,3 +1,4 @@
+import { parseDirectiveHead } from './astDispatch.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import type {
   BarocadAnchorSpec,
@@ -440,12 +441,11 @@ export function parseTourSpecs(
 
       for (const { lineNo, text } of st.lines) {
         try {
-          const headMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s*=\s*|\s+)(.+)$/);
-          if (!headMatch) {
+          const directive = parseDirectiveHead(text);
+          if (!directive) {
             throw new Error(`Invalid tour step directive "${text}"`);
           }
-          const key = headMatch[1].toLowerCase();
-          const rest = headMatch[2].trim();
+          const { key, rest } = directive;
 
           if (key === 'view' || key === 'camera') {
             camera = parseStepCamera(key, rest, env, anchorScope, lineNo);

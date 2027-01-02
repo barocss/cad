@@ -1,3 +1,4 @@
+import { parseCommandHead } from './astDispatch.js';
 import type { DocPlane, LoopSegment, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
 import {
   assertAllowedKvKeys,
@@ -136,10 +137,12 @@ export function applyCurveChainCommand(
   activeSketch: CurveChainSketchHost,
   sketches: Map<string, SketchRecord>,
 ): void {
-  const m = text.match(/^(move|line|arc|bezier|conic|close)\b(.*)$/i);
-  if (!m) throw new Error(`Unknown sketch curve command "${text}"`);
-  const cmd = m[1].toLowerCase();
-  const rest = m[2].trim();
+  const head = parseCommandHead(text);
+  const cmd = head.verb;
+  if (cmd !== 'move' && cmd !== 'line' && cmd !== 'arc' && cmd !== 'bezier' && cmd !== 'conic' && cmd !== 'close') {
+    throw new Error(`Unknown sketch curve command "${text}"`);
+  }
+  const rest = head.rest;
 
   if (!activeSketch.curveChain && sketches.has(activeSketch.id)) {
     throw new Error('Cannot mix curve chain commands with single-primitive sketch statements');
