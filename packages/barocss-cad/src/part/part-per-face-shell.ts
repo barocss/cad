@@ -22,8 +22,8 @@ import { checkExpected, expectOf } from './part-expect.js';
 import { finishEdges } from './part-finish.js';
 import type { CadPartFeature, Part, Result, Solid, Tools } from './part-model.js';
 import { affine, boolean, brepOf, movedMass } from './part-runtime.js';
-import { cross, dot, len, sub, unit } from '../core/vec3.js';
-import { evaluateCurve } from '../nurbs/eval.js';
+import { dot } from '../core/vec3.js';
+import { queryEdges } from '../brep/topology-query.js';
 
 import { isPlainRecord } from '../core/kernel-ssot-utils.js';
 
@@ -142,33 +142,14 @@ function tryFinishedHistoryPerFaceShell(
     baseWalls[g.name] = w;
   }
 
-  const baseEdgeConvex = new Map<string, boolean>();
-  for (const e of baseBrep.edges) {
-    if (!e.name || e.coedges.length !== 2) continue;
-    const c0 = baseBrep.coedges.find(c => c.id === e.coedges[0]);
-    const c1 = baseBrep.coedges.find(c => c.id === e.coedges[1]);
-    if (!c0 || !c1 || c0.faceId === c1.faceId) continue;
-    const f0 = baseBrep.faces.find(f => f.id === c0.faceId);
-    const f1 = baseBrep.faces.find(f => f.id === c1.faceId);
-    if (!f0?.analytic || !f1?.analytic || f0.analytic.kind !== 'plane' || f1.analytic.kind !== 'plane') continue;
-    const s0 = f0.sense === 'reversed' ? -1 : 1;
-    const s1 = f1.sense === 'reversed' ? -1 : 1;
-    const n0: Point = [f0.analytic.normal[0] * s0, f0.analytic.normal[1] * s0, f0.analytic.normal[2] * s0];
-    const n1: Point = [f1.analytic.normal[0] * s1, f1.analytic.normal[1] * s1, f1.analytic.normal[2] * s1];
-    const t0 = e.tRange[0], t1 = e.tRange[1], dt = (t1 - t0) * 1e-4;
-    const tRaw = sub(evaluateCurve(e.curve, 0.5 * (t0 + t1) + dt), evaluateCurve(e.curve, 0.5 * (t0 + t1) - dt));
-    if (len(tRaw) <= 1e-12) continue;
-    const tEdge = unit(tRaw);
-    const t0Dir: Point = c0.sense === 'forward' ? tEdge : [-tEdge[0], -tEdge[1], -tEdge[2]];
-    baseEdgeConvex.set(e.name, dot(cross(n0, n1), t0Dir) > 0);
-  }
+  const concaveEdges = new Set(queryEdges(baseBrep).byConvexity('concave').names());
 
   for (const fin of finishes) {
     if (fin.kind !== 'fillet' || fin.radii) return null;
     for (const edgeName of fin.edges) {
       const parts = edgeName.split('|');
       if (parts.length !== 2) return null;
-      if (baseEdgeConvex.get(edgeName) === false) return null;
+      if (concaveEdges.has(edgeName)) return null;
       if (parts.some(n => openSet.has(n) || openSet.has(n.replace(/#\d+$/, '')))) {
         fail('CAPABILITY', `${edgeName} borders an open face: finish the opening's edges after the shell`);
       }
