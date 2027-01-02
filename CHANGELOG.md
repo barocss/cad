@@ -1,3 +1,14 @@
+## 0.5.164 (2027-01-02)
+
+### Added
+- **@barocss/barocad**: Add zero-dependency lexer (`tokenize`, `tokenizeStatement`, `stripLineComment`), recursive-descent AST parser (`parse`, `parseStatement`, `parseWithRecovery`, `resolveStatementForLine`), and unified expression AST (`parseExpr`, `collectExprIdentifiers`, deeply-frozen 512-entry LRU cache with iterative O(1)-stack evaluation) (#6625, #6626, #6688, #6691).
+- **@barocss/barocad**: Add canonical AST formatter (`formatScript`, `formatProgram`, `formatStatement`, `formatValueExpr`), static & semantic linter (`lintScript`, `validateStatement` covering 181 `CommandSpec` commands, 46 `BAROCAD_SUBCOMMAND_KEYS` sub-block allowlists, 46 compiler-verified `CommandSpec.enums` schemas, duplicate declarations, and template/sketch reference checks), and deterministic zero-LLM auto-repair & agent preflight (`repairScript`, `preflightScript`) with comment-preserving surgical span edits (#6627, #6656, #6693, #6694).
+- **@barocss/barocad**: Add first-class `scale`, `defeature`, `rectangular_feature_pattern`, and `split_line` (intersection/silhouette/projection) commands with lossless decompiler round-trips and `with` block support (#6631, #6633, #6634).
+- **@barocss/barocad**: Externalize all 17 AI system & domain prompts into `prompts/*.md` as Single Source of Truth with automated `sync-prompts --check` CI parity (#6625, #6626, #6628).
+
+### Changed
+- **@barocss/barocad**: Complete 20-phase DSL compiler overhaul: replace all ad-hoc `text.match(` compiler regexes (`0` remaining) with single-frontend AST partitioning (`programPartition.ts`) and lexer-backed dispatch (`astDispatch.ts`), centralize all 181 commands and 46 sub-block allowlists into modular `src/compiler/specs/*.ts` (`0` scattered `VALID_*_KEYS`), remove all legacy `wave*` file/symbol names, propagate structured `kernelCode` + `KernelDiagnostic` into table-driven refusal diagnostics, and modularize `diagnostics.ts` (977 → 552 lines, 0 SCC cycles) (#6628, #6629, #6632, #6635, #6638, #6639, #6640, #6644, #6654, #6694).
+
 ## 0.5.163 (2027-01-02)
 
 ### Performance
