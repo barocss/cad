@@ -2569,7 +2569,6 @@ test('#6539 sheet_path_flange from=<sketch> honors corner_r= (and auto-fillets s
     assert.ok((res.roundTripVolRelErr ?? Infinity) <= 1e-6, `sheet_path_flange #6539 [${label}] rtErr=${res.roundTripVolRelErr}`);
   }
 });
-});
 
 test('B6 sheet & frame regressions (#6507, #6538, #6471, #6475, #6548): primary web face=top priority, unified local sheet-skin UV, auto-center louver avoidance, and tslot XZ mitre round-trip', () => {
   // 1. #6507: flange + hem + sheet_perforate face=top targets main web skin (not small elevated hem lip)
