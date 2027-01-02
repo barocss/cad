@@ -15,12 +15,14 @@ export const SURFACE_SUBD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> =
     keys: ['t', 'dir', 'as', 'color', 'material'],
     required: ['t'],
     aliases: { thickness: 't', side: 'dir' },
+    enums: { dir: ['both', 'out', 'in', 'normal', 'reverse', 'positive', 'negative'] },
     example: 'sketch s on xy:\n  rect w=40 h=30\nsurface_patch p from s\nthicken p t=2 dir=both',
   },
   cap: {
     name: 'cap',
     domain: 'surface_subd',
     keys: ['mode', 'as', 'color', 'material'],
+    enums: { mode: ['solid', 'sheet'] },
     example: 'sketch s on xy:\n  circle r=15\nsurface_extrude cy from s depth=20\ncap cy mode=solid',
   },
   surface_patch: {
@@ -49,6 +51,7 @@ export const SURFACE_SUBD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> =
     name: 'surface_sweep',
     domain: 'surface_subd',
     keys: ['profile', 'path', 'orientation', 'twist', 'scale', ...SOLID_COMMON_KEYS],
+    enums: { orientation: ['perpendicular', 'parallel'] },
   },
   sew: {
     name: 'sew',
@@ -197,6 +200,7 @@ export const SURFACE_SUBD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> =
     name: 'subd_crease',
     domain: 'surface_subd',
     keys: ['edges', 'weight'],
+    enums: { edges: ['all', 'top', 'bottom', 'front', 'back', 'left', 'right', 'sharp'] },
   },
   subd_scale: {
     name: 'subd_scale',
@@ -270,15 +274,29 @@ export const SURFACE_SUBD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> =
     name: 'face_knurl',
     domain: 'surface_subd',
     keys: ['face', 'pattern', 'mode', 'count', 'depth', 'helix_angle', 'len', 'start_offset', 'end', 'as'],
+    enums: {
+      pattern: ['diamond', 'straight', 'diagonal-right', 'diagonal-left'],
+      mode: ['raised', 'cut'],
+      end: ['+', '-'],
+    },
   },
   face_thread: {
     name: 'face_thread',
     domain: 'surface_subd',
     keys: ['face', 'mode', 'spec', 'designation', 'pitch', 'd', 'len', 'end', 'relief', 'clearance', 'hand', 'flank_angle', 'tolerance_class', 'start_offset', 'as'],
+    enums: {
+      mode: ['cosmetic', 'modeled'],
+      hand: ['left', 'right'],
+      end: ['+', '-'],
+    },
   },
   surface_emboss: {
     name: 'surface_emboss',
     domain: 'surface_subd',
     keys: ['face', 'faces', 'sketch', 'sketches', 'mode', 'depth', 'projection', 'dir', 'tolerance', 'tangent_chain', 'offset_x', 'offset_y', 'rot', 'name', 'as'],
+    enums: {
+      mode: ['emboss', 'deboss', 'split-face'],
+      projection: ['along-direction', 'closest-point', 'wrap'],
+    },
   },
 };

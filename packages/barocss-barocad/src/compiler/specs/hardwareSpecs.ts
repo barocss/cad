@@ -38,18 +38,25 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'hardware',
     keys: ['teeth', 'module', 'starts', 'd1', 'hand', 'face', 'bore', ...HARDWARE_AXIS_PLACE_KEYS],
     aliases: { n: 'teeth', m: 'module' },
+    enums: { hand: ['right', 'left'], axis: ['x', 'y', 'z'] },
   },
   worm: {
     name: 'worm',
     domain: 'hardware',
     keys: ['module', 'starts', 'length', 'wheel', 'd1', 'hand', 'form', 'bore', 'phase', ...HARDWARE_AXIS_PLACE_KEYS],
     aliases: { m: 'module', len: 'length', l: 'length' },
+    enums: { hand: ['right', 'left'], axis: ['x', 'y', 'z'] },
   },
   cam: {
     name: 'cam',
     domain: 'hardware',
     keys: ['base_r', 'lift', 'h', 'profile', 'bore', 'follower', 'roller', ...HARDWARE_AXIS_PLACE_KEYS],
     aliases: { thickness: 'h', height: 'h' },
+    enums: {
+      follower: ['roller', 'flat'],
+      profile: ['harmonic', 'cycloidal', 'dwell', 'polynomial-345', 'modified-trapezoid'],
+      axis: ['x', 'y', 'z'],
+    },
   },
   sprocket: {
     name: 'sprocket',
@@ -66,11 +73,13 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
       ...HARDWARE_AXIS_PLACE_KEYS,
     ],
     aliases: { n: 'teeth', diameter: 'd', width: 'w' },
+    enums: { type: ['timing', 'timing-belt', 'v', 'v-belt', 'flat', 'flat-belt'], axis: ['x', 'y', 'z'] },
   },
   belt: {
     name: 'belt',
     domain: 'hardware',
     keys: ['wheels', 'rounding', ...SOLID_COMMON_KEYS],
+    enums: { rounding: ['whole', 'even'] },
   },
   coupling: {
     name: 'coupling',
@@ -93,12 +102,22 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
       ...HARDWARE_AXIS_PLACE_KEYS,
     ],
     aliases: { diameter: 'd' },
+    enums: {
+      type: ['compression', 'extension', 'torsion'],
+      hand: ['right', 'left'],
+      ends: ['open', 'closed', 'closed-ground'],
+      hooks: ['machine-loop', 'crossover'],
+      G_est: ['true', 'false'],
+      E_est: ['true', 'false'],
+      axis: ['x', 'y', 'z'],
+    },
   },
   shaft: {
     name: 'shaft',
     domain: 'hardware',
     keys: ['steps', 'grooves', 'holes', 'chamfer', ...HARDWARE_AXIS_PLACE_KEYS],
     required: ['steps'],
+    enums: { axis: ['x', 'y', 'z'] },
     example: 'shaft s steps=[[12,8],[8,24]] axis=z',
   },
   bearing: {
@@ -106,6 +125,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'hardware',
     keys: ['code', 'od', 'id', 'w', 'chamfer', 'type', 'shaft', 'step', 'against', ...HARDWARE_AXIS_PLACE_KEYS],
     aliases: { width: 'w' },
+    enums: { type: ['ball', 'roller', 'thrust'], against: ['start', 'end'], axis: ['x', 'y', 'z'] },
     example: 'bearing b code="608"',
   },
   bolt: {
@@ -114,6 +134,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['size', 'length', 'head', 'modelled', ...HARDWARE_AXIS_PLACE_KEYS],
     required: ['size', 'length'],
     aliases: { len: 'length', l: 'length' },
+    enums: { head: ['hex', 'socket', 'button'], axis: ['x', 'y', 'z'] },
     example: 'bolt b size="M6" length=20 head=socket',
   },
   nut: {
@@ -121,6 +142,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'hardware',
     keys: ['size', 'modelled', ...HARDWARE_AXIS_PLACE_KEYS],
     required: ['size'],
+    enums: { axis: ['x', 'y', 'z'] },
     example: 'nut n size="M6"',
   },
   clevis_fork: {
@@ -132,6 +154,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'rod_end',
     domain: 'hardware',
     keys: ['style', 'bore', 'ball_w', 'head_d', 'head_t', 'len', 'shank_d', 'shank_bore', 'shank_depth', 'wrench', ...HARDWARE_AXIS_PLACE_KEYS],
+    enums: { style: ['male', 'female'], axis: ['x', 'y', 'z'] },
   },
   bellcrank: {
     name: 'bellcrank',
@@ -142,6 +165,7 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'turnbuckle',
     domain: 'hardware',
     keys: ['style', 'len', 'w', 'h', 'win_len', 'win_w', 'boss_d', 'boss_len', 'bore', ...HARDWARE_AXIS_PLACE_KEYS],
+    enums: { style: ['open-body', 'hex-body'], axis: ['x', 'y', 'z'] },
   },
   oring_gland: {
     name: 'oring_gland',

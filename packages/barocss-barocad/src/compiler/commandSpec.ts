@@ -8,7 +8,7 @@ import { buildCommandKeySet, type CommandSpec, type CommandSpecDomain } from './
 import { BAROCAD_SUBCOMMAND_KEYS } from './specs/subcommandSpecs.js';
 import { SURFACE_SUBD_COMMAND_SPECS } from './specs/surfaceSubdSpecs.js';
 
-export { buildCommandKeySet, type CommandSpec, type CommandSpecDomain };
+export { BAROCAD_SUBCOMMAND_KEYS, buildCommandKeySet, type CommandSpec, type CommandSpecDomain };
 
 export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   ...CORE_COMMAND_SPECS,
@@ -43,6 +43,10 @@ export function assertCommandSpecKeys(
     throw new Error(`Unknown CommandSpec "${specName}"`);
   }
   assertAllowedKvKeys(kv, allowed, displayName);
+}
+
+export function getSubcommandKeySet(specKey: string): ReadonlySet<string> | undefined {
+  return SUBCOMMAND_SPEC_KEY_SETS.get(specKey);
 }
 
 export function assertSubcommandSpecKeys(

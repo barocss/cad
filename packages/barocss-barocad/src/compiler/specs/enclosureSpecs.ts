@@ -12,6 +12,7 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
       countersink_d: 'cs_d',
       countersink_angle: 'cs_angle',
     },
+    enums: { axis: ['x', 'y', 'z'], side: ['min', 'max'] },
     example: 'box b size=[40,40,10]\nhole b d=6 through=true at=[0,0,0] axis=z',
   },
   shell: {
@@ -74,6 +75,7 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'enclosure',
     keys: ['style', 'bore', 'span', 'flange_d', 'flange_depth', 'collar_h', 'collar_wall', 'depth', 'angle', 'at', 'face', 'as'],
     required: ['bore'],
+    enums: { style: ['round', 'slot', 'twin'] },
     example: 'box b size=[60,40,4]\ncable_grommet b bore=8 at=[0,0] face=top',
   },
   finger_joint: {
@@ -87,6 +89,7 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'enclosure',
     keys: ['pattern', 'len', 'w', 'slit_w', 'pitch', 'bridge', 'depth', 'angle', 'at', 'face', 'as'],
     required: ['len', 'w', 'slit_w', 'pitch', 'bridge'],
+    enums: { pattern: ['staggered', 'straight', 'lattice'] },
     example: 'box b size=[60,30,3]\nliving_hinge b len=20 w=24 slit_w=1 pitch=3 bridge=2 face=top',
   },
   connector_opening: {
@@ -111,6 +114,7 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'enclosure',
     keys: ['style', 'd', 'flat', 'key_w', 'key_d', 'mount_d', 'mount_spacing', 'depth', 'angle', 'at', 'face', 'as'],
     required: ['d'],
+    enums: { style: ['double-d', 'd-flat', 'keyed'] },
     example: 'box b size=[40,40,4]\npanel_cutout b d=12 style=double-d flat=10 face=top',
   },
   keyhole_slot: {
@@ -118,6 +122,7 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'enclosure',
     keys: ['style', 'head_d', 'neck_w', 'len', 'depth', 'ledge', 'angle', 'at', 'face', 'as'],
     required: ['head_d', 'neck_w', 'len'],
+    enums: { style: ['through', 'stepped'] },
     example: 'box b size=[40,40,4]\nkeyhole_slot b head_d=10 neck_w=5 len=12 face=top',
   },
   captive_nut_slot: {
@@ -125,12 +130,14 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'enclosure',
     keys: ['entry', 'af', 'nut_d', 'bolt_d', 'seat', 'len', 'depth', 'angle', 'at', 'face', 'as'],
     required: ['af', 'nut_d'],
+    enums: { entry: ['top', 'side'] },
     example: 'box b size=[40,40,10]\ncaptive_nut_slot b af=8 nut_d=3.5 entry=top face=top',
   },
   crush_rib: {
     name: 'crush_rib',
     domain: 'enclosure',
     keys: ['count', 'profile', 'h', 'w', 'lead_in', 'len', 'offset', 'angle', 'end', 'face', 'as'],
+    enums: { profile: ['pointed', 'flat'], end: ['+', '-'] },
     example: 'box b size=[40,40,12]\nhole b d=12 through=true at=[0,0,0] axis=z\ncrush_rib b h=0.8 w=1.2 len=8 count=3 face=curved',
   },
   dogbone: {
@@ -138,6 +145,7 @@ export const ENCLOSURE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'enclosure',
     keys: ['bit_d', 'style', 'edges', 'edge', 'faces', 'flip', 'as'],
     required: ['bit_d'],
+    enums: { style: ['classic-dogbone', 't-bone', 'minimal'] },
     example: 'sketch s on xy:\n  polygon [[0,0],[30,0],[30,10],[10,10],[10,30],[0,30]]\nextrude b from s depth=6\ndogbone b bit_d=4 edges=vertical',
   },
   tab_and_slot: {
