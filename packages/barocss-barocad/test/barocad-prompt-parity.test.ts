@@ -933,3 +933,95 @@ test('DSL Phase 5: structured kernel error propagation (code + KernelDiagnostic)
   assert.equal(compileBarocad('box b size=[20,20,20]\nwith "bad":\n  fillet r=2').ok, false);
   assert.equal(compileBarocad('box b size=[20,20,20]\nwith b\n  fillet r=2').ok, false);
 });
+
+test('DSL Phase 6: first-class scale command + decompile round-trip, and live AST/lexer in variant/study/tour', () => {
+  // 1. Uniform scale: exact closed-form volume (20^3 * 1.5^3 = 27000) + lossless decompile round-trip
+  const uniformSrc = 'box b size=[20,20,20]\nscale b factor=1.5';
+  const u1 = compileBarocad(uniformSrc);
+  assert.equal(u1.ok, true, u1.ok ? '' : u1.errors.join('; '));
+  if (u1.ok) {
+    const ev1 = evaluateDoc(u1.doc);
+    assert.equal(ev1.ok, true);
+    if (ev1.ok) assert.ok(Math.abs((ev1.bodies[0].volume ?? 0) - 27000) < 1e-4, `got vol=${ev1.bodies[0].volume}`);
+    const dec = decompileStudioDocToBarocad(u1.doc);
+    assert.match(dec, /\bscale b factor=1\.5\b/);
+    const u2 = compileBarocad(dec);
+    assert.equal(u2.ok, true, u2.ok ? '' : u2.errors.join('; '));
+    if (u2.ok) {
+      const ev2 = evaluateDoc(u2.doc);
+      assert.equal(ev2.ok, true);
+      if (ev2.ok) assert.ok(Math.abs((ev2.bodies[0].volume ?? 0) - 27000) < 1e-4);
+    }
+  }
+
+  // 2. Non-uniform scale with pivot + renamed `as` output + `with` block support
+  const nonUniformSrc = 'box b size=[20,20,20]\nscale b x=2 y=1 z=0.5 pivot=[10,0,0] as b_flat';
+  const nu1 = compileBarocad(nonUniformSrc);
+  assert.equal(nu1.ok, true, nu1.ok ? '' : nu1.errors.join('; '));
+  if (nu1.ok) {
+    assert.equal(nu1.warnings.length, 0, `unexpected warnings: ${nu1.warnings.join('; ')}`);
+    const ev1 = evaluateDoc(nu1.doc);
+    assert.equal(ev1.ok, true);
+    if (ev1.ok) {
+      assert.equal(ev1.bodies.length, 1);
+      const b0 = ev1.bodies[0];
+      assert.equal(nu1.doc.bodies?.[b0.key]?.name, 'b_flat');
+      assert.ok(Math.abs((b0.volume ?? 0) - 8000) < 1e-3, `expected vol=8000, got ${b0.volume}`);
+      // Box [-10,10]^3 scaled by (2,1,0.5) about pivot [10,0,0] => x in [-30,10], y in [-10,10], z in [-5,5]
+      assert.ok(Math.abs(b0.mesh.bounds.min[0] - (-30)) < 1e-4 && Math.abs(b0.mesh.bounds.max[0] - 10) < 1e-4);
+      assert.ok(Math.abs(b0.mesh.bounds.min[2] - (-5)) < 1e-4 && Math.abs(b0.mesh.bounds.max[2] - 5) < 1e-4);
+    }
+    const dec = decompileStudioDocToBarocad(nu1.doc);
+    assert.match(dec, /\bscale b_flat x=2 y=1 z=0\.5 pivot=\[10, 0, 0\](?:\s|$)/);
+    const nu2 = compileBarocad(dec);
+    assert.equal(nu2.ok, true, nu2.ok ? '' : nu2.errors.join('; '));
+    if (nu2.ok) {
+      const ev2 = evaluateDoc(nu2.doc);
+      assert.equal(ev2.ok, true);
+      if (ev2.ok) assert.ok(Math.abs((ev2.bodies[0].volume ?? 0) - 8000) < 1e-3);
+    }
+  }
+
+  const withScale = compileBarocad('box b size=[10,10,10]\nwith b:\n  scale factor=2 pivot=center');
+  assert.equal(withScale.ok, true, withScale.ok ? '' : withScale.errors.join('; '));
+  if (withScale.ok) {
+    const ev = evaluateDoc(withScale.doc);
+    assert.equal(ev.ok, true);
+    if (ev.ok) assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 8000) < 1e-4);
+  }
+
+  // Strict scale refusals
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=0').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=-2').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=1001').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=1.5:').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=1.5, x=2').ok, false);
+  assert.equal(compileBarocad('box b size=[10,10,10]\nscale b factor=1.5 pivot=bad').ok, false);
+
+  // 3. variantBuilder live parseStatement/tokenizeStatement
+  const varOk = compileBarocad(
+    'material steel preset=stainless_brushed\nmaterial al-6061 preset=cast_aluminum\nbox a size=[20,20,10] material=steel\nbox hub_1 size=[10,10,10] at=[30,0,0] material=steel\nvariant heavy-duty:\n  suppress a\n  override hub_1 material="al-6061"',
+    { variant: 'heavy-duty' },
+  );
+  assert.equal(varOk.ok, true, varOk.ok ? '' : varOk.errors.join('; '));
+  assert.equal(compileBarocad('box a size=[10,10,10]\nbox b size=[10,10,10]\nvariant v1:\n  suppress a b').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nvariant v1:\n  suppress a,').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nvariant v1:\n  override a material=steel:').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nvariant v1:\n  override a color=red').ok, false);
+  assert.equal(compileBarocad('box a size=[10,10,10]\nvariant 123:\n  suppress a').ok, false);
+
+  // 4. parseStudySpecs live parseStatement
+  const studyOk = compileBarocad('box b size=[40,20,10]\nstudy s1:\n  material aluminum\n  fix bottom\n  load 100 + 50 on top dir=[0, 0, -1]');
+  assert.equal(studyOk.ok, true, studyOk.ok ? '' : studyOk.errors.join('; '));
+  assert.equal(compileBarocad('box b size=[40,20,10]\nstudy s1:\n  fix bottom:\n  load 100 on top').ok, false);
+  assert.equal(compileBarocad('box b size=[40,20,10]\nstudy s1:\n  fix bottom\n  load 100 on top, dir=[0,0,-1]').ok, false);
+
+  // 5. tourBuilder live parseStatement (camera/view, section with unit suffix, callout)
+  const tourOk = compileBarocad(
+    'box b size=[40,20,10]\ntour demo:\n  step "Overview":\n    camera hero-low az=35 el=25\n    section x offset=5mm flip=true outline="#ff0000"\n    callout "Top Face" at=[0, 0, 10] side=top color="#ffffff"',
+  );
+  assert.equal(tourOk.ok, true, tourOk.ok ? '' : tourOk.errors.join('; '));
+  assert.equal(compileBarocad('box b size=[40,20,10]\ntour demo:\n  step "Bad":\n    section x offset=5:').ok, false);
+  assert.equal(compileBarocad('box b size=[40,20,10]\ntour demo:\n  step "Bad":\n    callout unquoted at=[0,0,0]').ok, false);
+});

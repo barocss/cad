@@ -24,6 +24,7 @@ import {
   parseStrictBool,
   parseVec3,
 } from './parseHelpers.js';
+import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import {
   VALID_RENDER_CAMERAS,
   type BodyRecord,
@@ -77,31 +78,36 @@ function parseStepCamera(
   const trimmed = rawRest.trim();
   if (!trimmed) throw new Error(`tour step ${key} requires a view preset or az=/el=/pos= options`);
 
+  const stmt = parseStatement(`${key} ${trimmed}`);
+  if (stmt.hasBlockColon || stmt.hasTopLevelComma) {
+    throw new Error(`Invalid tour step ${key} "${trimmed}"`);
+  }
+  const kv = statementKvToStrings(stmt);
   let view: BarocadRenderCamera | undefined;
-  let kvTail = trimmed;
-  const firstTokMatch = trimmed.match(/^([^\s=]+)(?:\s+(.*))?$/);
+
   if (key === 'view') {
-    if (!firstTokMatch) throw new Error(`Invalid tour step view "${trimmed}"`);
-    const cand = firstTokMatch[1].replace(/^["']|["']$/g, '').toLowerCase() as BarocadRenderCamera;
+    if (stmt.positional.length !== 1) throw new Error(`Invalid tour step view "${trimmed}"`);
+    const rawPreset = stmt.positional[0].kind === 'string' ? stmt.positional[0].value : valueExprToRaw(stmt.positional[0]);
+    const cand = rawPreset.trim().toLowerCase() as BarocadRenderCamera;
     if (!VALID_RENDER_CAMERAS.has(cand)) {
-      throw new Error(`Unknown tour step view "${firstTokMatch[1]}" (expected iso | front | back | left | right | top | bottom | side | hero-low)`);
+      throw new Error(`Unknown tour step view "${rawPreset}" (expected iso | front | back | left | right | top | bottom | side | hero-low)`);
     }
     view = cand;
-    kvTail = (firstTokMatch[2] ?? '').trim();
-    const kv = parseKvArgs(kvTail);
     assertAllowedKvKeys(kv, VALID_TOUR_VIEW_KEYS, 'tour step view');
     return buildValidatedCameraSpec(view, kv, env, anchorScope);
   }
 
-  if (firstTokMatch && !firstTokMatch[1].includes('=')) {
-    const cand = firstTokMatch[1].replace(/^["']|["']$/g, '').toLowerCase() as BarocadRenderCamera;
+  if (stmt.positional.length > 1) {
+    throw new Error(`Unexpected token "${valueExprToRaw(stmt.positional[1])}" in tour step camera`);
+  }
+  if (stmt.positional.length === 1) {
+    const rawPreset = stmt.positional[0].kind === 'string' ? stmt.positional[0].value : valueExprToRaw(stmt.positional[0]);
+    const cand = rawPreset.trim().toLowerCase() as BarocadRenderCamera;
     if (!VALID_RENDER_CAMERAS.has(cand)) {
-      throw new Error(`Unknown tour step camera preset "${firstTokMatch[1]}" (expected iso | front | back | left | right | top | bottom | side | hero-low, or az=<deg> el=<deg>)`);
+      throw new Error(`Unknown tour step camera preset "${rawPreset}" (expected iso | front | back | left | right | top | bottom | side | hero-low, or az=<deg> el=<deg>)`);
     }
     view = cand;
-    kvTail = (firstTokMatch[2] ?? '').trim();
   }
-  const kv = parseKvArgs(kvTail);
   assertAllowedKvKeys(kv, VALID_TOUR_CAMERA_KEYS, 'tour step camera');
   if (!view && kv.az === undefined && kv.el === undefined && kv.pos === undefined) {
     throw new Error('tour step camera requires a preset name, az=/el=, or pos=');
@@ -170,13 +176,16 @@ function buildValidatedCameraSpec(
 function parseStepSection(rawRest: string, env: Readonly<Record<string, number>>): BarocadRenderSectionSpec | 'none' {
   const trimmed = rawRest.trim();
   if (trimmed.toLowerCase() === 'none') return 'none';
-  const secMatch = trimmed.match(/^([^\s]+)(.*)$/);
-  if (!secMatch) throw new Error(`Invalid tour step section "${trimmed}" (expected section <x|y|z> offset=<mm> | none)`);
-  const axis = secMatch[1].toLowerCase() as 'x' | 'y' | 'z';
-  if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
-    throw new Error(`Invalid tour step section axis "${secMatch[1]}" (expected x | y | z | none)`);
+  const stmt = parseStatement(`section ${trimmed}`);
+  if (stmt.hasBlockColon || stmt.hasTopLevelComma || stmt.positional.length !== 1) {
+    throw new Error(`Invalid tour step section "${trimmed}" (expected section <x|y|z> offset=<mm> | none)`);
   }
-  const kv = parseKvArgs(secMatch[2]);
+  const rawAxis = valueExprToRaw(stmt.positional[0]);
+  const axis = rawAxis.toLowerCase() as 'x' | 'y' | 'z';
+  if (axis !== 'x' && axis !== 'y' && axis !== 'z') {
+    throw new Error(`Invalid tour step section axis "${rawAxis}" (expected x | y | z | none)`);
+  }
+  const kv = statementKvToStrings(stmt);
   assertAllowedKvKeys(kv, VALID_TOUR_SECTION_KEYS, 'tour step section');
   if (kv.offset === undefined) throw new Error('tour step section requires offset=<mm>');
   const offset = evalLengthExpr(kv.offset, env, 'tour step section offset');
@@ -269,11 +278,18 @@ function parseStepCallout(
   env: Readonly<Record<string, number>>,
   anchorScope: AnchorLookupScope | undefined,
 ): BarocadTourCalloutSpec {
-  const parsed = splitLeadingQuoted(rawRest);
-  if (!parsed || parsed.text.trim().length === 0) {
+  const stmt = parseStatement(`callout ${rawRest.trim()}`);
+  if (
+    stmt.hasBlockColon ||
+    stmt.hasTopLevelComma ||
+    stmt.positional.length !== 1 ||
+    stmt.positional[0].kind !== 'string' ||
+    stmt.positional[0].value.trim().length === 0
+  ) {
     throw new Error('tour step callout requires a non-empty quoted label (callout "<text>" at=<anchor|[x,y,z]>)');
   }
-  const kv = parseKvArgs(parsed.rest);
+  const label = stmt.positional[0].value.trim();
+  const kv = statementKvToStrings(stmt);
   assertAllowedKvKeys(kv, VALID_TOUR_CALLOUT_KEYS, 'tour step callout');
   if (kv.at === undefined) throw new Error('tour step callout requires at=<anchor|[x,y,z]>');
   const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'tour callout at', anchorScope);
@@ -294,7 +310,7 @@ function parseStepCallout(
     if (!color) throw new Error(`Invalid tour callout color "${kv.color}" (expected #hex)`);
   }
   return {
-    label: parsed.text.trim(),
+    label,
     at,
     ...(offset ? { offset } : {}),
     ...(side ? { side } : {}),

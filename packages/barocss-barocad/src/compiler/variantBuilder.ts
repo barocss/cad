@@ -1,4 +1,6 @@
 import { splitParamRhsSpec } from './paramAndFormulaDeclarations.js';
+import { tokenizeStatement } from '../parser/lexer.js';
+import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import type { SourceLine } from './types.js';
 import {
   applyVariantToPartitioned,
@@ -26,8 +28,6 @@ const PLACE_LINE_RE = /^place\s+([A-Za-z_][A-Za-z0-9_-]*)(?:\s+as\s+([A-Za-z_][A
 const PART_HEADER_RE = /^part\s+([A-Za-z_][A-Za-z0-9_-]*)\b.*:$/i;
 const SUBASM_HEADER_RE = /^subassembly\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
 const BODY_DECL_RE = /^(box|cylinder|sphere|cone|torus|wedge|prism|capsule|tube|plate|beam|extrude|revolve|sweep|loft|mirror|pattern|gear|rack|bearing|bolt|nut|washer|spring|oring|pipe|flange|profile)\s+([A-Za-z_][A-Za-z0-9_-]*)\b/i;
-const OVERRIDE_LINE_RE = /^override\s+(\S+)\s+(.+)$/i;
-const OVERRIDE_ATTR_RE = /^([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*(\S+)$/;
 const MATERIAL_KV_REPLACE_RE = /(\bmaterial\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s:]+)/i;
 
 export interface ExtractedVariantsResult {
@@ -75,15 +75,29 @@ export function extractVariantBlocks(
         skipRejectedIndent = line.indent;
         continue;
       }
-      const headerMatch = line.text.match(/^variant\s+([^\s:]+)\s*:$/i);
-      if (!headerMatch) {
+      let name: string | null = null;
+      try {
+        const stmt = parseStatement(line.text, line.lineNo, line.indent);
+        if (
+          stmt.hasBlockColon &&
+          !stmt.hasTopLevelComma &&
+          stmt.positional.length === 1 &&
+          Object.keys(stmt.kv).length === 0
+        ) {
+          name = valueExprToRaw(stmt.positional[0]);
+        }
+      } catch {
+        // Malformed tokens (e.g. `variant bad@name:`) fall through to header/name check below.
+        const fallback = line.text.match(/^variant\s+([^\s:]+)\s*:$/i);
+        if (fallback) name = fallback[1];
+      }
+      if (!name) {
         errors.push(
           `Line ${line.lineNo}: Invalid variant header "${line.text}" (expected variant <name>:)`,
         );
         skipRejectedIndent = line.indent;
         continue;
       }
-      const name = headerMatch[1];
       if (!VARIANT_NAME_RE.test(name)) {
         errors.push(
           `Line ${line.lineNo}: Invalid variant name "${name}" (must match [A-Za-z_][A-Za-z0-9_-]*)`,
@@ -180,22 +194,57 @@ function validateSuppressLine(
   variant: VariantBlock,
   errors: string[],
 ): void {
-  const rest = line.text.replace(/^suppress\b/i, '').trim();
-  if (!rest) {
+  let tokens;
+  try {
+    tokens = tokenizeStatement(line.text, line.lineNo);
+  } catch {
+    const restFallback = line.text.replace(/^suppress\b/i, '').trim();
+    errors.push(
+      `Line ${line.lineNo}: Invalid suppress target "${restFallback}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*(.[A-Za-z_][A-Za-z0-9_-]*)*)`,
+    );
+    return;
+  }
+  const end = tokens.length - 1; // exclude eof
+  if (end <= 1) {
     errors.push(
       `Line ${line.lineNo}: Empty suppress list in variant "${variant.name}" (expected suppress <id1>[, <id2>, ...])`,
     );
     return;
   }
 
-  const parts = rest.split(',');
-  for (const part of parts) {
-    const targetId = part.trim();
-    if (!targetId) {
-      errors.push(
-        `Line ${line.lineNo}: Invalid suppress list "${line.text}" in variant "${variant.name}" (expected suppress <id1>[, <id2>, ...])`,
-      );
-      return;
+  // Split tokens[1..end) on top-level commas; reject empty items, trailing commas, or unseparated targets.
+  const segments: [number, number][] = [];
+  let segStart = 1;
+  for (let i = 1; i < end; i++) {
+    if (tokens[i].kind === 'comma') {
+      if (i === segStart) {
+        errors.push(
+          `Line ${line.lineNo}: Invalid suppress list "${line.text}" in variant "${variant.name}" (expected suppress <id1>[, <id2>, ...])`,
+        );
+        return;
+      }
+      segments.push([segStart, i]);
+      segStart = i + 1;
+    }
+  }
+  if (segStart >= end) {
+    errors.push(
+      `Line ${line.lineNo}: Invalid suppress list "${line.text}" in variant "${variant.name}" (expected suppress <id1>[, <id2>, ...])`,
+    );
+    return;
+  }
+  segments.push([segStart, end]);
+
+  for (const [s, e] of segments) {
+    let targetId = '';
+    for (let k = s; k < e; k++) {
+      const tok = tokens[k];
+      if (k > s) {
+        const prev = tokens[k - 1];
+        const prevLen = prev.kind === 'string' ? prev.value.length + 2 : prev.value.length;
+        if (tok.col !== prev.col + prevLen) targetId += ' ';
+      }
+      targetId += tok.kind === 'string' ? JSON.stringify(tok.value) : tok.value;
     }
     if (!TARGET_PATH_RE.test(targetId)) {
       errors.push(
@@ -222,15 +271,25 @@ function validateOverrideLine(
   variant: VariantBlock,
   errors: string[],
 ): void {
-  const match = line.text.match(OVERRIDE_LINE_RE);
-  if (!match) {
+  let stmt;
+  try {
+    stmt = parseStatement(line.text, line.lineNo, line.indent);
+  } catch {
+    errors.push(
+      `Line ${line.lineNo}: Invalid override "${line.text}" in variant "${variant.name}" (expected override <id> material=<mat>)`,
+    );
+    return;
+  }
+  const kv = statementKvToStrings(stmt);
+  const kvKeys = Object.keys(kv);
+  if (stmt.hasBlockColon || stmt.hasTopLevelComma || stmt.positional.length !== 1 || kvKeys.length !== 1) {
     errors.push(
       `Line ${line.lineNo}: Invalid override "${line.text}" in variant "${variant.name}" (expected override <id> material=<mat>)`,
     );
     return;
   }
 
-  const [, targetId, attrRaw] = match;
+  const targetId = valueExprToRaw(stmt.positional[0]);
   if (!TARGET_PATH_RE.test(targetId)) {
     errors.push(
       `Line ${line.lineNo}: Invalid override target "${targetId}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*(.[A-Za-z_][A-Za-z0-9_-]*)*)`,
@@ -238,15 +297,8 @@ function validateOverrideLine(
     return;
   }
 
-  const attrMatch = attrRaw.trim().match(OVERRIDE_ATTR_RE);
-  if (!attrMatch) {
-    errors.push(
-      `Line ${line.lineNo}: Invalid override "${line.text}" in variant "${variant.name}" (expected override <id> material=<mat>)`,
-    );
-    return;
-  }
-
-  const [, attrKey, matRaw] = attrMatch;
+  const attrKey = kvKeys[0];
+  const matRaw = kv[attrKey];
   if (attrKey.toLowerCase() !== 'material') {
     errors.push(
       `Line ${line.lineNo}: Unsupported override key "${attrKey}" in variant "${variant.name}" (only material=<mat> is supported)`,
@@ -254,10 +306,8 @@ function validateOverrideLine(
     return;
   }
 
-  const isQuoted =
-    (matRaw.startsWith('"') && matRaw.endsWith('"') && matRaw.length >= 2) ||
-    (matRaw.startsWith("'") && matRaw.endsWith("'") && matRaw.length >= 2);
-  const materialName = isQuoted ? matRaw.slice(1, -1).trim() : matRaw;
+  const matExpr = stmt.kv[attrKey];
+  const materialName = matExpr.kind === 'string' ? matExpr.value.trim() : matRaw;
   if (!MATERIAL_IDENT_RE.test(materialName)) {
     errors.push(
       `Line ${line.lineNo}: Invalid material name "${matRaw}" in variant "${variant.name}" (must match [A-Za-z_][A-Za-z0-9_-]*)`,

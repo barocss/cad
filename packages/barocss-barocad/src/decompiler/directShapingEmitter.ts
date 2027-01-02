@@ -31,7 +31,7 @@ function findTerminalSideKey(doc: StudioDoc, splitIdx: number, side: 'negative' 
       if (n.parent.node === curNode && (n.parent.side ?? 'solid') === curSide) {
         if (n.kind === 'fillet' || n.kind === 'chamfer' || n.kind === 'shell' || n.kind === 'shell-walls' || n.kind === 'hole'
           || n.kind === 'draft' || n.kind === 'offset-face' || n.kind === 'delete-face'
-          || n.kind === 'translate' || n.kind === 'rotate') {
+          || n.kind === 'translate' || n.kind === 'rotate' || n.kind === 'scale') {
           nexts.push(k);
         }
       }
@@ -281,6 +281,31 @@ export function tryDecompileDirectShapingNode(
       : '';
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     lines.push(`split_face ${parentId} face=${JSON.stringify(node.face)} ${srcArg}${namesArg}${asArg}`);
+    bodyIdOfNode.set(i, outId);
+    emitTrailingTransformIfNeeded(outId, i, lines);
+    return true;
+  }
+
+  if (node.kind === 'scale') {
+    const parentId = resolveParent(node.parent);
+    if (!parentId) return false;
+    const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
+    const hasAxis = node.scaleX !== undefined || node.scaleY !== undefined || node.scaleZ !== undefined;
+    const parts: string[] = [];
+    if (!hasAxis || Math.abs(node.factor - 1) > 1e-9) parts.push(`factor=${fmtNum(node.factor)}`);
+    if (node.scaleX !== undefined) parts.push(`x=${fmtNum(node.scaleX)}`);
+    if (node.scaleY !== undefined) parts.push(`y=${fmtNum(node.scaleY)}`);
+    if (node.scaleZ !== undefined) parts.push(`z=${fmtNum(node.scaleZ)}`);
+    if (node.pivot) {
+      const pv: [number, number, number] = [
+        numDim(node.pivot[0], params),
+        numDim(node.pivot[1], params),
+        numDim(node.pivot[2], params),
+      ];
+      if (!isZeroVec3(pv)) parts.push(`pivot=${fmtVec3(pv)}`);
+    }
+    const appSuffix = outId !== parentId ? appearanceSuffixFor(i) : '';
+    lines.push(`scale ${parentId} ${parts.join(' ')}${appSuffix}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
     return true;

@@ -117,6 +117,12 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     aliases: { distance: 'd' },
     example: 'box b size=[30,30,20]\nchamfer b d=2 edges=top',
   },
+  scale: {
+    name: 'scale',
+    domain: 'core',
+    keys: ['factor', 'x', 'y', 'z', 'pivot', 'color', 'material'],
+    example: 'box b size=[20,20,20]\nscale b factor=1.5',
+  },
   gear: {
     name: 'gear',
     domain: 'hardware',

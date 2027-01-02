@@ -56,6 +56,7 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'oring-gland',
   'offset-face',
   'delete-face',
+  'scale',
   'split-face',
   'extend-surface',
   'replace-face',
