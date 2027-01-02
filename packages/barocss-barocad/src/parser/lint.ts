@@ -29,7 +29,7 @@ export interface LintResult {
  * keys while honoring `spec.aliases`.
  */
 export function validateStatement(stmt: Statement): LintIssue[] {
-  const spec = getCommandSpec(stmt.command);
+  const spec = getCommandSpec(stmt.command.toLowerCase());
   if (!spec) return [];
 
   const issues: LintIssue[] = [];

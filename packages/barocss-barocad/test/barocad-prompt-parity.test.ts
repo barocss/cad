@@ -731,4 +731,28 @@ test('DSL Phase 3: lintScript + validateStatement cover 100% of examples, tour c
   for (const [msg, expectedKind] of diagCases) {
     assert.equal(classifyBarocadError(msg).kind, expectedKind, `unexpected kind for ${msg}`);
   }
+
+  // 5. Multi-bracket, lowercase, and case-insensitive lint regressions (#6627 review)
+  const prefixedBead = classifyBarocadError('[WARN] [BEAD_OUT_OF_FACE] outside sheet');
+  assert.equal(prefixedBead.kind, 'geometry_refused');
+  assert.equal(prefixedBead.remediation.parameter, 'path');
+
+  const lowerBead = classifyBarocadError('[bead_out_of_face] outside sheet');
+  assert.equal(lowerBead.remediation.parameter, 'path');
+
+  const prefixedShell = classifyBarocadError('[WARN] [SHELL_NO_HOLLOW] t=5');
+  assert.equal(prefixedShell.remediation.action, 'reduce_50');
+
+  const multiTangent = classifyBarocadError('[GEOMETRY] [TANGENT_FACES] edges meet smoothly');
+  assert.equal(multiTangent.remediation.action, 'adjust_value');
+  assert.equal(multiTangent.remediation.parameter, 'edges');
+
+  // Case-insensitive command lookup + exact compiler alias parity
+  assert.equal(lintScript('BOX b size=[10,10,10] bogus=1').ok, false);
+  assert.equal(lintScript('cylinder c r=10 depth=20').ok, true);
+  assert.equal(lintScript('cone c r=10 h=20').ok, true);
+  assert.equal(lintScript('torus t major=20 minor=5').ok, true);
+  assert.equal(lintScript('dome d r=20 cap_height=10 thickness=2').ok, true);
+  assert.equal(lintScript('sphere s d=20').ok, false);
+  assert.equal(lintScript('fillet b r=2 as=f1').ok, false);
 });

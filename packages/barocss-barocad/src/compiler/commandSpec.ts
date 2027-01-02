@@ -33,14 +33,15 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['r', 'd', 'h', 'axis', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['h'],
-    aliases: { radius: 'r', diameter: 'd', height: 'h' },
+    aliases: { radius: 'r', height: 'h', depth: 'h' },
     example: 'cylinder c r=12 h=30 axis=z anchor=base',
   },
   sphere: {
     name: 'sphere',
     domain: 'core',
-    keys: ['r', 'd', ...SOLID_COMMON_KEYS],
-    aliases: { radius: 'r', diameter: 'd' },
+    keys: ['r', ...SOLID_COMMON_KEYS],
+    required: ['r'],
+    aliases: { radius: 'r' },
     example: 'sphere s r=15',
   },
   cone: {
@@ -48,7 +49,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['r1', 'r2', 'h', 'axis', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['r1', 'h'],
-    aliases: { height: 'h' },
+    aliases: { r: 'r1', height: 'h' },
     example: 'cone c r1=15 r2=5 h=25 axis=z',
   },
   torus: {
@@ -56,6 +57,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['R', 'r', 'axis', ...SOLID_COMMON_KEYS],
     required: ['R', 'r'],
+    aliases: { major: 'R', minor: 'r' },
     example: 'torus t R=20 r=5 axis=z',
   },
   tube: {
@@ -63,7 +65,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['od', 'r_out', 'id', 'r_in', 'h', 'chamfer', 'axis', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['h'],
-    aliases: { height: 'h' },
+    aliases: { height: 'h', depth: 'h' },
     example: 'tube t od=30 id=20 h=40 axis=z',
   },
   dome: {
@@ -71,7 +73,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['r', 'h', 'wall', 'angle', ...SOLID_COMMON_KEYS],
     required: ['r'],
-    aliases: { radius: 'r', height: 'h', t: 'wall' },
+    aliases: { radius: 'r', height: 'h', cap_height: 'h', rise: 'h', t: 'wall', thickness: 'wall' },
     example: 'dome d r=20 h=12 wall=2',
   },
   extrude: {
@@ -79,7 +81,7 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['depth', 'symmetric', 'draft', 'pivot', ...SOLID_COMMON_KEYS],
     required: ['depth'],
-    aliases: { height: 'depth' },
+    aliases: { height: 'depth', h: 'depth' },
     example: 'sketch s on xy:\n  rect w=30 h=20\nextrude b from s depth=10',
   },
   revolve: {
@@ -104,14 +106,14 @@ export const BAROCAD_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
   fillet: {
     name: 'fillet',
     domain: 'core',
-    keys: ['r', 'r1', 'r2', 'edges', 'continuity', 'corner', 'corner_solution', 'setback', 'as'],
+    keys: ['r', 'r1', 'r2', 'edges', 'continuity', 'corner', 'corner_solution', 'setback'],
     aliases: { radius: 'r' },
     example: 'box b size=[30,30,20]\nfillet b r=3 edges=top',
   },
   chamfer: {
     name: 'chamfer',
     domain: 'core',
-    keys: ['d', 'd1', 'd2', 'angle', 'flip', 'along', 'edges', 'as'],
+    keys: ['d', 'd1', 'd2', 'angle', 'flip', 'along', 'edges'],
     aliases: { distance: 'd' },
     example: 'box b size=[30,30,20]\nchamfer b d=2 edges=top',
   },

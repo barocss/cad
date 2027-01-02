@@ -3,7 +3,19 @@
  * Keeps `diagnostics.ts` concise while parsing edge-length limits, face-span limits,
  * and surface-approximation refusals into actionable remediation hints.
  */
-import { refusalCodeOf } from '@barocss/cad-model/engine';
+import { CAD_REFUSAL_CODES } from '@barocss/cad-model/engine';
+
+const CAD_REFUSAL_CODE_SET: ReadonlySet<string> = new Set<string>(CAD_REFUSAL_CODES);
+
+function findRefusalRemediationCode(msg: string): string | undefined {
+  for (const m of msg.matchAll(/\[([A-Za-z][A-Za-z0-9_]+)\]/g)) {
+    const code = m[1].toUpperCase();
+    if (CAD_REFUSAL_CODE_SET.has(code) && Object.prototype.hasOwnProperty.call(REFUSAL_CODE_REMEDIATIONS, code)) {
+      return code;
+    }
+  }
+  return undefined;
+}
 
 export interface GeometryRefusedDiagnostic {
   readonly kind: 'geometry_refused';
@@ -95,9 +107,9 @@ export function buildGeometryRefusedDiagnostic(
   const isMissingEdges = /matched 0 edges|no edges found/i.test(msg);
   const isCountAtMin = extracted?.parameter.toLowerCase() === 'count' && extracted.value <= 1;
 
-  // Structured kernel refusal code table lookup (replaces per-code regex checks).
-  const refusalCode = refusalCodeOf(msg);
-  if (refusalCode && Object.prototype.hasOwnProperty.call(REFUSAL_CODE_REMEDIATIONS, refusalCode)) {
+  // Structured kernel refusal code table lookup across all bracketed codes in msg.
+  const refusalCode = findRefusalRemediationCode(msg);
+  if (refusalCode) {
     const rule = REFUSAL_CODE_REMEDIATIONS[refusalCode];
     const param = rule.useExtractedParam ? (extracted?.parameter ?? rule.parameter) : rule.parameter;
     return {
