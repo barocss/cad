@@ -86,6 +86,12 @@ export function parseExplodeDirective(
   const line = explodeLines[0];
   try {
     const stmt = parseStatement(line.text, line.lineNo, line.indent);
+    if (stmt.hasBlockColon) {
+      throw new Error('Unexpected trailing ":" on explode');
+    }
+    if (stmt.hasTopLevelComma) {
+      throw new Error('Unexpected "," in explode (use space-separated key=value options)');
+    }
     if (stmt.args.length === 0) {
       throw new Error('explode requires either grid=true, radial=true, or axis=<x|y|z>');
     }
@@ -169,7 +175,7 @@ export function parseExplodeDirective(
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    errors.push(`Line ${line.lineNo}: ${msg}`);
+    errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${line.lineNo}: ${msg}`);
     return null;
   }
 }

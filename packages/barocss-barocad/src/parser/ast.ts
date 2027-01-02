@@ -21,7 +21,7 @@ export type ValueExpr =
   | { readonly kind: 'array'; readonly items: readonly ValueExpr[]; readonly line: number; readonly col: number }
   | { readonly kind: 'record'; readonly entries: readonly RecordEntry[]; readonly line: number; readonly col: number }
   | { readonly kind: 'call'; readonly callee: string; readonly args: readonly ValueExpr[]; readonly line: number; readonly col: number }
-  | { readonly kind: 'range'; readonly min: ValueExpr; readonly max: ValueExpr; readonly line: number; readonly col: number }
+  | { readonly kind: 'range'; readonly min: ValueExpr; readonly max: ValueExpr; readonly bracketed?: boolean; readonly line: number; readonly col: number }
   | { readonly kind: 'expr'; readonly raw: string; readonly tokens: readonly Token[]; readonly line: number; readonly col: number };
 
 export interface RecordEntry {
@@ -45,6 +45,7 @@ export interface Statement {
   readonly kv: Readonly<Record<string, ValueExpr>>;
   readonly rawLine: string;
   readonly hasBlockColon: boolean;
+  readonly hasTopLevelComma?: boolean;
   readonly body?: readonly Statement[];
 }
 

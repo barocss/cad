@@ -195,6 +195,7 @@ function parseValueSlice(tokens: readonly Token[], start: number, end: number): 
         kind: 'range',
         min: parseValueSlice(tokens, innerStart, rangeOpIdx),
         max: parseValueSlice(tokens, rangeOpIdx + 1, innerEnd),
+        bracketed: true,
         line: first.line,
         col: first.col,
       };
@@ -243,6 +244,7 @@ function parseValueSlice(tokens: readonly Token[], start: number, end: number): 
       kind: 'range',
       min: parseValueSlice(tokens, start, bareRangeIdx),
       max: parseValueSlice(tokens, bareRangeIdx + 1, end),
+      bracketed: false,
       line: first.line,
       col: first.col,
     };
@@ -343,6 +345,19 @@ function scanAtomEnd(tokens: readonly Token[], start: number, end: number): numb
         if (close >= 0) { i = close + 1; continue; }
       }
     }
+    if (cur.kind === 'ident') {
+      // Immediately adjacent unit suffix after a number or parenthesized group (e.g. `10mm`, `1.5cm`, `(10+5)mm`)
+      const prev = tokens[i - 1];
+      if (
+        (prev.kind === 'number' || prev.kind === 'rparen') &&
+        cur.line === prev.line &&
+        cur.col === prev.col + prev.value.length &&
+        !isKvStart(tokens, i, end)
+      ) {
+        i++;
+        continue;
+      }
+    }
     if (cur.kind === 'op' && cur.value === '-' && i + 1 < end && tokens[i + 1].kind === 'ident') {
       const prev = tokens[i - 1];
       const nxt = tokens[i + 1];
@@ -418,6 +433,7 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
   const args: StatementArg[] = [];
   const positional: ValueExpr[] = [];
   const kv: Record<string, ValueExpr> = Object.create(null);
+  let hasTopLevelComma = false;
 
   // Special full-expression statements (`check <expr>`, `let <name> = <expr>`, `fn <sig> = <expr>`)
   if (head.value === 'check' && end > 1) {
@@ -445,6 +461,7 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
     while (i < end) {
       // Skip optional top-level separator commas (e.g. `suppress a, b`)
       if (allTokens[i].kind === 'comma') {
+        hasTopLevelComma = true;
         i++;
         continue;
       }
@@ -479,6 +496,7 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
     kv,
     rawLine: lineText,
     hasBlockColon,
+    ...(hasTopLevelComma ? { hasTopLevelComma: true } : {}),
   };
 }
 
@@ -547,8 +565,10 @@ export function valueExprToRaw(expr: ValueExpr): string {
       return `{${expr.entries.map((e) => `${e.key}=${valueExprToRaw(e.value)}`).join(', ')}}`;
     case 'call':
       return `${expr.callee}(${expr.args.map(valueExprToRaw).join(', ')})`;
-    case 'range':
-      return `[${valueExprToRaw(expr.min)}..${valueExprToRaw(expr.max)}]`;
+    case 'range': {
+      const inner = `${valueExprToRaw(expr.min)}..${valueExprToRaw(expr.max)}`;
+      return expr.bracketed ? `[${inner}]` : inner;
+    }
     case 'expr':
       return expr.raw;
   }

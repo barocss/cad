@@ -768,7 +768,7 @@ test('DSL Phase 4: ^ operator, bearing chamfer, statementKvToStrings, live parse
   // 2. bearing chamfer= passes both lintScript and CommandSpec
   assert.equal(lintScript('bearing brg od=30 id=10 w=10 chamfer=0.2').ok, true);
 
-  // 3. statementKvToStrings + valueExprToRaw round-trip AST kv values cleanly
+  // 3. statementKvToStrings + valueExprToRaw round-trip AST kv values cleanly (including bare vs bracketed ranges & unit suffixes)
   const kvStmt = parseStatement('explode axis=z factor=1.5 from=base z_ground=true');
   assert.deepEqual({ ...statementKvToStrings(kvStmt) }, {
     axis: 'z',
@@ -777,12 +777,29 @@ test('DSL Phase 4: ^ operator, bearing chamfer, statementKvToStrings, live parse
     z_ground: 'true',
   });
   assert.equal(valueExprToRaw(parseStatement('box b size=[10, 20, 30]').kv.size), '[10, 20, 30]');
+  assert.equal(valueExprToRaw(parseStatement('param p = 10 [1..5]').positional[0]), '[1..5]');
+  assert.equal(valueExprToRaw(parseStatement('repeat i in 1..5:').positional[2]), '1..5');
+  const unitStmt = parseStatement('explode grid=true gap=10mm + 5mm');
+  assert.equal(unitStmt.positional.length, 0);
+  assert.equal(statementKvToStrings(unitStmt).gap, '10mm + 5mm');
+  assert.equal(statementKvToStrings(parseStatement('explode grid=true gap=(10+5)mm')).gap, '(10+5)mm');
 
-  // 4. Live compileBarocad explode path uses parseStatement and rejects positional/invalid tokens
+  // 4. Live compileBarocad explode path uses parseStatement, supports unit-suffixed lengths, and rejects colon/comma/positional
   const expOk = compileBarocad('part a:\n  box b1 size=[10,10,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa\nplace b as pb at=[20,0,0]\nexplode grid=true gap=15');
   assert.equal(expOk.ok, true, expOk.ok ? '' : expOk.errors.join('; '));
+  for (const gapExpr of ['10mm', '1.5cm', '0.5in', '10mm + 5mm']) {
+    const unitRes = compileBarocad(`part a:\n  box b1 size=[10,10,10]\npart b:\n  box b2 size=[10,10,10]\nplace a as pa\nplace b as pb at=[20,0,0]\nexplode grid=true gap=${gapExpr}`);
+    assert.equal(unitRes.ok, true, `explode gap=${gapExpr} failed: ${unitRes.ok ? '' : unitRes.errors.join('; ')}`);
+  }
   const expBadPos = compileBarocad('box b size=[10,10,10]\nexplode bogus grid=true');
   assert.equal(expBadPos.ok, false);
+  const expBadColon = compileBarocad('box b size=[10,10,10]\nexplode grid=true:');
+  assert.equal(expBadColon.ok, false);
+  const expBadComma = compileBarocad('box b size=[10,10,10]\nexplode grid=true, gap=10');
+  assert.equal(expBadComma.ok, false);
+  const expBadSyntax = compileBarocad('box b size=[10,10,10]\nexplode grid=');
+  assert.equal(expBadSyntax.ok, false);
+  assert.doesNotMatch(expBadSyntax.errors[0] ?? '', /^Line \d+: Line \d+:/);
 
   // 5. Structured isGeometryRefusalProse replaces giant alternation regex
   assert.equal(classifyBarocadError('sheet_dimple failed: footprint outside face').kind, 'geometry_refused');
