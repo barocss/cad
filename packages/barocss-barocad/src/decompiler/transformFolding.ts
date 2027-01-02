@@ -513,6 +513,12 @@ export function createDecompileTransformContext(
     let cur = startIdx;
     const seen = new Set<number>([cur]);
     while (true) {
+      if (
+        nodes[cur]?.kind === 'unstitch-surface' &&
+        doc.bodies?.[bodyKey({ node: cur, side: 'part0' }, nodes)]
+      ) {
+        break;
+      }
       const nextList = consumers.get(cur);
       if (!nextList || nextList.length !== 1) break;
       const nextIdx = nextList[0];
@@ -686,6 +692,15 @@ export function createDecompileTransformContext(
       if (modTerminalIdx !== terminalIdx) {
         const modKey = bodyKey({ node: modTerminalIdx, side: 'solid' }, nodes);
         bodyMeta = doc.bodies?.[modKey] ?? bodyMeta;
+        if (!bodyMeta?.name) {
+          const modP0Key = bodyKey({ node: modTerminalIdx, side: 'part0' }, nodes);
+          if (doc.bodies?.[modP0Key]) {
+            bodyMeta = doc.bodies[modP0Key];
+            suffixSide = 'part0';
+            stripPartSuffix = true;
+            if (nodes[modTerminalIdx]?.kind === 'unstitch-surface') effectiveIdx = modTerminalIdx;
+          }
+        }
       }
     }
     const rawName = stripPartSuffix && bodyMeta?.name?.endsWith('_1')

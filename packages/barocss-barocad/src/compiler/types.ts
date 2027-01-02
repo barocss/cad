@@ -301,6 +301,7 @@ export interface BodyRecord {
   rootIdx: number;
   side?: Side;
   detachedSide?: Side;
+  unstitchSourceId?: string;
   splitGroup?: {
     readonly posId: string;
     readonly negId: string;

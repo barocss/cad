@@ -10,6 +10,21 @@ function fmtStrList(items: readonly string[]): string {
   return `[${items.map((item) => JSON.stringify(item)).join(', ')}]`;
 }
 
+function nodeConsumesUnstitchSide(cand: ModelNode | undefined, unstitchIdx: number, side: string): boolean {
+  if (!cand || typeof cand !== 'object') return false;
+  const obj = cand as unknown as Record<string, unknown>;
+  for (const field of ['parent', 'left', 'right', 'tool', 'sheet'] as const) {
+    const ref = obj[field] as { node?: unknown; side?: unknown } | undefined;
+    if (ref && ref.node === unstitchIdx && ref.side === side) return true;
+  }
+  if (Array.isArray(obj.targets)) {
+    for (const ref of obj.targets as { node?: unknown; side?: unknown }[]) {
+      if (ref && ref.node === unstitchIdx && ref.side === side) return true;
+    }
+  }
+  return false;
+}
+
 function emitSketchIfValid(
   skNode: ModelNode | undefined,
   params: Readonly<Record<string, number>>,
@@ -176,6 +191,21 @@ export function tryDecompileAdvancedSurfacingNode(
   if (node.kind === 'unstitch-surface') {
     const parentId = bodyIdOfNode.get(node.parent.node);
     if (!parentId) return false;
+    const p0Key = bodyKey({ node: i, side: 'part0' }, nodes);
+    const detachedSide = node.faces?.length === 1 && (node.pieces ?? 0) >= 2
+      ? (`part${(node.pieces ?? 2) - 1}` as const)
+      : undefined;
+    const detachedConsumerIdx = detachedSide && doc.bodies?.[p0Key]
+      ? nodes.findIndex((cand, idx) => idx > i && nodeConsumesUnstitchSide(cand, i, detachedSide))
+      : -1;
+    if (detachedConsumerIdx >= 0) {
+      const { id: detachedId } = lookSuffixFor(detachedConsumerIdx);
+      const parts = [`unstitch_surface ${parentId}`];
+      if (node.faces?.length === 1) parts.push(`face=${JSON.stringify(node.faces[0])}`);
+      lines.push(`${parts.join(' ')} as ${detachedId}`);
+      bodyIdOfNode.set(i, detachedId);
+      return true;
+    }
     const { outId, asArg } = resolveBranchAlias(node.parent.node, i, parentId);
     const parts = [`unstitch_surface ${parentId}`];
     if (node.faces?.length === 1) parts.push(`face=${JSON.stringify(node.faces[0])}`);

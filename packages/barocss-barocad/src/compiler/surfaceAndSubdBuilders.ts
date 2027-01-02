@@ -1,5 +1,6 @@
 import type { DocPlane, ModelNode } from '@barocss/cad-model/doc';
 import { parseCommandHead, parseFromBracketListTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
+import { preserveUnstitchedSiblings } from './builderSharedHelpers.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   cross3,
@@ -112,22 +113,14 @@ function commitSurfaceModifier(
   newNodeIdx: number,
   look: { color?: string; material?: BodyRecord['material'] },
 ): void {
-  if (target.detachedSide && target.partCount && target.partCount > 1) {
-    for (let k = 0; k < target.partCount; k++) {
-      const s = `part${k}` as const;
-      if (s === target.detachedSide) continue;
-      let remId = target.partCount > 2 ? `${targetId}_rem_${k}` : `${targetId}_rem`;
-      let suffix = 2;
-      while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
-      localBodies.set(remId, { nodeIdx: target.nodeIdx, rootIdx: target.nodeIdx, side: s, consumed: false, color: target.color, material: target.material });
-    }
-  }
+  preserveUnstitchedSiblings(target, targetId, localBodies);
   if (aliasId === targetId) {
     localBodies.set(targetId, {
       ...target,
       nodeIdx: newNodeIdx,
       side: 'solid',
       detachedSide: undefined,
+      unstitchSourceId: undefined,
       partCount: undefined,
       color: look.color,
       material: look.material,
@@ -141,6 +134,7 @@ function commitSurfaceModifier(
       rootIdx: newNodeIdx,
       side: 'solid',
       detachedSide: undefined,
+      unstitchSourceId: undefined,
       partCount: undefined,
       consumed: false,
       color: look.color,

@@ -1,4 +1,5 @@
 import { parseCommandHead, parseFromBracketListTail, type ParsedCommandHead } from './astDispatch.js';
+import { preserveUnstitchedSiblings } from './builderSharedHelpers.js';
 import { buildFaceSigMap } from './builderSharedHelpers.js';
 import { bodyKey, type BandSide, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
@@ -339,7 +340,10 @@ function emitSew(
     parseAngleVec3(kv.rot, env, [0, 0, 0], 'sew rot'),
     parseVec3(kv.at, env, [0, 0, 0], 'length', 'sew at'),
   );
-  for (const { rec } of targetRecs) rec.consumed = true;
+  for (const { id: tid, rec } of targetRecs) {
+    preserveUnstitchedSiblings(rec, tid, localBodies);
+    rec.consumed = true;
+  }
   const look = ctx.resolveAppearance(kv, scope);
   localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sewIdx, consumed: false, color: look.color, material: look.material });
 }
@@ -514,20 +518,12 @@ function emitTrimSurface(
   if (!probe.ok) throw new Error(`trim_surface failed on "${targetId}": ${probe.errorMessage}`);
   const nodeIdx = ctx.pushNode(node);
   const look = resolveModifierAppearance(kv, scope, ctx, targetRec);
-  if (targetRec.detachedSide && targetRec.partCount && targetRec.partCount > 1) {
-    for (let k = 0; k < targetRec.partCount; k++) {
-      const s = `part${k}` as const;
-      if (s === targetRec.detachedSide) continue;
-      let remId = targetRec.partCount > 2 ? `${targetId}_rem_${k}` : `${targetId}_rem`;
-      let suffix = 2;
-      while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
-      localBodies.set(remId, { nodeIdx: targetRec.nodeIdx, rootIdx: targetRec.nodeIdx, side: s, consumed: false, color: targetRec.color, material: targetRec.material });
-    }
-  }
+  preserveUnstitchedSiblings(targetRec, targetId, localBodies);
   if (outId === targetId) {
     targetRec.nodeIdx = nodeIdx;
     targetRec.side = 'solid';
     targetRec.detachedSide = undefined;
+    targetRec.unstitchSourceId = undefined;
     targetRec.partCount = undefined;
     targetRec.loftMeta = undefined;
     if (look.color !== undefined) targetRec.color = look.color;

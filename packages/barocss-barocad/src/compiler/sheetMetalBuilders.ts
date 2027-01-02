@@ -284,6 +284,79 @@ function projectToSheetSkinUV(
   return [dot3(rel, xAxis), dot3(rel, yAxis)];
 }
 
+function applySheetAncestryTransforms(
+  nodes: readonly ModelNode[],
+  startIdx: number,
+  localPt: readonly [number, number, number],
+): { pt: [number, number, number]; transformed: boolean } {
+  const chain: ModelNode[] = [];
+  let idx = startIdx;
+  const visited = new Set<number>();
+  while (Number.isInteger(idx) && idx >= 0 && idx < nodes.length && !visited.has(idx)) {
+    visited.add(idx);
+    const node = nodes[idx];
+    if (!node) break;
+    if (node.kind === 'translate' || node.kind === 'rotate') {
+      chain.push(node);
+    }
+    if (node.kind === 'sheet-base' || node.kind === 'sheet-convert') {
+      if (node.kind === 'sheet-base') {
+        const sk = nodes[node.sketch];
+        if (sk && sk.kind === 'sketch' && sk.plane) {
+          const o = sk.plane.origin;
+          if (Math.hypot(o[0], o[1], o[2]) > 1e-9) {
+            chain.push({
+              kind: 'translate',
+              parent: { node: -1, side: 'solid' },
+              offset: [o[0], o[1], o[2]],
+            } as ModelNode);
+          }
+        }
+      }
+      break;
+    }
+    const parent = (node as { parent?: { node?: unknown } }).parent;
+    if (parent && typeof parent.node === 'number') {
+      idx = parent.node;
+      continue;
+    }
+    break;
+  }
+  if (chain.length === 0) return { pt: [localPt[0], localPt[1], localPt[2]], transformed: false };
+  let pt: [number, number, number] = [localPt[0], localPt[1], localPt[2]];
+  let transformed = false;
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const n = chain[i];
+    if (n.kind === 'translate') {
+      const dx = typeof n.offset[0] === 'number' ? n.offset[0] : 0;
+      const dy = typeof n.offset[1] === 'number' ? n.offset[1] : 0;
+      const dz = typeof n.offset[2] === 'number' ? n.offset[2] : 0;
+      if (Math.abs(dx) > 1e-9 || Math.abs(dy) > 1e-9 || Math.abs(dz) > 1e-9) {
+        pt = [pt[0] + dx, pt[1] + dy, pt[2] + dz];
+        transformed = true;
+      }
+    } else if (n.kind === 'rotate' && !n.axisVector) {
+      const ang = typeof n.angle === 'number' ? n.angle : 0;
+      if (Math.abs(ang) > 1e-9) {
+        const px = n.pivot && typeof n.pivot[0] === 'number' ? n.pivot[0] : 0;
+        const py = n.pivot && typeof n.pivot[1] === 'number' ? n.pivot[1] : 0;
+        const pz = n.pivot && typeof n.pivot[2] === 'number' ? n.pivot[2] : 0;
+        const rad = (ang * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const rx = pt[0] - px;
+        const ry = pt[1] - py;
+        const rz = pt[2] - pz;
+        if (n.axis === 'x') pt = [rx + px, ry * c - rz * s + py, ry * s + rz * c + pz];
+        else if (n.axis === 'y') pt = [rx * c + rz * s + px, ry + py, -rx * s + rz * c + pz];
+        else pt = [rx * c - ry * s + px, rx * s + ry * c + py, rz + pz];
+        transformed = true;
+      }
+    }
+  }
+  return { pt, transformed };
+}
+
 export function resolveSheetThickness(nodes: readonly ModelNode[], startIdx: number): number | undefined {
   let idx = startIdx;
   const visited = new Set<number>();
@@ -559,18 +632,24 @@ export function tryEmitSheetMetalStatement(
     const dirRaw = (parseQuotedString(kv.dir) ?? kv.dir ?? 'up').trim().toLowerCase();
     if (dirRaw !== 'up' && dirRaw !== 'down') throw new Error(`Invalid louver dir "${dirRaw}" (expected up | down)`);
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'louver angle') : 0;
-    const parsedAt = kv.at !== undefined ? parsePoint2Or3(kv.at, env, 'louver at') : { pt: [0, 0, 0] as [number, number, number], hasZ: false };
+    const hasExplicitAt = kv.at !== undefined;
+    const parsedAt = hasExplicitAt
+      ? parsePoint2Or3(kv.at!, env, 'louver at')
+      : { pt: [0, 0, 0] as [number, number, number], hasZ: false };
 
     const slice = ctx.evaluateTargetSlice(target.nodeIdx);
     if (!slice.ok) throw new Error(`Could not evaluate "${targetId}" for louver: ${slice.errorMessage}`);
     const face = resolveSheetPlanarFace(slice.body, kv.face, 'top', parsedAt.hasZ ? parsedAt.pt : undefined, 'louver');
     const faceOrigin = getBrepFacePlaneOrigin(ctx, target.nodeIdx, face.name) ?? face.centroid;
-    const uv = projectToSheetSkinUV(parsedAt.pt, faceOrigin, face.normal);
-    const lvIdx = ctx.pushNode({
+    const primaryWorldPt = hasExplicitAt ? parsedAt.pt : face.centroid;
+    const makeLouverNode = (
+      faceName: string,
+      centerUV: [number, number],
+    ): Extract<ModelNode, { kind: 'sheet-louver' }> => ({
       kind: 'sheet-louver',
       parent: { node: target.nodeIdx, side: 'solid' },
-      face: face.name,
-      center: uv,
+      face: faceName,
+      center: centerUV,
       length: louverLen,
       width: louverWidth,
       height: louverDepth,
@@ -578,6 +657,36 @@ export function tryEmitSheetMetalStatement(
       ...(Math.abs(angle) > 1e-9 ? { angle } : {}),
       direction: dirRaw,
     });
+    let chosenNode = makeLouverNode(face.name, projectToSheetSkinUV(primaryWorldPt, faceOrigin, face.normal));
+    const probe = ctx.tryExtraNodeSlice(chosenNode);
+    if (!probe.ok) {
+      let resolvedViaLocal = false;
+      if (hasExplicitAt && /louver footprint extends outside/i.test(probe.errorMessage)) {
+        const mapped = applySheetAncestryTransforms(ctx.nodes, target.nodeIdx, parsedAt.pt);
+        if (mapped.transformed) {
+          const localFace = resolveSheetPlanarFace(
+            slice.body,
+            kv.face,
+            'top',
+            parsedAt.hasZ ? mapped.pt : undefined,
+            'louver',
+          );
+          const localFaceOrigin = getBrepFacePlaneOrigin(ctx, target.nodeIdx, localFace.name) ?? localFace.centroid;
+          const localNode = makeLouverNode(
+            localFace.name,
+            projectToSheetSkinUV(mapped.pt, localFaceOrigin, localFace.normal),
+          );
+          if (ctx.tryExtraNodeSlice(localNode).ok) {
+            chosenNode = localNode;
+            resolvedViaLocal = true;
+          }
+        }
+      }
+      if (!resolvedViaLocal) {
+        throw new Error(`louver failed on "${targetId}": ${probe.errorMessage}`);
+      }
+    }
+    const lvIdx = ctx.pushNode(chosenNode);
     finalizeSheetModifier(localBodies, targetId, aliasId, target, lvIdx);
     return true;
   }
