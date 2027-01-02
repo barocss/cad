@@ -293,6 +293,7 @@ function surfaceD1WithHint(
   const pts = surface.controlPoints, ws = surface.weights;
   const nu = pts.length, nv = pts[0].length;
   ensureD1Cap(degU > degV ? degU : degV);
+  if (!reuseU) _d1UOwner = null;
   const startU = reuseU ? cachedStartU : basisD1Into(
     surface.knotsU, degU, nu, u, leftU, rightU, scaleU, hintSpanU,
     _d1ValuesU, _d1DerivsU, _d1LowerU, _d1DlU, _d1DrU,
