@@ -3,10 +3,10 @@
 // Supports exact trimmed planar loops, 4-sided G1 Hermite-Coons cubic NURBS patches, N-sided
 // trimmed thin-plate biharmonic NURBS patches, and a star-center Coons fallback for folded loops.
 import { KernelError } from '../core/barocss-error.js';
-import { curveDomain, evaluateCurve, surfaceDomain, validateCurve, validateSurface, makeSurface } from '../core/math.js';
+import { curveDomain, evaluateCurve, evaluateSurface, surfaceDomain, validateCurve, validateSurface, makeSurface } from '../core/math.js';
 import { add, cross, dot, len, scale, sub, unit, dist, addScaled, subScaled, clamp, dir3, neg, unitCross, midpoint3, div3 } from '../core/vec3.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, checkBrep, loopVectorArea, nurbsOf as surfaceOfFace, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, checkBrepStrict, brepOuterLoop, brepUse } from '../brep/brep-core.js';
+import { buildBrep, loopVectorArea, type AnalyticSurfaceDescriptor, type Brep, type BrepFace, type BrepFaceInput, type BrepLoopInput, checkBrepStrict, brepOuterLoop, brepInnerLoop, brepUse } from '../brep/brep-core.js';
 import { curvePiece, curveReversed } from '../nurbs/curves/curve-segment.js';
 import {
   bsplineBasisDers, buildPlaneSurface, clampedUniformKnots, closestSurfacePointUV, collectFaceUsesByEdge, curveTangentAt,
@@ -29,6 +29,8 @@ export interface SurfacePatchOptions {
   readonly id?: string;
   readonly sides?: readonly SurfacePatchSideInput[];
   readonly curves?: readonly Curve[];
+  /** Optional closed internal hole curve loops coplanar with (or projected onto) the patch (#6588). */
+  readonly holeCurves?: readonly (readonly Curve[])[];
   readonly continuity?: PatchContinuity;
   readonly bulge?: number;
   readonly tolerance?: number;
@@ -267,7 +269,145 @@ function measureSeamNormalDeviation(
   return maxDeg;
 }
 
-/** Build a valid single-face trimmed/untrimmed sheet B-rep from closed `segs` and surface `S`. */
+/** 2D even-odd ray-cast containment test (safe for non-convex L/U polygons). */
+function pointInPoly2D(px: number, py: number, poly: readonly (readonly [number, number])[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i];
+    const [xj, yj] = poly[j];
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function segsIntersect2D(
+  a: readonly [number, number],
+  b: readonly [number, number],
+  c: readonly [number, number],
+  d: readonly [number, number],
+  eps: number,
+): boolean {
+  const orient = (p: readonly [number, number], q: readonly [number, number], r: readonly [number, number]) =>
+    (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  const o1 = orient(a, b, c), o2 = orient(a, b, d);
+  const o3 = orient(c, d, a), o4 = orient(c, d, b);
+  return ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps))
+    && ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps));
+}
+
+function sampleLoopPoly2D(
+  segs: readonly LoopEdgeSeg[],
+  origin: Point,
+  e1: Point,
+  e2: Point,
+  perSeg = 12,
+): [number, number][] {
+  const poly: [number, number][] = [];
+  for (const s of segs) {
+    const [t0, t1] = curveDomain(s.curve);
+    for (let k = 0; k < perSeg; k++) {
+      const pt = evaluateCurve(s.curve, t0 + ((t1 - t0) * k) / perSeg);
+      const d = sub(pt, origin);
+      poly.push([dot(d, e1), dot(d, e2)]);
+    }
+  }
+  return poly;
+}
+
+function signedArea2D(poly: readonly (readonly [number, number])[]): number {
+  let area2 = 0;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    area2 += poly[j][0] * poly[i][1] - poly[i][0] * poly[j][1];
+  }
+  return 0.5 * area2;
+}
+
+function minDistSqToPoly2D(px: number, py: number, poly: readonly (readonly [number, number])[]): number {
+  let best = Infinity;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const ax = poly[j][0], ay = poly[j][1];
+    const dx = poly[i][0] - ax, dy = poly[i][1] - ay;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 1e-24 ? clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1) : 0;
+    const ex = px - (ax + dx * t), ey = py - (ay + dy * t);
+    const d2 = ex * ex + ey * ey;
+    if (d2 < best) best = d2;
+  }
+  return best;
+}
+
+function validatePatchHoleLoops(
+  outerSegs: readonly LoopEdgeSeg[],
+  holeSegsList: readonly (readonly LoopEdgeSeg[])[],
+  origin: Point,
+  e1: Point,
+  e2: Point,
+  planeNormal: Point,
+  planeTol: number,
+): void {
+  const outerPoly = sampleLoopPoly2D(outerSegs, origin, e1, e2, 16);
+  const holePolys: [number, number][][] = [];
+  const crossEps = Math.max(1e-9, planeTol * planeTol);
+  const touchTolSq = Math.max(1e-12, planeTol * planeTol);
+  const minHoleArea = Math.max(1e-8, planeTol * planeTol * 10);
+  for (let hi = 0; hi < holeSegsList.length; hi++) {
+    const hSegs = holeSegsList[hi];
+    for (const s of hSegs) {
+      const [t0, t1] = curveDomain(s.curve);
+      for (let k = 0; k <= 4; k++) {
+        const pt = evaluateCurve(s.curve, t0 + ((t1 - t0) * k) / 4);
+        const dev = Math.abs(dot(sub(pt, origin), planeNormal));
+        if (dev > planeTol) {
+          throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} deviates from patch plane by ${dev.toFixed(4)} mm`);
+        }
+      }
+    }
+    const hPoly = sampleLoopPoly2D(hSegs, origin, e1, e2, 16);
+    if (Math.abs(signedArea2D(hPoly)) <= minHoleArea) {
+      throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} is degenerate with near-zero enclosed area`);
+    }
+    for (const pt of hPoly) {
+      if (minDistSqToPoly2D(pt[0], pt[1], outerPoly) <= touchTolSq) {
+        throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} touches or coincides with the patch outer boundary`);
+      }
+      if (!pointInPoly2D(pt[0], pt[1], outerPoly)) {
+        throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} extends outside the patch outer boundary`);
+      }
+    }
+    for (let i = 0; i < hPoly.length; i++) {
+      const a = hPoly[i], b = hPoly[(i + 1) % hPoly.length];
+      for (let j = 0; j < outerPoly.length; j++) {
+        if (segsIntersect2D(a, b, outerPoly[j], outerPoly[(j + 1) % outerPoly.length], crossEps)) {
+          throw new SurfacePatchError('GEOMETRY', `hole loop ${hi} intersects the patch outer boundary`);
+        }
+      }
+    }
+    for (let prev = 0; prev < holePolys.length; prev++) {
+      const prevPoly = holePolys[prev];
+      for (const pt of hPoly) {
+        if (minDistSqToPoly2D(pt[0], pt[1], prevPoly) <= touchTolSq) {
+          throw new SurfacePatchError('GEOMETRY', `hole loops ${prev} and ${hi} touch or coincide`);
+        }
+      }
+      if (pointInPoly2D(hPoly[0][0], hPoly[0][1], prevPoly) || pointInPoly2D(prevPoly[0][0], prevPoly[0][1], hPoly)) {
+        throw new SurfacePatchError('GEOMETRY', `hole loops ${prev} and ${hi} overlap or are nested`);
+      }
+      for (let i = 0; i < hPoly.length; i++) {
+        const a = hPoly[i], b = hPoly[(i + 1) % hPoly.length];
+        for (let j = 0; j < prevPoly.length; j++) {
+          if (segsIntersect2D(a, b, prevPoly[j], prevPoly[(j + 1) % prevPoly.length], crossEps)) {
+            throw new SurfacePatchError('GEOMETRY', `hole loops ${prev} and ${hi} intersect`);
+          }
+        }
+      }
+    }
+    holePolys.push(hPoly);
+  }
+}
+
+/** Build a valid single-face trimmed/untrimmed sheet B-rep from closed `segs`, optional `holeLoops`, and surface `S`. */
 function assembleSingleFaceSheet(
   id: string,
   surface: Surface,
@@ -275,6 +415,8 @@ function assembleSingleFaceSheet(
   analytic: AnalyticSurfaceDescriptor | undefined,
   segs: readonly LoopEdgeSeg[],
   tol: number,
+  holeLoops?: readonly (readonly LoopEdgeSeg[])[],
+  projectHolesToSurface = false,
 ): { brep: Brep; maxGap: number; resolvedSense: 'forward' | 'reversed' } {
   const n = segs.length;
   const vertices: BrepVertexInput[] = [];
@@ -286,9 +428,10 @@ function assembleSingleFaceSheet(
 
   const evalEdgeSurfaceGap = (c: Curve): number => {
     const [t0, t1] = curveDomain(c);
+    const nSamples = 24;
     let maxD = 0;
-    for (let k = 0; k <= 8; k++) {
-      const pt = evaluateCurve(c, t0 + ((t1 - t0) * k) / 8);
+    for (let k = 0; k <= nSamples; k++) {
+      const pt = evaluateCurve(c, t0 + ((t1 - t0) * k) / nSamples);
       maxD = Math.max(maxD, closestSurfacePointUV(surface, pt).dist);
     }
     return maxD;
@@ -311,7 +454,7 @@ function assembleSingleFaceSheet(
       name: `${id}.edge${i}`,
       curve,
       vertices: [va.id, vb.id],
-      tolerance: Math.max(tol, gap * 1.25),
+      tolerance: Math.max(tol, gap * 2),
     });
     uses.push(brepUse(curve.id, 'forward'));
   }
@@ -326,13 +469,101 @@ function assembleSingleFaceSheet(
   ).normal;
   const resolvedSense: 'forward' | 'reversed' = dot(loopArea, surfN) >= 0 ? 'forward' : 'reversed';
 
+  const faceLoops: BrepLoopInput[] = [brepOuterLoop(uses)];
+
+  if (holeLoops?.length) {
+    for (let hi = 0; hi < holeLoops.length; hi++) {
+      let hSegs: LoopEdgeSeg[] = holeLoops[hi].map(s => s);
+      if (projectHolesToSurface) {
+        // Lift each hole curve onto the curved thin-plate NURBS surface via dense closest-point projection.
+        const projectedCorners = hSegs.map((s, si) => {
+          const prevEnd = hSegs[(si - 1 + hSegs.length) % hSegs.length].pEnd;
+          const mid = midpoint3(prevEnd, s.pStart);
+          const proj = closestSurfacePointUV(surface, mid);
+          return evaluateSurface(surface, proj.u, proj.v);
+        });
+        hSegs = hSegs.map((s, si) => {
+          const [t0, t1] = curveDomain(s.curve);
+          const isCurved = s.curve.degree > 1 || s.curve.controlPoints.length > 2;
+          const nLift = isCurved ? 33 : 17;
+          const cpCount = isCurved ? 17 : 9;
+          const liftedPts: Point[] = [];
+          for (let k = 0; k < nLift; k++) {
+            if (k === 0) {
+              liftedPts.push(projectedCorners[si]);
+            } else if (k === nLift - 1) {
+              liftedPts.push(projectedCorners[(si + 1) % hSegs.length]);
+            } else {
+              const p3 = evaluateCurve(s.curve, t0 + ((t1 - t0) * k) / (nLift - 1));
+              const proj = closestSurfacePointUV(surface, p3);
+              liftedPts.push(evaluateSurface(surface, proj.u, proj.v));
+            }
+          }
+          const fitted = fitClampedCurve(liftedPts, `${id}_h${hi}_proj${si}`, cpCount);
+          return {
+            curve: fitted,
+            pStart: projectedCorners[si],
+            pEnd: projectedCorners[(si + 1) % hSegs.length],
+          };
+        });
+      }
+
+      // Inner hole loops MUST be oriented opposite to the outer loop (`dot(holeArea, loopArea) < 0`).
+      const hArea = loopVectorArea(hSegs.map(s => ({ curve: s.curve, sense: 'forward' as const })));
+      if (dot(hArea, loopArea) > 0) {
+        const rev: LoopEdgeSeg[] = [];
+        for (let i = hSegs.length - 1; i >= 0; i--) {
+          const rc = curveReversed(hSegs[i].curve);
+          const [t0, t1] = curveDomain(rc);
+          rev.push({ curve: rc, pStart: evaluateCurve(rc, t0), pEnd: evaluateCurve(rc, t1) });
+        }
+        hSegs = rev;
+      }
+
+      const hn = hSegs.length;
+      const hVerts: BrepVertexInput[] = [];
+      for (let i = 0; i < hn; i++) {
+        const prevEnd = hSegs[(i - 1 + hn) % hn].pEnd;
+        const curStart = hSegs[i].pStart;
+        const hv: BrepVertexInput = {
+          id: `${id}_h${hi}_v${i}`,
+          point: midpoint3(prevEnd, curStart),
+          tolerance: Math.max(tol, dist(prevEnd, curStart)),
+        };
+        hVerts.push(hv);
+        vertices.push(hv);
+      }
+
+      const hUses: { edge: string; sense: 'forward' | 'reversed' }[] = [];
+      for (let i = 0; i < hn; i++) {
+        const va = hVerts[i], vb = hVerts[(i + 1) % hn];
+        const cps = [...hSegs[i].curve.controlPoints];
+        cps[0] = va.point;
+        cps[cps.length - 1] = vb.point;
+        const curve: Curve = { ...hSegs[i].curve, id: `${id}_h${hi}_e${i}`, controlPoints: cps };
+        validateCurve(curve);
+        const gap = evalEdgeSurfaceGap(curve);
+        maxGap = Math.max(maxGap, gap);
+        edges.push({
+          id: curve.id,
+          name: `${id}.hole${hi}.edge${i}`,
+          curve,
+          vertices: [va.id, vb.id],
+          tolerance: Math.max(tol, gap * 2),
+        });
+        hUses.push(brepUse(curve.id, 'forward'));
+      }
+      faceLoops.push(brepInnerLoop(hUses));
+    }
+  }
+
   const face: BrepFaceInput = {
     id: `${id}_f0`,
     name: `${id}.face0`,
     surface,
     sense: resolvedSense,
     ...(analytic ? { analytic } : {}),
-    loops: [brepOuterLoop(uses)],
+    loops: faceLoops,
   };
 
   const brep = buildBrep({
@@ -742,6 +973,15 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
   const plane = fitBestPlane(samplePts);
   const center = plane.origin;
 
+  const holeSegsList: LoopEdgeSeg[][] = [];
+  if (options.holeCurves?.length) {
+    for (const hc of options.holeCurves) {
+      holeSegsList.push(buildClosedLoop({ curves: hc }, baseTol).segs);
+    }
+    const holePlaneTol = Math.max(tol * 50, 5e-4 * scaleSize);
+    validatePatchHoleLoops(segs, holeSegsList, center, plane.e1, plane.e2, plane.normal, holePlaneTol);
+  }
+
   // Check if G1 constraints align strictly non-coplanar with the loop plane.
   const hasAdj = segs.some(s => s.adj !== undefined);
   let coplanarAdj = true;
@@ -766,7 +1006,16 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     }
     const pad = Math.max(1, 0.1 * Math.max(u1 - u0, v1 - v0));
     const { surface, analytic } = buildPlaneSurface(`${id}_s0`, center, plane.e1, plane.e2, u0 - pad, u1 + pad, v0 - pad, v1 + pad);
-    const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surface, 'forward', analytic, segs, tol);
+    const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(
+      id,
+      surface,
+      'forward',
+      analytic,
+      segs,
+      tol,
+      holeSegsList.length ? holeSegsList : undefined,
+      false,
+    );
     const strict = checkBrepStrict(brep);
     if (!strict.valid) return undefined;
     const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surface, resolvedSense, segs, center, tol) : 0;
@@ -870,7 +1119,16 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
       // Determine natural face sense matching positive (e1 x e2) or meanAdjNormal at center.
       const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
       const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
-      const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
+      const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(
+        id,
+        surf,
+        sense,
+        undefined,
+        segs,
+        tol,
+        holeSegsList.length ? holeSegsList : undefined,
+        holeSegsList.length > 0,
+      );
       const strict = checkBrepStrict(brep);
       if (strict.valid && maxGap <= maxAllowedGap) {
         const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
@@ -956,7 +1214,16 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     const surf = solveThinPlateG1Bspline(id, gridN, gridN, constraintsN, plane.normal, center, bulgeCfgN);
     const nCenter = surfaceFrameAt(surf, 0.5, 0.5, 'forward').normal;
     const sense: 'forward' | 'reversed' = dot(nCenter, plane.normal) >= 0 ? 'forward' : 'reversed';
-    const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(id, surf, sense, undefined, segs, tol);
+    const { brep, maxGap, resolvedSense } = assembleSingleFaceSheet(
+      id,
+      surf,
+      sense,
+      undefined,
+      segs,
+      tol,
+      holeSegsList.length ? holeSegsList : undefined,
+      holeSegsList.length > 0,
+    );
     const strict = checkBrepStrict(brep);
     if (strict.valid && maxGap <= Math.max(tol * 50, 5e-4 * scaleSize)) {
       const maxNormalDeviationDeg = hasAdj ? measureSeamNormalDeviation(surf, resolvedSense, segs, center, tol) : 0;
@@ -984,6 +1251,9 @@ export function surfacePatch(options: SurfacePatchOptions): SurfacePatchResult {
     if (planarRes) return planarRes;
   }
 
+  if (holeSegsList.length > 0) {
+    throw new SurfacePatchError('GEOMETRY', 'unable to construct a strictly valid holed patch surface for the given loop');
+  }
   if (segs.length >= 3) {
     return buildStarQuadFallback(id, segs, continuity, bulge, tol);
   }

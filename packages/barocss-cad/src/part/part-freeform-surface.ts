@@ -231,10 +231,16 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
 
   let resolvedSides: { side: SurfacePatchSideInput; names: string[] }[] | undefined;
   let sketchCurves: Curve[] | undefined;
+  let sketchHoleCurves: Curve[][] | undefined;
   if (typeof f.sketch === 'string') {
     const skRes = requireSketchRef(t, f.sketch, 'surface-patch sketch', 'surface-patch sketch must be a 2D sketch');
     if (!skRes.outer?.length || skRes.openChain?.length || skRes.openCurves?.length) return fail('INPUT', 'surface-patch requires a closed sketch');
     sketchCurves = sketchToWorldCurves(at, skRes);
+    if (skRes.holes?.length) {
+      sketchHoleCurves = skRes.holes.map((hole, hi) =>
+        sketchToWorldCurves(`${at}_h${hi}`, { outer: hole, frame: skRes.frame }),
+      );
+    }
   } else if (f.sides !== undefined) {
     if (!Array.isArray(f.sides) || !f.sides.length) {
       fail('INPUT', 'surface-patch sides must be a non-empty array');
@@ -269,6 +275,7 @@ export function surfacePatchOperation(f: CadPartFeature & Record<string, unknown
       id: at,
       ...(resolvedSides ? { sides: resolvedSides.map(s => s.side) } : {}),
       ...(curves ? { curves } : {}),
+      ...(sketchHoleCurves ? { holeCurves: sketchHoleCurves } : {}),
       continuity,
       ...(f.bulge !== undefined ? { bulge: f.bulge as number } : {}),
     }));

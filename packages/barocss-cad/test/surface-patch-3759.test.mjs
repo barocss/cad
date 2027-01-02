@@ -237,3 +237,179 @@ test('(4) #5329: 5-face open box shell top 4-edge loop G1 patch uses smooth corn
   assert.equal(res.report.continuityAchieved, 'G1');
   assert.ok(res.report.maxNormalDeviationDeg <= 2.5, `expected G1 <= 2.5 deg, got ${res.report.maxNormalDeviationDeg}`);
 });
+
+test('(5) #6588: surface-patch preserves sketch inner hole trim loops across planar, multi-hole, non-convex L-shape, tilted, CW, bulged, untrim, and invalid hole refusals', async () => {
+  const { massPropertiesOf } = await import('../dist/index.js');
+  const { makeLShapePolygon2D, makeCwPolygon2D } = await import('./helpers/adversarial-fixtures.mjs');
+
+  const circleLoop = (cx, cy, r) => [
+    { kind: 'arc', start: [cx + r, cy], center: [cx, cy], direction: 'ccw' },
+    { kind: 'arc', start: [cx - r, cy], center: [cx, cy], direction: 'ccw' },
+  ];
+  const polyLoop = (pts) => pts.map((start) => ({ kind: 'line', start }));
+
+  // (a) Exact #6588 repro: 40x30 rect + r=10 circle hole -> thicken t=2 -> (1200 - 100*pi)*2 = 1771.681469 mm3
+  const holedDoc = {
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      {
+        id: 'holed_sk', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15],
+        holes: [circleLoop(0, 0, 10)],
+      },
+      { id: 'perf_patch', kind: 'surface-patch', sketch: 'holed_sk' },
+      { id: 'solid_plate', kind: 'thicken', target: 'perf_patch', thickness: 2, side: 'normal' },
+    ],
+  };
+  const holedRes = evaluateCadPart(holedDoc);
+  const solidPlate = holedRes.outputs.find(o => o.id === 'solid_plate');
+  assert.ok(solidPlate);
+  assert.equal(checkBrep(solidPlate.brep, { strict: true }).valid, true);
+  const expectedVol = (40 * 30 - Math.PI * 100) * 2;
+  const actualVol = massPropertiesOf(solidPlate).volume;
+  assert.ok(Math.abs(actualVol - expectedVol) / expectedVol < 1e-4, `expected ${expectedVol.toFixed(4)}, got ${actualVol.toFixed(4)}`);
+
+  // (b) Untrim internal on holed surface-patch restores full 2400 mm3 solid
+  const untrimRes = evaluateCadPart({
+    ...holedDoc,
+    features: [
+      holedDoc.features[0],
+      holedDoc.features[1],
+      { id: 'healed', kind: 'untrim-surface', target: 'perf_patch', mode: 'internal' },
+      { id: 'solid_healed', kind: 'thicken', target: 'healed', thickness: 2, side: 'normal' },
+    ],
+  });
+  const solidHealed = untrimRes.outputs.find(o => o.id === 'solid_healed');
+  assert.ok(solidHealed);
+  assert.equal(checkBrep(solidHealed.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(massPropertiesOf(solidHealed).volume - 2400) < 0.05);
+
+  // (c) Multi-hole planar patch (circle + rectangle hole)
+  const multiHole = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      {
+        id: 'sk_multi', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20],
+        holes: [
+          circleLoop(-12, 0, 6),
+          polyLoop([[6, -6], [20, -6], [20, 6], [6, 6]]),
+        ],
+      },
+      { id: 'p_multi', kind: 'surface-patch', sketch: 'sk_multi' },
+      { id: 't_multi', kind: 'thicken', target: 'p_multi', thickness: 3, side: 'normal' },
+    ],
+  });
+  const tMulti = multiHole.outputs.find(o => o.id === 't_multi');
+  assert.equal(checkBrep(tMulti.brep, { strict: true }).valid, true);
+  const expMulti = (60 * 40 - Math.PI * 36 - 14 * 12) * 3;
+  assert.ok(Math.abs(massPropertiesOf(tMulti).volume - expMulti) / expMulti < 1e-4);
+
+  // (d) Non-convex L-shape outer loop (40x40, 10mm legs -> area 700) + CW-wound hole inside horizontal leg (20x6 -> area 120) on tilted 3D plane
+  const lOuter = makeLShapePolygon2D();
+  const cwHole = makeCwPolygon2D([[15, 2], [35, 2], [35, 8], [15, 8]]);
+  const nLen = Math.hypot(1, 1, 2);
+  const tiltedPlane = { origin: [5, -3, 12], normal: [1 / nLen, 1 / nLen, 2 / nLen], xAxis: [1 / Math.SQRT2, -1 / Math.SQRT2, 0] };
+  const lRes = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      {
+        id: 'sk_l', kind: 'sketch', profile: 'polygon', points: lOuter, plane: tiltedPlane,
+        holes: [polyLoop(cwHole)],
+      },
+      { id: 'p_l', kind: 'surface-patch', sketch: 'sk_l' },
+      { id: 't_l', kind: 'thicken', target: 'p_l', thickness: 2, side: 'normal' },
+    ],
+  });
+  const tL = lRes.outputs.find(o => o.id === 't_l');
+  assert.equal(checkBrep(tL.brep, { strict: true }).valid, true);
+  const expL = (700 - 120) * 2;
+  assert.ok(Math.abs(massPropertiesOf(tL).volume - expL) / expL < 1e-3, `L-shape tilted hole vol=${massPropertiesOf(tL).volume}, expected=${expL}`);
+
+  // (e) Curved / bulged thin-plate patch with inner hole must tessellate and thicken cleanly
+  const { tessellateBrep } = await import('../dist/index.js');
+  const bulgedRes = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      {
+        id: 'sk_b', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15],
+        holes: [circleLoop(0, 0, 6)],
+      },
+      { id: 'p_b', kind: 'surface-patch', sketch: 'sk_b', bulge: 0.8 },
+      { id: 't_b', kind: 'thicken', target: 'p_b', thickness: 2, side: 'normal' },
+    ],
+  });
+  const pB = bulgedRes.outputs.find(o => o.id === 'p_b');
+  const tB = bulgedRes.outputs.find(o => o.id === 't_b');
+  assert.ok(tB);
+  assert.equal(checkBrep(tB.brep, { strict: true }).valid, true);
+  assert.ok(tessellateBrep(tB.brep).indices.length > 0);
+  if (pB) assert.equal(pB.brep.loops.filter(l => l.kind === 'inner').length, 1);
+  const bulgedSheetOnly = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      {
+        id: 'sk_b2', kind: 'sketch', profile: 'rectangle', min: [-20, -15], max: [20, 15],
+        holes: [circleLoop(0, 0, 6)],
+      },
+      { id: 'p_b2', kind: 'surface-patch', sketch: 'sk_b2', bulge: 0.8 },
+    ],
+  }).outputs[0];
+  assert.equal(bulgedSheetOnly.brep.loops.filter(l => l.kind === 'inner').length, 1, 'curved bulged patch must retain 1 inner hole loop');
+  assert.ok(tessellateBrep(bulgedSheetOnly.brep).indices.length > 0, 'curved bulged holed patch must tessellate cleanly');
+
+  // (f) Invalid holes (outside, crossing, bottom-edge touching, zero-area slit, duplicate) refuse cleanly
+  const rectOuter = [
+    lineCurve('r0', [-10, -10, 0], [10, -10, 0]),
+    lineCurve('r1', [10, -10, 0], [10, 10, 0]),
+    lineCurve('r2', [10, 10, 0], [-10, 10, 0]),
+    lineCurve('r3', [-10, 10, 0], [-10, -10, 0]),
+  ];
+  const outsideHole = [
+    lineCurve('h0', [20, 0, 0], [25, 0, 0]),
+    lineCurve('h1', [25, 0, 0], [25, 5, 0]),
+    lineCurve('h2', [25, 5, 0], [20, 5, 0]),
+    lineCurve('h3', [20, 5, 0], [20, 0, 0]),
+  ];
+  assert.throws(
+    () => surfacePatch({ id: 'bad_outside', curves: rectOuter, holeCurves: [outsideHole] }),
+    /inside|outside|hole/i,
+  );
+  const crossingHole = [
+    lineCurve('c0', [5, -5, 0], [15, -5, 0]),
+    lineCurve('c1', [15, -5, 0], [15, 5, 0]),
+    lineCurve('c2', [15, 5, 0], [5, 5, 0]),
+    lineCurve('c3', [5, 5, 0], [5, -5, 0]),
+  ];
+  assert.throws(
+    () => surfacePatch({ id: 'bad_crossing', curves: rectOuter, holeCurves: [crossingHole] }),
+    /cross|inside|outside|hole/i,
+  );
+  const touchBottomHole = [
+    lineCurve('tb0', [-3, -10, 0], [3, -10, 0]),
+    lineCurve('tb1', [3, -10, 0], [3, -4, 0]),
+    lineCurve('tb2', [3, -4, 0], [-3, -4, 0]),
+    lineCurve('tb3', [-3, -4, 0], [-3, -10, 0]),
+  ];
+  assert.throws(
+    () => surfacePatch({ id: 'bad_touch_bot', curves: rectOuter, holeCurves: [touchBottomHole] }),
+    /touch|coincide|hole/i,
+  );
+  const zeroAreaSlit = [
+    lineCurve('sl0', [-4, 0, 0], [4, 0, 0]),
+    lineCurve('sl1', [4, 0, 0], [-4, 0, 0]),
+  ];
+  assert.throws(
+    () => surfacePatch({ id: 'bad_slit', curves: rectOuter, holeCurves: [zeroAreaSlit] }),
+    /degenerate|zero/i,
+  );
+  const innerSq = [
+    lineCurve('sq0', [-3, -3, 0], [3, -3, 0]),
+    lineCurve('sq1', [3, -3, 0], [3, 3, 0]),
+    lineCurve('sq2', [3, 3, 0], [-3, 3, 0]),
+    lineCurve('sq3', [-3, 3, 0], [-3, -3, 0]),
+  ];
+  assert.throws(
+    () => surfacePatch({ id: 'bad_dup', curves: rectOuter, holeCurves: [innerSq, innerSq] }),
+    /touch|coincide|overlap/i,
+  );
+});
+

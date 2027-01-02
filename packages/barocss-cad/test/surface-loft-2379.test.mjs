@@ -97,3 +97,119 @@ test('surface-loft thicken (#5628): smooth rect->circle->rect loft avoids bounda
     /OFFSET_FOLDS/,
   );
 });
+
+test('#6581: closed=true loft and surface-loft refuse tangent-plane, coplanar, and spindle-torus self-intersections with [SELF_INTERSECTION] while preserving valid closed rings', async () => {
+  const { tessellateBrep } = await import('../dist/index.js');
+  const { weldPositions27 } = await import('../dist/core/spatial-vertex-welder.js');
+  const { makeLShapePolygon2D } = await import('./helpers/adversarial-fixtures.mjs');
+
+  const xz = (origin) => ({ origin, normal: [0, 1, 0], xAxis: [1, 0, 0] });
+  const yz = (origin) => ({ origin, normal: [1, 0, 0], xAxis: [0, 1, 0] });
+
+  // 1. Exact #6581 tangent-plane repro: both solid loft & surface-loft, smooth & ruled -> [SELF_INTERSECTION]
+  const tangentSections = [
+    { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7, plane: xz([0, -45, 22]) },
+    { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 9, plane: yz([45, 0, 22]) },
+    { id: 'c2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7, plane: xz([0, 45, 22]) },
+    { id: 'c3', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 9, plane: yz([-45, 0, 22]) },
+  ];
+  const loftRefs = (ids) => ids.map(sketch => ({ sketch }));
+  for (const kind of ['loft', 'surface-loft']) {
+    for (const smooth of [true, false]) {
+      const secs = kind === 'loft' ? loftRefs(['c0', 'c1', 'c2', 'c3']) : ['c0', 'c1', 'c2', 'c3'];
+      assert.throws(
+        () => evalPart([...tangentSections, { id: 'bad', kind, sections: secs, smooth, closed: true }]),
+        /\[SELF_INTERSECTION\]/,
+        `expected [SELF_INTERSECTION] for ${kind} smooth=${smooth}`,
+      );
+    }
+  }
+
+  // 2. Coplanar XY sections arranged in a circle -> [SELF_INTERSECTION] on surface-loft & coplanar refusal on loft
+  const xyPlane = (origin) => ({ origin, normal: [0, 0, 1], xAxis: [1, 0, 0] });
+  const coplanarSketches = [
+    { id: 'p0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: xyPlane([20, 0, 0]) },
+    { id: 'p1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: xyPlane([0, 20, 0]) },
+    { id: 'p2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: xyPlane([-20, 0, 0]) },
+    { id: 'p3', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: xyPlane([0, -20, 0]) },
+  ];
+  assert.throws(
+    () => evalPart([...coplanarSketches, { id: 'coplanar_s', kind: 'surface-loft', sections: ['p0', 'p1', 'p2', 'p3'], smooth: true, closed: true }]),
+    /\[SELF_INTERSECTION\]/,
+  );
+  assert.throws(
+    () => evalPart([...coplanarSketches, { id: 'coplanar', kind: 'loft', sections: loftRefs(['p0', 'p1', 'p2', 'p3']), smooth: true, closed: true }]),
+    /coplanar|\[SELF_INTERSECTION\]/i,
+  );
+
+  // 3. Spindle torus (r=25 > R=20, transverse radial planes -> inner pinch across adjacent section planes) -> refused
+  const spindle = [0, 90, 180, 270].map((deg, idx) => {
+    const th = (deg * Math.PI) / 180;
+    const c = Math.cos(th), s = Math.sin(th);
+    return {
+      id: `sp${idx}`, kind: 'sketch', profile: 'circle', center: [0, 0], radius: 25,
+      plane: { origin: [20 * c, 20 * s, 0], normal: [-s, c, 0], xAxis: [c, s, 0] },
+    };
+  });
+  assert.throws(
+    () => evalPart([...spindle, { id: 'spindle_s', kind: 'surface-loft', sections: ['sp0', 'sp1', 'sp2', 'sp3'], smooth: true, closed: true }]),
+    /\[SELF_INTERSECTION\]/,
+  );
+  assert.throws(
+    () => evalPart([...spindle, { id: 'spindle_ring', kind: 'loft', sections: loftRefs(['sp0', 'sp1', 'sp2', 'sp3']), smooth: true, closed: true }]),
+    /cross or fold|\[SELF_INTERSECTION\]/i,
+  );
+
+  // 4. Valid transverse #6581 torus (yz/xz/yz/xz) -> strict watertight manifold solid (~49,762.8 mm3)
+  const [validRing] = evalPart([
+    { id: 'v0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7, plane: yz([0, -45, 22]) },
+    { id: 'v1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 9, plane: xz([45, 0, 22]) },
+    { id: 'v2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 7, plane: yz([0, 45, 22]) },
+    { id: 'v3', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 9, plane: xz([-45, 0, 22]) },
+    { id: 'ring_ok', kind: 'loft', sections: loftRefs(['v0', 'v1', 'v2', 'v3']), smooth: true, closed: true },
+  ]);
+  assert.equal(checkBrep(validRing.brep, { strict: true }).valid, true);
+  assert.ok(massPropertiesOf(validRing).volume > 45000 && massPropertiesOf(validRing).volume < 55000);
+  const mesh = tessellateBrep(validRing.brep);
+  const { remap } = weldPositions27(mesh.positions, 1e-4);
+  const edgeCounts = new Map();
+  for (let t = 0; t < mesh.indices.length; t += 3) {
+    const tri = [remap[mesh.indices[t]], remap[mesh.indices[t + 1]], remap[mesh.indices[t + 2]]];
+    for (let e = 0; e < 3; e++) {
+      const a = tri[e], b = tri[(e + 1) % 3];
+      const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+      edgeCounts.set(k, (edgeCounts.get(k) ?? 0) + 1);
+    }
+  }
+  assert.equal([...edgeCounts.values()].filter(c => c !== 2).length, 0, 'valid closed ring must be 2-manifold');
+
+  // 5. Valid 3-section non-convex L-section closed loft around ring (R=30, L-section scaled to 10x10)
+  const lPts = makeLShapePolygon2D().map(([x, y]) => [x * 0.25 - 5, y * 0.25 - 5]);
+  const triRing = [0, 120, 240].map((deg, idx) => {
+    const th = (deg * Math.PI) / 180;
+    const c = Math.cos(th), s = Math.sin(th);
+    return {
+      id: `l${idx}`, kind: 'sketch', profile: 'polygon', points: lPts,
+      plane: { origin: [30 * c, 30 * s, 0], normal: [-s, c, 0], xAxis: [c, s, 0] },
+    };
+  });
+  const [lRing] = evalPart([...triRing, { id: 'l_ring', kind: 'loft', sections: loftRefs(['l0', 'l1', 'l2']), smooth: true, closed: true }]);
+  assert.equal(checkBrep(lRing.brep, { strict: true }).valid, true);
+  const lVol = massPropertiesOf(lRing).volume;
+  assert.ok(lVol > 3500 && lVol < 6000, `expected 3-section L-ring volume in (3500, 6000), got ${lVol}`);
+
+  // 6. 180° hairpin fold-back closed surface-loft (collinear sections doubling back) -> [SELF_INTERSECTION]
+  const hairpin = [
+    { id: 'hp0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: yz([0, 0, 0]) },
+    { id: 'hp1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8, plane: yz([20, 0, 0]) },
+    { id: 'hp2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 6, plane: yz([40, 0, 0]) },
+  ];
+  for (const smooth of [true, false]) {
+    assert.throws(
+      () => evalPart([...hairpin, { id: 'hp_s', kind: 'surface-loft', sections: ['hp0', 'hp1', 'hp2'], smooth, closed: true }]),
+      /\[SELF_INTERSECTION\]/,
+      `expected [SELF_INTERSECTION] for 180° hairpin surface-loft smooth=${smooth}`,
+    );
+  }
+});
+
