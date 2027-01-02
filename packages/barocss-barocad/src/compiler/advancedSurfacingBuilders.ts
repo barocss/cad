@@ -1,6 +1,6 @@
 import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
-import { buildFaceSigMap, splitTargetAndAlias } from './builderSharedHelpers.js';
+import { buildFaceSigMap, preserveUnstitchedSiblings, splitTargetAndAlias } from './builderSharedHelpers.js';
 import { bodyKey, type Axis, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import {
@@ -159,31 +159,6 @@ function resolveEdgesOnBrep(brep: Brep, rawTokens: readonly string[], bodyId: st
   return out;
 }
 
-function preserveUnstitchedSiblings(
-  targetRec: BodyRecord,
-  targetId: string,
-  localBodies: Map<string, BodyRecord>,
-): void {
-  if (!targetRec.detachedSide || !targetRec.partCount || targetRec.partCount <= 1) return;
-  const origNodeIdx = targetRec.nodeIdx;
-  const count = targetRec.partCount;
-  for (let k = 0; k < count; k++) {
-    const s = `part${k}` as const;
-    if (s === targetRec.detachedSide) continue;
-    let remId = count > 2 ? `${targetId}_rem_${k}` : `${targetId}_rem`;
-    let suffix = 2;
-    while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
-    localBodies.set(remId, {
-      nodeIdx: origNodeIdx,
-      rootIdx: origNodeIdx,
-      side: s,
-      consumed: false,
-      color: targetRec.color,
-      material: targetRec.material,
-    });
-  }
-}
-
 function applyModifierOutput(
   targetRec: BodyRecord,
   outId: string,
@@ -197,6 +172,7 @@ function applyModifierOutput(
     targetRec.nodeIdx = nodeIdx;
     targetRec.side = 'solid';
     targetRec.detachedSide = extra?.detachedSide;
+    targetRec.unstitchSourceId = extra?.unstitchSourceId;
     targetRec.partCount = extra?.partCount;
     targetRec.loftMeta = undefined;
   } else {
@@ -425,7 +401,11 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
     ctx.pushNode(node),
     localBodies,
     matching.length > 1
-      ? { partCount: matching.length, ...(detachedSide ? { detachedSide } : {}) }
+      ? {
+          partCount: matching.length,
+          ...(detachedSide ? { detachedSide } : {}),
+          ...(detachedSide && outId !== targetId ? { unstitchSourceId: targetId } : {}),
+        }
       : undefined,
   );
 }

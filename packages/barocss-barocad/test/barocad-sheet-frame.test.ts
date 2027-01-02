@@ -3068,3 +3068,88 @@ test('#6724 #6720: standalone mirror keep=true preserves original+mirrored bodie
   }
 });
 
+test('#6690 & #6584: translated/rotated sheet louver at= local fallback & line attribution, plus post-dimple/jog/hem main web face=top priority', () => {
+  // 1. #6690 exact repro: translated sheet + louver at=[0, 0] + sheet_dimple at=[35, 40]
+  const src6690Local = [
+    'sketch s on xy:',
+    '  rect w=120 h=80',
+    'sheet p from s t=2 r=2 at=[-60, 25, 15]',
+    'louver p w=12 h=4 depth=2.5 count=1 at=[0, 0] face=top dir=up as p1',
+    'sheet_dimple p1 shape=round size=8 depth=2 at=[35, 40] face=top as p2',
+  ].join('\n');
+  const fp6690Local = verifyBarocadRoundTripFixedPoint(src6690Local, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fp6690Local.ok, true, fp6690Local.errors.join('; '));
+  assert.equal(fp6690Local.exactTextFixedPoint, true);
+  assert.ok(fp6690Local.volRelErr <= 1e-6, `volRelErr=${fp6690Local.volRelErr}`);
+  assert.equal(fp6690Local.astLineCountDiff, 0);
+
+  // 2. #6690 world-coordinate at=[-60, 25] and omitted at= on the same translated sheet produce identical geometry
+  const src6690World = src6690Local.replace('at=[0, 0]', 'at=[-60, 25]');
+  const src6690Omitted = src6690Local.replace(' at=[0, 0]', '');
+  const cLocal = compileBarocad(src6690Local);
+  const cWorld = compileBarocad(src6690World);
+  const cOmitted = compileBarocad(src6690Omitted);
+  assert.equal(cLocal.ok, true);
+  assert.equal(cWorld.ok, true);
+  assert.equal(cOmitted.ok, true);
+  if (cLocal.ok && cWorld.ok && cOmitted.ok) {
+    const vLocal = cLocal.evalResult!.bodies[0].volume!;
+    const vWorld = cWorld.evalResult!.bodies[0].volume!;
+    const vOmitted = cOmitted.evalResult!.bodies[0].volume!;
+    assert.ok(Math.abs(vLocal - vWorld) <= 1e-4, `local (${vLocal}) vs world (${vWorld})`);
+    assert.ok(Math.abs(vLocal - vOmitted) <= 1e-4, `local (${vLocal}) vs omitted (${vOmitted})`);
+  }
+
+  // 3. #6690 rotated + translated sheet + louver at=[0, 0] on rotated front face
+  const src6690Rot = [
+    'sketch s on xy:',
+    '  rect w=120 h=80',
+    'sheet p from s t=2 r=2 rot=[0, 90, 0] at=[-60, 25, 15]',
+    'louver p w=12 h=4 depth=2.5 count=1 at=[0, 0] face=front dir=up',
+  ].join('\n');
+  const fp6690Rot = verifyBarocadRoundTripFixedPoint(src6690Rot, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fp6690Rot.ok, true, fp6690Rot.errors.join('; '));
+  assert.ok(fp6690Rot.volRelErr <= 1e-6);
+
+  // 4. #6690 out-of-face louver error MUST be attributed to the louver line itself (Line 4), NEVER misattributed to following sheet_dimple (Line 5)
+  const src6690Bad = [
+    'sketch s on xy:',
+    '  rect w=120 h=80',
+    'sheet p from s t=2 r=2 at=[-60, 25, 15]',
+    'louver p w=12 h=4 depth=2.5 count=1 at=[500, 500] face=top dir=up as p1',
+    'sheet_dimple p1 shape=round size=8 depth=2 at=[35, 40] face=top as p2',
+  ].join('\n');
+  const cBad = compileBarocad(src6690Bad);
+  assert.equal(cBad.ok, false);
+  if (!cBad.ok) {
+    assert.match(cBad.errors[0]!, /^Line 4: louver failed on "p":.*louver footprint extends outside/i);
+    assert.doesNotMatch(cBad.errors[0]!, /sheet_dimple/i);
+  }
+
+  // 5. #6584: sheet_dimple (outer_crown), sheet_jog (leg.top), and hem (dir=up) must NOT hijack face=top from the main sheet web
+  const src6584Dimple = [
+    'sketch base_sh on xy:',
+    '  rect w=104 h=80',
+    'sheet tray from base_sh t=1.6 r=2',
+    'sheet_dimple tray shape=hex size=10 depth=2.2 hole_d=4 at=[76, 56] face=top',
+    'sheet_bead tray path=[[-28, -22], [28, -22]] w=5 depth=2.0 face=top',
+    'sheet_extruded_hole tray d=8 h=4 wall=1.2 at=[30, 56] face=top',
+    'sheet_bridge_lance tray len=16 w=6 h=3 at=[52, 42] face=top',
+  ].join('\n');
+  const fp6584Dimple = verifyBarocadRoundTripFixedPoint(src6584Dimple, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fp6584Dimple.ok, true, fp6584Dimple.errors.join('; '));
+  assert.ok(fp6584Dimple.volRelErr <= 1e-6);
+
+  const src6584Jog = [
+    'sketch base_sh on xy:',
+    '  rect w=104 h=80',
+    'sheet tray from base_sh t=1.6 r=2',
+    'sheet_jog tray edge=front offset=10 len=18 angle=90 dir=up',
+    'hem tray edge=back type=open len=6 gap=1.5 dir=up',
+    'sheet_bead tray path=[[-28, -22], [28, -22]] w=5 depth=2.0 face=top',
+    'sheet_perforate tray hole=4 pitch=12 pattern=round margin=12 face=top',
+  ].join('\n');
+  const fp6584Jog = verifyBarocadRoundTripFixedPoint(src6584Jog, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fp6584Jog.ok, true, fp6584Jog.errors.join('; '));
+  assert.ok(fp6584Jog.volRelErr <= 1e-6);
+});

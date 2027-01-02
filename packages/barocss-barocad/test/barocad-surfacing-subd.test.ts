@@ -177,11 +177,11 @@ test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/ca
   if (closedLoft.ok) {
     assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
   }
-  // Congruent parallel XY rectangles looped back on themselves have zero enclosed signed volume and must be refused (#6581).
+  // Collinear coaxial XY rectangles looped back on themselves have zero enclosed signed volume and must be refused (#6581, #6765).
   const foldedZeroVolLoft = compileBarocad([
     'sketch l1 on xy at=[0, 0, 0]:',
     '  rect w=20 h=10',
-    'sketch l2 on xy at=[0, 15, 15]:',
+    'sketch l2 on xy at=[0, 0, 15]:',
     '  rect w=20 h=10',
     'sketch l3 on xy at=[0, 0, 30]:',
     '  rect w=20 h=10',
@@ -2766,4 +2766,69 @@ test('#6707: replace_face consume=true consumes the tool sheet at kernel/evaluat
     assert.equal(recompiledStudio.evalResult!.bodies.length, 2);
   }
 });
+
+test('#6591: unstitch_surface face=top as <sheetId> registers residual shell with original body metadata and preserves as-alias across 3-stage RT', () => {
+  const src = [
+    'sketch holed_sk on xy:',
+    '  rect w=40 h=30',
+    '  hole circle r=8 cx=0 cy=0',
+    'extrude blk from holed_sk depth=10',
+    'unstitch_surface blk face=top as top_sh',
+    'untrim_surface top_sh mode=internal as healed_sh',
+    'thicken healed_sh t=3 dir=out as healed_blk',
+  ].join('\n');
+  const compiled = compileBarocad(src, 'issue-6591');
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+
+  // 1-to-1 metadata parity between doc.bodies and evalResult.bodies (zero unregistered ghost shells)
+  const docBodyKeys = Object.keys(compiled.doc.bodies ?? {}).sort();
+  const evalBodyKeys = compiled.evalResult!.bodies.map((b) => b.key).sort();
+  assert.deepEqual(docBodyKeys, evalBodyKeys, 'every evaluated body must have doc.bodies metadata');
+  assert.equal(compiled.doc.bodies?.b2_part0?.name, 'blk');
+  assert.equal(compiled.doc.bodies?.b4?.name, 'healed_blk');
+
+  const healedBody = compiled.evalResult!.bodies.find((b) => b.key === 'b4');
+  assert.ok(healedBody, 'expected thickened solid body b4');
+  assert.ok(Math.abs((healedBody.volume ?? 0) - 40 * 30 * 3) <= 1e-2, `healed_blk vol=${healedBody.volume}`);
+  assert.equal(healedBody.topology?.boundaryEdges ?? 0, 0);
+
+  // Decompiler must preserve original `blk` and the `as healed_blk` branch alias (not collapse into one name)
+  const dec = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(dec, /\bextrude blk from\b/, dec);
+  assert.match(dec, /\bunstitch_surface blk face="n1\.top" as healed_blk\b/, dec);
+  assert.match(dec, /\buntrim_surface healed_blk mode=internal\b/, dec);
+  assert.match(dec, /\bthicken healed_blk t=3\b/, dec);
+
+  // 3-stage round-trip fixed point
+  const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.exactTextFixedPoint, true);
+  assert.ok(fp.volRelErr <= 1e-6, `volRelErr=${fp.volRelErr}`);
+  assert.equal(fp.astLineCountDiff, 0);
+
+  // Direct thicken on unstitched sheet with distinct colors preserves both body names & appearances across 3-stage RT
+  const directThickSrc = [
+    'box blk size=[40, 30, 10] color="#2563eb"',
+    'unstitch_surface blk face=top as top_sh',
+    'thicken top_sh t=2 dir=out color="#f59e0b" as lid',
+  ].join('\n');
+  const dtCompiled = compileBarocad(directThickSrc, 'issue-6591-direct');
+  assert.equal(dtCompiled.ok, true, dtCompiled.ok ? '' : dtCompiled.errors.join('; '));
+  if (dtCompiled.ok) {
+    assert.deepEqual(
+      Object.keys(dtCompiled.doc.bodies ?? {}).sort(),
+      dtCompiled.evalResult!.bodies.map((b) => b.key).sort(),
+    );
+    assert.equal(dtCompiled.doc.bodies?.b2_part0?.name, 'blk');
+    assert.equal(dtCompiled.doc.bodies?.b2_part0?.color, '#2563eb');
+    assert.equal(dtCompiled.doc.bodies?.b3?.name, 'lid');
+    assert.equal(dtCompiled.doc.bodies?.b3?.color, '#f59e0b');
+    const dtFp = verifyBarocadRoundTripFixedPoint(directThickSrc, { strictBrep: true, requireExactTextFixedPoint: true });
+    assert.equal(dtFp.ok, true, dtFp.errors.join('; '));
+    assert.equal(dtFp.exactTextFixedPoint, true);
+    assert.ok(dtFp.volRelErr <= 1e-6);
+  }
+});
+
 

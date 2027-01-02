@@ -508,7 +508,7 @@ export function resolveSheetSkinSemanticFace(
         proj: dot3(c, dirVec),
         area: f.area ?? 0,
         isSkin: isSheetSkinFace(body, i),
-        isSyntheticOrMerged: f.isSynthetic ?? ((f.isMergedDisplayFace ?? f.name.includes('+')) || /\.(?:out|in)\.crest(?:\.|$)/i.test(f.name)),
+        isSyntheticOrMerged: f.isSynthetic ?? ((f.isMergedDisplayFace ?? f.name.includes('+')) || /\.(?:(?:out|in)\.crest|outer_crown|inner_crown)(?:\.|$)/i.test(f.name)),
       });
     }
     if (allCands.length === 0) {

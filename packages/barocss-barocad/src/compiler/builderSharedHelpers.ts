@@ -238,6 +238,45 @@ export function finalizeModifierBody(
   }
 }
 
+export function preserveUnstitchedSiblings(
+  targetRec: BodyRecord,
+  targetId: string,
+  localBodies: Map<string, BodyRecord>,
+): void {
+  if (!targetRec.detachedSide || !targetRec.partCount || targetRec.partCount <= 1) return;
+  const origNodeIdx = targetRec.nodeIdx;
+  const count = targetRec.partCount;
+  const preferredBase = targetRec.unstitchSourceId;
+  for (let k = 0; k < count; k++) {
+    const s = `part${k}` as const;
+    if (s === targetRec.detachedSide) continue;
+    let remId: string;
+    if (k === 0 && count === 2 && preferredBase) {
+      const existing = localBodies.get(preferredBase);
+      if (!existing || existing.consumed) {
+        remId = preferredBase;
+      } else {
+        remId = `${targetId}_rem`;
+        let suffix = 2;
+        while (localBodies.has(remId)) remId = `${targetId}_rem_${suffix++}`;
+      }
+    } else {
+      const base = preferredBase ?? targetId;
+      remId = count > 2 ? `${base}_rem_${k}` : `${targetId}_rem`;
+      let suffix = 2;
+      while (localBodies.has(remId)) remId = `${base}_rem_${suffix++}`;
+    }
+    localBodies.set(remId, {
+      nodeIdx: origNodeIdx,
+      rootIdx: origNodeIdx,
+      side: s,
+      consumed: false,
+      color: targetRec.color,
+      material: targetRec.material,
+    });
+  }
+}
+
 export function buildFaceSigMap(body: SliceBody, faceNames: readonly string[]): Record<string, Sig> {
   const { faces: sigMap } = signaturesOf(body, 'individual');
   const out: Record<string, Sig> = {};
