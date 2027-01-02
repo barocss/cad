@@ -23,6 +23,7 @@ import {
   parse,
   parseStatement,
   statementKvToStrings,
+  stripLineComment,
   tokenize,
   tokenizeStatement,
   validateStatement,
@@ -1272,5 +1273,151 @@ test('DSL Phase 8: first-class defeature + rectangular_feature_pattern (compiler
       assert.equal(evRev.ok, true);
       if (evRev.ok) assert.equal(evRev.bodies.length, 2);
     }
+  }
+});
+
+test('DSL Phase 9: first-class split_line (intersection/silhouette/projection + decompile), unified stripLineComment (// & #), and expanded direct-shaping CommandSpec', () => {
+  // 1. split_line mode=intersection splits top face cleanly, preserves exact volume, and round-trips losslessly
+  const slInterSrc = 'box b size=[30,20,10]\nsplit_line b face=top mode=intersection axis=x offset=2';
+  const slInter = compileBarocad(slInterSrc);
+  assert.equal(slInter.ok, true, slInter.ok ? '' : slInter.errors.join('; '));
+  if (slInter.ok) {
+    const ev1 = evaluateDoc(slInter.doc);
+    assert.equal(ev1.ok, true);
+    if (ev1.ok) {
+      assert.ok(Math.abs((ev1.bodies[0].volume ?? 0) - 6000) < 1e-2, `expected 6000, got ${ev1.bodies[0].volume}`);
+      assert.ok(ev1.bodies[0].mesh.faces.length >= 7, `expected >= 7 faces after top split, got ${ev1.bodies[0].mesh.faces.length}`);
+    }
+    const dec = decompileStudioDocToBarocad(slInter.doc);
+    assert.match(dec, /\bsplit_line b face=top mode=intersection axis=x offset=2\b/);
+    const slInter2 = compileBarocad(dec);
+    assert.equal(slInter2.ok, true, slInter2.ok ? '' : slInter2.errors.join('; '));
+    if (slInter2.ok) {
+      const ev2 = evaluateDoc(slInter2.doc);
+      assert.equal(ev2.ok, true);
+      if (ev2.ok) assert.ok(Math.abs((ev2.bodies[0].volume ?? 0) - 6000) < 1e-2);
+    }
+    // Multi-consumer parent branching emits clone and recompiles cleanly
+    const branchDoc = structuredClone(slInter.doc);
+    const extIdx = branchDoc.nodes.findIndex((n) => n.kind === 'extrude');
+    branchDoc.nodes.push({ kind: 'translate', parent: { node: extIdx, side: 'solid' }, offset: [80, 0, 0] });
+    const bDec = decompileStudioDocToBarocad(branchDoc);
+    assert.match(bDec, /\bclone\b/);
+    const bRe = compileBarocad(bDec);
+    assert.equal(bRe.ok, true, bRe.ok ? '' : bRe.errors.join('; '));
+  }
+
+  // 2. split_line mode=silhouette on cylinder curved face survives shifted transform folding on round-trip
+  const slSilSrc =
+    'box a size=[10,10,10]\ntransform a at=[-60,0,0]\ntransform a at=[0,10,0]\n' +
+    'cylinder c r=10 h=20 axis=z\nsplit_line c face=curved mode=silhouette pull=x';
+  const slSil = compileBarocad(slSilSrc);
+  assert.equal(slSil.ok, true, slSil.ok ? '' : slSil.errors.join('; '));
+  if (slSil.ok) {
+    const dec = decompileStudioDocToBarocad(slSil.doc);
+    assert.match(dec, /\bsplit_line c face=curved mode=silhouette pull=x\b/);
+    const slSil2 = compileBarocad(dec);
+    assert.equal(slSil2.ok, true, slSil2.ok ? '' : slSil2.errors.join('; '));
+  }
+
+  // 3. split_line mode=projection projects sketch onto top face and round-trips with emitted sketch
+  const slProjSrc =
+    'box b size=[40,40,10]\n' +
+    'sketch sk on xy at=[0,0,5]:\n  circle r=6\n' +
+    'split_line b face=top mode=projection sketch=sk pull=z';
+  const slProj = compileBarocad(slProjSrc);
+  assert.equal(slProj.ok, true, slProj.ok ? '' : slProj.errors.join('; '));
+  if (slProj.ok) {
+    const ev = evaluateDoc(slProj.doc);
+    assert.equal(ev.ok, true);
+    if (ev.ok) {
+      assert.ok(Math.abs((ev.bodies[0].volume ?? 0) - 16000) < 1e-1);
+      assert.ok(ev.bodies[0].mesh.faces.length >= 7);
+    }
+    const dec = decompileStudioDocToBarocad(slProj.doc);
+    assert.match(dec, /\bsplit_line b face=top mode=projection sketch=sk_\d+ pull=z\b/);
+    const slProj2 = compileBarocad(dec);
+    assert.equal(slProj2.ok, true, slProj2.ok ? '' : slProj2.errors.join('; '));
+  }
+
+  // with block + as rename single-consumption
+  const slWith = compileBarocad('box b size=[30,20,10]\nwith b:\n  split_line face=top axis=x as b_split');
+  assert.equal(slWith.ok, true, slWith.ok ? '' : slWith.errors.join('; '));
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=top axis=x as b2\nfillet b r=1').ok, false);
+
+  // Strict split_line refusals + single Line N: prefix
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b axis=x').ok, false);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=top faces=[top] axis=x').ok, false);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=top mode=intersection pull=z').ok, false);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=top mode=silhouette axis=x').ok, false);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=top mode=projection').ok, false);
+  const slSynErr = compileBarocad('box b size=[30,20,10]\nsplit_line b faces=[top');
+  assert.equal(slSynErr.ok, false);
+  assert.doesNotMatch(slSynErr.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // 4. Unified stripLineComment handles both # and // comments while preserving quoted strings
+  assert.equal(stripLineComment('box b size=[10,10,10] // trailing comment').text.trimEnd(), 'box b size=[10,10,10]');
+  assert.equal(stripLineComment('material m base="#ff0000" // keep hex').text.trimEnd(), 'material m base="#ff0000"');
+  assert.equal(stripLineComment('emboss b text="a//b#c" # comment').text.trimEnd(), 'emboss b text="a//b#c"');
+  const parsedSlash = parse('// leading slash comment\nbox b size=[10,10,10] // inline slash comment\n');
+  assert.equal(parsedSlash.statements.length, 1);
+  assert.equal(parsedSlash.statements[0].command, 'box');
+  assert.equal(lintScript('// comment\nbox b size=[10,10,10] // ok').ok, true);
+  // Critic regressions: tokenize/parseStatement/with handle // comments identically to #
+  assert.equal(parseStatement('box b size=[10,10,10] // trailing').positional.length, 1);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nwith b: // apply split_line\n  split_line face=top axis=x').ok, true);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nwith b:\n  // only comment\n').ok, false);
+
+  // Critic regressions: split_line face selector DSL (where(...), max(z)), chained #2 sub-face split, and partial curved face round-trip
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=where(normal=+z) axis=x').ok, true);
+  assert.equal(compileBarocad('box b size=[30,20,10]\nsplit_line b face=max(z) axis=x').ok, true);
+  const chainSplit = compileBarocad(
+    'box b size=[30,20,10]\n' +
+    'split_line b face=top mode=intersection axis=x offset=0\n' +
+    'split_line b face="n1.top#2" mode=intersection axis=y offset=0',
+  );
+  assert.equal(chainSplit.ok, true, chainSplit.ok ? '' : chainSplit.errors.join('; '));
+  if (chainSplit.ok) {
+    const slNodes = chainSplit.doc.nodes.filter((n) => n.kind === 'split-line');
+    assert.equal(slNodes.length, 2);
+    assert.deepEqual(slNodes[1].faces, ['n1.top#2']);
+  }
+  const cylRes = compileBarocad('cylinder c r=10 h=20 axis=z');
+  assert.equal(cylRes.ok, true);
+  if (cylRes.ok) {
+    const partialDoc = structuredClone(cylRes.doc);
+    partialDoc.nodes.push({ kind: 'split-line', parent: { node: 1, side: 'solid' }, faces: ['n1.side0#2'], mode: 'silhouette', pullAxis: 'x' });
+    const pDec = decompileStudioDocToBarocad(partialDoc);
+    assert.match(pDec, /split_line c face="n1\.side0#2" mode=silhouette pull=x/);
+    const pRe = compileBarocad(pDec);
+    assert.equal(pRe.ok, true, pRe.ok ? '' : pRe.errors.join('; '));
+    if (pRe.ok) {
+      const pNode = pRe.doc.nodes.find((n) => n.kind === 'split-line');
+      assert.deepEqual(pNode?.faces, ['n1.side0#2']);
+    }
+  }
+
+  // 5. Expanded direct-shaping & clone CommandSpec validation via lintScript
+  for (const okLine of [
+    'split_line b face=top mode=intersection axis=x offset=2',
+    'split b plane=xy keep=positive',
+    'offset_face b face=top d=3',
+    'delete_face b face=curved generalized=true',
+    'split_face c face=curved pull=[1,0,0]',
+    'paint_face b face=top color="#ff5500"',
+    'clone c from b at=[20,0,0]',
+  ]) {
+    assert.equal(lintScript(okLine).ok, true, `expected lint ok for "${okLine}"`);
+  }
+  for (const badLine of [
+    'split_line b face=top bogus=1',
+    'split b plane=xy bogus=1',
+    'offset_face b face=top bogus=1',
+    'delete_face b face=top bogus=1',
+    'split_face c face=curved bogus=1',
+    'paint_face b face=top bogus=1',
+    'clone c from b bogus=1',
+  ]) {
+    assert.equal(lintScript(badLine).ok, false, `expected lint reject for "${badLine}"`);
   }
 });

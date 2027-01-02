@@ -57,6 +57,7 @@ const IN_PLACE_MODIFIER_KINDS = new Set([
   'offset-face',
   'delete-face',
   'defeature',
+  'split-line',
   'scale',
   'rectangular-feature-pattern',
   'split-face',

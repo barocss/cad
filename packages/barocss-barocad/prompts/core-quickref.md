@@ -27,6 +27,11 @@ box <id> size=[w,d,h] [anchor=center|base] | cylinder <id> r=<e> h=<e> [axis=x|y
 sphere <id> r=<e> | dome <id> r=<e> [h=<e>] [wall=<t>] | cone <id> r1=<e> [r2=<e>] h=<e> [axis=x|y|z] | torus <id> R=<e> r=<e> [axis=x|y|z] | tube <id> {od=<e>|r_out=<e>} {id=<e>|r_in=<e>} h=<e>
 fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|vertical|outer] [continuity=g1|g2] [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>] | draft <targetId> angle=<deg> [axis=x|y|z]
 chamfer <targetId> {d=<e>|d1=<e>} [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=...] | scale <targetId> [factor=<e>] [x=<e> y=<e> z=<e>] [pivot=origin|center|[px,py,pz]] [as <id>]
-transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] | defeature <targetId> [holes=true|<d>] [fillets=true|<r>] [chamfers=true|<w>] [pockets=true|<d>] [bosses=true|<d>] [keep_faces=[...]]
+transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]] | clone <id> from <targetId> [at=...] [rot=...] [color=...] [material=...]
+defeature <targetId> [holes=true|<d>] [fillets=true|<r>] [chamfers=true|<w>] [pockets=true|<d>] [bosses=true|<d>] [keep_faces=[...]]
+split_line <targetId> {face=<sel>|faces=[...]} [mode=intersection|silhouette|projection] [axis=x|y|z] [offset=<e>] [pull=x|y|z] [sketch=<sId>] [as <id>]
+split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[...]|tool=<id>} [at=<e>] [gap=<e>] [keep=both|positive|negative|inside|outside] [as <id>]
+offset_face <targetId> face=<sel> d=<e> [as <id>] | delete_face <targetId> {face=<sel>|faces=[...]} [generalized=true] [expand_coaxial=true] [as <id>]
+split_face <targetId> face=<sel> {pull=[...]|curve=<sId>|curves=[...]} [dir=[...]] [names=[...]] [as <id>] | paint_face <targetId> {face=<sel>|faces=[...]} [side=...] {color=|material=}
 union <aId> <bId> | subtract <aId> <bId> | intersect <aId> <bId>
 check <exprA> <op> <exprB>   # ops: < <= > >= == !=; clearance(a,b) mm, interference(a,b) mm^3, min_wall(b) mm, floating_parts, max_air_gap mm, grounded, min_z mm

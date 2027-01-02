@@ -126,7 +126,7 @@ function readNumberToken(src: string, start: number, line: number, col: number):
 
 /**
  * Tokenizes a single line or multi-line BaroCAD script into typed tokens.
- * Strips `#` line comments (outside string literals) and preserves exact spans.
+ * Strips `#` and `//` line comments (outside string literals) and preserves exact spans.
  */
 export function tokenize(source: string, options?: LexOptions): Token[] {
   const includeNewlines = options?.includeNewlines === true;
@@ -150,7 +150,7 @@ export function tokenize(source: string, options?: LexOptions): Token[] {
       col = 1;
       continue;
     }
-    if (ch === '#') {
+    if (ch === '#' || (ch === '/' && source[i + 1] === '/')) {
       while (i < source.length && source[i] !== '\n' && source[i] !== '\r') {
         i++;
         col++;
@@ -243,4 +243,35 @@ export function tokenizeStatement(
     throw new LexError(`Unterminated "${unclosed.value}"`, unclosed.line, unclosed.col);
   }
   return tokens;
+}
+
+/**
+ * Strips an unquoted `#` or `//` trailing comment from a single source line while
+ * validating balanced string quotes. Shared single source of truth for parser and compiler.
+ */
+export function stripLineComment(line: string): { text: string; unterminatedCol?: number } {
+  let quote: '"' | "'" | null = null;
+  let quoteStartCol = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (ch === '\\') {
+        if (i + 1 >= line.length) {
+          return { text: line, unterminatedCol: quoteStartCol };
+        }
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      quoteStartCol = i + 1;
+    } else if (ch === '#' || (ch === '/' && line[i + 1] === '/')) {
+      return { text: line.slice(0, i) };
+    }
+  }
+  if (quote !== null) {
+    return { text: line, unterminatedCol: quoteStartCol };
+  }
+  return { text: line };
 }

@@ -14,7 +14,7 @@ import {
   type StatementArg,
   type ValueExpr,
 } from './ast.js';
-import { tokenize, tokenizeStatement, type Token } from './lexer.js';
+import { stripLineComment, tokenize, tokenizeStatement, type Token } from './lexer.js';
 
 interface LogicalLine {
   readonly line: number;
@@ -43,27 +43,12 @@ function countBracketDelta(lineText: string): number {
       if (ch === quote) quote = null;
       continue;
     }
-    if (ch === '#') break;
+    if (ch === '#' || (ch === '/' && lineText[i + 1] === '/')) break;
     if (ch === '"' || ch === "'") { quote = ch; continue; }
     if (ch === '[' || ch === '(' || ch === '{') delta++;
     else if (ch === ']' || ch === ')' || ch === '}') delta--;
   }
   return delta;
-}
-
-function stripUnquotedComment(lineText: string): string {
-  let quote: string | null = null;
-  for (let i = 0; i < lineText.length; i++) {
-    const ch = lineText[i];
-    if (quote) {
-      if (ch === '\\' && i + 1 < lineText.length) { i++; continue; }
-      if (ch === quote) quote = null;
-      continue;
-    }
-    if (ch === '"' || ch === "'") { quote = ch; continue; }
-    if (ch === '#') return lineText.slice(0, i).trimEnd();
-  }
-  return lineText;
 }
 
 function collectLogicalLines(source: string): LogicalLine[] {
@@ -72,7 +57,7 @@ function collectLogicalLines(source: string): LogicalLine[] {
   let i = 0;
   while (i < rawLines.length) {
     const raw = rawLines[i];
-    const trimmed = stripUnquotedComment(raw.trim());
+    const trimmed = stripLineComment(raw.trim()).text.trimEnd();
     if (!trimmed) {
       i++;
       continue;
@@ -83,7 +68,7 @@ function collectLogicalLines(source: string): LogicalLine[] {
     let depth = countBracketDelta(combined);
     while (depth > 0 && i + 1 < rawLines.length) {
       i++;
-      const nextTrimmed = stripUnquotedComment(rawLines[i].trim());
+      const nextTrimmed = stripLineComment(rawLines[i].trim()).text.trimEnd();
       if (!nextTrimmed) continue;
       combined += ' ' + nextTrimmed;
       depth += countBracketDelta(nextTrimmed);

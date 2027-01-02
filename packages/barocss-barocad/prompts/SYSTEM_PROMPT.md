@@ -267,7 +267,7 @@ crush_rib <targetId> h=<e> w=<e> len=<e> [count=<n>] [face=...] [as <id>]
 [Modifiers, Face Editing, Booleans & Text]
 transform <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [pivot=origin|center|[px,py,pz]]
 scale <targetId> [factor=<e>] [x=<e>] [y=<e>] [z=<e>] [pivot=origin|center|[px,py,pz]] [color=...] [material=...] [as <id>]
-clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]]
+clone <id> from <targetId> [at=[x,y,z]] [rot=[rx,ry,rz]] [color=...] [material=...]
 fillet <targetId> {r=<e>|r1=<e> r2=<e>} [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex|where(...)] [continuity=g1|g2]
   [corner=ball|g2] [corner_solution=hollow|raised] [setback=<e>]  # corner=g2 requires continuity=g1
 chamfer <targetId> d=<e> [d2=<e>|angle=<deg>] [flip=true|false|along=<face>] [edges=all|top|bottom|front|back|left|right|vertical|outer|junction|concave|convex]
@@ -275,6 +275,7 @@ split <targetId> {plane=xy|xz|yz|axis=x|y|z|normal=[nx,ny,nz]|tool=<cutterId>} [
   [keep=both|positive|negative|inside|outside] [as <id> | as [<aId>, <bId>]]
 split_face <targetId> face=<name|dir|all|where(...)|min/max(x|y|z)> {pull=[dx,dy,dz]|curve=<sId|[[x,y,z],...]> dir=[dx,dy,dz]|curves=[...]}
   [names=[...]] [as <id>]
+split_line <targetId> {face=<sel>|faces=[...]} [mode=intersection|silhouette|projection] [axis=x|y|z] [offset=<e>] [pull=x|y|z] [sketch=<sId>] [as <id>]
 paint_face <targetId> {face=<name|dir|all|fillet|where(...)|min/max(x|y|z)>|faces=[...]} {color="#rrggbb"|material=<matName>} [side=+x|-x|+y|-y|+z|-z]
 offset_face <targetId> face=<name|top|...|where(...)|min/max(x|y|z)> d=<e> [as <id>]
 delete_face <targetId> {face=<name|fillet|where(...)|min/max(x|y|z)>|faces=[...]} [generalized=true] [expand_coaxial=true] [as <id>]

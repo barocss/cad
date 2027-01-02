@@ -188,7 +188,7 @@ export function tryEmitBodyModifierStatement(
       throw new Error(`Duplicate body identifier "${newId}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, new Set(['at', 'rot', 'color', 'material']), 'clone');
+    assertCommandSpecKeys(kv, 'clone');
     const rot = parseAngleVec3(kv.rot, env, [0, 0, 0], 'clone rot');
     const at = parseVec3(kv.at, env, [0, 0, 0], 'length', 'clone at');
     const look = kv.color || kv.material
