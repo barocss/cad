@@ -1,3 +1,17 @@
+## 0.5.163 (2027-01-02)
+
+### Performance
+- **@barocss/cad, @barocss/barocad, @barocss/cad-model**: Add AABB broadphase clearance/connectivity & incremental slice probe cache (#6621 — #6484, #6485, #6544) and zero-alloc clearance (#6486), basisD1/RT cache with instance owner isolation (#6487), and Morton LBVH + Kernel12 (#6531) (#6623).
+
+### Fixed
+- **@barocss/barocad, @barocss/cad-model**: Stabilize decompile fixed-point clones/selectors, datum mirrors, and symbolic `let`/`check` declarations (#6616 — #6473, #6488, #6527, #6553, #6560, #6565).
+- **@barocss/barocad, @barocss/cad**: Unify B3 edge/face selectors, prompt SSoT parity, and error contracts (#6620 — #6508, #6510).
+- **@barocss/barocad**: Support open-sheet round-trip verification, non-self-intersecting figure-8 infinity glyph contours, and hollow-cavity floating checks with post-interference verification (#6617 — #6550, #6525, #6543).
+- **@barocss/barocad, @barocss/cad-model**: Support 3D curve paths, `sheet_path_flange corner_r`, spline `plane_along_path`, and closed sweep guides (#6608 — #6545, #6539, #6561, #6491).
+- **@barocss/cad, @barocss/cad-sheet, @barocss/cad-frames, @barocss/barocad**: Resolve 14 B6 sheet-metal, shell, fillet, and single-op P1 bugs (#6609 — #6462, #6471, #6475, #6481, #6490, #6494, #6498, #6503, #6506, #6507, #6538, #6548, #6552, #6563).
+- **@barocss/barocad**: Unify placed hardware ref resolution and import topology/material preservation (#6615 — #6483, #6502, #6562, #6569).
+- **@barocss/barocad**: Resolve B4 scope, import, variant, `with`, and placement issues (#6618 — #6474, #6477, #6489, #6500, #6504, #6505, #6512, #6523, #6524, #6541).
+
 ## 0.5.162 (2027-01-01)
 
 ### Added
