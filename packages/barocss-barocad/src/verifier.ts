@@ -26,6 +26,32 @@ function countActiveDslLines(source: string): number {
     .length;
 }
 
+function isOpenSurfaceBody(body: EvaluatedBodies[number]): boolean {
+  return body.topology?.kind === 'sheet';
+}
+
+function meshSurfaceAreaMm2(mesh: EvaluatedBodies[number]['mesh']): number {
+  const pos = mesh.positions;
+  const idx = mesh.indices;
+  let area2 = 0;
+  for (let t = 0; t + 2 < idx.length; t += 3) {
+    const i0 = idx[t] * 3;
+    const i1 = idx[t + 1] * 3;
+    const i2 = idx[t + 2] * 3;
+    const ax = pos[i1] - pos[i0];
+    const ay = pos[i1 + 1] - pos[i0 + 1];
+    const az = pos[i1 + 2] - pos[i0 + 2];
+    const bx = pos[i2] - pos[i0];
+    const by = pos[i2 + 1] - pos[i0 + 1];
+    const bz = pos[i2 + 2] - pos[i0 + 2];
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    area2 += Math.hypot(cx, cy, cz);
+  }
+  return 0.5 * area2;
+}
+
 function unionAabb(bodies: EvaluatedBodies): BoundsBox {
   let min0 = Infinity, min1 = Infinity, min2 = Infinity;
   let max0 = -Infinity, max1 = -Infinity, max2 = -Infinity;
@@ -60,9 +86,11 @@ function compareMatchedBodySets(
   volRelScale: number,
 ): MatchedBodyComparison {
   let maxAabbDiffMm = boxLInfDiff(unionAabb(bodies1), unionAabb(bodies2));
-  const totalVol1 = bodies1.reduce((s, b) => s + Math.max(0, b.volume ?? 0), 0);
-  const totalVol2 = bodies2.reduce((s, b) => s + Math.max(0, b.volume ?? 0), 0);
-  let maxVolRelErr = Math.abs(totalVol2 - totalVol1) / Math.max(1e-9, totalVol1);
+  const totalVol1 = bodies1.reduce((s, b) => s + (isOpenSurfaceBody(b) ? 0 : Math.max(0, b.volume ?? 0)), 0);
+  const totalVol2 = bodies2.reduce((s, b) => s + (isOpenSurfaceBody(b) ? 0 : Math.max(0, b.volume ?? 0)), 0);
+  let maxVolRelErr = totalVol1 === 0 && totalVol2 === 0
+    ? 0
+    : Math.abs(totalVol2 - totalVol1) / Math.max(1e-9, totalVol1);
 
   const n = bodies1.length;
   if (n === 0 || n !== bodies2.length) {
@@ -74,13 +102,28 @@ function compareMatchedBodySets(
   const aabbMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
   const volMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
   const costMat: number[][] = Array.from({ length: n }, () => new Array<number>(n));
+  const areas1 = bodies1.map((b) => (isOpenSurfaceBody(b) ? meshSurfaceAreaMm2(b.mesh) : 0));
+  const areas2 = bodies2.map((b) => (isOpenSurfaceBody(b) ? meshSurfaceAreaMm2(b.mesh) : 0));
 
   for (let i = 0; i < n; i++) {
+    const s1 = isOpenSurfaceBody(bodies1[i]);
     const v1 = Math.max(1e-9, bodies1[i].volume ?? 0);
     for (let j = 0; j < n; j++) {
+      const s2 = isOpenSurfaceBody(bodies2[j]);
       const ad = boxLInfDiff(bodies1[i].mesh.bounds, bodies2[j].mesh.bounds);
-      const v2 = Math.max(0, bodies2[j].volume ?? 0);
-      const vd = Math.abs(v2 - v1) / v1;
+      let vd: number;
+      if (s1 && s2) {
+        const a1 = areas1[i];
+        const a2 = areas2[j];
+        vd = !Number.isFinite(a1) || !Number.isFinite(a2) || !(a1 > 0)
+          ? 1
+          : Math.abs(a2 - a1) / a1;
+      } else if (s1 !== s2) {
+        vd = 1;
+      } else {
+        const v2 = Math.max(0, bodies2[j].volume ?? 0);
+        vd = Math.abs(v2 - v1) / v1;
+      }
       aabbMat[i][j] = ad;
       volMat[i][j] = vd;
       const na = ad / safeAabbScale;
@@ -388,6 +431,7 @@ export function verifyBarocadRoundTripFixedPoint(
   const bodies1 = eval1.bodies;
 
   let totalVolume1 = 0;
+  let solidBodyCount1 = 0;
   let meshBoundaryEdges = 0;
   let meshNonManifoldEdges = 0;
   for (const body of bodies1) {
@@ -395,27 +439,46 @@ export function verifyBarocadRoundTripFixedPoint(
       errors.push(`Stage 1 body "${body.key}" has an empty triangle mesh`);
       continue;
     }
-    if (typeof body.volume !== 'number' || !Number.isFinite(body.volume) || body.volume <= 0) {
-      errors.push(`Stage 1 body "${body.key}" has non-positive volume (${body.volume})`);
+    const isSheet = isOpenSurfaceBody(body);
+    if (isSheet) {
+      const area = meshSurfaceAreaMm2(body.mesh);
+      if (!Number.isFinite(area) || area <= 0) {
+        errors.push(`Stage 1 open surface body "${body.key}" has non-positive area (${area})`);
+      }
     } else {
-      totalVolume1 += body.volume;
+      solidBodyCount1++;
+      if (typeof body.volume !== 'number' || !Number.isFinite(body.volume) || body.volume <= 0) {
+        errors.push(`Stage 1 body "${body.key}" has non-positive volume (${body.volume})`);
+      } else {
+        totalVolume1 += body.volume;
+      }
     }
     if (strictBrep) {
       if (!compiled1.doc.bodies || !compiled1.doc.bodies[body.key]) {
         errors.push(`Stage 1 strictBrep: missing doc.bodies metadata for "${body.key}"`);
       }
-      const openBrepMeshEdges = body.mesh.edges.filter((e) => e.boundary).length;
-      if (openBrepMeshEdges > 0) {
-        errors.push(`Stage 1 strictBrep: body "${body.key}" has ${openBrepMeshEdges} open display boundary edges`);
+      if (!isSheet) {
+        const openBrepMeshEdges = body.mesh.edges.filter((e) => e.boundary).length;
+        if (openBrepMeshEdges > 0) {
+          errors.push(`Stage 1 strictBrep: body "${body.key}" has ${openBrepMeshEdges} open display boundary edges`);
+        }
       }
     }
     const welded = countWeldedMeshManifoldEdges(body.mesh.indices, body.mesh.positions);
-    meshBoundaryEdges += welded.boundaryEdges;
     meshNonManifoldEdges += welded.nonManifoldEdges;
-    if (welded.boundaryEdges > 0 || welded.nonManifoldEdges > 0) {
-      errors.push(
-        `Stage 1 watertight mesh failure on "${body.key}": boundary=${welded.boundaryEdges}, nonManifold=${welded.nonManifoldEdges}`,
-      );
+    if (isSheet) {
+      if (welded.nonManifoldEdges > 0) {
+        errors.push(
+          `Stage 1 open surface mesh non-manifold failure on "${body.key}": nonManifold=${welded.nonManifoldEdges}`,
+        );
+      }
+    } else {
+      meshBoundaryEdges += welded.boundaryEdges;
+      if (welded.boundaryEdges > 0 || welded.nonManifoldEdges > 0) {
+        errors.push(
+          `Stage 1 watertight mesh failure on "${body.key}": boundary=${welded.boundaryEdges}, nonManifold=${welded.nonManifoldEdges}`,
+        );
+      }
     }
   }
 
@@ -455,9 +518,13 @@ export function verifyBarocadRoundTripFixedPoint(
     try {
       const step1Text = exportBarocadStepTextCached(compiled1.doc, cachedBreps1, 'barocad_verify_1');
       stepManifold = verifyStepClosedShellManifoldText(step1Text);
-      if (!stepManifold.valid || stepManifold.closedShellCount < bodies1.length) {
+      if (solidBodyCount1 > 0 && (!stepManifold.valid || stepManifold.closedShellCount < solidBodyCount1)) {
         errors.push(
-          `Stage 1 STEP CLOSED_SHELL manifold failure: valid=${stepManifold.valid}, shells=${stepManifold.closedShellCount}/${bodies1.length}, open=${stepManifold.openBoundaryEdgeCount}, unbalanced=${stepManifold.unbalancedEdgeCount}, non2Manifold=${stepManifold.nonTwoManifoldEdgeCount}, brokenLoops=${stepManifold.brokenLoopCount}, dangling=${stepManifold.danglingRefCount}`,
+          `Stage 1 STEP CLOSED_SHELL manifold failure: valid=${stepManifold.valid}, shells=${stepManifold.closedShellCount}/${solidBodyCount1}, open=${stepManifold.openBoundaryEdgeCount}, unbalanced=${stepManifold.unbalancedEdgeCount}, non2Manifold=${stepManifold.nonTwoManifoldEdgeCount}, brokenLoops=${stepManifold.brokenLoopCount}, dangling=${stepManifold.danglingRefCount}`,
+        );
+      } else if (solidBodyCount1 === 0 && (stepManifold.brokenLoopCount > 0 || stepManifold.danglingRefCount > 0)) {
+        errors.push(
+          `Stage 1 STEP open-surface failure: brokenLoops=${stepManifold.brokenLoopCount}, dangling=${stepManifold.danglingRefCount}`,
         );
       }
     } catch (err) {
@@ -522,26 +589,44 @@ export function verifyBarocadRoundTripFixedPoint(
   }
 
   let totalVolume2 = 0;
+  let solidBodyCount2 = 0;
   for (const body of bodies2) {
     if (!body.mesh || body.mesh.positions.length === 0 || body.mesh.indices.length === 0) {
       errors.push(`Stage 2 body "${body.key}" has an empty triangle mesh`);
       continue;
     }
-    if (typeof body.volume === 'number' && Number.isFinite(body.volume) && body.volume > 0) {
-      totalVolume2 += body.volume;
+    const isSheet2 = isOpenSurfaceBody(body);
+    if (isSheet2) {
+      const area2 = meshSurfaceAreaMm2(body.mesh);
+      if (!Number.isFinite(area2) || area2 <= 0) {
+        errors.push(`Stage 2 open surface body "${body.key}" has non-positive area (${area2})`);
+      }
     } else {
-      errors.push(`Stage 2 body "${body.key}" has non-positive volume (${body.volume})`);
+      solidBodyCount2++;
+      if (typeof body.volume === 'number' && Number.isFinite(body.volume) && body.volume > 0) {
+        totalVolume2 += body.volume;
+      } else {
+        errors.push(`Stage 2 body "${body.key}" has non-positive volume (${body.volume})`);
+      }
     }
     if (strictBrep && (!compiled2.doc.bodies || !compiled2.doc.bodies[body.key])) {
       errors.push(`Stage 2 strictBrep: missing doc2.bodies metadata for "${body.key}"`);
     }
     const welded2 = countWeldedMeshManifoldEdges(body.mesh.indices, body.mesh.positions);
-    meshBoundaryEdges += welded2.boundaryEdges;
     meshNonManifoldEdges += welded2.nonManifoldEdges;
-    if (welded2.boundaryEdges > 0 || welded2.nonManifoldEdges > 0) {
-      errors.push(
-        `Stage 2 watertight mesh failure on "${body.key}": boundary=${welded2.boundaryEdges}, nonManifold=${welded2.nonManifoldEdges}`,
-      );
+    if (isSheet2) {
+      if (welded2.nonManifoldEdges > 0) {
+        errors.push(
+          `Stage 2 open surface mesh non-manifold failure on "${body.key}": nonManifold=${welded2.nonManifoldEdges}`,
+        );
+      }
+    } else {
+      meshBoundaryEdges += welded2.boundaryEdges;
+      if (welded2.boundaryEdges > 0 || welded2.nonManifoldEdges > 0) {
+        errors.push(
+          `Stage 2 watertight mesh failure on "${body.key}": boundary=${welded2.boundaryEdges}, nonManifold=${welded2.nonManifoldEdges}`,
+        );
+      }
     }
   }
 
@@ -567,9 +652,13 @@ export function verifyBarocadRoundTripFixedPoint(
       const step2 = verifyStepClosedShellManifoldText(
         exportBarocadStepTextCached(compiled2.doc, cachedBreps2, 'barocad_verify_2'),
       );
-      if (!step2.valid || step2.closedShellCount < bodies2.length) {
+      if (solidBodyCount2 > 0 && (!step2.valid || step2.closedShellCount < solidBodyCount2)) {
         errors.push(
-          `Stage 2 STEP CLOSED_SHELL manifold failure: valid=${step2.valid}, shells=${step2.closedShellCount}/${bodies2.length}`,
+          `Stage 2 STEP CLOSED_SHELL manifold failure: valid=${step2.valid}, shells=${step2.closedShellCount}/${solidBodyCount2}`,
+        );
+      } else if (solidBodyCount2 === 0 && (step2.brokenLoopCount > 0 || step2.danglingRefCount > 0)) {
+        errors.push(
+          `Stage 2 STEP open-surface failure: brokenLoops=${step2.brokenLoopCount}, dangling=${step2.danglingRefCount}`,
         );
       }
     } catch (err) {

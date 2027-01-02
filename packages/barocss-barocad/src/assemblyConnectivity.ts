@@ -12,6 +12,41 @@ export interface PreparedAssemblyBodyRef {
     readonly maxZ: number;
   };
   readonly mesh?: { readonly positions: ArrayLike<number>; readonly indices: ArrayLike<number> };
+  /** True when the body originates from a hollow `shell` container node (supports open=top & clearance>0 cavity containment). */
+  readonly isHollowContainer?: boolean;
+  /** True for closed volumetric solids; false for zero-volume open reference sheets (`offset_surface`, `surface_patch`). */
+  readonly isClosed?: boolean;
+  /** True strictly for open sheet bodies (`topology.kind === 'sheet'`), never collapsed closed solids. */
+  readonly isOpenSheet?: boolean;
+}
+
+const CAVITY_ENCLOSE_TOL_MM = 1e-3;
+
+function enclosesInHollowCavity(outer: PreparedAssemblyBodyRef, inner: PreparedAssemblyBodyRef): boolean {
+  if (!outer.isHollowContainer || !outer.aabb || !inner.aabb) return false;
+  return (
+    outer.aabb.minX < inner.aabb.minX - CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.maxX > inner.aabb.maxX + CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.minY < inner.aabb.minY - CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.maxY > inner.aabb.maxY + CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.minZ < inner.aabb.minZ - CAVITY_ENCLOSE_TOL_MM &&
+    outer.aabb.maxZ >= inner.aabb.maxZ - CAVITY_ENCLOSE_TOL_MM
+  );
+}
+
+/**
+ * Shared cavity-containment predicate used by both `analyzeBarocadAssemblyClearance`
+ * and `check floating_parts` (`#6543`). Recognizes a non-interfering inner body whose
+ * X/Y/Z extent lies inside a hollow `shell` container (including `open=top` tanks and
+ * `hollow_fill` bodies offset by `clearance > DEFAULT_CONTACT_TOL_MM`).
+ */
+export function isHollowContainedPair(
+  a: PreparedAssemblyBodyRef,
+  b: PreparedAssemblyBodyRef,
+  measured?: AssemblyQueryPairMeasurement | null,
+): boolean {
+  if (measured?.interfering) return false;
+  return enclosesInHollowCavity(a, b) || enclosesInHollowCavity(b, a);
 }
 
 /** Floor/contact Z tolerance (mm) used by `check grounded` (matches joint contact tol). */
@@ -149,7 +184,7 @@ function measureConnectivityExactPairMm<TBody extends PreparedAssemblyBodyRef>(
     unmeasurable[j * n + i] = 1;
     return Infinity;
   }
-  const d = m.interfering ? 0 : m.minClearanceMm;
+  const d = m.interfering ? 0 : isHollowContainedPair(bodies[i], bodies[j], m) ? 0 : m.minClearanceMm;
   if (!Number.isFinite(d)) {
     throw new Error(
       `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
@@ -225,11 +260,14 @@ function refreshConnectivityMstNodeBounds<TBody extends PreparedAssemblyBodyRef>
  * grounded body at all), all bodies are counted as floating.
  */
 export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRef>(
-  bodies: readonly TBody[],
+  rawBodies: readonly TBody[],
   measurePairCached: (a: TBody, b: TBody) => AssemblyQueryPairMeasurement | null,
   contactTolMm = DEFAULT_CONTACT_TOL_MM,
   options?: AssemblyConnectivityOptions<TBody>,
 ): AssemblyConnectivityMetrics {
+  const bodies = rawBodies.some((b) => !b.isOpenSheet)
+    ? rawBodies.filter((b) => !b.isOpenSheet)
+    : rawBodies;
   const n = bodies.length;
   if (n === 0) {
     return { floatingParts: 0, maxAirGapMm: 0 };
