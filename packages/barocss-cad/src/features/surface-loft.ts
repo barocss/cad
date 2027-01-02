@@ -1206,6 +1206,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
 
   // Guard closed-loop lofts of closed sections against tangent section planes and adjacent
   // section-plane crossings (bow-tie / spindle-torus fold-back) before skinning (#6581).
+  let degenerateCentroidLoop = false;
   if (closedLoft && closedSections && alignedSections.length >= 3) {
     const nSec = alignedSections.length;
     const nRing = totalUSamples - 1;
@@ -1251,6 +1252,28 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
         planar[k] = false;
       }
     }
+
+    // Detect degenerate 1D / 180°-hairpin centroid loops (zero 3D vector loop area, e.g.
+    // collinear coaxial sections or out-and-back V-hairpins) so the post-skinning zero-volume
+    // guard refuses true collapsed fold-backs without rejecting non-collinear parallel-plane
+    // rings whose signed Cavalieri volume cancels out (#6581).
+    let loopAx = 0, loopAy = 0, loopAz = 0;
+    let centroidPerimeter = 0;
+    const c0 = centroids[0];
+    for (let k = 0; k < nSec; k++) {
+      const ck = centroids[k];
+      const cNext = centroids[(k + 1) % nSec];
+      centroidPerimeter += dist(ck, cNext);
+      const a = sub(ck, c0);
+      const b = sub(cNext, c0);
+      loopAx += a[1] * b[2] - a[2] * b[1];
+      loopAy += a[2] * b[0] - a[0] * b[2];
+      loopAz += a[0] * b[1] - a[1] * b[0];
+    }
+    const centroidArea2 = Math.hypot(loopAx, loopAy, loopAz);
+    degenerateCentroidLoop =
+      centroidPerimeter <= tol * 10 ||
+      centroidArea2 <= Math.max(tol * tol * 10, 1e-6 * centroidPerimeter * centroidPerimeter);
 
     for (let k = 0; k < nSec; k++) {
       if (!planar[k]) continue;
@@ -1784,13 +1807,17 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
       }
     }
     const effectiveThickness = area2 > tol * tol ? Math.abs(signedVol6) / (3 * area2) : 0;
-    if (Math.abs(signedVol6) <= tol * tol * tol || effectiveThickness <= Math.max(tol * 2, 1e-4)) {
+    const minThickness = Math.max(tol * 2, 1e-4);
+    if (
+      area2 <= tol * tol ||
+      (degenerateCentroidLoop && (Math.abs(signedVol6) <= tol * tol * tol || effectiveThickness <= minThickness))
+    ) {
       throw new SurfaceLoftError(
         'GEOMETRY',
         '[SELF_INTERSECTION] closed loft collapsed to zero enclosed volume',
       );
     }
-    if (signedVol6 < 0) flipClosedOrientation = true;
+    if (signedVol6 < 0 && effectiveThickness > minThickness) flipClosedOrientation = true;
   }
 
   // Faces
