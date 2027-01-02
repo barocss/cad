@@ -452,6 +452,24 @@ export { decimateMesh, type DecimateOptions, type DecimateReport, type DecimateR
 export { meshDistance, type MeshDistance } from './mesh/mesh-distance.js';
 // K2 (D141): the one triangle hierarchy, its ray and nearest-point queries.
 export { triangleBvh, rayHit, nearestDistance2, pointTriangleDistance2, closestPointOnTriangle, type TriangleBvh, type TriangleBvhOptions } from './mesh/triangle-bvh.js';
+export {
+  expandBits10,
+  encodeMorton30,
+  sortMorton30InPlace,
+  buildMortonLbvh,
+  buildMortonLbvhFromBounds,
+  pointTriangleDistSqScalar,
+  kernel12RayTriangle,
+  kernel12RayTriangleFast,
+  countLbvhRayCrossingsKernel12,
+  cleanupTopologyFromFirstNewVert,
+  type MortonLbvh,
+  type MortonLbvhOptions,
+  type Kernel12Provenance,
+  type Kernel12RayResult,
+  type LocalTopologyCleanupOptions,
+  type LocalTopologyCleanupResult,
+} from './mesh/morton-lbvh.js';
 /** @deprecated Moved to `@barocss/plugin-lattice-3mf` (scheduled for removal from `@barocss/cad` in v0.6.0). */
 // K3 (D142): the least distance between two meshes' surfaces, exactly, with the closest points.
 export { meshClearance, type MeshClearance, type MeshClearanceOptions } from './mesh/mesh-clearance.js';
