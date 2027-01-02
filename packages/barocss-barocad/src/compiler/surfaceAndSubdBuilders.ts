@@ -1,4 +1,5 @@
 import type { DocPlane, ModelNode } from '@barocss/cad-model/doc';
+import { parseCommandHead, parseFromBracketListTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   assertAllowedKvKeys,
@@ -147,14 +148,17 @@ export function tryEmitSurfaceOrSubdStatement(
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord>,
   failedSketches: ReadonlySet<string>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
   // 1. surface_extrude <id> from <sketchId> depth=<e> [symmetric=true] [draft=<deg>] [flip=true] [at=...] [rot=...] [color=...] [material=...]
-  if (/^surface_extrude\b/i.test(text)) {
-    const m = text.match(/^surface_extrude\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'surface_extrude') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'from') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('surface_extrude requires syntax: surface_extrude <id> from <sketchId> depth=<e> [symmetric=true]');
     }
-    const [, id, sketchId, rest] = m;
+    const id = head.id;
+    const sketchId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -202,12 +206,14 @@ export function tryEmitSurfaceOrSubdStatement(
   }
 
   // 2. surface_revolve <id> from <sketchId> [axis=x|y|z] [angle=<deg>] [symmetric=true] [flip=true] [at=...] [rot=...] [color=...] [material=...]
-  if (/^surface_revolve\b/i.test(text)) {
-    const m = text.match(/^surface_revolve\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'surface_revolve') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'from') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('surface_revolve requires syntax: surface_revolve <id> from <sketchId> [axis=x|y|z] [angle=<deg>]');
     }
-    const [, id, sketchId, rest] = m;
+    const id = head.id;
+    const sketchId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -247,12 +253,14 @@ export function tryEmitSurfaceOrSubdStatement(
   }
 
   // 3. surface_loft <id> from [<s1>, <s2>, ...] [smooth=true] [closed=true] [at=...] [rot=...] [color=...] [material=...]
-  if (/^surface_loft\b/i.test(text)) {
-    const m = text.match(/^surface_loft\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+\[([^\]]+)\](.*)$/i);
-    if (!m) {
+  if (head.verb === 'surface_loft') {
+    const tail = head.id !== undefined ? parseFromBracketListTail(head.afterId ?? '') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('surface_loft requires syntax: surface_loft <id> from [<s1>, <s2>, ...] [smooth=true]');
     }
-    const [, id, listRaw, rest] = m;
+    const id = head.id;
+    const listRaw = tail.listText;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -329,12 +337,12 @@ export function tryEmitSurfaceOrSubdStatement(
   }
 
   // 3b. surface_sweep <id> profile=<sketchId> path=<pathSketchId | [[x,y,z], ...]> [orientation=perpendicular|parallel] [twist=<deg>] [scale=<factor>] [at=...] [rot=...] [color=...] [material=...]
-  if (/^surface_sweep\b/i.test(text)) {
-    const m = text.match(/^surface_sweep\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'surface_sweep') {
+    if (head.id === undefined) {
       throw new Error('surface_sweep requires syntax: surface_sweep <id> profile=<sketchId> path=<pathSketchId|[[x,y,z],...]> [twist=<deg>] [scale=<factor>]');
     }
-    const [, id, rest] = m;
+    const id = head.id;
+    const rest = head.afterId ?? '';
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -462,12 +470,12 @@ export function tryEmitSurfaceOrSubdStatement(
   }
 
   // 4. thicken <targetId> t=<e> [dir=both|out|in|normal|reverse|positive|negative] [as <id>] [color=...] [material=...]
-  if (/^thicken\b/i.test(text)) {
-    const m = text.match(/^thicken\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'thicken') {
+    if (head.id === undefined) {
       throw new Error('thicken requires syntax: thicken <targetId> t=<e> [dir=both|out|in] [as <id>]');
     }
-    const [, targetId, restRaw] = m;
+    const targetId = head.id;
+    const restRaw = head.afterId ?? '';
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in thicken`);
     const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
@@ -507,12 +515,12 @@ export function tryEmitSurfaceOrSubdStatement(
   }
 
   // 5. cap <targetId> [mode=solid|sheet] [as <id>] [color=...] [material=...]
-  if (/^cap\b/i.test(text)) {
-    const m = text.match(/^cap\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'cap') {
+    if (head.id === undefined) {
       throw new Error('cap requires syntax: cap <targetId> [mode=solid|sheet] [as <id>]');
     }
-    const [, targetId, restRaw] = m;
+    const targetId = head.id;
+    const restRaw = head.afterId ?? '';
     const target = localBodies.get(targetId);
     if (!target || target.consumed) throw new Error(`Unknown body "${targetId}" in cap`);
     const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
@@ -535,12 +543,14 @@ export function tryEmitSurfaceOrSubdStatement(
   }
 
   // 6. surface_patch <id> from <sketchId> [continuity=C0|G1] [bulge=<e>] [at=...] [rot=...] [color=...] [material=...]
-  if (/^surface_patch\b/i.test(text)) {
-    const m = text.match(/^surface_patch\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'surface_patch') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'from') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('surface_patch requires syntax: surface_patch <id> from <sketchId> [continuity=C0|G1] [bulge=<e>]');
     }
-    const [, id, sketchId, rest] = m;
+    const id = head.id;
+    const sketchId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }

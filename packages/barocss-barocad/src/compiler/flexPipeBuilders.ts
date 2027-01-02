@@ -1,4 +1,5 @@
 import type { ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { solveFlexPipeCenterline, splitCubicBezierMid, type FlexPipeCubicBezier } from '../flexPipeSolver.js';
 import type { BarocadFlexPipeSpec } from '../types.js';
 import { resolveFlexDirRefOrVec3, resolvePointRefOrVec3 } from './anchorHelpers.js';
@@ -76,10 +77,11 @@ export function tryEmitFlexPipeStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   flexPipesList: BarocadFlexPipeSpec[],
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  const m = text.match(/^flex_pipe\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) return false;
-  const [, id, rest] = m;
+  if (head.verb !== 'flex_pipe' || head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
   if (localBodies.has(id)) {
     throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   }

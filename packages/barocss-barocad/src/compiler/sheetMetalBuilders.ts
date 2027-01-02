@@ -1,3 +1,4 @@
+import { parseCommandHead, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
 import { finalizeModifierBody as finalizeSheetModifier, splitTargetAndAsAlias } from './builderSharedHelpers.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { faceCentroidOfMesh as faceCentroid } from '../sharedHelpers.js';
@@ -323,11 +324,14 @@ export function tryEmitSheetMetalStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   sketches: ReadonlyMap<string, SketchRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-
-  if ((m = text.match(/^sheet\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const [, id, skName, rest] = m;
+  if (head.verb === 'sheet' && head.id !== undefined) {
+    const tail = parsePrepositionIdTail(head.afterId ?? '', 'from');
+    if (tail) {
+    const id = head.id;
+    const skName = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const skRec = sketches.get(skName);
     if (!skRec || skRec.isPath) {
@@ -364,10 +368,12 @@ export function tryEmitSheetMetalStatement(
     const look = ctx.resolveAppearance(kv, scope);
     localBodies.set(id, { nodeIdx: finalIdx, rootIdx: sheetIdx, color: look.color, material: look.material });
     return true;
+    }
   }
 
-  if ((m = text.match(/^sheet_convert\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'sheet_convert');
+  if (!head.rest) return false;
+  if (head.verb === 'sheet_convert') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'sheet_convert');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in sheet_convert`);
     const kv = parseKvArgs(rest);
@@ -400,8 +406,8 @@ export function tryEmitSheetMetalStatement(
     return true;
   }
 
-  if ((m = text.match(/^flange\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'flange');
+  if (head.verb === 'flange') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'flange');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in flange`);
     const kv = parseKvArgs(rest);
@@ -467,8 +473,8 @@ export function tryEmitSheetMetalStatement(
     return true;
   }
 
-  if ((m = text.match(/^hem\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'hem');
+  if (head.verb === 'hem') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'hem');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in hem`);
     const kv = parseKvArgs(rest);
@@ -511,8 +517,8 @@ export function tryEmitSheetMetalStatement(
     return true;
   }
 
-  if ((m = text.match(/^louver\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'louver');
+  if (head.verb === 'louver') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'louver');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in louver`);
     const kv = parseKvArgs(rest);
@@ -576,8 +582,8 @@ export function tryEmitSheetMetalStatement(
     return true;
   }
 
-  if ((m = text.match(/^corner_relief\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'corner_relief');
+  if (head.verb === 'corner_relief') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'corner_relief');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in corner_relief`);
     const kv = parseKvArgs(rest);

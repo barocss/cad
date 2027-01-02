@@ -15,7 +15,7 @@ import { tryEmitLinkageOrSealStatement, type BarocadOringRow } from './linkageHa
 import { tryEmitRetainingHardwareStatement, type BarocadRingRow } from './retainingHardwareBuilders.js';
 import { tryEmitEnclosureJoineryStatement, type BarocadConnectorRow } from './enclosureJoineryBuilders.js';
 import { tryEmitSheetAndFrameExtStatement } from './sheetAndFrameExtBuilders.js';
-import { parseCommandHead } from './astDispatch.js';
+import { parseCommandHead, parseFromBracketListTail, parseHyphenatedIdHead, parsePrepositionIdTail } from './astDispatch.js';
 import { tryEmitDirectShapingStatement } from './directShapingBuilders.js';
 import { tryEmitSplitLineModifier } from './splitLineBuilder.js';
 import { tryEmitPlasticFeatureStatement } from './plasticFeatureBuilders.js';
@@ -181,10 +181,10 @@ export function emitGeometryLines(
   let activeSketch: ActiveSketchHost | null = null;
 
   for (const { lineNo, indent, text } of coalesceMultilineSketchLines(lines)) {
-    const stmtMatch = text.match(/^([A-Za-z_][A-Za-z0-9_]*)(?:\s+([A-Za-z_][A-Za-z0-9_]*))?/);
-    const stmtCmd = stmtMatch?.[1]?.toLowerCase();
-    const stmtBodyId = stmtMatch?.[2] && !stmtMatch[2].includes('=')
-      ? (scope.prefix ? `${scope.prefix}.${stmtMatch[2]}` : stmtMatch[2])
+    const head = parseCommandHead(text);
+    const stmtCmd = head.verb || undefined;
+    const stmtBodyId = head.id
+      ? (scope.prefix ? `${scope.prefix}.${head.id}` : head.id)
       : undefined;
     sliceCtx.setCurrentOrigin?.(
       stmtCmd ? { lineNo, command: stmtCmd, ...(stmtBodyId ? { bodyId: stmtBodyId } : {}) } : undefined,
@@ -380,9 +380,9 @@ export function emitGeometryLines(
         continue;
       }
 
-      const matMatch = text.match(/^material\s+([A-Za-z_][A-Za-z0-9_-]*)\b(.*)$/i);
-      if (matMatch) {
-        const [, name, rest] = matMatch;
+      const matHead = head.verb === 'material' ? parseHyphenatedIdHead(head.rest) : null;
+      if (matHead) {
+        const { name, rest } = matHead;
         if (state.materialsMap.has(name) && !(scope.isPartScope && state.materialLineByName.get(name) === lineNo)) {
           throw new Error(`Duplicate material name "${name}"`);
         }
@@ -395,10 +395,10 @@ export function emitGeometryLines(
         continue;
       }
 
-      const checkHeader = text.match(/^check\s+(.+)$/i);
-      const checkParts = checkHeader ? splitTopLevelComparison(checkHeader[1]) : null;
-      if (checkHeader && !checkParts && containsAssemblyQuery(checkHeader[1])) {
-        throw new Error(`Malformed or unterminated assembly query in check "${checkHeader[1]}"`);
+      const checkRest = head.verb === 'check' && head.rest ? head.rest : null;
+      const checkParts = checkRest ? splitTopLevelComparison(checkRest) : null;
+      if (checkRest && !checkParts && containsAssemblyQuery(checkRest)) {
+        throw new Error(`Malformed or unterminated assembly query in check "${checkRest}"`);
       }
       if (checkParts) {
         const [lhsRaw, op, rhsRaw] = checkParts;
@@ -424,9 +424,11 @@ export function emitGeometryLines(
         continue;
       }
 
-      const sketchMatch = text.match(/^sketch\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-      if (sketchMatch) {
-        const [, id, planeRaw, restRaw] = sketchMatch;
+      const sketchTail = head.verb === 'sketch' && head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'on') : null;
+      if (sketchTail && head.id !== undefined) {
+        const id = head.id;
+        const planeRaw = sketchTail.refId;
+        const restRaw = sketchTail.rest;
         if (scope.isPartScope) { sketches.delete(id); failedSketches.delete(id); }
         const lowerPlane = planeRaw.toLowerCase();
         const fallbackPlane: 'xy' | 'xz' | 'yz' = lowerPlane === 'xz' || lowerPlane === 'yz' ? lowerPlane : 'xy';
@@ -460,9 +462,11 @@ export function emitGeometryLines(
         continue;
       }
 
-      const extrudeMatch = text.match(/^extrude\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-      if (extrudeMatch) {
-        const [, id, sketchId, rest] = extrudeMatch;
+      const extrudeTail = head.verb === 'extrude' && head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'from') : null;
+      if (extrudeTail && head.id !== undefined) {
+        const id = head.id;
+        const sketchId = extrudeTail.refId;
+        const rest = extrudeTail.rest;
         if (localBodies.has(id)) {
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
@@ -516,9 +520,11 @@ export function emitGeometryLines(
         continue;
       }
 
-      const revolveMatch = text.match(/^revolve\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-      if (revolveMatch) {
-        const [, id, sketchId, rest] = revolveMatch;
+      const revolveTail = head.verb === 'revolve' && head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'from') : null;
+      if (revolveTail && head.id !== undefined) {
+        const id = head.id;
+        const sketchId = revolveTail.refId;
+        const rest = revolveTail.rest;
         if (localBodies.has(id)) {
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
@@ -549,9 +555,11 @@ export function emitGeometryLines(
         continue;
       }
 
-      const loftMatch = text.match(/^loft\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\s+\[([^\]]+)\](.*)$/i);
-      if (loftMatch) {
-        const [, id, listRaw, rest] = loftMatch;
+      const loftTail = head.verb === 'loft' && head.id !== undefined ? parseFromBracketListTail(head.afterId ?? '') : null;
+      if (loftTail && head.id !== undefined) {
+        const id = head.id;
+        const listRaw = loftTail.listText;
+        const rest = loftTail.rest;
         if (localBodies.has(id)) {
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
@@ -772,9 +780,9 @@ export function emitGeometryLines(
         continue;
       }
 
-      const sweepMatch = text.match(/^sweep\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-      if (sweepMatch) {
-        const [, id, rest] = sweepMatch;
+      if (head.verb === 'sweep' && head.id !== undefined) {
+        const id = head.id;
+        const rest = head.afterId ?? '';
         if (localBodies.has(id)) {
           throw new Error(`Duplicate body identifier "${id}" in the same scope`);
         }
@@ -835,8 +843,7 @@ export function emitGeometryLines(
         continue;
       }
 
-      const head = parseCommandHead(text);
-      if (tryEmitFlexPipeStatement(text, env, anchorScope, sliceCtx, localBodies, state.flexPipesList)) {
+      if (tryEmitFlexPipeStatement(text, env, anchorScope, sliceCtx, localBodies, state.flexPipesList, head)) {
         continue;
       }
       if (tryEmitPrimitiveOrPipeDomeStrut(text, env, anchorScope, sliceCtx, localBodies, sketches, head)) {
@@ -851,20 +858,21 @@ export function emitGeometryLines(
           localBodies,
           state.pendingGearsByExtrudeIdx,
           state.pendingRacksByExtrudeIdx,
+          head,
         )
       ) {
         continue;
       }
-      if (tryEmitMechanicalElementStatement(text, env, anchorScope, sliceCtx, localBodies, state.bearingRowsMap)) {
+      if (tryEmitMechanicalElementStatement(text, env, anchorScope, sliceCtx, localBodies, state.bearingRowsMap, head)) {
         continue;
       }
-      if (tryEmitDriveOrSpringStatement(text, env, scope, sliceCtx, localBodies, state.driveRowsMap)) {
+      if (tryEmitDriveOrSpringStatement(text, env, scope, sliceCtx, localBodies, state.driveRowsMap, head)) {
         continue;
       }
-      if (tryEmitLinkageOrSealStatement(text, env, anchorScope, sliceCtx, localBodies, state.oringRowsMap)) {
+      if (tryEmitLinkageOrSealStatement(text, env, anchorScope, sliceCtx, localBodies, state.oringRowsMap, head)) {
         continue;
       }
-      if (tryEmitRetainingHardwareStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap)) {
+      if (tryEmitRetainingHardwareStatement(text, env, scope, sliceCtx, localBodies, state.ringRowsMap, head)) {
         continue;
       }
       if (tryEmitEnclosureJoineryStatement(text, env, scope, sliceCtx, localBodies, state.connectorRowsMap, head)) {
@@ -879,13 +887,13 @@ export function emitGeometryLines(
       if (tryEmitDirectShapingStatement(text, env, sliceCtx, localBodies, sketches, failedSketches, planes, head)) {
         continue;
       }
-      if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies, scope)) {
+      if (tryEmitPlasticFeatureStatement(text, env, sliceCtx, localBodies, scope, head)) {
         continue;
       }
-      if (tryEmitSheetMetalStatement(text, env, scope, sliceCtx, localBodies, sketches)) {
+      if (tryEmitSheetMetalStatement(text, env, scope, sliceCtx, localBodies, sketches, head)) {
         continue;
       }
-      if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+      if (tryEmitClassASurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches, head)) {
         continue;
       }
       if (tryEmitAdvancedSurfacingStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches, head)) {
@@ -894,7 +902,7 @@ export function emitGeometryLines(
       if (tryEmitSubdSculptStatement(text, env, anchorScope, sliceCtx, localBodies, head)) {
         continue;
       }
-      if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches)) {
+      if (tryEmitSurfaceOrSubdStatement(text, env, scope, sliceCtx, localBodies, sketches, failedSketches, head)) {
         continue;
       }
       if (tryEmitSubpartImportStatement(text, env, scope, sliceCtx, localBodies, state.importSession, state)) {
@@ -903,14 +911,14 @@ export function emitGeometryLines(
       if (tryEmitFeaturePatternPlaneStatement(text, env, sliceCtx, localBodies, sketches, planes, head)) {
         continue;
       }
-      if (tryEmitScaleTicksStatement(text, env, scope, sliceCtx, localBodies)) {
+      if (tryEmitScaleTicksStatement(text, env, scope, sliceCtx, localBodies, head)) {
         continue;
       }
-      if (tryEmitFrameStatement(text, env, anchorScope, sliceCtx, localBodies)) {
+      if (tryEmitFrameStatement(text, env, anchorScope, sliceCtx, localBodies, head)) {
         continue;
       }
-      if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies, indent, edgeSetBindings)) {
-        if (/^shell\s+[A-Za-z_][A-Za-z0-9_]*\b/i.test(text) && /\bopen\s*=\s*(?:["']?\s*\[\s*\]\s*["']?)/i.test(text)) {
+      if (tryEmitBodyModifierStatement(lineNo, text, env, scope, sliceCtx, localBodies, indent, edgeSetBindings, head)) {
+        if (head.verb === 'shell' && head.id !== undefined && /\bopen\s*=\s*(?:["']?\s*\[\s*\]\s*["']?)/i.test(text)) {
           const warnMsg = `Line ${lineNo}: Empty shell open list [] treated as open=none (use open=none for a closed hollow shell)`;
           if (!sliceCtx.warnings.some((w) => w.includes('Empty shell open list []'))) {
             sliceCtx.warnings.push(warnMsg);

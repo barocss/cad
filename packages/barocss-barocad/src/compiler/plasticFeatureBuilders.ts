@@ -1,4 +1,5 @@
 import { unprojectEnclosureUVToWorld } from '../sharedHelpers.js';
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { finalizeModifierBody as finalizePlasticModifier, pushDifference, pushUnion, splitTargetAndAsAlias } from './builderSharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
@@ -511,16 +512,16 @@ export function tryEmitPlasticFeatureStatement(
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
   scope: GeometryScopeSpec = { instanceAt: [0, 0, 0], instanceRot: [0, 0, 0] },
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-
-  if ((m = text.match(/^hollow_fill\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitHollowFillStatement(m[1], m[2], env, ctx, localBodies, scope);
+  if (head.verb === 'hollow_fill' && head.id !== undefined) {
+    emitHollowFillStatement(head.id, head.afterId ?? '', env, ctx, localBodies, scope);
     return true;
   }
 
-  if ((m = text.match(/^rib\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'rib');
+  if (!head.rest) return false;
+  if (head.verb === 'rib') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'rib');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in rib`);
     const kv = parseKvArgs(rest);
@@ -670,8 +671,8 @@ export function tryEmitPlasticFeatureStatement(
     return true;
   }
 
-  if ((m = text.match(/^boss\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'boss');
+  if (head.verb === 'boss') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'boss');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in boss`);
     const kv = parseKvArgs(rest);
@@ -757,8 +758,8 @@ export function tryEmitPlasticFeatureStatement(
     return true;
   }
 
-  if ((m = text.match(/^snap_fit\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'snap_fit');
+  if (head.verb === 'snap_fit') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'snap_fit');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in snap_fit`);
     const kv = parseKvArgs(rest);
@@ -810,8 +811,8 @@ export function tryEmitPlasticFeatureStatement(
     return true;
   }
 
-  if ((m = text.match(/^lip_groove\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'lip_groove');
+  if (head.verb === 'lip_groove') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'lip_groove');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in lip_groove`);
     const kv = parseKvArgs(rest);
@@ -854,8 +855,8 @@ export function tryEmitPlasticFeatureStatement(
     return true;
   }
 
-  if ((m = text.match(/^vent\s+(.+)$/i))) {
-    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(m[1], 'vent');
+  if (head.verb === 'vent') {
+    const { targetId, aliasId: rawAlias, rest } = splitTargetAndAsAlias(head.rest, 'vent');
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in vent`);
     const kv = parseKvArgs(rest);

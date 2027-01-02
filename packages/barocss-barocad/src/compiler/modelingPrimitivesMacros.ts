@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { pushDifference, pushUnion, registerHardwareAnchors as registerMacroAnchors, applyAxisAndTransforms as applyAxisRotAt, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { LoopSegment } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
@@ -558,20 +559,23 @@ export function tryEmitModelingPrimitivesStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  let m: RegExpMatchArray | null;
-  if ((m = text.match(/^(tube|annulus)\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    const kw = m[1].toLowerCase() === 'annulus' ? 'annulus' : 'tube';
-    emitTube(kw, m[2], m[3], env, scope, ctx, localBodies);
-    return true;
+  if (head.id === undefined) return false;
+  const id = head.id;
+  const rest = head.afterId ?? '';
+  switch (head.verb) {
+    case 'tube':
+    case 'annulus':
+      emitTube(head.verb === 'annulus' ? 'annulus' : 'tube', id, rest, env, scope, ctx, localBodies);
+      return true;
+    case 'clamp_ring':
+      emitClampRing(id, rest, env, scope, ctx, localBodies);
+      return true;
+    case 'panel_socket':
+      emitPanelSocket(id, rest, env, scope, ctx, localBodies);
+      return true;
+    default:
+      return false;
   }
-  if ((m = text.match(/^clamp_ring\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitClampRing(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  if ((m = text.match(/^panel_socket\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i))) {
-    emitPanelSocket(m[1], m[2], env, scope, ctx, localBodies);
-    return true;
-  }
-  return false;
 }

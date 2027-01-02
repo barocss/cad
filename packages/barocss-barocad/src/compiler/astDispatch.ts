@@ -157,24 +157,186 @@ export function parseFromBracketListTail(
   if (!t0 || t0.kind !== 'ident' || t0.value.toLowerCase() !== 'from' || !t1 || t1.kind !== 'lbracket') {
     return null;
   }
+  const openOff = tokenOffset(afterId, t1);
+  // Scan balanced brackets (respecting quoted strings) directly on `afterId` so non-ASCII or
+  // malformed items inside `[...]` still route to the command's own identifier diagnostics.
   let depth = 0;
-  let closeIdx = -1;
-  for (let i = 1; i < tokens.length; i++) {
-    const k = tokens[i].kind;
-    if (k === 'lbracket') depth++;
-    else if (k === 'rbracket') {
+  let quote: '"' | "'" | null = null;
+  let closeOff = -1;
+  for (let i = openOff; i < afterId.length; i++) {
+    const ch = afterId[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '[') {
+      depth++;
+    } else if (ch === ']') {
       depth--;
       if (depth === 0) {
-        closeIdx = i;
+        closeOff = i;
         break;
       }
     }
   }
-  if (closeIdx < 0) return null;
-  const openOff = tokenOffset(afterId, t1);
-  const closeOff = tokenOffset(afterId, tokens[closeIdx]);
+  if (closeOff < 0) return null;
   return {
     listText: afterId.slice(openOff + 1, closeOff),
     rest: afterId.slice(closeOff + 1).trim(),
   };
+}
+
+/**
+ * Extracts `<prep> <refId> <rest>` (e.g. `from sk1 depth=10`, `on xy at=[0,0,0]`)
+ * from the slice immediately following `<verb> <id>`, using lexer tokens.
+ */
+export function parsePrepositionIdTail(
+  afterId: string,
+  prep: 'from' | 'on',
+): { readonly refId: string; readonly rest: string } | null {
+  if (!afterId.length || !isWhitespaceChar(afterId[0])) return null;
+  const tokens = tokenizeSafePrefix(afterId);
+  const t0 = tokens[0];
+  const t1 = tokens[1];
+  if (
+    !t0 ||
+    t0.kind !== 'ident' ||
+    t0.value.toLowerCase() !== prep ||
+    !t1 ||
+    t1.kind !== 'ident' ||
+    !STRICT_IDENT_RE.test(t1.value)
+  ) {
+    return null;
+  }
+  const refStart = tokenOffset(afterId, t1);
+  const refEnd = refStart + t1.value.length;
+  if (!isWhitespaceBefore(afterId, refStart) || !isWordBoundaryAfter(afterId, refEnd)) {
+    return null;
+  }
+  return { refId: t1.value, rest: afterId.slice(refEnd) };
+}
+
+/**
+ * Extracts a leading identifier that may contain hyphens (e.g. `material dark-steel ...`)
+ * from `head.rest`, returning `{ name, rest }` or `null`.
+ */
+export function parseHyphenatedIdHead(
+  rest: string,
+): { readonly name: string; readonly rest: string } | null {
+  if (!rest.length) return null;
+  const ch0 = rest[0];
+  if (!((ch0 >= 'A' && ch0 <= 'Z') || (ch0 >= 'a' && ch0 <= 'z') || ch0 === '_')) return null;
+  let i = 1;
+  while (i < rest.length) {
+    const ch = rest[i];
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch === '_' || ch === '-') {
+      i++;
+    } else {
+      break;
+    }
+  }
+  if (rest[i - 1] === '-') return null;
+  if (i < rest.length && !isWhitespaceChar(rest[i])) return null;
+  return { name: rest.slice(0, i), rest: rest.slice(i) };
+}
+
+/**
+ * Extracts `[from] <targetId> <keyword> <rest>` for `mirror` (`across|plane= xy|xz|yz`)
+ * and `pattern` (`linear|circular`) using lexer tokens.
+ */
+export function parseMirrorTail(
+  afterId: string,
+): { readonly targetId: string; readonly plane: 'xy' | 'xz' | 'yz'; readonly rest: string } | null {
+  if (!afterId.length || !isWhitespaceChar(afterId[0])) return null;
+  const tokens = tokenizeSafePrefix(afterId);
+  let idx = 0;
+  const t2Kw = tokens[2]?.kind === 'ident' ? tokens[2].value.toLowerCase() : '';
+  if (
+    tokens[0]?.kind === 'ident' &&
+    tokens[0].value.toLowerCase() === 'from' &&
+    tokens[1]?.kind === 'ident' &&
+    (t2Kw === 'across' || (t2Kw === 'plane' && tokens[3]?.kind === 'eq'))
+  ) {
+    idx = 1;
+  }
+  const tTarget = tokens[idx];
+  if (!tTarget || tTarget.kind !== 'ident' || !STRICT_IDENT_RE.test(tTarget.value)) return null;
+  idx++;
+  const tKw = tokens[idx];
+  if (!tKw || tKw.kind !== 'ident') return null;
+  const kwLower = tKw.value.toLowerCase();
+  if (kwLower === 'across') {
+    idx++;
+  } else if (kwLower === 'plane' && tokens[idx + 1]?.kind === 'eq') {
+    idx += 2;
+  } else {
+    return null;
+  }
+  const tPlane = tokens[idx];
+  if (!tPlane || tPlane.kind !== 'ident') return null;
+  const pLower = tPlane.value.toLowerCase();
+  if (pLower !== 'xy' && pLower !== 'xz' && pLower !== 'yz') return null;
+  const pStart = tokenOffset(afterId, tPlane);
+  const pEnd = pStart + tPlane.value.length;
+  if (!isWordBoundaryAfter(afterId, pEnd)) return null;
+  return { targetId: tTarget.value, plane: pLower, rest: afterId.slice(pEnd) };
+}
+
+export function parsePatternTail(
+  afterId: string,
+): { readonly targetId: string; readonly mode: 'linear' | 'circular'; readonly rest: string } | null {
+  if (!afterId.length || !isWhitespaceChar(afterId[0])) return null;
+  const tokens = tokenizeSafePrefix(afterId);
+  let idx = 0;
+  const t2Mode = tokens[2]?.kind === 'ident' ? tokens[2].value.toLowerCase() : '';
+  if (
+    tokens[0]?.kind === 'ident' &&
+    tokens[0].value.toLowerCase() === 'from' &&
+    tokens[1]?.kind === 'ident' &&
+    (t2Mode === 'linear' || t2Mode === 'circular')
+  ) {
+    idx = 1;
+  }
+  const tTarget = tokens[idx];
+  if (!tTarget || tTarget.kind !== 'ident' || !STRICT_IDENT_RE.test(tTarget.value)) return null;
+  idx++;
+  const tMode = tokens[idx];
+  if (!tMode || tMode.kind !== 'ident') return null;
+  const mLower = tMode.value.toLowerCase();
+  if (mLower !== 'linear' && mLower !== 'circular') return null;
+  const mStart = tokenOffset(afterId, tMode);
+  const mEnd = mStart + tMode.value.length;
+  if (!isWhitespaceBefore(afterId, mStart) || !isWordBoundaryAfter(afterId, mEnd)) return null;
+  return { targetId: tTarget.value, mode: mLower, rest: afterId.slice(mEnd) };
+}
+
+export function parseBooleanAsTail(
+  afterId2: string,
+): { readonly ok: true; readonly asId?: string } | { readonly ok: false } {
+  const trimmed = afterId2.trim();
+  if (!trimmed) return { ok: true };
+  if (!isWhitespaceChar(afterId2[0])) return { ok: false };
+  let tokens: readonly Token[];
+  try {
+    tokens = tokenize(trimmed);
+  } catch {
+    return { ok: false };
+  }
+  if (
+    tokens.length === 3 &&
+    tokens[0].kind === 'ident' &&
+    tokens[0].value.toLowerCase() === 'as' &&
+    tokens[1].kind === 'ident' &&
+    STRICT_IDENT_RE.test(tokens[1].value) &&
+    tokens[2].kind === 'eof'
+  ) {
+    return { ok: true, asId: tokens[1].value };
+  }
+  return { ok: false };
 }

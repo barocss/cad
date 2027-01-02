@@ -1,3 +1,4 @@
+import { parseCommandHead, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
 import { splitTopLevelBrackets } from './builderSharedHelpers.js';
 import { bodyKey, type FrameCorners, type MemberSection, type ModelNode } from '@barocss/cad-model/doc';
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
@@ -313,14 +314,15 @@ export function tryEmitFrameStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
   // 1. frame <id> path=[[x,y,z], ...] [segments=[[i,j],...]] [profile=rect|round|ibeam|channel|angle] ...
-  if (/^frame\b/i.test(text)) {
-    const m = text.match(/^frame\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'frame') {
+    if (head.id === undefined) {
       throw new Error('frame requires syntax: frame <id> path=[[x1,y1,z1], ...] [profile=rect|round|ibeam|channel|angle] ...');
     }
-    const [, id, rest] = m;
+    const id = head.id;
+    const rest = head.afterId ?? '';
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -376,12 +378,14 @@ export function tryEmitFrameStatement(
   }
 
   // 2. gusset <id> on <frameId> point=<idx> [members=[m0,m1]] legs=[l1,l2] t=<mm> [clip=<mm>] [offset=<mm>] [along=1|-1]
-  if (/^gusset\b/i.test(text)) {
-    const m = text.match(/^gusset\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'gusset') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'on') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('gusset requires syntax: gusset <id> on <frameId> point=<idx> legs=[l1,l2] t=<mm>');
     }
-    const [, id, frameId, rest] = m;
+    const id = head.id;
+    const frameId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -462,12 +466,14 @@ export function tryEmitFrameStatement(
   }
 
   // 3. end_cap <id> on <frameId> member=<idx> [end=start|end] [fit=over|inset] t=<mm>
-  if (/^end_cap\b/i.test(text)) {
-    const m = text.match(/^end_cap\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'end_cap') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'on') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('end_cap requires syntax: end_cap <id> on <frameId> member=<idx> [end=start|end] [fit=over|inset] t=<mm>');
     }
-    const [, id, frameId, rest] = m;
+    const id = head.id;
+    const frameId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -518,12 +524,14 @@ export function tryEmitFrameStatement(
   }
 
   // 4. frame_base_plate <id> on <targetId> [member=<idx>] [face=<name|bottom|top|...>] [center=[u,v]] w=<mm> len=<mm> t=<mm> [r=<mm>] [bolts=4-bolt|2-bolt|none] [bolt_d=<mm>] [margin=<mm>] [angle=<deg>] [join=true|false]
-  if (/^frame_base_plate\b/i.test(text)) {
-    const m = text.match(/^frame_base_plate\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'frame_base_plate') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'on') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('frame_base_plate requires syntax: frame_base_plate <id> on <targetId> w=<mm> len=<mm> t=<mm> [face=bottom] [member=<idx>] ...');
     }
-    const [, id, targetId, rest] = m;
+    const id = head.id;
+    const targetId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -630,12 +638,12 @@ export function tryEmitFrameStatement(
   }
 
   // 5. frame_corner_bracket <id> leg_len=<mm> leg_h=<mm> w=<mm> t=<mm> [style=twin-side|center|none] [gusset_t=<mm>] [bolt_d=<mm>] [slot_len=<mm>] [holes=1|2] [axis=x|y|z] [at=...] [rot=...]
-  if (/^frame_corner_bracket\b/i.test(text)) {
-    const m = text.match(/^frame_corner_bracket\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'frame_corner_bracket') {
+    if (head.id === undefined) {
       throw new Error('frame_corner_bracket requires syntax: frame_corner_bracket <id> leg_len=<mm> leg_h=<mm> w=<mm> t=<mm> ...');
     }
-    const [, id, rest] = m;
+    const id = head.id;
+    const rest = head.afterId ?? '';
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
@@ -708,12 +716,14 @@ export function tryEmitFrameStatement(
   }
 
   // 6. weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<gussetId> | cap=<capId>} leg=<mm> [inner=true|false]
-  if (/^weld_bead\b/i.test(text)) {
-    const m = text.match(/^weld_bead\s+([A-Za-z_][A-Za-z0-9_]*)\s+on\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-    if (!m) {
+  if (head.verb === 'weld_bead') {
+    const tail = head.id !== undefined ? parsePrepositionIdTail(head.afterId ?? '', 'on') : null;
+    if (!tail || head.id === undefined) {
       throw new Error('weld_bead requires syntax: weld_bead <id> on <frameId> {member=<idx> end=start|end | gusset=<id>} leg=<mm>');
     }
-    const [, id, frameId, rest] = m;
+    const id = head.id;
+    const frameId = tail.refId;
+    const rest = tail.rest;
     if (localBodies.has(id)) {
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }

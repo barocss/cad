@@ -1,3 +1,4 @@
+import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import { type DocPlane } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
@@ -666,10 +667,11 @@ export function tryEmitScaleTicksStatement(
   scope: GeometryScopeSpec,
   ctx: SliceEvaluatorContext,
   localBodies: Map<string, BodyRecord>,
+  head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
-  const m = text.match(/^scale_ticks\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
-  if (!m) return false;
-  const [, targetId, rest] = m;
+  if (head.verb !== 'scale_ticks' || head.id === undefined) return false;
+  const targetId = head.id;
+  const rest = head.afterId ?? '';
   const targetRec = localBodies.get(targetId);
   if (!targetRec) {
     throw new Error(`scale_ticks target "${targetId}" is not defined`);
