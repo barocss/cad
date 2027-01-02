@@ -1219,7 +1219,15 @@ function buildPartDocumentInternal(doc: StudioDoc, before?: number): BuiltPartCo
         if (!node.suppressed) {
           if (hasText) checkTextExpansion(features);
           if (node.sheet) {
-            features.push({ id: id(i), kind: 'replace-face', target: ref(node.parent), face: node.faces[0], sheet: ref(node.sheet), ...expectOf(node, node.faces) });
+            features.push({
+              id: id(i),
+              kind: 'replace-face',
+              target: ref(node.parent),
+              face: node.faces[0],
+              sheet: ref(node.sheet),
+              ...(node.consume !== undefined ? { consume: node.consume } : {}),
+              ...expectOf(node, node.faces),
+            });
             return;
           }
           const plane = resolveReplacementPlane(doc, node, features);

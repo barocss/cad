@@ -735,10 +735,14 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
       };
       if (f.sheet !== undefined) {
         if (typeof f.sheet !== 'string' || !f.sheet.trim()) return fail('INPUT', 'Replace face sheet must name an open surface sheet feature.');
+        if (f.consume !== undefined && typeof f.consume !== 'boolean') return fail('INPUT', 'Replace face consume must be a boolean.');
         const sheetRef = ref(f.sheet, 'target sheet');
         if (sheetRef.result.kind !== 'solid') return fail('REFERENCE', 'Replace face sheet target must resolve to an open surface sheet.');
         const sheetParts = sheetRef.part === null ? sheetRef.result.parts : [sheetRef.result.parts[sheetRef.part]];
         if (sheetParts.length !== 1 || !sheetParts[0]) return fail('REFERENCE', 'Replace face sheet target must resolve to one open surface sheet.');
+        if (f.consume === true) {
+          t.consumePart(sheetRef.id, sheetRef.part ?? 0);
+        }
         return () => {
           const brep = namedFaceTargetBrep(t, f.target, target[0]);
           checkSingleFace(brep);
@@ -748,6 +752,9 @@ export function operation(f: CadPartFeature & Record<string, unknown>, t: Tools)
           try { return one({ kind: 'brep', brep: replaceFaceWithSheet(brep, face, sheetBrep, { id: at }) }); }
           catch (cause) { rethrowBrepAsPartFail(cause, fail); }
         };
+      }
+      if ((f as { readonly consume?: unknown }).consume !== undefined) {
+        return fail('INPUT', 'Replace face consume is only supported with an open surface sheet target.');
       }
       const plane = f.plane;
       const author = ref(f.target, 'target').author;

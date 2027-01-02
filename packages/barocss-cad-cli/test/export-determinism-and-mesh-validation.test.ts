@@ -510,3 +510,128 @@ test('#4107 MCP export_stl inline(base64) matches file export byte-for-byte on m
   assert.equal(emptyRes.result?.structuredContent?.refusal?.code, 'NO_BODY');
   assert.equal(emptyRes.result?.structuredContent?.refusal?.message, 'There is no evaluated body to export to STL.');
 });
+
+test('#6708 & #6707: exportDocument(stl) and MCP export_stl pass on mitered multi-body frames and replace-face(consume=true) solids', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'barocss-stl-6708-6707-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // #6708: Mitered rectangular hollow frame (2 touching manifold members along miter seam)
+  let frameDoc = emptyDoc();
+  frameDoc = withNode(frameDoc, {
+    kind: 'frame',
+    points: [[0, 0, 8], [60, 0, 8], [60, 40, 8]],
+    segments: [[0, 1], [1, 2]],
+    section: { kind: 'rect-tube', width: 16, height: 16, wall: 2, outerRadius: 0 },
+    corners: { default: 'mitre' },
+  } as Parameters<typeof withNode>[1]);
+
+  const frameStlOut = join(dir, 'miter-frame.stl');
+  const frameExp = exportDocument(frameDoc, { format: 'stl', out: frameStlOut, name: 'miter_frame' });
+  assert.equal(frameExp.ok, true);
+  assert.equal(existsSync(frameStlOut), true);
+  const frameMeta = frameExp.metadata as {
+    bodyKeys?: string[];
+    triangles?: number;
+    meshValidation?: {
+      ok?: boolean;
+      status?: string;
+      isManifold?: boolean;
+      isWatertight?: boolean;
+      metrics?: { nonManifoldEdgeCount?: number; openBoundaryEdgeCount?: number; signedVolume?: number };
+    };
+  };
+  assert.equal(frameMeta.bodyKeys?.length, 2);
+  assert.equal(frameMeta.meshValidation?.ok, true);
+  assert.equal(frameMeta.meshValidation?.status, 'passed');
+  assert.equal(frameMeta.meshValidation?.isManifold, true);
+  assert.equal(frameMeta.meshValidation?.isWatertight, true);
+  assert.equal(frameMeta.meshValidation?.metrics?.nonManifoldEdgeCount, 0);
+  assert.equal(frameMeta.meshValidation?.metrics?.openBoundaryEdgeCount, 0);
+  assert.ok((frameMeta.meshValidation?.metrics?.signedVolume ?? 0) > 1000);
+
+  // Verify MCP inline export_stl also passes on the mitered frame and matches file bytes 1:1
+  const frameBcad = join(dir, 'miter-frame.bcad');
+  writeFileSync(frameBcad, encodeStudioFile(frameDoc));
+  const dispatcher = await createMcpDispatcher({ toolExposure: 'full', workspaceDir: dir });
+  t.after(() => dispatcher.dispose());
+  const mcpFrameRes = await dispatcher.handleMessage({
+    jsonrpc: '2.0',
+    id: 20,
+    method: 'tools/call',
+    params: { name: 'export_stl', arguments: { path: frameBcad } },
+  }) as {
+    result?: {
+      isError?: boolean;
+      structuredContent?: {
+        ok?: boolean;
+        meshValidation?: { ok?: boolean; isManifold?: boolean; isWatertight?: boolean };
+      };
+    };
+  };
+  assert.equal(Boolean(mcpFrameRes.result?.isError), false);
+  assert.equal(mcpFrameRes.result?.structuredContent?.ok, true);
+  assert.equal(mcpFrameRes.result?.structuredContent?.meshValidation?.ok, true);
+  assert.equal(mcpFrameRes.result?.structuredContent?.meshValidation?.isManifold, true);
+  assert.equal(mcpFrameRes.result?.structuredContent?.meshValidation?.isWatertight, true);
+
+  // #6707: replace-face with consume: true consumes the open tool sheet and exports cleanly to STL
+  const makeReplaceFaceDoc = (consume: boolean) => {
+    let d = emptyDoc();
+    d = withNode(d, { kind: 'sketch', profile: 'rectangle', min: [-28, -20], max: [28, 20] });
+    d = withNode(d, { kind: 'extrude', sketch: 0, height: 22 });
+    d = withNode(d, {
+      kind: 'sketch',
+      profile: 'polygon',
+      closed: false,
+      points: [[-32, 20], [0, 26], [32, 19]],
+      plane: { origin: [0, -24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    } as Parameters<typeof withNode>[1]);
+    d = withNode(d, {
+      kind: 'sketch',
+      profile: 'polygon',
+      closed: false,
+      points: [[-32, 18], [0, 24], [32, 21]],
+      plane: { origin: [0, 24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+    } as Parameters<typeof withNode>[1]);
+    d = withNode(d, {
+      kind: 'surface-loft',
+      version: 1,
+      sections: [2, 3],
+      smooth: true,
+    } as Parameters<typeof withNode>[1]);
+    d = withNode(d, {
+      kind: 'replace-face',
+      parent: { node: 1, side: 'solid' },
+      faces: ['n1.top'],
+      sheet: { node: 4, side: 'solid' },
+      consume,
+      sigs: { 'n1.top': { k: 'plane', p: [0, 0, 22], d: [0, 0, 1], s: 56 * 40, n: 1 } },
+    } as Parameters<typeof withNode>[1]);
+    return d;
+  };
+
+  const repConsumedOut = join(dir, 'replace-face-consumed.stl');
+  const repConsumed = exportDocument(makeReplaceFaceDoc(true), { format: 'stl', out: repConsumedOut, name: 'replace_face_solid' });
+  assert.equal(repConsumed.ok, true);
+  const repMeta = repConsumed.metadata as {
+    bodyKeys?: string[];
+    meshValidation?: {
+      ok?: boolean;
+      isWatertight?: boolean;
+      isManifold?: boolean;
+      metrics?: { openBoundaryEdgeCount?: number; nonManifoldEdgeCount?: number };
+    };
+  };
+  assert.equal(repMeta.bodyKeys?.length, 1);
+  assert.equal(repMeta.meshValidation?.ok, true);
+  assert.equal(repMeta.meshValidation?.isWatertight, true);
+  assert.equal(repMeta.meshValidation?.isManifold, true);
+  assert.equal(repMeta.meshValidation?.metrics?.openBoundaryEdgeCount, 0);
+  assert.equal(repMeta.meshValidation?.metrics?.nonManifoldEdgeCount, 0);
+
+  // When consume: false leaves the open sheet unconsumed, default strict STL export MUST still refuse it
+  assert.throws(
+    () => exportDocument(makeReplaceFaceDoc(false), { format: 'stl', out: join(dir, 'replace-face-kept.stl') }),
+    (err: unknown) => err instanceof CliRefusalError && err.refusal.code === 'MESH_OPEN_BOUNDARY_EDGES',
+  );
+});

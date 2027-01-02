@@ -143,7 +143,11 @@ export function tryDecompileAdvancedSurfacingNode(
         break;
       }
     }
-    const keepSheet = Boolean(doc.bodies?.[sheetKey]) || reusedLater;
+    const keepSheet = node.consume === true
+      ? false
+      : node.consume === false
+        ? true
+        : (Boolean(doc.bodies?.[sheetKey]) || reusedLater);
     lines.push(`replace_face ${parentId} face=${JSON.stringify(node.faces[0])} sheet=${sheetId}${keepSheet ? ' consume=false' : ''}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
