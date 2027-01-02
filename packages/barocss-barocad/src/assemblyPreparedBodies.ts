@@ -29,6 +29,7 @@ export interface PreparedBody {
   readonly decalOfKey?: string;
   readonly frameRootIdx?: number;
   readonly isHollowContainer?: boolean;
+  readonly isOpenSheet?: boolean;
 }
 
 function isNodeHollowContainer(nodes: readonly ModelNode[], startIdx: number | undefined): boolean {
@@ -46,9 +47,15 @@ function isNodeHollowContainer(nodes: readonly ModelNode[], startIdx: number | u
       n.kind === 'scale' ||
       n.kind === 'fillet' ||
       n.kind === 'chamfer' ||
-      n.kind === 'draft'
+      n.kind === 'draft' ||
+      n.kind === 'mirror' ||
+      n.kind === 'hole'
     ) {
       cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'boolean' && (n.op === 'subtract' || n.op === 'union' || n.op === 'intersect')) {
+      cur = n.target.node;
       continue;
     }
     break;
@@ -346,6 +353,7 @@ function appendLazyPreparedAssemblyBody(
   const bvh = needNarrowphase ? buildMeshBvh(evalBody.mesh.positions, evalBody.mesh.indices) : null;
   const volumeMm3 = typeof evalBody.volume === 'number' && Number.isFinite(evalBody.volume) && evalBody.volume > 0 ? evalBody.volume : 0;
   const isClosed = volumeMm3 > 0;
+  const isOpenSheet = (evalBody as { readonly topology?: { readonly kind?: string } }).topology?.kind === 'sheet';
   const frameRootIdx = frameRootByKey.get(key);
   const nodeIdx = evalBody.ref?.node;
   const targetSide = evalBody.ref?.side ?? 'solid';
@@ -366,6 +374,7 @@ function appendLazyPreparedAssemblyBody(
     ...(decalOfKey ? { decalOfKey } : {}),
     ...(frameRootIdx !== undefined ? { frameRootIdx } : {}),
     ...(isHollowContainer ? { isHollowContainer: true } : {}),
+    ...(isOpenSheet ? { isOpenSheet: true } : {}),
   });
 }
 
@@ -389,6 +398,8 @@ function appendEagerPreparedAssemblyBody(
     if (Number.isFinite(mpVol) && mpVol > 0) volumeMm3 = mpVol;
   }
   const isClosed = volumeMm3 > 0;
+  const isOpenSheet = (evalBody as { readonly topology?: { readonly kind?: string } } | undefined)?.topology?.kind === 'sheet'
+    || (brep.shells.length > 0 && brep.shells.every((s) => !s.closed) && volumeMm3 <= 0);
   const frameRootIdx = frameRootByKey.get(key);
   const decalOfKey = doc.render?.materials?.[`barocad:decal:${key}`];
   const nodeIdx = evalBody?.ref?.node;
@@ -408,6 +419,7 @@ function appendEagerPreparedAssemblyBody(
     ...(decalOfKey ? { decalOfKey } : {}),
     ...(frameRootIdx !== undefined ? { frameRootIdx } : {}),
     ...(isHollowContainer ? { isHollowContainer: true } : {}),
+    ...(isOpenSheet ? { isOpenSheet: true } : {}),
   });
 }
 

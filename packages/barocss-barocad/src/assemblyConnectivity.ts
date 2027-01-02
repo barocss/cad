@@ -16,6 +16,8 @@ export interface PreparedAssemblyBodyRef {
   readonly isHollowContainer?: boolean;
   /** True for closed volumetric solids; false for zero-volume open reference sheets (`offset_surface`, `surface_patch`). */
   readonly isClosed?: boolean;
+  /** True strictly for open sheet bodies (`topology.kind === 'sheet'`), never collapsed closed solids. */
+  readonly isOpenSheet?: boolean;
 }
 
 const CAVITY_ENCLOSE_TOL_MM = 1e-3;
@@ -182,7 +184,7 @@ function measureConnectivityExactPairMm<TBody extends PreparedAssemblyBodyRef>(
     unmeasurable[j * n + i] = 1;
     return Infinity;
   }
-  const d = m.interfering ? 0 : m.minClearanceMm;
+  const d = m.interfering ? 0 : isHollowContainedPair(bodies[i], bodies[j], m) ? 0 : m.minClearanceMm;
   if (!Number.isFinite(d)) {
     throw new Error(
       `Non-finite clearance distance between "${bodies[i].id}" and "${bodies[j].id}" during connectivity check`,
@@ -263,8 +265,8 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
   contactTolMm = DEFAULT_CONTACT_TOL_MM,
   options?: AssemblyConnectivityOptions<TBody>,
 ): AssemblyConnectivityMetrics {
-  const bodies = rawBodies.some((b) => b.isClosed === true)
-    ? rawBodies.filter((b) => b.isClosed !== false)
+  const bodies = rawBodies.some((b) => !b.isOpenSheet)
+    ? rawBodies.filter((b) => !b.isOpenSheet)
     : rawBodies;
   const n = bodies.length;
   if (n === 0) {
@@ -276,9 +278,7 @@ export function computeAssemblyConnectivity<TBody extends PreparedAssemblyBodyRe
   }
 
   const needMaxAirGap = options?.needMaxAirGap !== false;
-  const baseIsZeroDistancePair = options?.isZeroDistancePair;
-  const isZeroDistancePair = (a: TBody, b: TBody): boolean =>
-    Boolean(baseIsZeroDistancePair?.(a, b) || isHollowContainedPair(a, b));
+  const isZeroDistancePair = options?.isZeroDistancePair;
 
   // Flat exact distance cache: -1 = unmeasured, >= 0 = exact measured clearance (mm).
   const exactDist = new Float64Array(n * n).fill(-1);
