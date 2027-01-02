@@ -4,12 +4,17 @@ import { checkBrep, evaluateDoc, partBreps } from '@barocss/cad-model/engine';
 import {
   BAROCAD_COMMAND_SPECS,
   BAROCAD_CORE_PROMPT,
+  BAROCAD_DESIGN_CRAFT_PROMPT,
   BAROCAD_DOMAIN_PACKS,
   BAROCAD_SYSTEM_PROMPT,
+  BAROCAD_VISUAL_CRITIC_RUBRIC,
+  BarocadLexError,
   buildCommandKeySet,
   classifyBarocadError,
   compileBarocad,
   decompileStudioDocToBarocad,
+  tokenizeBarocad,
+  tokenizeBarocadStatement,
   verifyBarocadRoundTripFixedPoint,
 } from '../src/index.js';
 test('B3 selector, face/edge where(...) wiring, 1-based project bore_<n>, tour inline steps, translated cutouts, wing_nut defaults, symmetric offset_plane extrude, and unmasked place errors', () => {
@@ -494,4 +499,53 @@ test('Automated prompt.ts & promptDomains.ts <-> parser/compiler parity audit (e
   assert.ok(BAROCAD_SYSTEM_PROMPT.length <= 48_000);
   assert.ok(Math.max(...BAROCAD_SYSTEM_PROMPT.split('\n').map((l) => l.length)) <= 240);
   assert.ok(Math.max(...BAROCAD_CORE_PROMPT.split('\n').map((l) => l.length)) <= 240);
+});
+
+test('DSL Phase 1: tokenizer spans/errors, CAD_ERROR_CODES lookup, and prompts/*.md SSoT exports', () => {
+  // 1. Lexer tokenizes statement, comments, strings, ranges, and numbers with exact spans
+  const tokens = tokenizeBarocad('box b size=[10, 2.5e1, 1..5] label="a # b" # trailing comment');
+  assert.deepEqual(
+    tokens.map((t) => [t.kind, t.value, t.col]),
+    [
+      ['ident', 'box', 1],
+      ['ident', 'b', 5],
+      ['ident', 'size', 7],
+      ['eq', '=', 11],
+      ['lbracket', '[', 12],
+      ['number', '10', 13],
+      ['comma', ',', 15],
+      ['number', '2.5e1', 17],
+      ['comma', ',', 22],
+      ['number', '1', 24],
+      ['op', '..', 25],
+      ['number', '5', 27],
+      ['rbracket', ']', 28],
+      ['ident', 'label', 30],
+      ['eq', '=', 35],
+      ['string', 'a # b', 36],
+      ['eof', '', 62],
+    ],
+  );
+
+  assert.throws(() => tokenizeBarocad('text "unterminated'), BarocadLexError);
+  assert.throws(() => tokenizeBarocadStatement('box b size=[10, 20', 4), (err) => {
+    assert.ok(err instanceof BarocadLexError);
+    assert.equal(err.line, 4);
+    assert.equal(err.col, 12);
+    return true;
+  });
+  assert.throws(() => tokenizeBarocadStatement('box b size=[10, 20)', 2), BarocadLexError);
+  assert.throws(() => tokenizeBarocad('box @bad'), BarocadLexError);
+
+  // 2. Structured CAD_ERROR_CODES lookup classifies kernel codes without the legacy 30-code regex
+  assert.equal(classifyBarocadError('[PERFORATE_PITCH_TOO_SMALL] pitch must exceed hole').kind, 'geometry_refused');
+  assert.equal(classifyBarocadError('[THREAD_WALL_BREAKTHROUGH] bore too close to OD').kind, 'geometry_refused');
+  assert.equal(classifyBarocadError('[BAD_VALUE] negative radius').kind, 'geometry_refused');
+  assert.equal(classifyBarocadError('Replace face: cannot match target face').kind, 'geometry_refused');
+
+  // 3. Markdown-backed prompt exports stay intact and non-empty
+  assert.ok(BAROCAD_DESIGN_CRAFT_PROMPT.includes('Proportion First'));
+  assert.ok(BAROCAD_DESIGN_CRAFT_PROMPT.includes('Kinematics, Grounding & Articulation'));
+  assert.ok(BAROCAD_VISUAL_CRITIC_RUBRIC.includes('4-View Visual Self-Critique Rubric'));
+  assert.ok(BAROCAD_VISUAL_CRITIC_RUBRIC.includes('"defects"'));
 });

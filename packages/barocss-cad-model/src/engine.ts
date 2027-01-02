@@ -472,4 +472,9 @@ export {
   type ReadinessBlockingItem,
   type ManufacturingReadinessReport,
   type EvaluateManufacturingReadinessInput,
+  CAD_ERROR_CODES,
+  CAD_REFUSAL_CODES,
+  refusalCodeOf,
+  type CadErrorCode,
+  type CadRefusalCode,
 } from '@barocss/cad';

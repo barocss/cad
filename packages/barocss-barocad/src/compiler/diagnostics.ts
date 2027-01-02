@@ -2,9 +2,19 @@
  * Pure, zero-dependency machine-readable refusal diagnostics, Levenshtein
  * nearest-identifier suggestion, and structured remediation hints for `@barocss/barocad`.
  */
+import { CAD_ERROR_CODES } from '@barocss/cad-model/engine';
 import { matchSpecificGeometryRefusal } from './diagnosticsGeometryRules.js';
 import { buildGeometryRefusedDiagnostic, REDUCE_PARAM_ORDER } from './diagnosticGeometryRefusal.js';
 import { matchInvalidBooleanDiagnostic, matchSyntaxDiagnostic } from './diagnosticsSyntaxRules.js';
+
+const KNOWN_REFUSAL_CODE_SET: ReadonlySet<string> = new Set<string>([...CAD_ERROR_CODES, 'BAD_VALUE']);
+
+function hasKnownRefusalCode(msg: string): boolean {
+  for (const m of msg.matchAll(/\[([A-Z][A-Z0-9_]+)\]/g)) {
+    if (KNOWN_REFUSAL_CODE_SET.has(m[1])) return true;
+  }
+  return false;
+}
 
 export type BarocadDiagnosticKind =
   | 'unknown_parameter'
@@ -901,7 +911,8 @@ export function classifyBarocadError(
   const specific = matchSpecificGeometryRefusal(msg, loc);
   if (specific) return specific;
   if (
-    /\[(?:BAD_VALUE|SHELL_NO_HOLLOW|OFFSET_FOLDS|BEND_DOES_NOT_FIT|BEND_ANGLE|FLANGES_COLLIDE|EDGE_NOT_SHEET|RELIEF_REQUIRED|SHEET_IN_PIECES|NO_OPPOSING_SKIN|PERFORATE_[A-Z_]+|GUSSET_[A-Z_]+|FLAT_CUT_OUTSIDE_SHEET|PLATES_DO_NOT_MATE|TABS_DO_NOT_FIT|TABS_OVERLAP|SLOTS_OVERLAP|SLOT_OUTSIDE_FACE|SLOT_TOO_DEEP|TAB_EXCEEDS_SLOT|BEAD_OUT_OF_FACE|THICKNESS_MISMATCH|BEAD_KIND|GLAND_DIMENSIONS|INVALID_INPUT|SELF_INTERSECTION|TRIMMING_INTERFERENCE|INVOLUTE_INTERFERENCE|BORE_INTERSECTION)\]|\b(?:Offset|Replace|Delete|Transform)\s+face:|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
+    hasKnownRefusalCode(msg) ||
+    /\b(?:Offset|Replace|Delete|Transform)\s+face:|\b(?:sheet_(?:path_flange|dimple|bead|gusset|jog|knockout|lance_tab|bridge_lance|extruded_hole|perforate|lofted_flange|convert)\s+failed|(?:tab_and_slot|finger_joint|untrim_surface|unstitch_surface)\s+failed|fillet|chamfer|shell|offset(?:_surface)?|vent|louver|loft|sweep|boolean|subtract|union|intersect|manifold|non-manifold|non-watertight|too large|insufficient slot width|wall thickness|self-intersect|degenerate solid|folds back|0 solid bodies|skipped (?:fillet|chamfer|shell))\b/i.test(msg)
   ) {
     return buildGeometryRefusedDiagnostic(msg, loc, 'error');
   }

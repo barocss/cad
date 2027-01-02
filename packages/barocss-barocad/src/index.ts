@@ -133,3 +133,11 @@ export {
   type BarocadVisualCriticSeverity,
   type BarocadVisualCriticView,
 } from './designCraftPrompt.js';
+export {
+  BarocadLexError,
+  tokenizeBarocad,
+  tokenizeBarocadStatement,
+  type BarocadLexOptions,
+  type BarocadToken,
+  type BarocadTokenKind,
+} from './parser/lexer.js';
