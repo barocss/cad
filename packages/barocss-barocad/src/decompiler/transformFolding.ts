@@ -383,6 +383,7 @@ export interface DecompileTransformContext {
   emitTrailingTransformIfNeeded(targetId: string, nodeIdx: number, lines: string[], side?: 'solid' | 'negative' | 'positive'): void;
   consumeOrCloneRef(ref: { readonly node: number; readonly side?: string }, origId: string, consumerIdx: number, lines: string[]): string;
   tryEmitSharedTransformClone(nodeIdx: number, node: Extract<ModelNode, { kind: 'translate' | 'rotate' }>, parentId: string, lines: string[]): boolean;
+  findKeptMirrorOriginal(parentNodeIdx: number, side: string): number | undefined;
 }
 
 export function createDecompileTransformContext(
@@ -599,9 +600,46 @@ export function createDecompileTransformContext(
     return parts.length > 0 ? ` ${parts.join(' ')}` : '';
   };
 
+  const findKeptMirrorOriginal = (parentNodeIdx: number, side: string): number | undefined => {
+    const cons = consumers.get(parentNodeIdx);
+    if (!cons || cons.length < 2) return undefined;
+    let hasReflectedMirror = false;
+    let keepBranchIdx: number | undefined;
+    for (const cIdx of cons) {
+      const cn = nodes[cIdx];
+      if (!cn) continue;
+      if (cn.kind === 'mirror' && cn.keep === false && cn.parent.node === parentNodeIdx && cn.parent.side === side) {
+        hasReflectedMirror = true;
+      } else if (
+        cn.kind === 'translate' &&
+        cn.parent.node === parentNodeIdx &&
+        cn.parent.side === side &&
+        isZeroVec3([numDim(cn.offset[0], params), numDim(cn.offset[1], params), numDim(cn.offset[2], params)])
+      ) {
+        keepBranchIdx = cIdx;
+      }
+    }
+    return hasReflectedMirror ? keepBranchIdx : undefined;
+  };
+
+  const findKeptMirrorOriginalTerminal = (startIdx: number): number | undefined => {
+    let cur = startIdx;
+    let found: number | undefined;
+    const seen = new Set<number>();
+    while (!seen.has(cur)) {
+      seen.add(cur);
+      const next = findKeptMirrorOriginal(cur, 'solid');
+      if (next === undefined) break;
+      found = next;
+      cur = next;
+    }
+    return found;
+  };
+
   const lookSuffixFor = (terminalIdx: number): { id: string; suffix: string } => {
     const key = bodyKey({ node: terminalIdx, side: 'solid' }, nodes);
     let bodyMeta = doc.bodies?.[key];
+    let appearanceIdx = terminalIdx;
     let suffixSide: 'solid' | `part${number}` = 'solid';
     let stripPartSuffix = false;
     if (!bodyMeta?.name) {
@@ -610,6 +648,16 @@ export function createDecompileTransformContext(
         bodyMeta = doc.bodies[p0Key];
         suffixSide = 'part0';
         stripPartSuffix = true;
+      }
+    }
+    if (!bodyMeta?.name) {
+      const keptIdx = findKeptMirrorOriginalTerminal(terminalIdx);
+      if (keptIdx !== undefined) {
+        const keptKey = bodyKey({ node: keptIdx, side: 'solid' }, nodes);
+        if (doc.bodies?.[keptKey]) {
+          bodyMeta = doc.bodies[keptKey];
+          appearanceIdx = keptIdx;
+        }
       }
     }
     if (!bodyMeta?.name) {
@@ -640,7 +688,7 @@ export function createDecompileTransformContext(
         searchFrom = dotIdx + 1;
       }
     }
-    return { id, suffix: appearanceSuffixFor(terminalIdx, suffixSide) };
+    return { id, suffix: appearanceSuffixFor(appearanceIdx, suffixSide) };
   };
 
   const resolveBranchAlias = (
@@ -797,6 +845,20 @@ export function createDecompileTransformContext(
     }
     const tail = foldTransformChain(nodeIdx);
     const combined = composeAffine(tail.rot, tail.at, rot, at);
+    const isMirrorKeepOriginal =
+      node.kind === 'translate' &&
+      isZeroVec3(combined.at) &&
+      isZeroAngleVec3(combined.rot) &&
+      findKeptMirrorOriginal(node.parent.node, node.parent.side) === nodeIdx;
+    if (isMirrorKeepOriginal) {
+      recordIdentityAlias(nodeIdx, node.parent.node);
+      if (tail.terminalIdx !== nodeIdx) {
+        recordIdentityAlias(tail.terminalIdx, node.parent.node);
+      }
+      bodyIdOfNode.set(nodeIdx, parentId);
+      bodyIdOfNode.set(tail.terminalIdx, parentId);
+      return true;
+    }
     const { id, suffix } = lookSuffixFor(tail.terminalIdx);
     if (isIdentitySharedTransform(combined.rot, combined.at, suffix) && !isLiveSolid(tail.terminalIdx)) {
       recordIdentityAlias(nodeIdx, node.parent.node);
@@ -830,6 +892,7 @@ export function createDecompileTransformContext(
     emitTrailingTransformIfNeeded,
     consumeOrCloneRef,
     tryEmitSharedTransformClone,
+    findKeptMirrorOriginal,
   };
 }
 
@@ -880,7 +943,19 @@ export function tryFoldMirroredMultiBody(
 ): boolean {
   const nodes = doc.nodes ?? [];
   const sideMatch = /^part(\d+)$/.exec(node.parent.side);
-  if (!sideMatch || node.keep !== false) return false;
+  if (!sideMatch) {
+    if (node.keep !== false) return false;
+    if (tf.findKeptMirrorOriginal(node.parent.node, node.parent.side) === undefined) return false;
+    const { terminalIdx, rot, at } = tf.foldTransformChain(nodeIdx);
+    const { id, suffix } = tf.lookSuffixFor(terminalIdx);
+    tf.folded.add(nodeIdx);
+    tf.bodyIdOfNode.set(nodeIdx, id);
+    tf.bodyIdOfNode.set(terminalIdx, id);
+    const acrossArg = resolveDecompiledMirrorAcrossArg(doc, node, fmtNum);
+    lines.push(`mirror ${id} from ${parentId} across ${acrossArg} keep=true${transformSuffix(rot, at)}${suffix}`);
+    return true;
+  }
+  if (node.keep !== false) return false;
   if (sideMatch[1] !== '0') return tf.folded.has(nodeIdx);
   const parentNode = nodes[node.parent.node];
   if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'circular-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;

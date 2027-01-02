@@ -5251,3 +5251,52 @@ test('B6 shell, blend & thread regressions (#6481, #6494, #6503, #6506, #6462, #
   const expectedBoreVol = Math.PI * 8 * 8 * 20;
   assert.ok(Math.abs((vSolid6498.totalVolumeMm3 - v6498.totalVolumeMm3) - expectedBoreVol) <= 1e-2);
 });
+
+test('#6724: disjoint mirror ... keep=true preserves original + reflected bodies and decompiles keep=true cleanly', () => {
+  const boxSrc = [
+    'box b_l size=[20,20,20] at=[-40,0,10]',
+    'mirror b_r from b_l across yz keep=true',
+  ].join('\n');
+  const cBox = compileBarocad(boxSrc);
+  assert.equal(cBox.ok, true, cBox.ok ? '' : cBox.errors.join('; '));
+  if (cBox.ok) {
+    assert.deepEqual(cBox.warnings, []);
+    assert.equal(cBox.evaluatedBodyCount, 2);
+    assert.equal(Object.keys(cBox.doc.bodies ?? {}).length, 2);
+    const names = Object.values(cBox.doc.bodies ?? {}).map((b) => b.name).sort();
+    assert.deepEqual(names, ['b_l', 'b_r']);
+    const dsl = decompileStudioDocToBarocad(cBox.doc);
+    assert.match(dsl, /mirror b_r from b_l across yz keep=true/);
+  }
+  const fpBox = verifyBarocadRoundTripFixedPoint(boxSrc);
+  assert.equal(fpBox.ok, true, `#6724 box fp failed: ${fpBox.errors.join('; ')}`);
+  assert.equal(fpBox.bodyCount, 2);
+
+  // Cylinder, sheet+flange+hem, drivetrain (3 -> 6), scale+mirror, and datum xy z=25
+  for (const [label, src, expectedBodies] of [
+    ['cylinder', 'cylinder c_l r=8 h=20 at=[-30,0,10]\nmirror c_r from c_l across yz keep=true', 2],
+    [
+      'sheet+flange+hem',
+      'sketch s on xy at=[30,0,0]:\n  rect w=20 h=20\nsheet sh from s t=2 r=2\nflange sh edge=right len=15 angle=90\nhem sh edge=left len=6 gap=1\nmirror sh_m from sh across yz keep=true',
+      2,
+    ],
+    [
+      'drivetrain 3->6',
+      'shaft s1 steps=[[10,30]] at=[40,0,0]\nbearing brg1 od=22 id=10 w=7 at=[40,0,10]\ngear g1 teeth=16 module=1.5 h=8 bore=10 at=[40,0,20]\nmirror s2 from s1 across yz keep=true\nmirror brg2 from brg1 across yz keep=true\nmirror g2 from g1 across yz keep=true',
+      6,
+    ],
+    ['scale+mirror', 'box b_l size=[20,20,20] at=[-40,0,10]\nscale b_l factor=1.2\nmirror b_r from b_l across yz keep=true', 2],
+    ['datum xy z=25', 'datum mid_z plane=xy z=25\nbox b_l size=[20,20,20] at=[0,0,0]\nmirror b_r from b_l across mid_z keep=true', 2],
+  ] as const) {
+    const c = compileBarocad(src);
+    assert.equal(c.ok, true, `${label} compile failed: ${c.ok ? '' : c.errors.join('; ')}`);
+    if (c.ok) {
+      assert.equal(c.evaluatedBodyCount, expectedBodies, `${label}: expected ${expectedBodies} bodies`);
+      assert.match(decompileStudioDocToBarocad(c.doc), /mirror\s+\w+\s+from\s+\w+\s+across\s+\w+\s+keep=true/);
+    }
+    const fp = verifyBarocadRoundTripFixedPoint(src);
+    assert.equal(fp.ok, true, `${label} fp failed: ${fp.errors.join('; ')}`);
+    assert.equal(fp.bodyCount, expectedBodies, `${label}: expected fp bodyCount=${expectedBodies}`);
+  }
+});
+

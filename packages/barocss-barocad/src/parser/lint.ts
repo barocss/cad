@@ -8,13 +8,14 @@ import {
   getCommandSpec,
   getSubcommandKeySet,
 } from '../compiler/commandSpec.js';
-import { ParseError, type Statement, type StatementArg, type ValueExpr } from './ast.js';
+import { ParseError, type Program, type Statement, type StatementArg, type ValueExpr } from './ast.js';
 import { LexError } from './lexer.js';
-import { parse } from './parse.js';
+import { parse, registerRecoveryAstValidator } from './parse.js';
 
 export type LintIssueKind =
   | 'lex_error'
   | 'parse_error'
+  | 'unknown_command'
   | 'unknown_option'
   | 'missing_required_option'
   | 'invalid_option_value'
@@ -68,6 +69,8 @@ interface SemanticScope {
   readonly templates: ReadonlySet<string>;
   readonly topSketches: ReadonlySet<string>;
   readonly localSketches: Set<string>;
+  readonly params: Set<string>;
+  readonly bodies: Set<string>;
   readonly strictRefs: boolean;
 }
 
@@ -75,6 +78,255 @@ const PARAM_ENUMS: Readonly<Record<string, readonly string[]>> = {
   type: ['length', 'angle', 'mass', 'count', 'ratio'],
   unit: ['mm', 'cm', 'm', 'in', 'deg', 'rad', 'g', 'kg'],
 };
+
+const EXTRA_COMMAND_ENUMS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
+  cutaway: {
+    plane: ['x', 'y', 'z', 'xy', 'xz', 'yz'],
+    keep: ['positive', 'negative'],
+  },
+};
+
+const KNOWN_NON_SPEC_MODELING_VERBS: ReadonlySet<string> = new Set([
+  'version',
+  'param',
+  'let',
+  'fn',
+  'include',
+  'import',
+  'part',
+  'subassembly',
+  'sketch',
+  'datum',
+  'offset_plane',
+  'anchor',
+  'repeat',
+  'with',
+  'render',
+  'tour',
+  'study',
+  'variant',
+  'check',
+  'union',
+  'subtract',
+  'intersect',
+  'cut',
+  'move',
+  'pattern',
+  'decal',
+  'edge_set',
+]);
+
+const KNOWN_SKETCH_EXTRA_VERBS: ReadonlySet<string> = new Set([
+  'hole_pattern',
+  'region',
+  'close',
+  'seg',
+  'constrain',
+  'annulus',
+  'construction',
+  'horizontal',
+  'vertical',
+  'equal',
+  'equal_length',
+  'equal_radius',
+  'parallel',
+  'perpendicular',
+  'tangent',
+  'coincident',
+  'concentric',
+  'midpoint',
+  'symmetric',
+  'distance',
+  'length',
+  'radius',
+  'angle',
+  'fix',
+  'point_on_line',
+  'point_on_circle',
+]);
+
+const STRICT_NUMERIC_KEYS: ReadonlySet<string> = new Set([
+  'r',
+  'radius',
+  'h',
+  'height',
+  'd',
+  'depth',
+  't',
+  'thickness',
+  'w',
+  'width',
+  'od',
+  'id',
+  'r1',
+  'r2',
+  'r_out',
+  'r_in',
+  'rx',
+  'ry',
+  'len',
+  'length',
+  'angle',
+  'pitch',
+  'spacing',
+  'count',
+  'factor',
+  'offset',
+  'draft',
+  'corner_r',
+  'coils',
+  'wire',
+  'teeth',
+  'module',
+  'bore',
+]);
+
+const POSITIVE_NUMERIC_KEYS_BY_CMD: Readonly<Record<string, ReadonlySet<string>>> = {
+  cylinder: new Set(['r', 'radius', 'h', 'height', 'd']),
+  sphere: new Set(['r', 'radius', 'd']),
+  cone: new Set(['h', 'height']),
+  torus: new Set(['R', 'r', 'radius']),
+  tube: new Set(['od', 'r_out', 'h', 'height']),
+  pipe: new Set(['od', 'r_out', 'r']),
+  subd_cylinder: new Set(['r', 'h']),
+  subd_sphere: new Set(['r']),
+  subd_torus: new Set(['R', 'r']),
+  subd_tube: new Set(['r_out', 'h']),
+  fillet: new Set(['r', 'radius']),
+  chamfer: new Set(['d', 'size']),
+  face_fillet: new Set(['r', 'radius']),
+  shell: new Set(['t', 'thickness']),
+  extrude: new Set(['depth']),
+  thin_extrude: new Set(['depth', 't']),
+  scale: new Set(['factor']),
+};
+
+const POSITIVE_SKETCH_KEYS_BY_CMD: Readonly<Record<string, ReadonlySet<string>>> = {
+  rect: new Set(['w', 'width', 'h', 'height']),
+  circle: new Set(['r', 'radius', 'd']),
+  slot: new Set(['w', 'width', 'h', 'height']),
+  ellipse: new Set(['rx', 'ry', 'a', 'b']),
+  ngon: new Set(['r', 'radius', 'd']),
+};
+
+const FACE_LOCAL_AT_COMMANDS: ReadonlySet<string> = new Set([
+  'boss',
+  'hole',
+  'rib',
+  'vent',
+  'snap_fit',
+  'connector_opening',
+  'panel_cutout',
+  'keyhole_slot',
+  'captive_nut_slot',
+  'cable_grommet',
+  'oring_gland',
+  'sheet_dimple',
+  'sheet_extruded_hole',
+  'sheet_knockout',
+  'sheet_lance_tab',
+  'sheet_bridge_lance',
+  'sheet_perforate',
+  'sheet_bead',
+  'emboss',
+  'engrave',
+  'decal',
+  'louver',
+  'living_hinge',
+  'crush_rib',
+]);
+
+const BODY_CREATING_VERBS: ReadonlySet<string> = new Set([
+  'box',
+  'cylinder',
+  'sphere',
+  'cone',
+  'torus',
+  'tube',
+  'extrude',
+  'revolve',
+  'loft',
+  'sweep',
+  'thin_extrude',
+  'sheet',
+  'frame',
+  'tslot',
+  'pipe',
+  'dome',
+  'strut',
+  'helix',
+  'bellows',
+  'arc_collar',
+  'bolt',
+  'nut',
+  'bearing',
+  'gear',
+  'internal_gear',
+  'bevel_gear',
+  'worm',
+  'worm_wheel',
+  'rack',
+  'shaft',
+  'spring',
+  'pulley',
+  'sprocket',
+  'belt',
+  'coupling',
+  'cam',
+  'pin',
+  'retaining_ring',
+  'wing_nut',
+  'pillow_block',
+  't_slot_nut',
+  'shaft_collar',
+  'eye_bolt',
+  'handwheel',
+  'geneva_wheel',
+  'ratchet_wheel',
+  'lobed_knob',
+  'pipe_flange',
+  'clamp_ring',
+  'clevis_fork',
+  'rod_end',
+  'turnbuckle',
+  'bellcrank',
+  'elbow_fitting',
+  'hex_fitting',
+  'rubber_foot',
+  'toggle_switch',
+  'panel_socket',
+  'control_knob',
+  'connector_body',
+  'surface_extrude',
+  'surface_revolve',
+  'surface_loft',
+  'surface_sweep',
+  'surface_patch',
+  'network_surface',
+  'blend_surface',
+  'ruled_surface',
+  'sew',
+  'boundary_fill',
+  'subd_box',
+  'subd_cylinder',
+  'subd_sphere',
+  'subd_torus',
+  'subd_tube',
+  'subd_cage',
+  'clone',
+  'mirror',
+  'pattern',
+  'hollow_fill',
+  'gusset',
+  'end_cap',
+  'frame_base_plate',
+  'frame_clamp',
+  'frame_lug',
+  'frame_splice',
+  'frame_corner_bracket',
+  'sheet_lofted_flange',
+  'sheet_path_flange',
+]);
 
 const SKETCH_SUBCMD_SPEC_KEY: Readonly<Record<string, string>> = {
   rect: 'sketch:rect',
@@ -213,17 +465,213 @@ function validateArgsAgainstKeySet(
   }
 }
 
+function mergedEnumsFor(
+  lowerCmd: string,
+  specEnums?: Readonly<Record<string, readonly string[]>>,
+): Readonly<Record<string, readonly string[]>> | undefined {
+  const extra = EXTRA_COMMAND_ENUMS[lowerCmd];
+  if (!extra) return specEnums;
+  if (!specEnums) return extra;
+  return { ...specEnums, ...extra };
+}
+
+function findNonFiniteLiteral(expr: ValueExpr): string | null {
+  switch (expr.kind) {
+    case 'ident':
+      return /^(?:NaN|Infinity|Inf)$/i.test(expr.name) ? expr.name : null;
+    case 'expr': {
+      const m = /\b(NaN|Infinity|Inf)\b/i.exec(expr.raw);
+      return m ? m[1] : null;
+    }
+    case 'array':
+      for (const item of expr.items) {
+        const hit = findNonFiniteLiteral(item);
+        if (hit !== null) return hit;
+      }
+      return null;
+    case 'call':
+      for (const a of expr.args) {
+        const hit = findNonFiniteLiteral(a);
+        if (hit !== null) return hit;
+      }
+      return null;
+    case 'range':
+      return findNonFiniteLiteral(expr.min) ?? findNonFiniteLiteral(expr.max);
+    default:
+      return null;
+  }
+}
+
+function hasEmptyParensExpr(expr: ValueExpr): boolean {
+  switch (expr.kind) {
+    case 'expr':
+      return /\(\s*\)/.test(expr.raw);
+    case 'array':
+      return expr.items.some(hasEmptyParensExpr);
+    case 'range':
+      return hasEmptyParensExpr(expr.min) || hasEmptyParensExpr(expr.max);
+    default:
+      return false;
+  }
+}
+
+function validateStaticOptionValues(
+  stmt: Statement,
+  args: readonly StatementArg[],
+  ctx: 'modeling' | 'sketch',
+  out: LintIssue[],
+): void {
+  const lowerCmd = stmt.command.toLowerCase();
+  const positiveKeys = ctx === 'sketch'
+    ? POSITIVE_SKETCH_KEYS_BY_CMD[lowerCmd]
+    : POSITIVE_NUMERIC_KEYS_BY_CMD[lowerCmd];
+
+  for (const arg of args) {
+    if (arg.kind !== 'kv') continue;
+    const val = arg.value;
+
+    if (hasEmptyParensExpr(val)) {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: arg.key,
+        line: val.line,
+        col: val.col,
+        message: `Empty parenthesized expression "()" in "${arg.key}=" on "${stmt.command}"`,
+      });
+      continue;
+    }
+
+    const nonFinite = findNonFiniteLiteral(val);
+    if (nonFinite !== null) {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: arg.key,
+        line: val.line,
+        col: val.col,
+        message: `Non-finite value "${nonFinite}" for "${arg.key}=" on "${stmt.command}"`,
+      });
+      continue;
+    }
+
+    if (STRICT_NUMERIC_KEYS.has(arg.key) && val.kind === 'string') {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: arg.key,
+        line: val.line,
+        col: val.col,
+        message: `Expected numeric value for "${arg.key}=" on "${stmt.command}", got string "${val.value}"`,
+      });
+      continue;
+    }
+
+    if (ctx === 'modeling' && (lowerCmd === 'box' || lowerCmd === 'subd_box') && arg.key === 'size') {
+      if (val.kind === 'string') {
+        out.push({
+          kind: 'invalid_option_value',
+          command: stmt.command,
+          key: arg.key,
+          line: val.line,
+          col: val.col,
+          message: `Expected [w, d, h] vector for "size=" on "${stmt.command}", got string "${val.value}"`,
+        });
+        continue;
+      }
+      if (val.kind === 'array') {
+        if (val.items.length !== 3) {
+          out.push({
+            kind: 'invalid_option_value',
+            command: stmt.command,
+            key: arg.key,
+            line: val.line,
+            col: val.col,
+            message: `Expected 3 components in "size=" on "${stmt.command}", got ${val.items.length}`,
+          });
+          continue;
+        }
+        const nonPos = val.items.find((item) => item.kind === 'number' && item.value <= 0);
+        if (nonPos) {
+          out.push({
+            kind: 'invalid_option_value',
+            command: stmt.command,
+            key: arg.key,
+            line: nonPos.line,
+            col: nonPos.col,
+            message: `${stmt.command} requires positive size=[w,d,h]`,
+          });
+          continue;
+        }
+      }
+    }
+
+    if (ctx === 'modeling' && arg.key === 'rot' && val.kind === 'array' && val.items.length !== 3) {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: arg.key,
+        line: val.line,
+        col: val.col,
+        message: `Expected 3 components in "rot=" on "${stmt.command}", got ${val.items.length}`,
+      });
+      continue;
+    }
+
+    if (
+      ctx === 'modeling' &&
+      arg.key === 'at' &&
+      val.kind === 'array' &&
+      !(val.items.length > 0 && val.items[0].kind === 'array') &&
+      !FACE_LOCAL_AT_COMMANDS.has(lowerCmd) &&
+      val.items.length !== 3
+    ) {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: arg.key,
+        line: val.line,
+        col: val.col,
+        message: `Expected 3 components in "at=" on "${stmt.command}", got ${val.items.length}`,
+      });
+      continue;
+    }
+
+    if (positiveKeys && positiveKeys.has(arg.key) && val.kind === 'number' && val.value <= 0) {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: arg.key,
+        line: val.line,
+        col: val.col,
+        message: `${stmt.command} requires positive ${arg.key}`,
+      });
+    }
+  }
+}
+
 /**
  * Validates a parsed AST `Statement` against `BAROCAD_COMMAND_SPECS` (if a spec
- * is registered for `stmt.command`), checking unknown keys, missing required keys,
- * and `CommandSpec.enums` allowed values while honoring `spec.aliases`.
+ * is registered for `stmt.command`), flagging unrecognized commands, unknown keys,
+ * missing required keys, `CommandSpec.enums` allowed values, and static option errors.
  */
 export function validateStatement(stmt: Statement): LintIssue[] {
-  const spec = getCommandSpec(stmt.command.toLowerCase());
-  if (!spec) return [];
+  const lowerCmd = stmt.command.toLowerCase();
+  const spec = getCommandSpec(lowerCmd);
+  if (!spec) {
+    if (KNOWN_NON_SPEC_MODELING_VERBS.has(lowerCmd)) return [];
+    return [{
+      kind: 'unknown_command',
+      command: stmt.command,
+      line: stmt.line,
+      col: stmt.col,
+      message: `Unrecognized command "${stmt.command}"`,
+    }];
+  }
 
   const issues: LintIssue[] = [];
   const allowed = buildCommandKeySet(spec);
+  const enums = mergedEnumsFor(lowerCmd, spec.enums);
   const presentCanonical = new Set<string>();
 
   for (const arg of stmt.args) {
@@ -243,8 +691,8 @@ export function validateStatement(stmt: Statement): LintIssue[] {
       ? spec.aliases[arg.key]
       : arg.key;
     presentCanonical.add(canonical);
-    if (spec.enums && Object.prototype.hasOwnProperty.call(spec.enums, canonical)) {
-      checkEnumValue(stmt, arg, spec.enums[canonical], issues);
+    if (enums && Object.prototype.hasOwnProperty.call(enums, canonical)) {
+      checkEnumValue(stmt, arg, enums[canonical], issues);
     }
   }
 
@@ -267,6 +715,8 @@ export function validateStatement(stmt: Statement): LintIssue[] {
       }
     }
   }
+
+  validateStaticOptionValues(stmt, stmt.args, 'modeling', issues);
 
   return issues;
 }
@@ -404,7 +854,7 @@ export function resolveStatementSchemaContext(
       displayCmd: stmt.command,
       allowed: buildCommandKeySet(spec),
       aliases: spec.aliases,
-      enums: spec.enums,
+      enums: mergedEnumsFor(lowerCmd, spec.enums),
       required: spec.required,
       argsToCheck: stmt.args,
     };
@@ -437,9 +887,25 @@ export function resolveStatementSchemaContext(
 }
 
 function validateSketchSubStatement(stmt: Statement, out: LintIssue[]): void {
+  const lowerCmd = stmt.command.toLowerCase();
+  const isKnownSketch =
+    Object.prototype.hasOwnProperty.call(SKETCH_SUBCMD_SPEC_KEY, lowerCmd) ||
+    SKETCH_SHAPE_WRAPPERS.has(lowerCmd) ||
+    KNOWN_SKETCH_EXTRA_VERBS.has(lowerCmd);
+  if (!isKnownSketch) {
+    out.push({
+      kind: 'unknown_command',
+      command: stmt.command,
+      line: stmt.line,
+      col: stmt.col,
+      message: `Unknown sketch primitive "${stmt.command}"`,
+    });
+    return;
+  }
   const schemaCtx = resolveSketchSchemaContext(stmt);
   if (schemaCtx) {
     validateArgsAgainstKeySet(stmt, schemaCtx.argsToCheck, schemaCtx.allowed, schemaCtx.displayCmd, out, schemaCtx.enums);
+    validateStaticOptionValues(stmt, schemaCtx.argsToCheck, 'sketch', out);
   }
 }
 
@@ -448,8 +914,75 @@ function validateModelingSubcommandHeader(stmt: Statement, out: LintIssue[]): bo
   if (schemaCtx === null) return false;
   if (schemaCtx !== 'handled_no_schema') {
     validateArgsAgainstKeySet(stmt, schemaCtx.argsToCheck, schemaCtx.allowed, schemaCtx.displayCmd, out, schemaCtx.enums);
+    validateStaticOptionValues(stmt, schemaCtx.argsToCheck, 'modeling', out);
   }
   return true;
+}
+
+function registerAsOutputBody(stmt: Statement, scope: SemanticScope): void {
+  const asIdx = stmt.positional.findIndex((p) => p.kind === 'ident' && p.name.toLowerCase() === 'as');
+  const outArg = asIdx >= 0 ? stmt.positional[asIdx + 1] : undefined;
+  if (outArg?.kind === 'ident') {
+    scope.bodies.add(outArg.name);
+    if (stmt.command.toLowerCase() === 'split') {
+      scope.bodies.add(`${outArg.name}_pos`);
+      scope.bodies.add(`${outArg.name}_neg`);
+    }
+  } else if (stmt.command.toLowerCase() === 'split' && stmt.positional[0]?.kind === 'ident') {
+    const base = stmt.positional[0].name;
+    scope.bodies.add(`${base}_pos`);
+    scope.bodies.add(`${base}_neg`);
+  }
+}
+
+function checkParamDeclaration(stmt: Statement, scope: SemanticScope, out: LintIssue[]): void {
+  const first = stmt.args[0];
+  let paramName: string | undefined;
+  let paramLine = stmt.line;
+  let paramCol = stmt.col;
+  if (first?.kind === 'kv') {
+    paramName = first.key;
+    paramLine = first.line;
+    paramCol = first.col;
+    if (hasEmptyParensExpr(first.value)) {
+      out.push({
+        kind: 'invalid_option_value',
+        command: stmt.command,
+        key: first.key,
+        line: first.value.line,
+        col: first.value.col,
+        message: `Empty parenthesized expression "()" in parameter "${first.key}"`,
+      });
+    } else {
+      const nonFinite = findNonFiniteLiteral(first.value);
+      if (nonFinite !== null) {
+        out.push({
+          kind: 'invalid_option_value',
+          command: stmt.command,
+          key: first.key,
+          line: first.value.line,
+          col: first.value.col,
+          message: `Non-finite value "${nonFinite}" in parameter "${first.key}"`,
+        });
+      }
+    }
+  } else if (stmt.positional[0]?.kind === 'ident') {
+    paramName = stmt.positional[0].name;
+    paramLine = stmt.positional[0].line;
+    paramCol = stmt.positional[0].col;
+  }
+  if (!paramName) return;
+  if (scope.params.has(paramName)) {
+    out.push({
+      kind: 'duplicate_declaration',
+      command: stmt.command,
+      line: paramLine,
+      col: paramCol,
+      message: `Duplicate parameter "${paramName}"`,
+    });
+  } else {
+    scope.params.add(paramName);
+  }
 }
 
 function checkModelingSemanticRefs(
@@ -458,6 +991,11 @@ function checkModelingSemanticRefs(
   out: LintIssue[],
 ): void {
   const lowerCmd = stmt.command.toLowerCase();
+
+  if (lowerCmd === 'param') {
+    checkParamDeclaration(stmt, scope, out);
+    return;
+  }
 
   if (lowerCmd === 'sketch' && stmt.positional[0]?.kind === 'ident') {
     scope.localSketches.add(stmt.positional[0].name);
@@ -475,7 +1013,65 @@ function checkModelingSemanticRefs(
         message: `Unknown template "${tplName}" in "${stmt.command}"`,
       });
     }
+    registerAsOutputBody(stmt, scope);
+    scope.bodies.add(tplName);
     return;
+  }
+
+  if (lowerCmd === 'union' || lowerCmd === 'subtract' || lowerCmd === 'intersect') {
+    const opA = stmt.positional[0];
+    const opB = stmt.positional[1];
+    if (opA?.kind === 'ident' && !scope.bodies.has(opA.name)) {
+      out.push({
+        kind: 'unknown_reference',
+        command: stmt.command,
+        line: opA.line,
+        col: opA.col,
+        message: `Unknown body "${opA.name}" in "${stmt.command}"`,
+      });
+    }
+    if (opB?.kind === 'ident' && !scope.bodies.has(opB.name)) {
+      out.push({
+        kind: 'unknown_reference',
+        command: stmt.command,
+        line: opB.line,
+        col: opB.col,
+        message: `Unknown body "${opB.name}" in "${stmt.command}"`,
+      });
+    }
+    registerAsOutputBody(stmt, scope);
+    return;
+  }
+
+  if (BODY_CREATING_VERBS.has(lowerCmd) && stmt.positional[0]?.kind === 'ident') {
+    const bodyArg = stmt.positional[0];
+    const bodyId = bodyArg.name;
+    let isSelfMirror = false;
+    if (lowerCmd === 'mirror') {
+      const targetPos = stmt.positional[1]?.kind === 'ident' && stmt.positional[1].name.toLowerCase() === 'from'
+        ? stmt.positional[2]
+        : stmt.positional[1];
+      isSelfMirror = targetPos?.kind === 'ident' && targetPos.name === bodyId;
+    }
+    if (!isSelfMirror && scope.bodies.has(bodyId)) {
+      out.push({
+        kind: 'duplicate_declaration',
+        command: stmt.command,
+        line: bodyArg.line,
+        col: bodyArg.col,
+        message: `Duplicate body identifier "${bodyId}" in the same scope`,
+      });
+    } else {
+      scope.bodies.add(bodyId);
+      if (lowerCmd === 'pattern') {
+        const cnt = stmt.kv.count;
+        if (cnt?.kind === 'number' && Number.isInteger(cnt.value) && cnt.value > 0 && cnt.value <= 256) {
+          for (let k = 1; k <= cnt.value; k++) scope.bodies.add(`${bodyId}_${k}`);
+        }
+      }
+    }
+  } else {
+    registerAsOutputBody(stmt, scope);
   }
 
   if (SKETCH_CONSUMER_VERBS.has(lowerCmd)) {
@@ -523,6 +1119,21 @@ function collectBlockIssues(
   scope: SemanticScope,
 ): void {
   for (const stmt of statements) {
+    if (stmt.parseError !== undefined) {
+      if (stmt.body) {
+        const lowerCmd = stmt.command.toLowerCase();
+        const nextCtx = childContextForBlock(ctx, lowerCmd);
+        const childScope: SemanticScope =
+          lowerCmd === 'part' || lowerCmd === 'subassembly'
+            ? { ...scope, localSketches: new Set<string>(), bodies: new Set<string>() }
+            : lowerCmd === 'variant'
+              ? { ...scope, params: new Set<string>() }
+              : scope;
+        collectBlockIssues(stmt.body, out, nextCtx, childScope);
+      }
+      continue;
+    }
+
     const lowerCmd = stmt.command.toLowerCase();
 
     if (ctx === 'modeling') {
@@ -548,6 +1159,7 @@ function collectBlockIssues(
       }
     } else if (ctx === 'variant') {
       if (lowerCmd === 'param') {
+        checkParamDeclaration(stmt, scope, out);
         const allowed = getSubcommandKeySet('param:options');
         const optionArgs = stmt.args.length > 0 && stmt.args[0].kind === 'kv' ? stmt.args.slice(1) : stmt.args;
         if (allowed) validateArgsAgainstKeySet(stmt, optionArgs, allowed, stmt.command, out, PARAM_ENUMS);
@@ -558,8 +1170,10 @@ function collectBlockIssues(
       const nextCtx = childContextForBlock(ctx, lowerCmd);
       const childScope: SemanticScope =
         lowerCmd === 'part' || lowerCmd === 'subassembly'
-          ? { ...scope, localSketches: new Set<string>() }
-          : scope;
+          ? { ...scope, localSketches: new Set<string>(), bodies: new Set<string>() }
+          : lowerCmd === 'variant'
+            ? { ...scope, params: new Set<string>() }
+            : scope;
       collectBlockIssues(stmt.body, out, nextCtx, childScope);
     }
   }
@@ -574,6 +1188,7 @@ function collectTopLevelDeclarations(
   let seenRender = false;
 
   for (const stmt of statements) {
+    if (stmt.parseError !== undefined) continue;
     const lowerCmd = stmt.command.toLowerCase();
     if (lowerCmd === 'render' && stmt.hasBlockColon && stmt.args.length === 0) {
       if (seenRender) {
@@ -608,6 +1223,25 @@ function collectTopLevelDeclarations(
 }
 
 /**
+ * Statically validates a pre-parsed `Program` AST without re-lexing or invoking
+ * the B-Rep kernel. Shared by `lintScript` and `parseWithRecovery` (#6733).
+ */
+export function lintProgram(program: Program, options?: LintOptions): LintResult {
+  const issues: LintIssue[] = [];
+  const { templates, topSketches } = collectTopLevelDeclarations(program.statements, issues);
+  const scope: SemanticScope = {
+    templates,
+    topSketches,
+    localSketches: new Set<string>(),
+    params: new Set<string>(),
+    bodies: new Set<string>(),
+    strictRefs: options?.checkReferences === true,
+  };
+  collectBlockIssues(program.statements, issues, 'modeling', scope);
+  return { ok: issues.length === 0, issues };
+}
+
+/**
  * Parses and statically validates a BaroCAD script against `BAROCAD_COMMAND_SPECS`,
  * `BAROCAD_SUBCOMMAND_KEYS`, `CommandSpec.enums`, and top-level/scoped declarations
  * without invoking the B-Rep kernel.
@@ -615,16 +1249,7 @@ function collectTopLevelDeclarations(
 export function lintScript(source: string, options?: LintOptions): LintResult {
   try {
     const program = parse(source);
-    const issues: LintIssue[] = [];
-    const { templates, topSketches } = collectTopLevelDeclarations(program.statements, issues);
-    const scope: SemanticScope = {
-      templates,
-      topSketches,
-      localSketches: new Set<string>(),
-      strictRefs: options?.checkReferences === true,
-    };
-    collectBlockIssues(program.statements, issues, 'modeling', scope);
-    return { ok: issues.length === 0, issues };
+    return lintProgram(program, options);
   } catch (err) {
     if (err instanceof LexError) {
       return {
@@ -641,3 +1266,5 @@ export function lintScript(source: string, options?: LintOptions): LintResult {
     throw err;
   }
 }
+
+registerRecoveryAstValidator((program) => lintProgram(program).issues);

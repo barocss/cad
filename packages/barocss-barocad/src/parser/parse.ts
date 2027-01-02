@@ -764,11 +764,25 @@ function collectStatementParseErrors(statements: readonly Statement[], out: stri
   }
 }
 
+type RecoveryAstValidator = (program: Program) => readonly { readonly line: number; readonly col: number; readonly message: string }[];
+
+let recoveryAstValidator: RecoveryAstValidator | null = null;
+
+/**
+ * Registers the static AST validator (supplied by `lint.ts`) so `parseWithRecovery`
+ * diagnoses unknown commands, invalid `CommandSpec.enums`, and static option errors
+ * without introducing a circular module import (#6733).
+ */
+export function registerRecoveryAstValidator(validator: RecoveryAstValidator): void {
+  recoveryAstValidator = validator;
+}
+
 /**
  * Error-recovering recursive-descent parser serving as the single compiler frontend.
  * Preserves exact NUL-byte and unterminated-string diagnostics while building a full
  * indentation-scoped `Program` AST tree, attaching `parseError` on malformed lines,
- * and propagating statement parse errors into `errors` in source order by default (#6711).
+ * and propagating statement parse + static validation errors into `errors` in source
+ * order by default (#6711, #6733).
  */
 export function parseWithRecovery(
   source: string,
@@ -786,11 +800,17 @@ export function parseWithRecovery(
   }
   const lines = collectLogicalLinesWithRecovery(source, errors);
   const { statements } = parseIndentedBlockRecovery(lines, 0, -1);
+  const program: Program = { statements };
   if (options?.collectStatementErrors !== false) {
     collectStatementParseErrors(statements, errors);
+    if (recoveryAstValidator) {
+      for (const issue of recoveryAstValidator(program)) {
+        errors.push(`Line ${issue.line}, Col ${issue.col}: ${issue.message}`);
+      }
+    }
     if (errors.length > 1) errors.sort(compareErrorsBySourceOrder);
   }
-  return { program: { statements }, errors };
+  return { program, errors };
 }
 
 /**

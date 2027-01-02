@@ -2544,3 +2544,62 @@ test('#6676 #6685 #6686: inline sub-face #N tokens survive comment stripping, tr
 
   assert.match(BAROCAD_SYSTEM_PROMPT, /mirror <id> \[from\] <targetId> across [^\n]*\[keep=true\|false\]/);
 });
+
+test('#6733: parseWithRecovery, lintScript, and preflightScript reject unknown verbs, cutaway enums, and static option/scope errors', () => {
+  const repro5 = [
+    'box ok1 size=[20, 20, 10] anchor=base',
+    'bad_verb_1 a=1',
+    'box ok2 size=[10, 10, 10] at=[30, 0, 5]',
+    'bad_verb_2 b=2',
+    'cutaway plane=z keep=invalid',
+  ].join('\n');
+
+  const rec = parseWithRecovery(repro5);
+  assert.equal(rec.errors.length, 3, JSON.stringify(rec.errors));
+  assert.match(rec.errors[0], /Line 2\b.*bad_verb_1/);
+  assert.match(rec.errors[1], /Line 4\b.*bad_verb_2/);
+  assert.match(rec.errors[2], /Line 5\b.*keep/);
+
+  const linted = lintScript(repro5);
+  assert.equal(linted.ok, false);
+  assert.equal(linted.issues.length, 3, JSON.stringify(linted.issues));
+  assert.equal(linted.issues[0].kind, 'unknown_command');
+  assert.equal(linted.issues[1].kind, 'unknown_command');
+  assert.equal(linted.issues[2].kind, 'invalid_option_value');
+  assert.deepEqual(linted.issues[2].allowedValues, ['positive', 'negative']);
+
+  const pf = preflightScript(repro5);
+  assert.equal(pf.ok, false);
+  assert.equal(pf.issues.length, 3);
+
+  // Auto-repair fixes close cutaway enum typos via EXTRA_COMMAND_ENUMS
+  const pfFix = preflightScript('box b size=[10,10,10]\ncutaway plane=z keep=positve', { autoRepair: true });
+  assert.equal(pfFix.ok, true, JSON.stringify(pfFix.issues));
+  assert.equal(pfFix.changed, true);
+  assert.match(pfFix.source, /keep=positive/);
+
+  // Representative 9+ cases across parseWithRecovery, lintScript, preflightScript
+  for (const [label, src] of [
+    ['bad_verb_1', 'bad_verb_1 a=1'],
+    ['foo_bar_baz', 'box a size=[10,10,10]\nfoo bar baz\nbox b size=[5,5,5]'],
+    ['cutaway_keep_invalid', 'box a size=[10,10,10]\ncutaway plane=z keep=invalid'],
+    ['type_str_r', 'cylinder c r="abc" h=10'],
+    ['type_str_size', 'box b size="big"'],
+    ['undef_body_subtract', 'subtract ghost a as out'],
+    ['vec_len_at_2', 'box b size=[10,10,10] at=[1, 2]'],
+    ['vec_len_rot_2', 'box b size=[10,10,10] rot=[0, 0]'],
+    ['dup_body_id', 'box a size=[10,10,10]\nbox a size=[10,10,10]'],
+    ['bad_sketch_inner', 'sketch s on xy:\n  bad_2d w=10'],
+    ['zero_box_size', 'box b size=[0, 10, 10]'],
+    ['neg_fillet_r', 'box b size=[10,10,10]\nfillet b r=-1'],
+    ['dup_param', 'param w = 10\nparam w = 20\nbox b size=[w,10,10]'],
+    ['nan_val', 'box b size=[NaN, 10, 10]'],
+    ['inf_val', 'cylinder c r=Infinity h=10'],
+    ['empty_parens', 'param w = ()\nbox b size=[10,10,10]'],
+  ] as const) {
+    assert.ok(parseWithRecovery(src).errors.length >= 1, `${label}: expected parseWithRecovery error`);
+    assert.equal(lintScript(src).ok, false, `${label}: expected lintScript ok=false`);
+    assert.equal(preflightScript(src).ok, false, `${label}: expected preflightScript ok=false`);
+  }
+});
+
