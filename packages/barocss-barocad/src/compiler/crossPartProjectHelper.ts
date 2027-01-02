@@ -407,7 +407,7 @@ function fitCircle3Points2D(
   return { cx: ux, cy: uy, r };
 }
 
-function signedLoopArea2D(segs: readonly LoopSegment[]): number {
+function cppSignedLoopArea2D(segs: readonly LoopSegment[]): number {
   const pts: [number, number][] = [];
   for (let i = 0; i < segs.length; i++) {
     const s = segs[i];
@@ -475,6 +475,28 @@ function reverseClosedLoopSegments2D(segs: readonly LoopSegment[]): LoopSegment[
   return out;
 }
 
+const cppXform = (
+  p: readonly [number, number, number],
+  scope: GeometryScopeSpec | undefined,
+  inWorldSpace: boolean,
+): [number, number, number] => (inWorldSpace ? worldPointToScopeLocal(p, scope) : [p[0], p[1], p[2]]);
+
+const cppToPlane2D = (
+  p3: readonly [number, number, number],
+  sp: SketchPlane,
+  yAxis: readonly [number, number, number],
+): [number, number] => {
+  const dx = p3[0] - sp.origin[0];
+  const dy = p3[1] - sp.origin[1];
+  const dz = p3[2] - sp.origin[2];
+  return [dot3([dx, dy, dz], sp.xAxis), dot3([dx, dy, dz], yAxis)];
+};
+
+const cppCcwDelta = (a0: number, a1: number): number => {
+  const twoPi = Math.PI * 2;
+  return ((a1 - a0) % twoPi + twoPi) % twoPi;
+};
+
 function extractParallelPlanarFaceLoops2D(
   brep: Brep,
   face: Brep['faces'][number],
@@ -487,19 +509,7 @@ function extractParallelPlanarFaceLoops2D(
   const edgeById = new Map(brep.edges.map((e) => [e.id, e]));
   const vertexById = new Map(brep.vertices.map((v) => [v.id, v]));
 
-  const xform = (p: readonly [number, number, number]): [number, number, number] =>
-    inWorldSpace ? worldPointToScopeLocal(p, scope) : [p[0], p[1], p[2]];
   const yAxis = cross3(sp.normal, sp.xAxis);
-  const to2 = (p3: readonly [number, number, number]): [number, number] => {
-    const dx = p3[0] - sp.origin[0];
-    const dy = p3[1] - sp.origin[1];
-    const dz = p3[2] - sp.origin[2];
-    return [dot3([dx, dy, dz], sp.xAxis), dot3([dx, dy, dz], yAxis)];
-  };
-  const ccwDelta = (a0: number, a1: number): number => {
-    const twoPi = Math.PI * 2;
-    return ((a1 - a0) % twoPi + twoPi) % twoPi;
-  };
 
   let outer: LoopSegment[] | null = null;
   const holes: LoopSegment[][] = [];
@@ -521,7 +531,7 @@ function extractParallelPlanarFaceLoops2D(
         for (let k = 0; k <= steps; k++) {
           const frac = isRev ? 1 - k / steps : k / steps;
           const p = evaluateCurve(edge.curve, u0 + (u1 - u0) * frac);
-          samples.push(to2(xform([p[0], p[1], p[2]])));
+          samples.push(cppToPlane2D(cppXform([p[0], p[1], p[2]], scope, inWorldSpace), sp, yAxis));
         }
         const q0 = samples[0];
         const qMid = samples[steps >> 1];
@@ -548,7 +558,7 @@ function extractParallelPlanarFaceLoops2D(
             const a0 = Math.atan2(q0[1] - fit.cy, q0[0] - fit.cx);
             const aM = Math.atan2(qMid[1] - fit.cy, qMid[0] - fit.cx);
             const aE = Math.atan2(qEnd[1] - fit.cy, qEnd[0] - fit.cx);
-            const direction: 'ccw' | 'cw' = ccwDelta(a0, aM) < ccwDelta(a0, aE) ? 'ccw' : 'cw';
+            const direction: 'ccw' | 'cw' = cppCcwDelta(a0, aM) < cppCcwDelta(a0, aE) ? 'ccw' : 'cw';
             segs.push({ kind: 'arc', start: q0, end: qEnd, center: [fit.cx, fit.cy], direction });
             continue;
           }
@@ -562,15 +572,15 @@ function extractParallelPlanarFaceLoops2D(
         const vStart = vertexById.get(isRev ? edge.vertices[1] : edge.vertices[0]);
         const vEnd = vertexById.get(isRev ? edge.vertices[0] : edge.vertices[1]);
         if (!vStart || !vEnd) continue;
-        const p0 = to2(xform([vStart.point[0], vStart.point[1], vStart.point[2]]));
-        const p1 = to2(xform([vEnd.point[0], vEnd.point[1], vEnd.point[2]]));
+        const p0 = cppToPlane2D(cppXform([vStart.point[0], vStart.point[1], vStart.point[2]], scope, inWorldSpace), sp, yAxis);
+        const p1 = cppToPlane2D(cppXform([vEnd.point[0], vEnd.point[1], vEnd.point[2]], scope, inWorldSpace), sp, yAxis);
         if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) > 1e-8) {
           segs.push({ kind: 'line', start: p0, end: p1 });
         }
       }
     }
     if (segs.length === 0) continue;
-    const oriented = signedLoopArea2D(segs) < 0 ? reverseClosedLoopSegments2D(segs) : segs;
+    const oriented = cppSignedLoopArea2D(segs) < 0 ? reverseClosedLoopSegments2D(segs) : segs;
     if (loop.kind === 'inner') {
       holes.push(oriented);
     } else if (!outer) {

@@ -110,6 +110,18 @@ function translatePerFaceError(cause: unknown, fail: Tools['fail']): never {
  * Evaluate generalized per-face Shell (`shell-walls` with `open: string[]` or `join`).
  * Retains certified cardinal box exactness for moved boxes and exact closed-form mass for revolved parts.
  */
+const pfsLookupWall = (walls: Readonly<Record<string, number>>, faceName: string): number | undefined => {
+  if (walls[faceName] !== undefined) return walls[faceName];
+  return walls[faceName.replace(/#\d+$/, '')];
+};
+
+const pfsMapInnerFace = (at: string, bottomTag: string, topTag: string, n: string): string => {
+  const stripped = n.replace(/#\d+$/, '');
+  if (stripped === bottomTag || n === bottomTag) return `${at}.floor`;
+  if (stripped === topTag || n === topTag) return `${at}.ceiling`;
+  return `${at}.in.${stripped}`;
+};
+
 function tryFinishedHistoryPerFaceShell(
   part: Part,
   worldBrep: Brep,
@@ -129,16 +141,11 @@ function tryFinishedHistoryPerFaceShell(
   const wallValues = Object.values(walls);
   if (!wallValues.length) return null;
   const fallbackT = Math.min(...wallValues);
-  const lookupWall = (faceName: string): number | undefined => {
-    if (walls[faceName] !== undefined) return walls[faceName];
-    const stripped = faceName.replace(/#\d+$/, '');
-    return walls[stripped];
-  };
 
   const baseWalls: Record<string, number> = {};
   for (const g of baseGroups) {
     if (openSet.has(g.name)) continue;
-    const w = lookupWall(g.name) ?? (g.faces[0]?.name ? lookupWall(g.faces[0].name) : undefined) ?? fallbackT;
+    const w = pfsLookupWall(walls, g.name) ?? (g.faces[0]?.name ? pfsLookupWall(walls, g.faces[0].name) : undefined) ?? fallbackT;
     baseWalls[g.name] = w;
   }
 
@@ -169,12 +176,6 @@ function tryFinishedHistoryPerFaceShell(
   if (!built) return null;
 
   let hollowPart: Part = { solid: { kind: 'brep', brep: built.hollowBrep } };
-  const mapInnerFace = (n: string): string => {
-    const stripped = n.replace(/#\d+$/, '');
-    if (stripped === built.bottomTag || n === built.bottomTag) return `${at}.floor`;
-    if (stripped === built.topTag || n === built.topTag) return `${at}.ceiling`;
-    return `${at}.in.${stripped}`;
-  };
 
   for (const fin of finishes) {
     const jobs = new Map<number, string[]>();
@@ -184,7 +185,7 @@ function tryFinishedHistoryPerFaceShell(
       const innerR = fin.size - tEdge;
       if (!(innerR > 1e-9)) continue;
       const key = Math.round(innerR * 1e9) / 1e9;
-      const mappedEdge = [mapInnerFace(pA), mapInnerFace(pB)].sort().join('|');
+      const mappedEdge = [pfsMapInnerFace(at, built.bottomTag, built.topTag, pA), pfsMapInnerFace(at, built.bottomTag, built.topTag, pB)].sort().join('|');
       jobs.set(key, [...(jobs.get(key) ?? []), mappedEdge]);
     }
     let jobIdx = 0;

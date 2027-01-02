@@ -657,6 +657,21 @@ function pickPrimaryCylFace(faces: readonly SliceBody['mesh']['faces'][number][]
   return [...byBase.entries()].sort((a, b) => (b[1].r - a[1].r) || (b[1].area - a[1].area) || (a[0] < b[0] ? -1 : 1))[0][1].name;
 }
 
+function dhbBuildUniqueMap(pool: readonly SliceBody['mesh']['faces'][number][]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const f of pool) {
+    const b = f.name!.replace(/#\d+$/, '');
+    if (!map.has(b)) map.set(b, f.name!);
+  }
+  return map;
+}
+
+function dhbSingleFromMap(map: ReadonlyMap<string, string>): string | undefined {
+  if (map.size === 1) return [...map.values()][0];
+  const named = [...map.entries()].filter(([base]) => /\.bore$/.test(base));
+  return named.length === 1 ? named[0][1] : undefined;
+}
+
 function cylinderUnitAxis(f: SliceBody['mesh']['faces'][number]): [number, number, number] | null {
   if (f.exact?.kind !== 'cylinder') return null;
   const a = f.exact.a;
@@ -680,23 +695,8 @@ function resolveBoreFaceName(body: SliceBody, faceOptRaw: string | undefined, ta
         return ax !== null && Math.abs(ax[0] * primaryAxis[0] + ax[1] * primaryAxis[1] + ax[2] * primaryAxis[2]) >= 0.99;
       })
     : bores;
-  const buildUniqueMap = (pool: readonly SliceBody['mesh']['faces'][number][]) => {
-    const map = new Map<string, string>();
-    for (const f of pool) {
-      const b = f.name!.replace(/#\d+$/, '');
-      if (!map.has(b)) map.set(b, f.name!);
-    }
-    return map;
-  };
-  const uniqueBores = buildUniqueMap(bores);
-  const axialUniqueBores = buildUniqueMap(axialBores);
-  const singleFromMap = (map: ReadonlyMap<string, string>): string | undefined => {
-    if (map.size === 1) return [...map.values()][0];
-    const named = [...map.entries()].filter(([base]) => /\.bore$/.test(base));
-    return named.length === 1 ? named[0][1] : undefined;
-  };
-  const singleAxialBore = (): string | undefined => singleFromMap(axialUniqueBores);
-  const singleAnyBore = (): string | undefined => singleFromMap(uniqueBores);
+  const uniqueBores = dhbBuildUniqueMap(bores);
+  const axialUniqueBores = dhbBuildUniqueMap(axialBores);
 
   if (faceOptRaw !== undefined) {
     const req = unquote(faceOptRaw), reqLow = req.toLowerCase();
@@ -708,17 +708,17 @@ function resolveBoreFaceName(body: SliceBody, faceOptRaw: string | undefined, ta
       const bySuffix = pool.filter((f) => { const s = f.name!.replace(/^n\d+\./, ''); return s === reqSuffix || s.replace(/#\d+$/, '') === reqBaseSuffix; });
       if (new Set(bySuffix.map((f) => f.name!.replace(/#\d+$/, ''))).size === 1) return bySuffix[0].name!;
     }
-    if (reqLow === 'bore') { const sb = singleAxialBore() ?? singleAnyBore(); if (sb) return sb; }
-    if (reqLow === 'curved') { const sb = singleAxialBore(); if (sb) return sb; }
+    if (reqLow === 'bore') { const sb = dhbSingleFromMap(axialUniqueBores) ?? dhbSingleFromMap(uniqueBores); if (sb) return sb; }
+    if (reqLow === 'curved') { const sb = dhbSingleFromMap(axialUniqueBores); if (sb) return sb; }
     if ((reqLow === 'curved' || reqLow === 'outer' || reqLow === 'shaft') && primaryExtName) return primaryExtName;
-    if (reqLow === 'curved') { const sb = singleAnyBore(); if (sb) return sb; }
+    if (reqLow === 'curved') { const sb = dhbSingleFromMap(uniqueBores); if (sb) return sb; }
     throw new Error(`keyway could not find cylindrical bore or shaft face "${req}" on "${targetId}"`);
   }
-  const sb = singleAxialBore();
+  const sb = dhbSingleFromMap(axialUniqueBores);
   if (sb) return sb;
   if (axialUniqueBores.size > 1) throw new Error(`keyway target "${targetId}" has ${axialUniqueBores.size} bores; specify face="<boreFaceName>" (${[...axialUniqueBores.keys()].join(', ')})`);
   if (primaryExtName) return primaryExtName;
-  const fallbackBore = singleAnyBore();
+  const fallbackBore = dhbSingleFromMap(uniqueBores);
   if (fallbackBore) return fallbackBore;
   if (uniqueBores.size > 1) throw new Error(`keyway target "${targetId}" has ${uniqueBores.size} bores; specify face="<boreFaceName>" (${[...uniqueBores.keys()].join(', ')})`);
   throw new Error(`keyway target "${targetId}" has no cylindrical bore or shaft face`);

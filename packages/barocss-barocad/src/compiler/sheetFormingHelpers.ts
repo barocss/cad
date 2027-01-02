@@ -383,6 +383,27 @@ export function enclosureUVToSheetSkinUV(
  * Generates deterministic interior sheet-skin `(u, v)` candidates ranked by boundary/cutout clearance
  * so auto-centered forming features (`at=` omitted) avoid central louver/cutout openings (#6471).
  */
+const sfhVertIdOf = (uniqueVerts: (readonly [number, number])[], p: readonly [number, number]): number => {
+  for (let vi = 0; vi < uniqueVerts.length; vi++) {
+    const q = uniqueVerts[vi];
+    if ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) <= 1e-10) return vi;
+  }
+  uniqueVerts.push(p);
+  return uniqueVerts.length - 1;
+};
+
+const sfhClearanceOf = (boundarySegs: readonly { a: readonly [number, number]; b: readonly [number, number] }[], pt: readonly [number, number]): number => {
+  let best = Infinity;
+  for (const seg of boundarySegs) {
+    const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1];
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 1e-12 ? clamp(((pt[0] - seg.a[0]) * dx + (pt[1] - seg.a[1]) * dy) / l2, 0, 1) : 0;
+    const d = Math.hypot(pt[0] - (seg.a[0] + t * dx), pt[1] - (seg.a[1] + t * dy));
+    if (d < best) best = d;
+  }
+  return best;
+};
+
 export function sheetFaceCandidateInteriorUVs(
   body: SliceBody,
   faceIdx: number,
@@ -397,17 +418,9 @@ export function sheetFaceCandidateInteriorUVs(
 
   // Identify boundary segments of `faceIdx`'s 2D triangulation via Euclidean distance welding (zero cell-boundary splits).
   const uniqueVerts: (readonly [number, number])[] = [];
-  const vertIdOf = (p: readonly [number, number]): number => {
-    for (let vi = 0; vi < uniqueVerts.length; vi++) {
-      const q = uniqueVerts[vi];
-      if ((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) <= 1e-10) return vi;
-    }
-    uniqueVerts.push(p);
-    return uniqueVerts.length - 1;
-  };
   const edgeCounts = new Map<string, { a: readonly [number, number]; b: readonly [number, number]; count: number }>();
   for (const [a, b, c] of mesh.tris) {
-    const va = vertIdOf(a), vb = vertIdOf(b), vc = vertIdOf(c);
+    const va = sfhVertIdOf(uniqueVerts, a), vb = sfhVertIdOf(uniqueVerts, b), vc = sfhVertIdOf(uniqueVerts, c);
     for (const [i0, i1, p0, p1] of [[va, vb, a, b], [vb, vc, b, c], [vc, va, c, a]] as const) {
       if (i0 === i1) continue;
       const ek = i0 < i1 ? `${i0}:${i1}` : `${i1}:${i0}`;
@@ -418,18 +431,6 @@ export function sheetFaceCandidateInteriorUVs(
   }
   const boundarySegs = [...edgeCounts.values()].filter((e) => e.count === 1);
   if (boundarySegs.length === 0) return [];
-
-  const clearanceOf = (pt: readonly [number, number]): number => {
-    let best = Infinity;
-    for (const seg of boundarySegs) {
-      const dx = seg.b[0] - seg.a[0], dy = seg.b[1] - seg.a[1];
-      const l2 = dx * dx + dy * dy;
-      const t = l2 > 1e-12 ? clamp(((pt[0] - seg.a[0]) * dx + (pt[1] - seg.a[1]) * dy) / l2, 0, 1) : 0;
-      const d = Math.hypot(pt[0] - (seg.a[0] + t * dx), pt[1] - (seg.a[1] + t * dy));
-      if (d < best) best = d;
-    }
-    return best;
-  };
 
   const rawPts: [number, number][] = [];
   const gridN = 9;
@@ -447,7 +448,7 @@ export function sheetFaceCandidateInteriorUVs(
   const scored: { uv: [number, number]; clearance: number; centerDist: number }[] = [];
   for (const uv of rawPts) {
     if (!mesh.tris.some((tri) => pointInTri2D(uv, tri, 1e-5))) continue;
-    const clearance = clearanceOf(uv);
+    const clearance = sfhClearanceOf(boundarySegs, uv);
     if (!(clearance > 0.5)) continue;
     const centerDist = Math.hypot(uv[0] - centerUV[0], uv[1] - centerUV[1]);
     if (centerDist <= 1e-3) continue;

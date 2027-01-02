@@ -332,11 +332,11 @@ export function tryEmitSheetAndFrameExtStatement(
     const resolvedFace = resolveSheetSkinSemanticFace(slice.body, kv.face ?? 'top', targetId, 'sheet_dimple');
     const face = resolvedFace.name;
     const center = parseCenter2D(kv.at, env, resolvedFace.centerUV, 'sheet_dimple at');
-    const makeDimpleNode = (c: [number, number]): ModelNode => ({
+    const baseDimpleNode: Extract<ModelNode, { kind: 'sheet-dimple' }> = {
       kind: 'sheet-dimple',
       parent: { node: target.nodeIdx, side: target.side ?? 'solid' },
       face,
-      center: c,
+      center,
       ...(shape !== undefined ? { shape } : {}),
       size,
       ...(length !== undefined ? { length } : {}),
@@ -345,14 +345,14 @@ export function tryEmitSheetAndFrameExtStatement(
       ...(holeDiameter !== undefined ? { holeDiameter } : {}),
       ...(angle !== undefined ? { angle } : {}),
       ...(direction !== undefined ? { direction } : {}),
-    });
-    let chosenNode = makeDimpleNode(center);
+    };
+    let chosenNode: Extract<ModelNode, { kind: 'sheet-dimple' }> = baseDimpleNode;
     if (kv.at === undefined) {
       const probe = ctx.tryExtraNodeSlice(chosenNode);
       if (!probe.ok) {
         let placed = false;
         for (const candUV of sheetFaceCandidateInteriorUVs(slice.body, resolvedFace.faceIdx, resolvedFace.centerUV)) {
-          const candNode = makeDimpleNode(candUV);
+          const candNode: Extract<ModelNode, { kind: 'sheet-dimple' }> = { ...baseDimpleNode, center: candUV };
           if (ctx.tryExtraNodeSlice(candNode).ok) {
             chosenNode = candNode;
             placed = true;

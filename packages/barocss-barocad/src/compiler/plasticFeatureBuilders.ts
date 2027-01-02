@@ -100,6 +100,8 @@ interface ResolvedPlanarFace {
   readonly centroid: readonly [number, number, number];
 }
 
+const pfbStructKey = (nm: string): string => nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+
 function resolvePlanarFace(
   body: SliceBody,
   faceOptRaw: string | undefined,
@@ -115,13 +117,12 @@ function resolvePlanarFace(
   if (!dirVec) {
     let matchIdx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === rawToken);
     if (matchIdx < 0) {
-      const structKey = (nm: string): string => nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
-      const targetKey = structKey(rawToken);
+      const targetKey = pfbStructKey(rawToken);
       const uniqueBases = new Map<string, number>();
       for (let idx = 0; idx < body.mesh.faces.length; idx++) {
         const f = body.mesh.faces[idx];
         if (f.kind !== 'plane' || !f.normal || !f.name) continue;
-        if (structKey(f.name) === targetKey) {
+        if (pfbStructKey(f.name) === targetKey) {
           const base = f.name.replace(/#\d+$/, '');
           if (!uniqueBases.has(base)) uniqueBases.set(base, idx);
         }
@@ -727,9 +728,9 @@ export function tryEmitPlasticFeatureStatement(
     const uv: [number, number] = !parsedAt.hasZ && Math.abs(face.normal[2]) < 0.99
       ? [parsedAt.pt[0], parsedAt.pt[1]]
       : projectWorldToEnclosureUV(parsedAt.pt, face.normal);
-    const makeBossNode = (parentNodeIdx: number): Extract<ModelNode, { kind: 'mounting-boss' }> => ({
+    const baseBossNode: Extract<ModelNode, { kind: 'mounting-boss' }> = {
       kind: 'mounting-boss',
-      parent: { node: parentNodeIdx, side: 'solid' },
+      parent: { node: target.nodeIdx, side: 'solid' },
       face: face.name,
       center: uv,
       outerDiameter: od,
@@ -741,10 +742,10 @@ export function tryEmitPlasticFeatureStatement(
       ...(ribCount > 0 && ribThickness !== undefined ? { ribThickness } : {}),
       ...(ribCount > 0 && ribHeight !== undefined ? { ribHeight } : {}),
       ...(ribCount > 0 && ribLength !== undefined ? { ribLength } : {}),
-    });
+    };
     const finalIdx = styleRaw === 'corner'
-      ? emitCornerBossBridgesAndBore(ctx, target.nodeIdx, makeBossNode, ribCount, slice.body, face, uv, od / 2, h, holeD, holeDepth)
-      : ctx.pushNode(makeBossNode(target.nodeIdx));
+      ? emitCornerBossBridgesAndBore(ctx, target.nodeIdx, (p) => ({ ...baseBossNode, parent: { node: p, side: 'solid' } }), ribCount, slice.body, face, uv, od / 2, h, holeD, holeDepth)
+      : ctx.pushNode(baseBossNode);
     finalizePlasticModifier(localBodies, targetId, aliasId, target, finalIdx);
     return true;
   }
