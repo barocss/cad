@@ -100,6 +100,8 @@ interface ResolvedPlanarFace {
   readonly centroid: readonly [number, number, number];
 }
 
+const pfbStructKey = (nm: string): string => nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
+
 function resolvePlanarFace(
   body: SliceBody,
   faceOptRaw: string | undefined,
@@ -115,13 +117,12 @@ function resolvePlanarFace(
   if (!dirVec) {
     let matchIdx = body.mesh.faces.findIndex((f) => f.kind === 'plane' && f.normal && f.name === rawToken);
     if (matchIdx < 0) {
-      const structKey = (nm: string): string => nm.replace(/\bn\d+(?=(?:_p\d+)?\.)/g, 'n*');
-      const targetKey = structKey(rawToken);
+      const targetKey = pfbStructKey(rawToken);
       const uniqueBases = new Map<string, number>();
       for (let idx = 0; idx < body.mesh.faces.length; idx++) {
         const f = body.mesh.faces[idx];
         if (f.kind !== 'plane' || !f.normal || !f.name) continue;
-        if (structKey(f.name) === targetKey) {
+        if (pfbStructKey(f.name) === targetKey) {
           const base = f.name.replace(/#\d+$/, '');
           if (!uniqueBases.has(base)) uniqueBases.set(base, idx);
         }
@@ -180,20 +181,13 @@ function projectWorldToEnclosureUV(
   world: readonly [number, number, number],
   normal: readonly [number, number, number],
 ): [number, number] {
-  const ax = Math.abs(normal[0]);
-  const ay = Math.abs(normal[1]);
-  const az = Math.abs(normal[2]);
+  const [ax, ay, az] = [Math.abs(normal[0]), Math.abs(normal[1]), Math.abs(normal[2])];
   if (az >= 1 - 1e-6) return [world[0], world[1]];
   if (ax >= 1 - 1e-6) return [world[1], world[2]];
   if (ay >= 1 - 1e-6) return [world[0], world[2]];
   const h = Math.hypot(normal[0], normal[1]);
   const uAxis: [number, number, number] = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-  const vAxis: [number, number, number] = [
-    normal[1] * uAxis[2] - normal[2] * uAxis[1],
-    normal[2] * uAxis[0] - normal[0] * uAxis[2],
-    normal[0] * uAxis[1] - normal[1] * uAxis[0],
-  ];
-  return [dot3(world, uAxis), dot3(world, vAxis)];
+  return [dot3(world, uAxis), dot3(world, cross3(normal, uAxis))];
 }
 
 function computeEnclosureFaceBasis(normal: readonly [number, number, number]): {
@@ -201,28 +195,11 @@ function computeEnclosureFaceBasis(normal: readonly [number, number, number]): {
   vAxis: [number, number, number];
   vSign: 1 | -1;
 } {
-  const ax = Math.abs(normal[0]);
-  const ay = Math.abs(normal[1]);
-  const az = Math.abs(normal[2]);
-  let uAxis: [number, number, number];
-  let vAxis: [number, number, number];
-  if (az >= 1 - 1e-6) {
-    uAxis = [1, 0, 0];
-    vAxis = [0, 1, 0];
-  } else if (ax >= 1 - 1e-6) {
-    uAxis = [0, 1, 0];
-    vAxis = [0, 0, 1];
-  } else if (ay >= 1 - 1e-6) {
-    uAxis = [1, 0, 0];
-    vAxis = [0, 0, 1];
-  } else {
-    const h = Math.hypot(normal[0], normal[1]);
-    uAxis = h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
-    vAxis = normalize3(cross3(normal, uAxis));
-  }
-  const basisY = cross3(normal, uAxis);
-  const vSign: 1 | -1 = dot3(vAxis, basisY) >= 0 ? 1 : -1;
-  return { uAxis, vAxis, vSign };
+  const [ax, ay, az] = [Math.abs(normal[0]), Math.abs(normal[1]), Math.abs(normal[2])];
+  const h = Math.hypot(normal[0], normal[1]);
+  const uAxis: [number, number, number] = az >= 1 - 1e-6 ? [1, 0, 0] : ax >= 1 - 1e-6 ? [0, 1, 0] : ay >= 1 - 1e-6 ? [1, 0, 0] : h > 1e-9 ? [-normal[1] / h, normal[0] / h, 0] : [1, 0, 0];
+  const vAxis: [number, number, number] = az >= 1 - 1e-6 ? [0, 1, 0] : (ax >= 1 - 1e-6 || ay >= 1 - 1e-6) ? [0, 0, 1] : normalize3(cross3(normal, uAxis));
+  return { uAxis, vAxis, vSign: dot3(vAxis, cross3(normal, uAxis)) >= 0 ? 1 : -1 };
 }
 
 function computeFaceAndBodyUVBounds(
@@ -278,9 +255,29 @@ function ensureCCW2D(pts: [number, number][]): [number, number][] {
   return area2 < 0 ? [...pts].reverse() : pts;
 }
 
+type CornerLoopSegment = Extract<ModelNode, { kind: 'sketch'; profile: 'loop' }>['segments'][number];
+
+function pfbPushExtrudedPoly(
+  ctx: SliceEvaluatorContext,
+  bridgePlane: { origin: [number, number, number]; normal: [number, number, number]; xAxis: [number, number, number] },
+  vSign: 1 | -1,
+  totalH: number,
+  ptsUV: [number, number][],
+): number {
+  const skIdx = ctx.pushNode({
+    kind: 'sketch',
+    profile: 'polygon',
+    points: ensureCCW2D(ptsUV.map(([u, v]) => [u, v * vSign] as [number, number])),
+    plane: bridgePlane,
+  });
+  return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
+}
+
 function emitCornerBossBridgesAndBore(
   ctx: SliceEvaluatorContext,
-  bossIdx: number,
+  targetNodeIdx: number,
+  makeBossNode: (parentNodeIdx: number) => Extract<ModelNode, { kind: 'mounting-boss' }>,
+  ribCount: number,
   body: SliceBody,
   face: ResolvedPlanarFace,
   uv: readonly [number, number],
@@ -317,6 +314,8 @@ function emitCornerBossBridgesAndBore(
   const endV = wallV + dirV * overlapV;
   const endDu = dirU * (endU - bx);
   const endDv = dirV * (endV - by);
+  const wallDu = dirU * (wallU - bx);
+  const wallDv = dirV * (wallV - by);
 
   const n = face.normal;
   const faceN = dot3(face.centroid, n);
@@ -332,53 +331,129 @@ function emitCornerBossBridgesAndBore(
   };
 
   const toSk = (u: number, v: number): [number, number] => [u, v * vSign];
-  const pushExtrudedPoly = (ptsUV: [number, number][]): number => {
+
+  const effEndU = endDu >= outerRadius
+    ? endU
+    : (dirU > 0
+        ? Math.min(bounds.bodyMaxU - Math.min(0.05, Math.max(0, wallGapU * 0.5)), bx + outerRadius)
+        : Math.max(bounds.bodyMinU + Math.min(0.05, Math.max(0, wallGapU * 0.5)), bx - outerRadius));
+  const effEndV = endDv >= outerRadius
+    ? endV
+    : (dirV > 0
+        ? Math.min(bounds.bodyMaxV - Math.min(0.05, Math.max(0, wallGapV * 0.5)), by + outerRadius)
+        : Math.max(bounds.bodyMinV + Math.min(0.05, Math.max(0, wallGapV * 0.5)), by - outerRadius));
+  const effEndDu = dirU * (effEndU - bx);
+  const effEndDv = dirV * (effEndV - by);
+
+  let currentIdx: number;
+  // #6462: When ribCount === 0 and the corner web covers the full boss radius toward both walls,
+  // emit a single unified 2D loop (exact 90° quarter-circle outer arc + embedded wall webs) so no
+  // standalone cylinder ever touches an inner wall or bridge along a non-manifold tangent line.
+  if (ribCount === 0 && effEndDu >= outerRadius - 1e-6 && effEndDv >= outerRadius - 1e-6) {
+    const hasOpenCornerNotch = wallDu > outerRadius + 1e-3 && wallDv > outerRadius + 1e-3;
+    const rawPolyUV: [number, number][] = hasOpenCornerNotch
+      ? [
+          [bx - dirU * outerRadius, by],
+          [bx - dirU * outerRadius, effEndV],
+          [bx + dirU * outerRadius, effEndV],
+          [bx + dirU * outerRadius, by + dirV * outerRadius],
+          [effEndU, by + dirV * outerRadius],
+          [effEndU, by - dirV * outerRadius],
+          [bx, by - dirV * outerRadius],
+        ]
+      : [
+          [bx - dirU * outerRadius, by],
+          [bx - dirU * outerRadius, effEndV],
+          [effEndU, effEndV],
+          [effEndU, by - dirV * outerRadius],
+          [bx, by - dirV * outerRadius],
+        ];
+    const cSk = toSk(bx, by);
+    const midSk = toSk(
+      bx - dirU * outerRadius * Math.SQRT1_2,
+      by - dirV * outerRadius * Math.SQRT1_2,
+    );
+    let polySk = rawPolyUV.map(([u, v]) => toSk(u, v));
+    const lastSk = polySk[polySk.length - 1];
+    const arcCross = (lastSk[0] - cSk[0]) * (midSk[1] - cSk[1]) - (lastSk[1] - cSk[1]) * (midSk[0] - cSk[0]);
+    if (arcCross < 0) {
+      polySk = [...polySk].reverse();
+    }
+    const segments: CornerLoopSegment[] = [];
+    for (let k = 0; k < polySk.length - 1; k++) {
+      segments.push({ kind: 'line', start: polySk[k], end: polySk[k + 1] });
+    }
+    segments.push({
+      kind: 'arc',
+      start: polySk[polySk.length - 1],
+      end: polySk[0],
+      center: cSk,
+      direction: 'ccw',
+    });
     const skIdx = ctx.pushNode({
       kind: 'sketch',
-      profile: 'polygon',
-      points: ensureCCW2D(ptsUV.map(([u, v]) => toSk(u, v))),
+      profile: 'loop',
+      segments,
       plane: bridgePlane,
     });
-    return ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
-  };
-
-  let currentIdx = bossIdx;
-  if (endDu > outerRadius + 1e-4 && endDv > outerRadius + 1e-4) {
-    // Single self-overlap-free L-shaped corner bridge uniting both wall webs cleanly.
-    const lPolyUV: [number, number][] = [
-      [bx - dirU * outerRadius, by],
-      [bx - dirU * outerRadius, endV],
-      [bx + dirU * outerRadius, endV],
-      [bx + dirU * outerRadius, by + dirV * outerRadius],
-      [endU, by + dirV * outerRadius],
-      [endU, by - dirV * outerRadius],
-      [bx, by - dirV * outerRadius],
-      [bx, by],
-    ];
-    const bridgeIdx = pushExtrudedPoly(lPolyUV);
-    currentIdx = pushUnion(ctx, currentIdx, bridgeIdx);
+    const cornerBossSolidIdx = ctx.pushNode({ kind: 'extrude', sketch: skIdx, height: totalH });
+    currentIdx = pushUnion(ctx, targetNodeIdx, cornerBossSolidIdx);
   } else {
-    if (endDu > 1e-4) {
-      const uMin = Math.min(bx, endU);
-      const uMax = Math.max(bx, endU);
-      const bridgeUIdx = pushExtrudedPoly([
-        [uMin, by - outerRadius],
-        [uMax, by - outerRadius],
-        [uMax, by + outerRadius],
-        [uMin, by + outerRadius],
-      ]);
-      currentIdx = pushUnion(ctx, currentIdx, bridgeUIdx);
-    }
-    if (endDv > 1e-4) {
-      const vMin = Math.min(by, endV);
-      const vMax = Math.max(by, endV);
-      const bridgeVIdx = pushExtrudedPoly([
-        [bx - outerRadius, vMin],
-        [bx + outerRadius, vMin],
-        [bx + outerRadius, vMax],
-        [bx - outerRadius, vMax],
-      ]);
-      currentIdx = pushUnion(ctx, currentIdx, bridgeVIdx);
+    // Detached/ribbed or narrow-wall fallback: union wall bridge(s) BEFORE mounting-boss when tangent to walls.
+    const tangentToWall = wallDu <= outerRadius + 1e-3 || wallDv <= outerRadius + 1e-3;
+    const pushBridgesOnto = (baseIdx: number): number => {
+      let accIdx = baseIdx;
+      if (endDu > outerRadius + 1e-4 && endDv > outerRadius + 1e-4) {
+        const lPolyUV: [number, number][] = tangentToWall
+          ? [
+              [bx - dirU * outerRadius, by],
+              [bx - dirU * outerRadius, endV],
+              [endU, endV],
+              [endU, by - dirV * outerRadius],
+              [bx, by - dirV * outerRadius],
+              [bx, by],
+            ]
+          : [
+              [bx - dirU * outerRadius, by],
+              [bx - dirU * outerRadius, endV],
+              [bx + dirU * outerRadius, endV],
+              [bx + dirU * outerRadius, by + dirV * outerRadius],
+              [endU, by + dirV * outerRadius],
+              [endU, by - dirV * outerRadius],
+              [bx, by - dirV * outerRadius],
+              [bx, by],
+            ];
+        accIdx = pushUnion(ctx, accIdx, pfbPushExtrudedPoly(ctx, bridgePlane, vSign, totalH, lPolyUV));
+      } else {
+        if (endDu > 1e-4) {
+          const uMin = Math.min(bx, endU);
+          const uMax = Math.max(bx, endU);
+          accIdx = pushUnion(ctx, accIdx, pfbPushExtrudedPoly(ctx, bridgePlane, vSign, totalH, [
+            [uMin, by - outerRadius],
+            [uMax, by - outerRadius],
+            [uMax, by + outerRadius],
+            [uMin, by + outerRadius],
+          ]));
+        }
+        if (endDv > 1e-4) {
+          const vMin = Math.min(by, endV);
+          const vMax = Math.max(by, endV);
+          accIdx = pushUnion(ctx, accIdx, pfbPushExtrudedPoly(ctx, bridgePlane, vSign, totalH, [
+            [bx - outerRadius, vMin],
+            [bx + outerRadius, vMin],
+            [bx + outerRadius, vMax],
+            [bx - outerRadius, vMax],
+          ]));
+        }
+      }
+      return accIdx;
+    };
+    if (tangentToWall) {
+      const bridgedTargetIdx = pushBridgesOnto(targetNodeIdx);
+      currentIdx = ctx.pushNode(makeBossNode(bridgedTargetIdx));
+    } else {
+      const bossIdx = ctx.pushNode(makeBossNode(targetNodeIdx));
+      currentIdx = pushBridgesOnto(bossIdx);
     }
   }
 
@@ -660,7 +735,7 @@ export function tryEmitPlasticFeatureStatement(
     const uv: [number, number] = !parsedAt.hasZ && Math.abs(face.normal[2]) < 0.99
       ? [parsedAt.pt[0], parsedAt.pt[1]]
       : projectWorldToEnclosureUV(parsedAt.pt, face.normal);
-    const bossNode: Extract<ModelNode, { kind: 'mounting-boss' }> = {
+    const baseBossNode: Extract<ModelNode, { kind: 'mounting-boss' }> = {
       kind: 'mounting-boss',
       parent: { node: target.nodeIdx, side: 'solid' },
       face: face.name,
@@ -675,10 +750,9 @@ export function tryEmitPlasticFeatureStatement(
       ...(ribCount > 0 && ribHeight !== undefined ? { ribHeight } : {}),
       ...(ribCount > 0 && ribLength !== undefined ? { ribLength } : {}),
     };
-    const bossIdx = ctx.pushNode(bossNode);
     const finalIdx = styleRaw === 'corner'
-      ? emitCornerBossBridgesAndBore(ctx, bossIdx, slice.body, face, uv, od / 2, h, holeD, holeDepth)
-      : bossIdx;
+      ? emitCornerBossBridgesAndBore(ctx, target.nodeIdx, (p) => ({ ...baseBossNode, parent: { node: p, side: 'solid' } }), ribCount, slice.body, face, uv, od / 2, h, holeD, holeDepth)
+      : ctx.pushNode(baseBossNode);
     finalizePlasticModifier(localBodies, targetId, aliasId, target, finalIdx);
     return true;
   }

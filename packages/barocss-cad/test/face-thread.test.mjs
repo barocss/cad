@@ -166,3 +166,62 @@ test('face thread: refused with the reason', () => {
   const keyed = [...shaft(), { id: 'ks', kind: 'sketch', profile: 'rectangle', min: [-1, 2.5], max: [1, 4] }, { id: 'ke', kind: 'extrude', sketch: 'ks', height: 8, from: 20 }, { id: 'u', kind: 'union', target: 'sh', tool: 'ke' }, { id: 'th', kind: 'face-thread', target: 'u', face: 'sh.side0', pitch: 1, length: 12 }];
   refused(keyed, 'CAPABILITY', /\[FACE_THREAD_FACE\] sh\.side0 is not a whole round face/);
 });
+
+test('face thread: hollow tubes & eccentric-bore shafts preserve inner bore with exact volume conservation (#6498)', () => {
+  // 1. Thick-walled hollow tube (R=18, r_bore=8, H=20, pitch=1.5, length=12) vs solid shaft of identical outer dimensions
+  const solidFeatures = [
+    ...shaft(18, 20),
+    { id: 'th', kind: 'face-thread', target: 'sh', face: 'sh.side0', pitch: 1.5, length: 12 },
+  ];
+  const hollowFeatures = [
+    ...shaft(18, 20),
+    { id: 'bore', kind: 'hole', target: 'sh', face: 'sh.top', center: [0, 0], radius: 8 },
+    { id: 'th', kind: 'face-thread', target: 'bore', face: 'sh.side0', pitch: 1.5, length: 12 },
+  ];
+  const solidOut = outputOf(evaluateCadPart(doc(solidFeatures)), 'th');
+  const hollowOut = outputOf(evaluateCadPart(doc(hollowFeatures)), 'th');
+  assert.equal(checkBrep(hollowOut.brep, { strict: true }).valid, true);
+  assert.equal(hollowOut.brep.bodies.length, 1);
+
+  const vSolid = massPropertiesOf(solidOut).volume;
+  const vHollow = massPropertiesOf(hollowOut).volume;
+  const expectedBoreVol = Math.PI * 8 * 8 * 20;
+  near(vSolid - vHollow, expectedBoreVol, 'hollow external thread preserves exact pi*r^2*H bore volume');
+
+  // Verify inward-oriented inner cylindrical bore face (`out === -1` via analytic/sense) survives intact
+  const boreCyls = hollowOut.brep.faces.filter(f => f.analytic?.kind === 'cylinder' && Math.abs(f.analytic.radius - 8) < 1e-6);
+  assert.ok(boreCyls.length >= 1, 'expected surviving r=8 cylindrical bore face');
+  for (const bf of boreCyls) {
+    const outSign = (bf.analytic.outward ? 1 : -1) * (bf.sense === 'reversed' ? -1 : 1);
+    assert.equal(outSign, -1, 'inner bore cylinder normal must point radially inward (outSign === -1)');
+  }
+
+  // 2. Thin-margin hollow sleeve where naive core < r_bore < rMin (R=6, p=1.75 -> rMin~=4.89, core~=4.45, r_bore=4.70)
+  const thinSleeve = [
+    ...shaft(6, 24),
+    { id: 'bore', kind: 'hole', target: 'sh', face: 'sh.top', center: [0, 0], radius: 4.7 },
+    { id: 'th', kind: 'face-thread', target: 'bore', face: 'sh.side0', pitch: 1.75 },
+  ];
+  const thinSolidRef = [
+    ...shaft(6, 24),
+    { id: 'th', kind: 'face-thread', target: 'sh', face: 'sh.side0', pitch: 1.75 },
+  ];
+  const thinOut = outputOf(evaluateCadPart(doc(thinSleeve)), 'th');
+  const thinRefOut = outputOf(evaluateCadPart(doc(thinSolidRef)), 'th');
+  assert.equal(checkBrep(thinOut.brep, { strict: true }).valid, true);
+  near(massPropertiesOf(thinRefOut).volume - massPropertiesOf(thinOut).volume, Math.PI * 4.7 * 4.7 * 24, 'thin-margin hollow sleeve bore conservation');
+
+  // 3. Eccentric parallel inner bore (`center=[2, 0]`, `radius=2.5` -> max reach `4.5 < rMin=4.89` succeeds; `center=[2.5, 0]`, `radius=2.5` -> reach `5.0 > rMin` refuses THREAD_WALL_BREAKTHROUGH)
+  const eccOk = outputOf(evaluateCadPart(doc([
+    ...shaft(6, 20),
+    { id: 'eb', kind: 'hole', target: 'sh', face: 'sh.top', center: [2, 0], radius: 2.5 },
+    { id: 'th', kind: 'face-thread', target: 'eb', face: 'sh.side0', pitch: 1.75, length: 12 },
+  ])), 'th');
+  assert.equal(checkBrep(eccOk.brep, { strict: true }).valid, true);
+
+  refused([
+    ...shaft(6, 20),
+    { id: 'eb_bad', kind: 'hole', target: 'sh', face: 'sh.top', center: [2.7, 0], radius: 2.5 },
+    { id: 'th', kind: 'face-thread', target: 'eb_bad', face: 'sh.side0', pitch: 1.75, length: 12 },
+  ], 'GEOMETRY', /\[THREAD_WALL_BREAKTHROUGH\]/);
+});
