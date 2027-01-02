@@ -187,3 +187,13 @@ export {
   type LintOptions,
   type LintResult,
 } from './parser/lint.js';
+export {
+  preflightScript,
+  repairScript,
+  type AppliedRepair,
+  type PreflightOptions,
+  type PreflightResult,
+  type RepairKind,
+  type RepairOptions,
+  type RepairResult,
+} from './parser/repair.js';
