@@ -1,12 +1,15 @@
 import { unwrapTransformNodeIndex, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { lookupTargetBodyId } from '../compiler/instancePrefixRemap.js';
-import { composePlacementSuffix, fmtNum, numDim, transformSuffix } from './transformFolding.js';
+import { composeAffine } from '../compiler/parseHelpers.js';
+import { relativeTransformSuffix } from './decompilerSharedHelpers.js';
+import { composePlacementSuffix, fmtNum, numDim } from './transformFolding.js';
 
 interface MechanicalDecompileContext {
   readonly doc: StudioDoc;
   readonly params: Readonly<Record<string, number>>;
   readonly bodyIdOfNode: Map<number, string>;
   readonly foldTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
+  readonly peekTransformChain: (idx: number) => { terminalIdx: number; rot: [number, number, number]; at: [number, number, number] };
   readonly lookSuffixFor: (idx: number) => { id: string; suffix: string };
 }
 
@@ -20,7 +23,32 @@ export function tryDecompileMechanicalNode(
   ctx: MechanicalDecompileContext,
   lines: string[],
 ): boolean {
-  const { doc, params, bodyIdOfNode, foldTransformChain, lookSuffixFor } = ctx;
+  const { doc, params, bodyIdOfNode, foldTransformChain, peekTransformChain, lookSuffixFor } = ctx;
+
+  const hostRelativeSuffix = (
+    hostRefIdx: number,
+    childRot: readonly [number, number, number],
+    childAt: readonly [number, number, number],
+    hostLocalAt?: readonly [number, number, number],
+    hostLocalRot?: readonly [number, number, number],
+  ): string => {
+    const hostTf = peekTransformChain(hostRefIdx);
+    if (hostLocalAt !== undefined && hostLocalRot !== undefined) {
+      const composed = composeAffine(hostTf.rot, hostTf.at, hostLocalRot, hostLocalAt);
+      // When the recompiled host stays upright (rx === 0 && ry === 0), `rot[2]` is baked into
+      // `node.rotation` (tooth spin only, not a world frame rotation), so mated parts inherit
+      // only the net translation delta `composed.at - hostLocalAt` with zero frame rotation.
+      if (Math.abs(composed.rot[0]) < 1e-9 && Math.abs(composed.rot[1]) < 1e-9) {
+        const deltaH: [number, number, number] = [
+          composed.at[0] - hostLocalAt[0],
+          composed.at[1] - hostLocalAt[1],
+          composed.at[2] - hostLocalAt[2],
+        ];
+        return relativeTransformSuffix(childRot, childAt, [0, 0, 0], deltaH);
+      }
+    }
+    return relativeTransformSuffix(childRot, childAt, hostTf.rot, hostTf.at);
+  };
 
   if (node.kind === 'shaft') {
     const { terminalIdx, rot, at } = foldTransformChain(i);
@@ -69,10 +97,22 @@ export function tryDecompileMechanicalNode(
         ? `od=${fmtNum(row.outside)} id=${fmtNum(row.bore)} w=${fmtNum(row.width)}${row.chamfer !== undefined ? ` chamfer=${fmtNum(row.chamfer)}` : ''}`
         : `code="${node.row}"`;
     lines.push(`bearing ${id} ${specArg} shaft=${shaftId} step=${node.step} against=${node.against}${suffix}`);
-    const tfSuffix = transformSuffix(rot, at);
+    const hostTf = peekTransformChain(node.shaft);
+    const tfSuffix = relativeTransformSuffix(rot, at, hostTf.rot, hostTf.at);
     if (tfSuffix) lines.push(`transform ${id}${tfSuffix}`);
     return true;
   }
+
+  const hasMatedBevelChild = (driverIdx: number): boolean => {
+    const driverRoot = unwrapTransformNodeIndex(doc.nodes, driverIdx);
+    for (let k = driverIdx + 1; k < doc.nodes.length; k++) {
+      const candidate = doc.nodes[k];
+      if (candidate?.kind === 'bevel-gear' && !candidate.suppressed && candidate.mesh) {
+        if (unwrapTransformNodeIndex(doc.nodes, candidate.mesh.gear) === driverRoot) return true;
+      }
+    }
+    return false;
+  };
 
   if (node.kind === 'bevel-gear') {
     const { terminalIdx, rot, at } = foldTransformChain(i);
@@ -94,10 +134,37 @@ export function tryDecompileMechanicalNode(
       const mateId = lookupTargetBodyId(doc.nodes, node.mesh.gear, bodyIdOfNode);
       if (mateId) parts.push(`mate=${mateId}`);
       lines.push(`${parts.join(' ')}${suffix}`);
+      const mateRootIdx = unwrapTransformNodeIndex(doc.nodes, node.mesh.gear);
+      const mateNode = doc.nodes[mateRootIdx];
+      const mateHostTf = peekTransformChain(node.mesh.gear);
+      const mateUsedSeparateTransform =
+        mateNode?.kind === 'bevel-gear'
+        && Math.abs(mateHostTf.rot[0]) < 1e-9
+        && Math.abs(mateHostTf.rot[1]) < 1e-9
+        && Math.abs(mateHostTf.rot[2]) > 1e-9;
+      const mateLocalAt: [number, number, number] | undefined =
+        !mateUsedSeparateTransform && mateNode?.kind === 'bevel-gear'
+          ? [mateNode.center[0], mateNode.center[1], mateNode.from ?? 0]
+          : undefined;
+      const mateLocalRot: [number, number, number] | undefined =
+        !mateUsedSeparateTransform && mateNode?.kind === 'bevel-gear'
+          ? [0, 0, mateNode.rotation ?? 0]
+          : undefined;
+      const tfSuffix = hostRelativeSuffix(node.mesh.gear, rot, at, mateLocalAt, mateLocalRot);
+      if (tfSuffix) lines.push(`transform ${id}${tfSuffix}`);
     } else {
       const localAt: [number, number, number] = [node.center[0], node.center[1], node.from ?? 0];
       const localRot: [number, number, number] = [0, 0, node.rotation ?? 0];
-      lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
+      // When a driver bevel_gear has a mated bevel_gear child and carries a world pure-Z rotation,
+      // emit the rigid placement via trailing `transform` instead of baking `rot[2]` into `node.rotation`,
+      // because `node.rotation` spins tooth phase and counter-spins the mated gear's teeth.
+      if (hasMatedBevelChild(i) && Math.abs(rot[0]) < 1e-9 && Math.abs(rot[1]) < 1e-9 && Math.abs(rot[2]) > 1e-9) {
+        lines.push(`${parts.join(' ')}${composePlacementSuffix([0, 0, 0], [0, 0, 0], localRot, localAt)}${suffix}`);
+        const tfSuffix = relativeTransformSuffix(rot, at, [0, 0, 0], [0, 0, 0]);
+        if (tfSuffix) lines.push(`transform ${id}${tfSuffix}`);
+      } else {
+        lines.push(`${parts.join(' ')}${composePlacementSuffix(rot, at, localRot, localAt)}${suffix}`);
+      }
     }
     return true;
   }
@@ -153,7 +220,10 @@ export function tryDecompileMechanicalNode(
     if (node.mesh.phase !== undefined && Math.abs(node.mesh.phase) > 1e-4) {
       parts.push(`phase=${fmtNum(node.mesh.phase)}`);
     }
-    lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
+    const wheelLocalAt: [number, number, number] = [wheelNode.center[0], wheelNode.center[1], wheelNode.from ?? 0];
+    const wheelLocalRot: [number, number, number] = [0, 0, wheelNode.rotation ?? 0];
+    const tfSuffix = hostRelativeSuffix(node.mesh.gear, rot, at, wheelLocalAt, wheelLocalRot);
+    lines.push(`${parts.join(' ')}${tfSuffix}${suffix}`);
     return true;
   }
 

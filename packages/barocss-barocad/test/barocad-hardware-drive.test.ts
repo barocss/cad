@@ -4271,3 +4271,102 @@ test('#6563: keyway on stepped shaft or hub with transverse cross-pin/set-screw 
   assert.equal(vHub.ok, true, `#6563 cross-drilled hub keyway failed: ${vHub.errors.join('; ')}`);
   assert.ok((vHub.roundTripVolRelErr ?? Infinity) <= 1e-3, `expected <= 1e-3 round-trip vol err, got ${vHub.roundTripVolRelErr}`);
 });
+
+test('#6698: internal_gear defaults to anchor=center matching gear Z-origin and supports anchor=base|center|top across axes & RT', () => {
+  // 1. Exact #6698 planetary repro: gear + internal_gear at=[0,0,7] align identically on Z=[0, 14]
+  const src = [
+    'gear g1 teeth=12 module=2 h=14 bore=6 at=[0, 0, 7]',
+    'internal_gear ig1 teeth=36 module=2 face=14 rim=88 at=[0, 0, 7]',
+  ].join('\n');
+  const compiled = compileBarocad(src, 't6698');
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  const g1 = compiled.evalResult!.bodies.find((b) => compiled.doc.bodies?.[b.key]?.name === 'g1')!;
+  const ig1 = compiled.evalResult!.bodies.find((b) => compiled.doc.bodies?.[b.key]?.name === 'ig1')!;
+  assert.ok(Math.abs(g1.mesh.bounds.min[2] - 0) < 1e-3 && Math.abs(g1.mesh.bounds.max[2] - 14) < 1e-3);
+  assert.ok(Math.abs(ig1.mesh.bounds.min[2] - 0) < 1e-3 && Math.abs(ig1.mesh.bounds.max[2] - 14) < 1e-3);
+
+  // 2. anchor=base, anchor=top, axis=x, and 3-stage fixed-point RT with exact AABB parity
+  const anchorsSrc = [
+    'internal_gear ig_base teeth=36 module=2 face=12 rim=88 anchor=base at=[0, 0, 0]',
+    'internal_gear ig_top teeth=36 module=2 face=12 rim=88 anchor=top at=[100, 0, 12]',
+    'internal_gear ig_x teeth=36 module=2 face=14 rim=88 axis=x at=[0, 100, 20]',
+  ].join('\n');
+  const cA = compileBarocad(anchorsSrc, 't6698_anchors');
+  assert.equal(cA.ok, true, cA.ok ? '' : cA.errors.join('; '));
+  if (cA.ok) {
+    const bBase = cA.evalResult!.bodies.find((b) => cA.doc.bodies?.[b.key]?.name === 'ig_base')!;
+    const bTop = cA.evalResult!.bodies.find((b) => cA.doc.bodies?.[b.key]?.name === 'ig_top')!;
+    const bX = cA.evalResult!.bodies.find((b) => cA.doc.bodies?.[b.key]?.name === 'ig_x')!;
+    assert.ok(Math.abs(bBase.mesh.bounds.min[2] - 0) < 1e-3 && Math.abs(bBase.mesh.bounds.max[2] - 12) < 1e-3);
+    assert.ok(Math.abs(bTop.mesh.bounds.min[2] - 0) < 1e-3 && Math.abs(bTop.mesh.bounds.max[2] - 12) < 1e-3);
+    assert.ok(Math.abs(bX.mesh.bounds.min[0] - (-7)) < 1e-3 && Math.abs(bX.mesh.bounds.max[0] - 7) < 1e-3);
+  }
+  const fp = verifyBarocadRoundTripFixedPoint(anchorsSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(fp.ok, true, `#6698 RT failed: ${fp.errors.join('; ')}`);
+
+  // Invalid anchor rejected cleanly
+  assert.equal(compileBarocad('internal_gear bad teeth=30 module=2 face=10 rim=76 anchor=side').ok, false);
+});
+
+test('#6594: inline-dimension sprocket pairs share deterministic chain driveRow so belt connects without manual row=', () => {
+  const src = [
+    'sprocket sp1 teeth=16 tip=52 w=7 pitch=9.525 roller=6.35 bore=10 at=[0, 0, 3.5]',
+    'sprocket sp2 teeth=24 tip=76 w=7 pitch=9.525 roller=6.35 bore=12 at=[100, 0, 3.5]',
+    'belt ch wheels=[sp1, sp2] rounding=even',
+  ].join('\n');
+  const compiled = compileBarocad(src, 't6594');
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  if (!compiled.ok) return;
+  assert.equal(compiled.evalResult!.bodies.length, 3);
+  const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(fp.ok, true, `#6594 RT failed: ${fp.errors.join('; ')}`);
+
+  // Mismatched chain pitch MUST still fail drive-row mismatch cleanly
+  const badPitch = [
+    'sprocket sp1 teeth=16 tip=52 w=7 pitch=9.525 roller=6.35 bore=10 at=[0, 0, 3.5]',
+    'sprocket sp2 teeth=24 tip=76 w=7 pitch=12.7 roller=7.95 bore=12 at=[100, 0, 3.5]',
+    'belt ch wheels=[sp1, sp2]',
+  ].join('\n');
+  assert.equal(compileBarocad(badPitch).ok, false);
+});
+
+test('#6697: host-dependent powertrain parts (worm wheel=, bearing shaft=, bevel_gear mate=) preserve exact AABB across place at=/rot= and explode RT', () => {
+  // 1. Exact #6697 placed part (non-origin translation + rotation)
+  const placedSrc = [
+    'part sub:',
+    '  worm_wheel ww teeth=24 module=2 starts=1 face=10 bore=10',
+    '  worm wm module=2 starts=1 length=32 wheel=ww bore=6',
+    '  shaft sh steps=[[20, 18], [16, 32], [12, 20]] chamfer=0.5 axis=z at=[70, 0, 35]',
+    '  bearing brg od=32 id=16 w=8 shaft=sh step=2 against=start',
+    '  bevel_gear bg1 teeth=20 mate_teeth=20 module=2 face=8 shaft_angle=90 at=[-60, 0, 0]',
+    '  bevel_gear bg2 teeth=20 mate_teeth=20 module=2 face=8 shaft_angle=90 mate=bg1',
+    'place sub as s1 at=[95, 70, 30] rot=[0, 0, 30]',
+  ].join('\n');
+  const fpPlaced = verifyBarocadRoundTripFixedPoint(placedSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(fpPlaced.ok, true, `#6697 placed RT failed: ${fpPlaced.errors.join('; ')}`);
+
+  // 2. Explode (z_ground=true and radial/x) on worm(wheel=), bevel_gear(mate=), bearing(shaft=)
+  const explodeCases = [
+    [
+      'worm_explode_z',
+      'worm_wheel ww teeth=32 module=2 starts=1\nworm wm module=2 starts=1 length=24 wheel=ww\nexplode axis=z factor=1.3 z_ground=true',
+    ],
+    [
+      'worm_explode_x',
+      'worm_wheel ww teeth=32 module=2 starts=1\nworm wm module=2 starts=1 length=24 wheel=ww\nexplode axis=x factor=1.3',
+    ],
+    [
+      'bevel_explode_z',
+      'bevel_gear bg1 teeth=20 mate_teeth=20 module=2 face=8 shaft_angle=90 at=[0, 0, 0]\nbevel_gear bg2 teeth=20 mate_teeth=20 module=2 face=8 shaft_angle=90 mate=bg1\nexplode axis=z factor=1.3 z_ground=true',
+    ],
+    [
+      'bearing_explode_z',
+      'shaft s1 steps=[[12, 30], [20, 40]] at=[0, 0, 10]\nbearing b1 od=32 id=12 w=10 type=ball shaft=s1 step=1 against=end\nexplode axis=z factor=1.3 z_ground=true',
+    ],
+  ] as const;
+  for (const [label, src] of explodeCases) {
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+    assert.equal(fp.ok, true, `#6697 ${label} RT failed: ${fp.errors.join('; ')}`);
+  }
+});
