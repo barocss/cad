@@ -13,11 +13,35 @@ import {
   parseQuotedString,
   parseStrictBool,
   parseVec3,
+  splitTopLevelCommas,
 } from './parseHelpers.js';
 import { parsePipePathPoints3D, resolveImplicitOpenSpline } from './pathAndSweepBuilders.js';
 import { parseLoftGuideOption, parseLoftGuidesOption } from './sculptingHelpers.js';
-import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
+import { buildFilletedOpenPathLoopNode, buildRoundedPolygonFromPoints } from './sketchBuilders.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
+
+function resolveSurfaceSketchProfileNode(sk: SketchRecord, opName: string, sketchId: string): ModelNode {
+  if (sk.pathCornerR !== undefined && sk.profileNode.profile === 'polygon') {
+    if (sk.pathPoints3D) {
+      const o = sk.plane.origin;
+      const n = sk.plane.normal;
+      for (const p of sk.pathPoints3D) {
+        const d = dot3([p[0] - Number(o[0]), p[1] - Number(o[1]), p[2] - Number(o[2])], n);
+        if (!Number.isFinite(d) || Math.abs(d) > 1e-4) {
+          throw new Error(`${opName} path "${sketchId}" with corner_r must lie on the sketch plane`);
+        }
+      }
+    }
+    const pts2 = sk.profileNode.points as readonly [number, number][];
+    if (sk.profileNode.closed === false) {
+      return buildFilletedOpenPathLoopNode(pts2, sk.pathCornerR, sk.plane);
+    }
+    if (pts2.length >= 3) {
+      return buildRoundedPolygonFromPoints(pts2, sk.pathCornerR, sk.plane);
+    }
+  }
+  return sk.profileNode;
+}
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -170,7 +194,7 @@ export function tryEmitSurfaceOrSubdStatement(
       if (failedSketches.has(sketchId)) return true;
       throw new Error(`Unknown sketch "${sketchId}" in surface_extrude`);
     }
-    const skIdx = ctx.pushNode(sk.profileNode);
+    const skIdx = ctx.pushNode(resolveSurfaceSketchProfileNode(sk, 'surface_extrude', sketchId));
     const surfNode: Extract<ModelNode, { kind: 'surface-extrude' }> = {
       kind: 'surface-extrude',
       version: 1,
@@ -217,7 +241,7 @@ export function tryEmitSurfaceOrSubdStatement(
       throw new Error(`Unknown sketch "${sketchId}" in surface_revolve`);
     }
     const revAxis = resolveSurfaceRevolveAxis(kv.axis, sk);
-    const skIdx = ctx.pushNode(sk.profileNode);
+    const skIdx = ctx.pushNode(resolveSurfaceSketchProfileNode(sk, 'surface_revolve', sketchId));
     const revNode: Extract<ModelNode, { kind: 'surface-revolve' }> = {
       kind: 'surface-revolve',
       version: 1,
@@ -260,8 +284,8 @@ export function tryEmitSurfaceOrSubdStatement(
     if (closed && (kv.guide !== undefined || kv.guides !== undefined)) {
       throw new Error('surface_loft: closed=true cannot be combined with guide/guides');
     }
-    const sketchIds = listRaw
-      .split(/[,\s]+/)
+    const rawSketchIds = listRaw.includes(',') ? splitTopLevelCommas(listRaw) : listRaw.split(/\s+/);
+    const sketchIds = rawSketchIds
       .map((s) => s.trim())
       .filter(Boolean);
     if (sketchIds.length < 2) {
@@ -301,7 +325,7 @@ export function tryEmitSurfaceOrSubdStatement(
       if (parsed === 'skip') return true;
       surfGuides = parsed;
     }
-    const skIndices = records.map((rec) => ctx.pushNode(rec.profileNode));
+    const skIndices = records.map((rec, idx) => ctx.pushNode(resolveSurfaceSketchProfileNode(rec, 'surface_loft', sketchIds[idx])));
     const loftNode: Extract<ModelNode, { kind: 'surface-loft' }> = {
       kind: 'surface-loft',
       version: 1,

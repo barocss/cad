@@ -3797,3 +3797,26 @@ test('knurl -> face_thread parity on split cylindrical bands (#6401)', () => {
   const fpTop = verifyBarocadRoundTripFixedPoint(src6684Top, { strictBrep: true, maxVolumeRelErr: 1e-5, maxAabbDiffMm: 1e-2 });
   assert.equal(fpTop.ok, true, `#6684 [end=+] failed: ${fpTop.errors.join('; ')}`);
 });
+
+test('#6679: in-place modifiers (face_knurl, face_thread, feature patterns, sheet_perforate) + scale preserve body names and tour isolate on RT', () => {
+  const cases: readonly [string, string][] = [
+    ['face_knurl', 'cylinder base_s r=13 h=14 axis=z anchor=base\n  face_knurl base_s face=curved pattern=diamond mode=raised count=24 depth=0.25 len=8 start_offset=2\n  scale base_s factor=1.15 pivot=origin'],
+    ['face_thread', 'cylinder base_s r=8 h=20 axis=z anchor=base\n  face_thread base_s face=curved mode=cosmetic spec="M16x2" len=12\n  scale base_s factor=1.15 pivot=origin'],
+    ['linear_feature_pattern', 'box base_s size=[40, 20, 10] anchor=base\n  hole base_s d=4 through=true at=[-10, 0, 10]\n  linear_feature_pattern base_s axis=x spacing=10 count=3\n  scale base_s factor=1.1 pivot=origin'],
+    ['circular_feature_pattern', 'cylinder base_s r=20 h=10 axis=z anchor=base\n  hole base_s d=4 through=true at=[12, 0, 10]\n  circular_feature_pattern base_s axis=z count=4\n  scale base_s factor=1.1 pivot=origin'],
+    ['sheet_perforate', 'sketch s on xy:\n    rect w=60 h=40\n  sheet base_s from s t=2 r=2\n  sheet_perforate base_s hole=5 pitch=10 face=top\n  scale base_s factor=1.1 pivot=origin'],
+    ['cable_grommet', 'box base_s size=[40, 30, 4] anchor=base\n  cable_grommet base_s bore=6 depth=4 at=[0, 0] face=top\n  scale base_s factor=1.1 pivot=origin'],
+    ['panel_cutout', 'box base_s size=[50, 40, 4] anchor=base\n  panel_cutout base_s d=16 style=double-d flat=13.6 face=top\n  scale base_s factor=1.1 pivot=origin'],
+    ['keyhole_slot', 'box base_s size=[50, 40, 6] anchor=base\n  keyhole_slot base_s head_d=12 neck_w=6 len=18 style=through face=top\n  scale base_s factor=1.1 pivot=origin'],
+    ['captive_nut_slot', 'box base_s size=[50, 40, 12] anchor=base\n  captive_nut_slot base_s af=8 nut_d=4 bolt_d=5.2 entry=top face=top\n  scale base_s factor=1.1 pivot=origin'],
+    ['crush_rib', 'box base_s size=[40, 40, 20] anchor=base\n  hole base_s d=16 through=true at=[0, 0, 20]\n  crush_rib base_s count=3 profile=pointed h=0.8 w=1.6 face=inner\n  scale base_s factor=1.1 pivot=origin'],
+    ['dogbone', 'sketch p on xy:\n    polygon [[0,0],[40,0],[40,20],[20,20],[20,40],[0,40]]\n  extrude base_s from p height=6\n  dogbone base_s bit_d=4 faces=[top]\n  scale base_s factor=1.1 pivot=origin'],
+  ];
+  for (const [label, body] of cases) {
+    const src = `part p:\n  ${body}\nplace p as inst0 at=[10, 0, 0]\ntour t1:\n  step "S": camera iso | isolate inst0\n`;
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, maxVolumeRelErr: 1e-4, maxAabbDiffMm: 2e-2 });
+    assert.equal(fp.ok, true, `[${label}] ${fp.errors.join('; ')}`);
+    assert.match(fp.decompiled1, /\binst0_base_s\b/, `[${label}] lost inst0_base_s name:\n${fp.decompiled1}`);
+  }
+});
+

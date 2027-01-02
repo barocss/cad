@@ -2775,3 +2775,17 @@ test('#6562: non-zero place shaft coupled hardware (bearing/retaining_ring/pin/k
 test('#6477 #6489 #6505 #6512 #6523 #6474 #6500 #6504 #6524 #6541: B4 scope, import, variant, with, and placement regressions', async () => {
   await runB4ScopeImportPlacementRegressions();
 });
+
+test('#6682: tslot + end_cap + explode defers tslot transform until after end_cap for lossless Stage 1-3 fixed-point RT', () => {
+  const src = [
+    'tslot g1 path=[[0, 0, 50], [0, 100, 50]] size=20 cells=1 open_slots=4',
+    'end_cap cap1 on g1 member=0 end=start fit=over t=3',
+    'end_cap cap2 on g1 member=0 end=end fit=over t=3',
+    'explode radial=true factor=1.4 z_ground=true',
+  ].join('\n');
+  const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, requireExactTextFixedPoint: true });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.exactTextFixedPoint, true);
+  assert.ok(fp.maxAabbDiffMm <= 1e-9, `maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+});
+

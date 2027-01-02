@@ -409,7 +409,19 @@ export function verifyBarocadRoundTripFixedPoint(
   });
 
   // Stage 1: Compile & evaluate original source -> (doc1, bodies1)
-  const compiled1 = compileBarocad(source);
+  const stage1CompileOptions =
+    options?.compileOptions ||
+    options?.variant !== undefined ||
+    options?.files !== undefined ||
+    options?.resolveImport !== undefined
+      ? {
+          ...options?.compileOptions,
+          ...(options?.variant !== undefined ? { variant: options.variant } : {}),
+          ...(options?.files !== undefined ? { files: options.files } : {}),
+          ...(options?.resolveImport !== undefined ? { resolveImport: options.resolveImport } : {}),
+        }
+      : undefined;
+  const compiled1 = compileBarocad(source, undefined, stage1CompileOptions);
   if (!compiled1.ok) {
     errors.push(...compiled1.errors.map((e) => `Stage 1 compile: ${e}`));
     return failReport();
@@ -541,8 +553,12 @@ export function verifyBarocadRoundTripFixedPoint(
   }
 
   // Stage 2: Decompile D1 = decompileStudioDocToBarocad(doc1) -> compile & evaluate (doc2, bodies2)
+  const stage2CompileOptions =
+    stage1CompileOptions?.maxTotalInstances !== undefined
+      ? { maxTotalInstances: stage1CompileOptions.maxTotalInstances }
+      : undefined;
   const decompiled1 = decompileFn(compiled1.doc, 1);
-  const compiled2 = compileBarocad(decompiled1);
+  const compiled2 = compileBarocad(decompiled1, undefined, stage2CompileOptions);
   if (!compiled2.ok) {
     errors.push(...compiled2.errors.map((e) => `Stage 2 recompile(D1): ${e}`));
     return failReport({
@@ -695,7 +711,7 @@ export function verifyBarocadRoundTripFixedPoint(
   let stage3AabbDiffMm = 0;
 
   if (!exactTextFixedPoint) {
-    const compiled3 = compileBarocad(decompiled2);
+    const compiled3 = compileBarocad(decompiled2, undefined, stage2CompileOptions);
     if (!compiled3.ok) {
       errors.push(...compiled3.errors.map((e) => `Stage 3 recompile(D2): ${e}`));
       fixedPointVolRelErr = Number.POSITIVE_INFINITY;

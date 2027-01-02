@@ -5297,3 +5297,42 @@ test('place multi-constraint supports on+align, on+coaxial+align, tangent, and c
     }
   }
 });
+
+test('#6677 #6680 #6683: multi-body cutaway Stage 3 fixed-point, host-cut decal preservation, and explode+flex_pipe lossless RT', () => {
+  // #6677: 2-body plane cutaway, 3-body quadrant cutaway, and live-body identity clones pass Stage 1-3 RT
+  for (const [src, expectBodies, requireExactText] of [
+    [['box a size=[40, 20, 10] at=[0, 0, 5]', 'box b size=[40, 20, 10] at=[0, 0, 20]', 'cutaway plane=x offset=0 keep=positive'].join('\n'), 2, true],
+    [['box a size=[40, 20, 10] at=[0, 0, 5]', 'box b size=[40, 20, 10] at=[0, 0, 20]', 'box c size=[40, 20, 10] at=[0, 0, 35]', 'cutaway quadrant=[+x, +y] offset=[0, 0]'].join('\n'), 3, true],
+    [['box cutter size=[10, 10, 10] at=[0, 0, 5]', 'clone c1 from cutter at=[0, 0, 0]', 'box a size=[40, 20, 10] at=[0, 0, 5]', 'subtract a cutter as a_cut'].join('\n'), 2, true],
+    [['box cutter size=[10, 10, 10] at=[0, 0, 5]', 'clone c1 from cutter at=[0, 0, 0]', 'clone c2 from c1 at=[0, 0, 0]', 'clone c3 from c2 at=[30, 0, 0]', 'box a size=[40, 20, 10] at=[0, 0, 5]', 'subtract a c1 as a_cut', 'box b size=[40, 20, 10] at=[0, 0, 20]', 'subtract b c2 as b_cut'].join('\n'), 4, false],
+  ] as const) {
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, requireExactTextFixedPoint: requireExactText });
+    assert.equal(fp.ok, true, fp.errors.join('; '));
+    assert.equal(fp.bodyCount, expectBodies);
+    assert.equal(fp.astLineCountDiff, 0);
+    assert.ok(fp.volRelErr <= 1e-6 && fp.fixedPointVolRelErr <= 1e-6 && fp.maxAabbDiffMm <= 1e-6);
+    if (requireExactText) assert.equal(fp.exactTextFixedPoint, true);
+  }
+
+  // #6680: cutaway slicing decal host clears host-relative decal metadata so un-cut decal stays at exact world coords
+  const decalCutSrc = [
+    'box b1 size=[160, 100, 22] anchor=base',
+    'engrave b1 face=top text="BARO" at=[-28, 30] size=10 depth=0.3 mode=decal color="#ffffff"',
+    'cutaway plane=x offset=36 keep=negative',
+  ].join('\n');
+  const fpDecal = verifyBarocadRoundTripFixedPoint(decalCutSrc, { strictBrep: true, maxVolumeRelErr: 1e-4, maxAabbDiffMm: 1e-3 });
+  assert.equal(fpDecal.ok, true, fpDecal.errors.join('; '));
+  assert.ok(fpDecal.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${fpDecal.maxAabbDiffMm}`);
+
+  // #6683: explode + flex_pipe re-registers compiled flex_pipes on post-explode StudioDoc for lossless RT
+  const flexExplodeSrc = [
+    'box b1 size=[40, 40, 10] anchor=base',
+    'flex_pipe hose from=[-28, -16, 28] to=[34, -16, 36] r=3 wall=0.8 dir_from=[1, 0, 0] dir_to=[1, 0, 0] sag=4',
+    'explode grid=true gap=18 z_ground=true',
+  ].join('\n');
+  const fpFlex = verifyBarocadRoundTripFixedPoint(flexExplodeSrc, { strictBrep: true, maxVolumeRelErr: 1e-5, maxAabbDiffMm: 1e-3 });
+  assert.equal(fpFlex.ok, true, fpFlex.errors.join('; '));
+  assert.match(fpFlex.decompiled1, /\bflex_pipe\s+hose\b/);
+  assert.ok(fpFlex.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${fpFlex.maxAabbDiffMm}`);
+});
+

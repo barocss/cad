@@ -2436,3 +2436,63 @@ test('DSL Phase 20: deterministic zero-LLM repairScript / preflightScript & slim
   assert.equal(classifyBarocadWarning('Check failed: clearance >= 1').kind, 'check_failed');
   assert.equal(classifyBarocadError('Line 2: Unknown option "thicknes" (allowed: thickness, t, open)').kind, 'unknown_parameter');
 });
+
+test('#6676 #6685 #6686: inline sub-face #N tokens survive comment stripping, trailing comma parity holds, and FP-RT forwards compile options', () => {
+  // #6676: stripLineComment & tokenize keep inline <ident>#<digits> while stripping comments
+  assert.equal(stripLineComment('paint_face b1 face=top#0 color="#dc2626"').text, 'paint_face b1 face=top#0 color="#dc2626"');
+  assert.equal(stripLineComment('paint_face b1 face=top#0 color="#dc2626" # comment').text.trimEnd(), 'paint_face b1 face=top#0 color="#dc2626"');
+  assert.equal(stripLineComment('# comment').text, '');
+  assert.equal(stripLineComment('box b size=[10,10,10] #123').text.trimEnd(), 'box b size=[10,10,10]');
+  assert.equal(stripLineComment('param x = 10#1 comment').text.trimEnd(), 'param x = 10');
+  assert.equal(stripLineComment('paint_face b1 face=top#0#1 comment').text.trimEnd(), 'paint_face b1 face=top#0');
+  const toks = tokenize('paint_face b1 face=top#0 color="#dc2626"');
+  assert.ok(toks.some((t) => t.kind === 'ident' && t.value === 'top#0'));
+  const numHashSrc = 'param x = 10#1 comment\nbox b size=[x, 10, 10]';
+  assert.equal(lintScript(numHashSrc).ok, true);
+  assert.equal(compileBarocad(numHashSrc).ok, true);
+
+  for (const src of [
+    ['box b1 size=[40,30,12] anchor=base', 'split_line b1 face=top mode=intersection axis=x offset=0', 'paint_face b1 face=top#0 color="#dc2626"'].join('\n'),
+    ['box b1 size=[40,30,12] anchor=base', 'split_line b1 face=top mode=intersection axis=x offset=0', 'offset_face b1 face=top#0 d=4'].join('\n'),
+  ]) {
+    assert.equal(lintScript(src).ok, true, `lint failed for:\n${src}`);
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true });
+    assert.equal(fp.ok, true, fp.errors.join('; '));
+  }
+
+  // #6685: trailing commas and empty items rejected identically by lintScript and compileBarocad across all list parsers
+  for (const bad of [
+    'box b size=[10, 10, 10,]',
+    'box b size=[10, , 10]',
+    'box b size=[, 10, 10]',
+    'let v = [10, 10, 10,]\nbox b size=v',
+    'box b size=[20, 20, 20]\nshell b t=2 open=[top, bottom,]',
+    'sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0, 0, 20]:\n  circle r=8\nloft sh from [s1, s2,]',
+    'sketch s1 on xy:\n  circle r=10\nsketch s2 on xy at=[0, 0, 20]:\n  circle r=8\nsurface_loft sh from [s1, s2,]',
+  ]) {
+    assert.equal(lintScript(bad).ok, false, `expected lintScript reject for ${bad}`);
+    const comp = compileBarocad(bad);
+    assert.equal(comp.ok, false, `expected compileBarocad reject for ${bad}`);
+  }
+
+  // #6686: verifyBarocadRoundTripFixedPoint forwards files/variant options & mirror [keep=true|false] is documented accurately
+  const impSrc = 'import "sub.barocad" as sub at=[0, 0, 0]\nbox b size=[20, 20, 5] anchor=base';
+  const fpImp = verifyBarocadRoundTripFixedPoint(impSrc, {
+    strictBrep: true,
+    files: { 'sub.barocad': 'cylinder c r=4 h=12 anchor=base at=[0, 0, 5.2]' },
+  });
+  assert.equal(fpImp.ok, true, fpImp.errors.join('; '));
+  assert.equal(fpImp.bodyCount, 2);
+
+  const varSrc = [
+    'param w = 20 [10..60]',
+    'box b size=[w, 15, 10] anchor=base',
+    'variant wide:',
+    '  param w = 40',
+  ].join('\n');
+  const fpVar = verifyBarocadRoundTripFixedPoint(varSrc, { strictBrep: true, variant: 'wide' });
+  assert.equal(fpVar.ok, true, fpVar.errors.join('; '));
+  assert.ok(Math.abs(fpVar.totalVolumeMm3 - 40 * 15 * 10) < 1e-3, `expected wide variant vol 6000, got ${fpVar.totalVolumeMm3}`);
+
+  assert.match(BAROCAD_SYSTEM_PROMPT, /mirror <id> \[from\] <targetId> across [^\n]*\[keep=true\|false\]/);
+});

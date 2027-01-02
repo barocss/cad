@@ -297,6 +297,14 @@ export interface BarocadVerifyOptions {
   readonly maxFixedPointVolRelErr?: number;
   /** Optional stage-aware decompiler hook for adversarial differential testing. */
   readonly decompileStageFn?: (doc: StudioDoc, stage: 1 | 2) => string;
+  /** Optional compiler options forwarded to Stage 1 compileBarocad (e.g. variant, files, resolveImport). */
+  readonly compileOptions?: BarocadCompileOptions;
+  /** Shorthand for compileOptions.variant. */
+  readonly variant?: BarocadCompileOptions['variant'];
+  /** Shorthand for compileOptions.files. */
+  readonly files?: BarocadCompileOptions['files'];
+  /** Shorthand for compileOptions.resolveImport. */
+  readonly resolveImport?: BarocadCompileOptions['resolveImport'];
 }
 
 export interface BarocadStepManifoldSummary {

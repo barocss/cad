@@ -1,6 +1,6 @@
 import { faceCentroidOfMesh as faceCentroid } from '../sharedHelpers.js';
 import { type SharedDecompileContext as EnclosureSheetFrameDecompileContext } from './decompilerSharedHelpers.js';
-import { frameSegmentEnds, type BodyRef, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
+import type { BodyRef, ModelNode, StudioDoc } from '@barocss/cad-model/doc';
 import { dot3 } from '../compiler/parseHelpers.js';
 import { pickSemanticSheetEdge, SHEET_DIR_VECTORS } from '../compiler/sheetEdgeFrame.js';
 import {
@@ -335,36 +335,6 @@ export function tryDecompileEnclosureSheetFrameNode(
     lines.push(`${parts.join(' ')}${asArg}`);
     bodyIdOfNode.set(i, outId);
     emitTrailingTransformIfNeeded(outId, i, lines);
-    return true;
-  }
-
-  if (node.kind === 'frame' && node.section.kind === 'tslot' && node.segments.length <= 1) {
-    const { terminalIdx, rot, at } = foldTransformChain(i);
-    const { id, suffix } = lookSuffixFor(terminalIdx);
-    bodyIdOfNode.set(i, id);
-    bodyIdOfNode.set(terminalIdx, id);
-    const sec = node.section;
-    const ptsStr = node.points.map((p) => `[${fmtNum(numDim(p[0], params))}, ${fmtNum(numDim(p[1], params))}, ${fmtNum(numDim(p[2], params))}]`).join(', ');
-    const segsStr = node.segments.map((s) => {
-      const [a, b] = frameSegmentEnds(s);
-      return `[${a}, ${b}]`;
-    }).join(', ');
-    const corner = node.corners?.default === 'mitre' ? 'miter' : node.corners?.default ?? 'butt';
-    const parts = [
-      `tslot ${id}`,
-      `path=[${ptsStr}]`,
-      `segments=[${segsStr}]`,
-      `size=${fmtNum(numDim(sec.size, params))}`,
-      `cells=${sec.cells}`,
-      sec.cells === 1 && sec.openSlots !== undefined ? `open_slots=${sec.openSlots}` : '',
-      `opening=${fmtNum(numDim(sec.opening, params))}`,
-      `lip=${fmtNum(numDim(sec.lip, params))}`,
-      `undercut=${fmtNum(numDim(sec.undercut, params))}`,
-      `depth=${fmtNum(numDim(sec.depth, params))}`,
-      `bore=${fmtNum(numDim(sec.bore, params))}`,
-      `corner=${corner}`,
-    ].filter(Boolean);
-    lines.push(`${parts.join(' ')}${transformSuffix(rot, at)}${suffix}`);
     return true;
   }
 
