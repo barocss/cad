@@ -44,23 +44,8 @@ import {
   tryDetectConcentricHoleRadius,
 } from './decompiler/sketchAndLoopDetectors.js';
 import { formatExactNurbsCurveSpec } from './decompiler/sketchWave1Emitter.js';
-import {
-  SHELL_DIR_NAMES,
-  createDecompileTransformContext,
-  cross3,
-  detectPlaneSpec,
-  detectRevolveAxis,
-  dot3,
-  fmtNum,
-  fmtVec3,
-  isAxisAlignedNormal,
-  isZeroVec3,
-  numDim,
-  rotateVec3,
-  formatSketchOpTransformSuffix,
-  transformSuffix,
-  tryFoldMirroredMultiBody,
-} from './decompiler/transformFolding.js';
+import { SHELL_DIR_NAMES, createDecompileTransformContext, cross3, detectPlaneSpec, detectRevolveAxis, dot3, fmtNum, fmtVec3, isAxisAlignedNormal, isZeroVec3, numDim, rotateVec3, formatSketchOpTransformSuffix, transformSuffix, tryFoldMirroredMultiBody } from './decompiler/transformFolding.js';
+import { emitDecompiledLetDecls, resolveDecompiledMirrorAcrossArg, restoreSymbolicCheckLines, tryFormatUniqueNearEdgeArg } from './decompiler/fixedPointDatumHelpers.js';
 
 function formatExplicitEdgeListArg(edges: readonly string[]): string {
   return ` edges=[${edges.map((e) => JSON.stringify(e)).join(', ')}]`;
@@ -94,6 +79,8 @@ function inferDecompiledEdgeFilterArg(
     }
   }
   if (allEdges.length > 0 && selected.size >= allEdges.length) return '';
+  const uniqueNearArg = tryFormatUniqueNearEdgeArg(parentBody.mesh, node.edges, fmtNum);
+  if (uniqueNearArg) return uniqueNearArg;
   return formatExplicitEdgeListArg(node.edges);
 }
 
@@ -134,6 +121,7 @@ export function decompileStudioDocToBarocad(
 
   emitDecompiledSpecVersionHeader(doc, lines, options?.specVersion);
   const params = emitDecompiledParams(doc, lines);
+  const emittedLetNames = !options?._forcedMaterialByKey ? emitDecompiledLetDecls(doc, lines) : new Set<string>();
   if (!options?._forcedMaterialByKey) { emitDecompiledDatums(doc, lines); emitDecompiledVariants(doc, lines); }
   const materialByKey = options?._forcedMaterialByKey
     ? new Map(options._forcedMaterialByKey)
@@ -737,7 +725,7 @@ export function decompileStudioDocToBarocad(
       const { id, suffix } = tf.lookSuffixFor(terminalIdx);
       bodyIdOfNode.set(i, id);
       bodyIdOfNode.set(terminalIdx, id);
-      const plane = typeof node.plane === 'string' ? node.plane : 'xz';
+      const plane = resolveDecompiledMirrorAcrossArg(doc, node, fmtNum);
       const keepArg = node.keep === false ? ' keep=false' : '';
       lines.push(`mirror ${id} from ${parentId} across ${plane}${keepArg}${transformSuffix(rot, at)}${suffix}`);
       continue;
@@ -973,6 +961,7 @@ export function decompileStudioDocToBarocad(
   emitDecompiledMates(doc, usedIds, partPrefixToBodyId, lines);
   emitDecompiledSimulationStudy(doc, lines);
   emitDecompiledChecks(doc, lines, usedIds, partPrefixToBodyId, partPrefixToBodyIds);
+  restoreSymbolicCheckLines(doc, lines, emittedLetNames);
   emitDecompiledToursSection(doc, bodyIdOfNode, usedIds, partPrefixToBodyId, partPrefixToBodyIds, lines);
 
   return `${finalizeDecompiledVariants(lines).join('\n').trimEnd()}\n`;

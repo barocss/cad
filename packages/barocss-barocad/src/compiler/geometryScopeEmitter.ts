@@ -26,8 +26,18 @@ import { tryEmitSubdSculptStatement } from './subdSculptBuilders.js';
 import { tryEmitSubpartImportStatement, type SubpartImportSession } from './subpartImport.js';
 import { tryEmitSurfaceOrSubdStatement } from './surfaceAndSubdBuilders.js';
 import { pushSketchNodeForRef, resolveSketchPlaneTarget, tryEmitWave7dStatement } from './wave7dPatternsPlanesBuilders.js';
-import { classifyParallelLoftFrame, elevateStraightPathForSectionLaw, parseCurveSpec3D, parseLoftContinuityOption, parseLoftGuideOption, parseLoftGuidesOption, parseSweepSectionLaw, projectParallelLoftSection } from './sculptingHelpers.js';
-import { splitTopLevelComparison, tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
+import {
+  classifyParallelLoftFrame,
+  elevateStraightPathForSectionLaw,
+  parseCurveSpec3D,
+  parseLoftContinuityOption,
+  parseLoftGuideOption,
+  parseLoftGuidesOption,
+  parseSweepSectionLaw,
+  projectParallelLoftSection,
+} from './sculptingHelpers.js';
+import { splitTopLevelComparison } from '../sharedHelpers.js';
+import { tryEmitParamLetOrFnDeclaration } from './paramAndFormulaDeclarations.js';
 import {
   assertAllowedKvKeys,
   buildSketchPlane,

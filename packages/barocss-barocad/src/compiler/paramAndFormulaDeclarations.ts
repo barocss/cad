@@ -22,6 +22,7 @@ import {
   parseKvArgs,
   parseQuotedString,
 } from './parseHelpers.js';
+import { recordEnvLetDecl } from '../decompiler/fixedPointDatumHelpers.js';
 
 const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const VALID_PARAM_OPTION_KEYS: ReadonlySet<string> = new Set(['type', 'unit', 'label']);
@@ -446,6 +447,9 @@ export function tryEmitParamLetOrFnDeclaration(
         if (evaluated.dim !== 'scalar') {
           sym.varDims.set(name, evaluated.dim);
         }
+        if (!isPartScope) {
+          recordEnvLetDecl(env, name, rhsRaw.trim());
+        }
       }
     }
     return true;
@@ -521,47 +525,3 @@ export function tryEmitParamLetOrFnDeclaration(
  * (depth 0 across `(...)` and `[...]`) so parenthesized comparisons/ternaries split cleanly,
  * while rejecting chained or compound expressions.
  */
-export function splitTopLevelComparison(raw: string): readonly [string, string, string] | null {
-  let paren = 0;
-  let bracket = 0;
-  const ops: { idx: number; op: string; len: number }[] = [];
-  let hasCompoundOrTernary = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '(') paren++;
-    else if (ch === ')' && paren > 0) paren--;
-    else if (ch === '[') bracket++;
-    else if (ch === ']' && bracket > 0) bracket--;
-    else if (paren === 0 && bracket === 0) {
-      const two = raw.slice(i, i + 2);
-      if (two === '<=' || two === '>=' || two === '==' || two === '!=') {
-        ops.push({ idx: i, op: two, len: 2 });
-        i++;
-      } else if (two === '&&' || two === '||') {
-        hasCompoundOrTernary = true;
-        i++;
-      } else if (ch === '<' || ch === '>') {
-        ops.push({ idx: i, op: ch, len: 1 });
-      } else if (ch === '?' || ch === ':' || ch === '=') {
-        hasCompoundOrTernary = true;
-      }
-    }
-  }
-  if (ops.length > 1 || (ops.length > 0 && hasCompoundOrTernary)) {
-    throw new Error(
-      `Chained or compound comparison in check "${raw}" is not supported; parenthesize sub-expressions into a single <lhs> <op> <rhs>`,
-    );
-  }
-  if (ops.length === 0) {
-    if (hasCompoundOrTernary) {
-      throw new Error(
-        `Chained or compound comparison in check "${raw}" is not supported; parenthesize sub-expressions into a single <lhs> <op> <rhs>`,
-      );
-    }
-    return null;
-  }
-  const { idx, op, len } = ops[0];
-  const lhs = raw.slice(0, idx).trim();
-  const rhs = raw.slice(idx + len).trim();
-  return lhs && rhs ? [lhs, op, rhs] : null;
-}

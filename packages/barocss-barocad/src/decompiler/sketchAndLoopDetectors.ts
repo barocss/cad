@@ -6,6 +6,7 @@ import {
   tryMatchBiQuadCatmullRomWaypoints,
 } from './sketchChainEmitter.js';
 import { emitExtraRegionsLines } from './sketchWave2Emitter.js';
+import { isValidOpenFilletedPathStructure } from './fixedPointDatumHelpers.js';
 import {
   emitCurveSketchLine,
   emitEquationCurveLine,
@@ -602,6 +603,7 @@ export function tryDetectFilletedOpenPathLoop(
   if (sk.closed !== false || !sk.end) return null;
   if (sk.segments.length < 1 || sk.segments.some((s) => s.kind === 'nurbs')) return null;
   const segs = sk.segments as readonly Extract<typeof sk.segments[number], { kind: 'line' | 'arc' }>[];
+  if (!isValidOpenFilletedPathStructure(segs)) return null;
   const hasEndStraightLegs = segs[0].kind === 'line' && segs[segs.length - 1].kind === 'line';
 
   interface OpenSegTangentInfo {

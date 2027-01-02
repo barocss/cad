@@ -3495,6 +3495,161 @@ test('GCS closed loop materializes inline before offset, hole_pattern, and corne
   }
 });
 
+test('#6565: open move/line/arc sketch without trailing line does not fold into path corner_r', () => {
+  const src = [
+    'sketch rail on xy:',
+    '  move [-40, 0]',
+    '  line [0, 0]',
+    '  arc to=[40, 40] r=40',
+    'plane_along_path p1 path=rail t=0.5',
+    'sketch prof on p1:',
+    '  circle r=4',
+    'extrude marker from prof depth=10',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  assert.ok(compiled.doc);
+  const d1 = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(d1, /\barc\s+to=\[40,\s*40\]\s+r=40/);
+  assert.doesNotMatch(d1, /corner_r=/);
+  const fp = verifyBarocadRoundTripFixedPoint(src);
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.astLineCountDiff, 0);
+});
+
+test('#6560: shared Boolean tool clone+transform emits canonical 1-line clone and hits Stage 3 fixed point', () => {
+  const src = [
+    'box blk size=[20,20,20] at=[0,0,10]',
+    'box tool size=[10,10,30] at=[0,0,15]',
+    'clone tool2 from tool at=[0,0.025,0]',
+    'subtract blk tool2 as blk_cut',
+    'cylinder cyl r=10 h=4 at=[30,0,2]',
+    'subtract cyl tool as cyl_cut',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  assert.ok(compiled.doc);
+  const d1 = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(d1, /\bclone\s+\w+\s+from\s+\w+\s+at=\[0,\s*0\.025,\s*0\]/);
+  assert.doesNotMatch(d1, /\btransform\s+\w+\s+at=\[0,\s*0\.025,\s*0\]/);
+  const fp = verifyBarocadRoundTripFixedPoint(src);
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.astLineCountDiff, 0);
+});
+
+test('#6553: multi-edge selector pocket_rim+pair+between+near with placed rot+mirror hits Stage 3 fixed point', () => {
+  const src = [
+    'part base_plate:',
+    '  box bp size=[180,120,6] anchor=base',
+    'place base_plate as plate at=[0,0,0]',
+    'part machined_block:',
+    '  box blk size=[52,40,18] anchor=base',
+    '  cylinder pocket_cut r=10 h=14 at=[-8,0,15]',
+    '  subtract blk pocket_cut as blk',
+    '  cylinder boss_add r=7 h=10 at=[14,0,18]',
+    '  union blk boss_add as blk',
+    '  fillet blk r=1.5 edges=pocket_rim(pocket_cut)',
+    '  fillet blk r=1.5 edges=pair(blk, boss_add)',
+    '  chamfer blk d=1.5 d2=2.5 along=top edges=between(top, front)',
+    '  fillet blk r1=1.5 r2=3 edges=near([-26,20,9])',
+    'place machined_block as mb_main on plate.top at=[44,0,0] flush',
+    'place machined_block as mb_pair on plate.top at=[-44,0,6] rot=[0,0,20] mirror=yz flush',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  assert.ok(compiled.doc);
+  const d1 = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(d1, /edges=near\(/);
+  const fp = verifyBarocadRoundTripFixedPoint(src);
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.astLineCountDiff, 0);
+});
+
+test('#6488 and #6473: datum and inline-offset mirror planes preserve plane/offset and hit Stage 3 fixed point', () => {
+  const datumPartSrc = [
+    'datum mid_x plane=yz x=30',
+    'part bracket:',
+    '  box b size=[20,16,12] at=[10,0,6]',
+    '  mirror bm from b across mid_x',
+    'place bracket as br0 at=[0,0,0]',
+  ].join('\n');
+  const cDatum = compileBarocad(datumPartSrc);
+  assert.equal(cDatum.ok, true, cDatum.ok ? '' : cDatum.errors.join('; '));
+  assert.ok(cDatum.doc);
+  assert.match(decompileStudioDocToBarocad(cDatum.doc), /mirror\s+\w+\s+from\s+\w+\s+across\s+mid_x\b/);
+  const fpDatum = verifyBarocadRoundTripFixedPoint(datumPartSrc);
+  assert.equal(fpDatum.ok, true, fpDatum.errors.join('; '));
+  assert.equal(fpDatum.astLineCountDiff, 0);
+
+  const inlineOffsetSrc = [
+    'box b size=[20,16,12] at=[10,0,6]',
+    'mirror bm from b across yz offset=30',
+  ].join('\n');
+  const cInline = compileBarocad(inlineOffsetSrc);
+  assert.equal(cInline.ok, true, cInline.ok ? '' : cInline.errors.join('; '));
+  assert.ok(cInline.doc);
+  assert.match(decompileStudioDocToBarocad(cInline.doc), /mirror\s+\w+\s+from\s+\w+\s+across\s+yz\s+offset=30\b/);
+  const fpInline = verifyBarocadRoundTripFixedPoint(inlineOffsetSrc);
+  assert.equal(fpInline.ok, true, fpInline.errors.join('; '));
+  assert.equal(fpInline.astLineCountDiff, 0);
+
+  const tslotDatumSrc = [
+    'datum mid_x plane=yz x=40',
+    'tslot rail path=[[10,0,0],[10,0,60]] size=20',
+    'mirror rail_m from rail across mid_x',
+  ].join('\n');
+  const cTslot = compileBarocad(tslotDatumSrc);
+  assert.equal(cTslot.ok, true, cTslot.ok ? '' : cTslot.errors.join('; '));
+  assert.ok(cTslot.doc);
+  assert.match(decompileStudioDocToBarocad(cTslot.doc), /mirror\s+\w+\s+from\s+\w+\s+across\s+mid_x\b/);
+  const fpTslot = verifyBarocadRoundTripFixedPoint(tslotDatumSrc);
+  assert.equal(fpTslot.ok, true, fpTslot.errors.join('; '));
+  assert.equal(fpTslot.astLineCountDiff, 0);
+});
+
+test('#6527: decompiler preserves top-level let declarations and symbolic check RHS', () => {
+  const src = [
+    'param wall_t = 4',
+    'let clearance_min = 40',
+    'box housing size=[100,100,60] anchor=base',
+    'shell housing t=wall_t open=top',
+    'cone tool_0 r1=12 r2=6 h=30 at=[0,0,120]',
+    'check clearance(housing, tool_0) >= clearance_min',
+  ].join('\n');
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
+  assert.ok(compiled.doc);
+  const d1 = decompileStudioDocToBarocad(compiled.doc);
+  assert.match(d1, /^let clearance_min = 40$/m);
+  assert.match(d1, /^check clearance\(housing, tool_0\) >= clearance_min$/m);
+  const fp = verifyBarocadRoundTripFixedPoint(src);
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.astLineCountDiff, 0);
+
+  const derivedSrc = [
+    'param outer_w = 100',
+    'param wall_t = 5',
+    'let inner_w = outer_w - 2 * wall_t',
+    'let min_gap = 25',
+    'box housing size=[outer_w,outer_w,40] anchor=base',
+    'shell housing t=wall_t open=top',
+    'cylinder pin r=8 h=20 at=[0,0,90]',
+    'check clearance(housing, pin) >= min_gap',
+    'check inner_w == 90',
+  ].join('\n');
+  const cDerived = compileBarocad(derivedSrc);
+  assert.equal(cDerived.ok, true, cDerived.ok ? '' : cDerived.errors.join('; '));
+  assert.ok(cDerived.doc);
+  const dDerived = decompileStudioDocToBarocad(cDerived.doc);
+  assert.match(dDerived, /^let inner_w = outer_w - 2 \* wall_t$/m);
+  assert.match(dDerived, /^let min_gap = 25$/m);
+  assert.match(dDerived, /^check clearance\(housing, pin\) >= min_gap$/m);
+  assert.match(dDerived, /^check inner_w == 90$/m);
+  const fpDerived = verifyBarocadRoundTripFixedPoint(derivedSrc);
+  assert.equal(fpDerived.ok, true, fpDerived.errors.join('; '));
+  assert.equal(fpDerived.astLineCountDiff, 0);
+});
+
 test('#6545 3D sketch path [[x,y,z],...] preserves Z coordinates in plane_along_path and curve_body_pattern with exact round-trip', () => {
   const papSrc = [
     'part base_deck:',

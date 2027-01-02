@@ -7,6 +7,12 @@ import {
   type StudioDoc,
 } from '@barocss/cad-model/doc';
 import { composeAffine } from '../compiler/parseHelpers.js';
+import {
+  isIdentitySharedTransform,
+  mirrorPlanesEqual,
+  resolveDecompiledMirrorAcrossArg,
+  type MirrorPlaneSpec,
+} from './fixedPointDatumHelpers.js';
 
 export const SHELL_DIR_NAMES: readonly [string, readonly [number, number, number]][] = [
   ['top', [0, 0, 1]],
@@ -763,7 +769,9 @@ export function createDecompileTransformContext(
   };
 
   let cloneSeq = 1;
+  const aliasedIdentityParents = new Set<number>();
   const needsPreserveParent = (parentIdx: number, currentIdx: number): boolean => {
+    if (aliasedIdentityParents.has(parentIdx)) return true;
     const cons = consumers.get(parentIdx);
     return Boolean(cons && cons.some((c) => c > currentIdx && !folded.has(c)));
   };
@@ -806,6 +814,12 @@ export function createDecompileTransformContext(
     const tail = foldTransformChain(nodeIdx);
     const combined = composeAffine(tail.rot, tail.at, rot, at);
     const { id, suffix } = lookSuffixFor(tail.terminalIdx);
+    if (isIdentitySharedTransform(combined.rot, combined.at, suffix)) {
+      aliasedIdentityParents.add(node.parent.node);
+      bodyIdOfNode.set(nodeIdx, parentId);
+      bodyIdOfNode.set(tail.terminalIdx, parentId);
+      return true;
+    }
     bodyIdOfNode.set(nodeIdx, id);
     bodyIdOfNode.set(tail.terminalIdx, id);
     lines.push(`clone ${id} from ${parentId}${transformSuffix(combined.rot, combined.at)}${suffix}`);
@@ -879,7 +893,7 @@ export function tryFoldMirroredMultiBody(
 ): boolean {
   const nodes = doc.nodes ?? [];
   const sideMatch = /^part(\d+)$/.exec(node.parent.side);
-  if (!sideMatch || node.keep !== false || typeof node.plane !== 'string') return false;
+  if (!sideMatch || node.keep !== false) return false;
   if (sideMatch[1] !== '0') return tf.folded.has(nodeIdx);
   const parentNode = nodes[node.parent.node];
   if (!parentNode || (parentNode.kind !== 'linear-pattern' && parentNode.kind !== 'circular-pattern' && parentNode.kind !== 'curve-body-pattern') || parentNode.result !== 'separate') return false;
@@ -895,7 +909,7 @@ export function tryFoldMirroredMultiBody(
         cand && cand.kind === 'mirror' &&
         cand.parent.node === node.parent.node &&
         cand.parent.side === `part${expectedCount}` &&
-        cand.plane === node.plane &&
+        mirrorPlanesEqual(cand.plane as MirrorPlaneSpec, node.plane as MirrorPlaneSpec) &&
         cand.keep === false,
       )
     ) {
@@ -919,7 +933,7 @@ export function tryFoldMirroredMultiBody(
       cand && cand.kind === 'mirror' &&
       cand.parent.node === node.parent.node &&
       cand.parent.side === side &&
-      cand.plane === node.plane &&
+      mirrorPlanesEqual(cand.plane as MirrorPlaneSpec, node.plane as MirrorPlaneSpec) &&
       cand.keep === false,
     );
     if (sibIdx < 0) return false;
@@ -942,6 +956,7 @@ export function tryFoldMirroredMultiBody(
     tf.bodyIdOfNode.set(m.terminalIdx, outId);
   }
   const keepArg = hasKeptOriginal ? '' : ' keep=false';
-  lines.push(`mirror ${outId} from ${parentId} across ${node.plane}${keepArg}${transformSuffix(firstChain.rot, firstChain.at)}${firstSuffix}`);
+  const acrossArg = resolveDecompiledMirrorAcrossArg(doc, node, fmtNum);
+  lines.push(`mirror ${outId} from ${parentId} across ${acrossArg}${keepArg}${transformSuffix(firstChain.rot, firstChain.at)}${firstSuffix}`);
   return true;
 }
