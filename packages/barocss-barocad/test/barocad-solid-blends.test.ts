@@ -1942,6 +1942,31 @@ hollow_fill fluid tank=res_tank wall=2.5 fill_ratio=0.6 clearance=0.5
     const vr = verifyBarocadScript(src, { strictBrep: true, checkRoundTrip: true });
     assert.equal(vr.ok, true, `[#6701 ${label}] strictBrep/RT failed: ${vr.errors.join('; ')}`);
   }
+  // Non-aliased zero-offset translate tool with its own appearance in `difference(keepTool: false)` must be consumed (no ghost body)
+  const ghostCheckDoc = {
+    nodes: [
+      { kind: 'sketch', profile: 'rectangle', min: [-10, -10], max: [10, 10], plane: { origin: [0, 0, -10], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { kind: 'extrude', sketch: 0, height: 20 },
+      { kind: 'sketch', profile: 'rectangle', min: [0, -5], max: [10, 5], plane: { origin: [0, 0, -5], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { kind: 'extrude', sketch: 2, height: 10 },
+      { kind: 'translate', parent: { node: 3, side: 'solid' }, offset: [0, 0, 0] },
+      { kind: 'difference', parent: { node: 1, side: 'solid' }, tool: { node: 4, side: 'solid' }, keepTool: false },
+      { kind: 'sketch', profile: 'rectangle', min: [12, -2.5], max: [17, 2.5], plane: { origin: [0, 0, -2.5], normal: [0, 0, 1], xAxis: [1, 0, 0] } },
+      { kind: 'extrude', sketch: 6, height: 5 },
+      { kind: 'union', left: { node: 3, side: 'solid' }, right: { node: 7, side: 'solid' } },
+    ],
+    bodies: {
+      b4: { name: 'b_colored', color: '#ff0000' },
+      b5: { name: 'res' },
+      b8: { name: 'u' },
+    },
+  };
+  const ghostDec = decompileStudioDocToBarocad(ghostCheckDoc as never);
+  const ghostRe = compileBarocad(ghostDec);
+  assert.equal(ghostRe.ok, true, ghostRe.ok ? '' : ghostRe.errors.join('; '));
+  if (ghostRe.ok) {
+    assert.equal(ghostRe.evalResult!.bodies.length, 2, `expected 2 bodies (no ghost b_colored), got ${ghostRe.evalResult!.bodies.length}:\n${ghostDec}`);
+  }
 
   // 4. Vertical cylindrical sight-glass tank + hollow_fill matches exact closed-form cylinder volume.
   const cylSrc = `

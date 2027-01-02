@@ -354,7 +354,23 @@ function evalExprNode(node: ExprNode, raw: string, ctx: EvalContext, dryRun: boo
       if (s.dim !== 'scalar') {
         throw new Error(`Dimension mismatch: cannot apply unit "${node.unit}" to ${formatDimLabel(s.dim)} quantity`);
       }
-      return mkScalar(s.val * spec.scale, spec.dim, spec.unit, s.isDryParam);
+      if (!node.power) {
+        return mkScalar(s.val * spec.scale, spec.dim, spec.unit, s.isDryParam);
+      }
+      const p = expectScalar(evalExprNode(node.power, raw, ctx, dryRun), '"^"');
+      if (p.isSentinel) return mkSentinelScalar();
+      if (p.dim !== 'scalar') {
+        throw new Error(`Dimension mismatch in "^": exponent must be scalar, got ${formatDimLabel(p.dim)}`);
+      }
+      if (p.isDryParam) return mkScalar(1, spec.dim, undefined, true, true);
+      const outDim = scaleDimExponents(spec.dim, p.val);
+      const unitScalePow = Math.pow(spec.scale, p.val);
+      const val = s.val * unitScalePow;
+      if (!Number.isFinite(val)) {
+        if (dryRun) return mkScalar(1, outDim, undefined, true, s.isDryDim);
+        throw new Error(`Domain error in "${spec.scale} ^ ${p.val}"`);
+      }
+      return mkScalar(val, outDim, outDim === spec.dim ? spec.unit : undefined, s.isDryParam, s.isDryDim);
     }
 
     case 'unary': {

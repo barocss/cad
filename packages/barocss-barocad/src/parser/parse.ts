@@ -741,6 +741,18 @@ function parseIndentedBlockRecovery(
   return { statements, nextIdx: i };
 }
 
+function extractErrorSpanKey(msg: string): readonly [number, number] {
+  const m = msg.match(/^Line\s+(\d+)(?:,\s*Col\s+(\d+))?:/);
+  if (!m) return [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER];
+  return [Number(m[1]), m[2] !== undefined ? Number(m[2]) : 0];
+}
+
+function compareErrorsBySourceOrder(a: string, b: string): number {
+  const [la, ca] = extractErrorSpanKey(a);
+  const [lb, cb] = extractErrorSpanKey(b);
+  return la !== lb ? la - lb : ca - cb;
+}
+
 function collectStatementParseErrors(statements: readonly Statement[], out: string[]): void {
   for (const stmt of statements) {
     if (stmt.parseError !== undefined) {
@@ -756,7 +768,7 @@ function collectStatementParseErrors(statements: readonly Statement[], out: stri
  * Error-recovering recursive-descent parser serving as the single compiler frontend.
  * Preserves exact NUL-byte and unterminated-string diagnostics while building a full
  * indentation-scoped `Program` AST tree, attaching `parseError` on malformed lines,
- * and propagating statement parse errors into `errors` by default (#6711).
+ * and propagating statement parse errors into `errors` in source order by default (#6711).
  */
 export function parseWithRecovery(
   source: string,
@@ -776,6 +788,7 @@ export function parseWithRecovery(
   const { statements } = parseIndentedBlockRecovery(lines, 0, -1);
   if (options?.collectStatementErrors !== false) {
     collectStatementParseErrors(statements, errors);
+    if (errors.length > 1) errors.sort(compareErrorsBySourceOrder);
   }
   return { program: { statements }, errors };
 }

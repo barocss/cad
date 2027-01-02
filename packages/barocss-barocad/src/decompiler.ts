@@ -771,7 +771,7 @@ export function decompileStudioDocToBarocad(
       if (!parentId || !toolId) continue;
       const effParent = tf.consumeOrCloneRef(node.parent, parentId, i, lines);
       const rawTool = nodes[node.tool.node];
-      const zeroCloneTool = rawTool?.kind === 'translate'
+      const zeroCloneTool = rawTool?.kind === 'translate' && bodyIdOfNode.get(rawTool.parent.node) === toolId
         && isZeroVec3([numDim(rawTool.offset[0], params), numDim(rawTool.offset[1], params), numDim(rawTool.offset[2], params)]);
       let effTool = tf.consumeOrCloneRef(zeroCloneTool ? rawTool.parent : node.tool, toolId, i, lines);
       if (node.keepTool && effTool === toolId) {
