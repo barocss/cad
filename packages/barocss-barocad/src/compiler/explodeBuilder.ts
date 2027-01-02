@@ -5,7 +5,7 @@ import {
   evalScalarExpr,
   parseStrictBool,
 } from './parseHelpers.js';
-import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
+import { resolveStatementForLine, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { computeAabbFromSliceBody } from './placeTransforms.js';
 import type { BodyRecord, SliceBody, SourceLine } from './types.js';
 import type { BarocadRenderSpec } from '../types.js';
@@ -85,7 +85,7 @@ export function parseExplodeDirective(
   }
   const line = explodeLines[0];
   try {
-    const stmt = parseStatement(line.text, line.lineNo, line.indent);
+    const stmt = resolveStatementForLine(line);
     if (stmt.hasBlockColon) {
       throw new Error('Unexpected trailing ":" on explode');
     }

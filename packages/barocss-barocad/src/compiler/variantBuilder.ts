@@ -1,7 +1,7 @@
 import { parseAssignmentDecl, parseCommandHead, parseHyphenatedIdHead, parsePlaceHead } from './astDispatch.js';
 import { splitParamRhsSpec } from './paramAndFormulaDeclarations.js';
 import { tokenizeStatement } from '../parser/lexer.js';
-import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
+import { resolveStatementForLine, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import type { SourceLine } from './types.js';
 import {
   applyVariantToPartitioned,
@@ -78,7 +78,7 @@ export function extractVariantBlocks(
       }
       let name: string | null = null;
       try {
-        const stmt = parseStatement(line.text, line.lineNo, line.indent);
+        const stmt = resolveStatementForLine(line);
         if (
           stmt.hasBlockColon &&
           !stmt.hasTopLevelComma &&
@@ -278,7 +278,7 @@ function validateOverrideLine(
 ): void {
   let stmt;
   try {
-    stmt = parseStatement(line.text, line.lineNo, line.indent);
+    stmt = resolveStatementForLine(line);
   } catch {
     errors.push(
       `Line ${line.lineNo}: Invalid override "${line.text}" in variant "${variant.name}" (expected override <id> material=<mat>)`,

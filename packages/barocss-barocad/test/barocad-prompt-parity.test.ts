@@ -20,6 +20,7 @@ import {
   parseRepeatHeaderParts,
 } from '../src/compiler/astDispatch.js';
 import { extractSubpartMaterialBindings } from '../src/compiler/instancePrefixRemap.js';
+import { partitionProgramAst } from '../src/compiler/programPartition.js';
 import { parseKvArgs } from '../src/compiler/parseHelpers.js';
 import { splitParamRhsSpec } from '../src/compiler/paramAndFormulaDeclarations.js';
 import {
@@ -45,6 +46,8 @@ import {
   lintScript,
   parse,
   parseStatement,
+  parseWithRecovery,
+  resolveStatementForLine,
   statementKvToStrings,
   stripLineComment,
   tokenize,
@@ -1995,4 +1998,96 @@ test('DSL Phase 16: canonical AST formatter (formatScript/formatProgram/formatSt
   assert.throws(() => formatStatement(parseStatement('box b size=[10,10,10]'), undefined, -1));
   assert.throws(() => formatScript('box b size=[10, 20'), LexError);
   assert.throws(() => formatScript('box b size='), ParseError);
+});
+
+test('DSL Phase 17: single-frontend parseWithRecovery -> partitionProgramAst -> SourceLine.ast & staleness guard', () => {
+  // 1. parseWithRecovery + partitionProgramAst attaches pre-parsed Statement ASTs across all sections
+  const src = [
+    'version 1.0',
+    'param w = 40 [20..80]',
+    'datum mid plane=xy z=10',
+    'render:',
+    '  look dark-rim',
+    '  exposure=1.1',
+    'study load1:',
+    '  material steel',
+    '  fix bottom',
+    'tour main:',
+    '  step "Hero": camera iso',
+    'part p:',
+    '  sketch s on xy:',
+    '    polygon [',
+    '      [0, 0],',
+    '      [w, 0],',
+    '      [w, 20],',
+    '      [0, 20]',
+    '    ]',
+    '  extrude b from s depth=10',
+    'subassembly sub:',
+    '  repeat 2 linear step=[50, 0, 0]:',
+    '    place p as p_i',
+    '  mate m1 fastened p_i_0 p_i_1',
+    '  anchor a1 at=[0, 0, 10]',
+    'place sub as sub1',
+    'cutaway plane=z offset=5',
+    'explode grid=true gap=10',
+  ].join('\n');
+
+  const rec = parseWithRecovery(src);
+  assert.deepEqual(rec.errors, []);
+  const partErrors: string[] = [];
+  const partitioned = partitionProgramAst(rec.program, partErrors);
+  assert.deepEqual(partErrors, []);
+  assert.equal(partitioned.specVersion, '1.0');
+  assert.equal(partitioned.renderLines.length, 2);
+  assert.ok(partitioned.renderLines.every((l) => l.ast !== undefined));
+  assert.equal(partitioned.studyBlocks.length, 1);
+  assert.ok(partitioned.studyBlocks[0].bodyLines.every((l) => l.ast !== undefined));
+  assert.equal(partitioned.tourBlocks.length, 1);
+  assert.ok(partitioned.tourBlocks[0].bodyLines.every((l) => l.ast !== undefined));
+  assert.equal(partitioned.partOrder.length, 1);
+  assert.equal(partitioned.partOrder[0].bodyLines.length, 3); // sketch, coalesced polygon, extrude
+  assert.ok(partitioned.partOrder[0].bodyLines.every((l) => l.ast !== undefined));
+  assert.equal(partitioned.subassemblyOrder.length, 1);
+  assert.equal(partitioned.subassemblyOrder[0].mates.length, 1);
+  assert.ok(partitioned.subassemblyOrder[0].mates[0].ast !== undefined);
+  assert.equal(partitioned.subassemblyOrder[0].anchors.length, 1);
+  assert.ok(partitioned.subassemblyOrder[0].anchors[0].ast !== undefined);
+  assert.ok(partitioned.topLevelLines.every((l) => l.ast !== undefined));
+
+  // 2. resolveStatementForLine returns cached AST by reference when unchanged and re-parses safely on text rewrite
+  const explodeLine = partitioned.topLevelLines.find((l) => l.text.startsWith('explode'));
+  assert.ok(explodeLine && explodeLine.ast);
+  assert.equal(resolveStatementForLine(explodeLine), explodeLine.ast);
+  const rewritten = { ...explodeLine, text: 'explode axis=z factor=2' };
+  const reparsed = resolveStatementForLine(rewritten);
+  assert.notEqual(reparsed, explodeLine.ast);
+  assert.equal(valueExprToRaw(reparsed.kv.axis), 'z');
+  assert.equal(valueExprToRaw(reparsed.kv.factor), '2');
+
+  // 3. Error recovery: NUL byte, unterminated string, malformed line without cascade, dedent-isolated unterminated bracket
+  const nulRec = parseWithRecovery('box a size=[10,10,10]\nbox b size=[10,10,\0]');
+  assert.equal(nulRec.program.statements.length, 0);
+  assert.match(nulRec.errors[0], /Line 2, Col 19:.*null byte/i);
+
+  const strRec = parseWithRecovery('box a size=[10,10,10] color="#ff00\nbox b size=[5,5,5]');
+  assert.match(strRec.errors[0], /Line 1, Col 29:.*unterminated string literal/i);
+  assert.equal(strRec.program.statements.length, 1);
+  assert.equal(strRec.program.statements[0].command, 'box');
+
+  const badIdentRec = parseWithRecovery('part bad@name:\n  box a size=[10,10,10]\nbox ok size=[10,10,10]');
+  assert.equal(badIdentRec.program.statements.length, 2);
+  assert.ok(badIdentRec.program.statements[0].parseError !== undefined);
+  assert.equal(badIdentRec.program.statements[0].body?.length, 1);
+  assert.equal(badIdentRec.program.statements[1].parseError, undefined);
+
+  const unclosedTop = parseWithRecovery('box a size=[10, 20\ncylinder c r=5 h=10');
+  assert.equal(unclosedTop.program.statements.length, 2);
+  assert.ok(unclosedTop.program.statements[0].parseError !== undefined);
+  assert.equal(unclosedTop.program.statements[1].parseError, undefined);
+  assert.equal(unclosedTop.program.statements[1].command, 'cylinder');
+
+  // 4. End-to-end compile parity via single AST frontend
+  const compiled = compileBarocad(src);
+  assert.equal(compiled.ok, true, compiled.ok ? '' : compiled.errors.join('; '));
 });

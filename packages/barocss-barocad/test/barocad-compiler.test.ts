@@ -913,6 +913,17 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     [],
     `scattered VALID_*_KEYS / direct assertAllowedKvKeys() detected outside commandSpec.ts: ${scatteredKeySetViolations.join(', ')}`,
   );
+  // Single-frontend AST partitioner invariant: programPartition.ts must drive partitioning from parseWithRecovery (0 keyword regexes)
+  const partitionSrc = readFileSync(join(srcRoot, 'compiler/programPartition.ts'), 'utf8');
+  assert.ok(
+    partitionSrc.includes('parseWithRecovery'),
+    'compiler/programPartition.ts must parse source via parseWithRecovery (single AST frontend)',
+  );
+  assert.equal(
+    /\/\^(?:version|render|study|tour|mate|repeat|subassembly|part)\\b/i.test(partitionSrc),
+    false,
+    'compiler/programPartition.ts must dispatch on Statement.command AST, not keyword regexes',
+  );
   assert.deepEqual(selfLoops, [], `self-import loops detected: ${selfLoops.join(', ')}`);
 
   // Tarjan's Strongly Connected Components across ALL edges (runtime + type-only)

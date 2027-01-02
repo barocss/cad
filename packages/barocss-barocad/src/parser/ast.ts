@@ -47,6 +47,8 @@ export interface Statement {
   readonly hasBlockColon: boolean;
   readonly hasTopLevelComma?: boolean;
   readonly body?: readonly Statement[];
+  /** Populated only by `parseWithRecovery` when a statement line failed strict lex/parse. */
+  readonly parseError?: string;
 }
 
 export interface Program {

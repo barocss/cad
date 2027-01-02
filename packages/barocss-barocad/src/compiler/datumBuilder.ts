@@ -13,7 +13,7 @@ import {
   planeFor,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
+import { resolveStatementForLine, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import type {
   BarocadDatumAxisSpec,
   BarocadDatumPlaneSpec,
@@ -128,7 +128,7 @@ export function parseDatumDeclarations(
   const datums = new Map<string, BarocadDatumSpec>();
   for (const line of datumLines) {
     try {
-      const stmt = parseStatement(line.text, line.lineNo, line.indent);
+      const stmt = resolveStatementForLine(line);
       if (stmt.hasBlockColon) {
         throw new Error(`Unexpected trailing ":" on datum`);
       }

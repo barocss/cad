@@ -3,7 +3,7 @@ import {
   evalLengthExpr,
   splitTopLevelCommas,
 } from './parseHelpers.js';
-import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
+import { resolveStatementForLine, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { getUpstreamNodeRefs } from './pathAndSweepBuilders.js';
 import { computeAabbFromSliceBody, type Aabb3Tuple } from './placeTransforms.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
@@ -145,7 +145,7 @@ export function parseCutawayDirectives(
   const specs: CutawaySpec[] = [];
   for (const line of lines) {
     try {
-      const stmt = parseStatement(line.text, line.lineNo, line.indent);
+      const stmt = resolveStatementForLine(line);
       if (stmt.hasBlockColon) {
         throw new Error(`Line ${line.lineNo}: Unexpected trailing ":" on cutaway`);
       }
