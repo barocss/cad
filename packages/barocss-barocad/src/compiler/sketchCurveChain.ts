@@ -1,7 +1,7 @@
 import { parseCommandHead } from './astDispatch.js';
 import type { DocPlane, LoopSegment, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   clamp,
   cross3,
   evalLengthExpr,
@@ -14,10 +14,6 @@ import {
 import type { SketchRecord } from './types.js';
 
 const CURVE_CHAIN_CMD_RE = /^(?:move|line|arc|bezier|conic|close)\b/i;
-const VALID_MOVE_LINE_KEYS: ReadonlySet<string> = new Set(['to']);
-const VALID_ARC_KEYS: ReadonlySet<string> = new Set(['to', 'r', 'radius', 'cw', 'large', 'via', 'center']);
-const VALID_BEZIER_KEYS: ReadonlySet<string> = new Set(['c1', 'c2', 'to']);
-const VALID_CONIC_KEYS: ReadonlySet<string> = new Set(['to', 'via', 'rho']);
 
 export interface SketchCurveChainState {
   readonly start: [number, number];
@@ -63,7 +59,7 @@ function parseTargetArg(
     return parseFiniteVec2(trimmed, env, label);
   }
   const kv = parseKvArgs(trimmed);
-  assertAllowedKvKeys(kv, VALID_MOVE_LINE_KEYS, label);
+  assertSubcommandSpecKeys(kv, 'sketch:move_line', label);
   if (!kv.to) {
     throw new Error(`${label} requires [x, y] or to=[x, y]`);
   }
@@ -177,7 +173,7 @@ export function applyCurveChainCommand(
 
   if (cmd === 'arc') {
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_ARC_KEYS, 'arc');
+    assertSubcommandSpecKeys(kv, 'sketch:arc', 'arc');
     if (!kv.to) throw new Error('arc requires to=[x, y]');
     const to = parseFiniteVec2(kv.to, env, 'arc to');
     const hasVia = kv.via !== undefined;
@@ -258,7 +254,7 @@ export function applyCurveChainCommand(
 
   if (cmd === 'bezier') {
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_BEZIER_KEYS, 'bezier');
+    assertSubcommandSpecKeys(kv, 'sketch:bezier', 'bezier');
     if (!kv.c1 || !kv.c2 || !kv.to) {
       throw new Error('bezier requires c1=[x, y], c2=[x, y], and to=[x, y]');
     }
@@ -287,7 +283,7 @@ export function applyCurveChainCommand(
 
   if (cmd === 'conic') {
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_CONIC_KEYS, 'conic');
+    assertSubcommandSpecKeys(kv, 'sketch:conic', 'conic');
     if (!kv.to || !kv.via || !kv.rho) {
       throw new Error('conic requires to=[x, y], via=[px, py], and rho=<0.05..0.95>');
     }

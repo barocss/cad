@@ -2,8 +2,8 @@ import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
 import { type DocPlane } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -24,11 +24,10 @@ import {
   parseScaleTicksLabelDecimals,
   parseScaleTicksLabelsSpec,
 } from './textArcDecalHelper.js';
-import {
-  VALID_SCALE_TICKS_KEYS,
-  type BodyRecord,
-  type GeometryScopeSpec,
-  type SliceEvaluatorContext,
+import type {
+  BodyRecord,
+  GeometryScopeSpec,
+  SliceEvaluatorContext,
 } from './types.js';
 
 type BrepFace = Brep['faces'][number];
@@ -677,7 +676,7 @@ export function tryEmitScaleTicksStatement(
     throw new Error(`scale_ticks target "${targetId}" is not defined`);
   }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SCALE_TICKS_KEYS, 'scale_ticks');
+  assertCommandSpecKeys(kv, 'scale_ticks');
   const faceRaw = kv.face !== undefined ? unquote(kv.face).toLowerCase() : 'curved';
   if (faceRaw !== 'curved' && faceRaw !== 'conical' && faceRaw !== 'planar') {
     throw new Error(`scale_ticks face must be "curved", "conical", or "planar" (got ${kv.face})`);

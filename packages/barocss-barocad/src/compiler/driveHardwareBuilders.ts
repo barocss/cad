@@ -2,8 +2,8 @@ import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { parseBracketIntInRange as parseIntInRange, applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import { vec3Near as vecNear, type BarocadDriveRow } from '../sharedHelpers.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -17,34 +17,6 @@ import {
 import type { BodyRecord, GeometryScopeSpec, SliceBody, SliceEvaluatorContext } from './types.js';
 
 export type { BarocadDriveRow };
-
-const VALID_SPROCKET_KEYS: ReadonlySet<string> = new Set([
-  'row', 'teeth', 'n', 'tip', 'w', 'width', 'seat', 'bore',
-  'pitch', 'roller', 'inner_w', 'plate_h', 'source',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_PULLEY_KEYS: ReadonlySet<string> = new Set([
-  'row', 'type', 'pitch', 'offset', 'groove', 'teeth', 'n',
-  'angle', 'datum_w', 'above', 'below', 'spacing', 'edge', 'grooves',
-  'belt_w', 'thickness', 'd', 'diameter', 'w', 'width', 'crown', 'bore', 'source',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_BELT_KEYS: ReadonlySet<string> = new Set([
-  'wheels', 'rounding', 'at', 'rot', 'color', 'material',
-]);
-const VALID_COUPLING_KEYS: ReadonlySet<string> = new Set([
-  'row', 'type', 'bore', 'od', 'outside', 'len', 'length', 'step', 'part_number', 'supplier', 'source',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_KEYWAY_KEYS: ReadonlySet<string> = new Set([
-  'w', 'width', 'depth', 't2', 'face', 'angle', 'as',
-]);
-const VALID_SPRING_KEYS: ReadonlySet<string> = new Set([
-  'type', 'wire', 'd', 'diameter', 'coils', 'pitch', 'free_len', 'hand',
-  'ends', 'hooks', 'initial_tension', 'legs', 'G', 'E', 'load', 'moment',
-  'G_est', 'E_est',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
 
 function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
@@ -202,7 +174,7 @@ function emitSprocket(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SPROCKET_KEYS, 'sprocket');
+  assertCommandSpecKeys(kv, 'sprocket');
   const teethRaw = kv.teeth ?? kv.n;
   const wRaw = kv.w ?? kv.width;
   if (teethRaw === undefined) throw new Error('sprocket requires teeth=<N>');
@@ -292,7 +264,7 @@ function emitPulley(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_PULLEY_KEYS, 'pulley');
+  assertCommandSpecKeys(kv, 'pulley');
   const hasRowSpec =
     kv.pitch !== undefined || kv.offset !== undefined || kv.groove !== undefined ||
     kv.angle !== undefined || kv.datum_w !== undefined || kv.above !== undefined ||
@@ -472,7 +444,7 @@ function emitBelt(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BELT_KEYS, 'belt');
+  assertCommandSpecKeys(kv, 'belt');
   const [w0Name, w1Name] = parseIdentList2(kv.wheels, 'belt wheels');
   if (w0Name === w1Name) {
     throw new Error(`belt "${id}" requires two distinct wheels (got "${w0Name}" twice)`);
@@ -582,7 +554,7 @@ function emitCoupling(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_COUPLING_KEYS, 'coupling');
+  assertCommandSpecKeys(kv, 'coupling');
   const hasRowSpec =
     kv.bore !== undefined || kv.od !== undefined || kv.outside !== undefined ||
     kv.len !== undefined || kv.length !== undefined || kv.step !== undefined ||
@@ -733,7 +705,7 @@ function emitKeyway(rawHeader: string, env: Readonly<Record<string, number>>, ct
   const asTrailing = rest.match(/\bas\s+([A-Za-z_][A-Za-z0-9_]*)\s*$/i);
   if (asTrailing && asTrailing.index !== undefined) { trailingAlias = asTrailing[1]; rest = rest.slice(0, asTrailing.index).trim(); }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_KEYWAY_KEYS, 'keyway');
+  assertCommandSpecKeys(kv, 'keyway');
   if (kv.as !== undefined && trailingAlias !== targetId) throw new Error('Specify keyway alias either with trailing "as <id>" or "as=<id>", not both');
   const outId = kv.as !== undefined ? unquote(kv.as) : trailingAlias;
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(outId)) throw new Error(`Invalid keyway alias identifier "${outId}"`);
@@ -763,7 +735,7 @@ function emitSpring(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SPRING_KEYS, 'spring');
+  assertCommandSpecKeys(kv, 'spring');
   const typeRaw = kv.type !== undefined ? unquote(kv.type).toLowerCase() : 'compression';
   if (typeRaw !== 'compression' && typeRaw !== 'extension' && typeRaw !== 'torsion') {
     throw new Error(`Invalid spring type "${typeRaw}" (expected compression | extension | torsion)`);

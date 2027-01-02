@@ -5,8 +5,8 @@ import {
   parseMirrorDatumRef,
   parsePrepositionIdTail,
 } from './astDispatch.js';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalLengthExpr,
   parseKvArgs,
   parseVec3,
@@ -41,8 +41,6 @@ const PLANE_OFFSET_KEY: Readonly<Record<'xy' | 'xz' | 'yz', 'x' | 'y' | 'z'>> = 
   xz: 'y',
   yz: 'x',
 };
-
-const VALID_DATUM_AXIS_KEYS: ReadonlySet<string> = new Set(['axis', 'at']);
 
 function datumNormZero(v: number): number {
   return Object.is(v, -0) ? 0 : v;
@@ -207,7 +205,7 @@ export function parseDatumDeclarations(
         };
         datums.set(name, spec);
       } else {
-        assertAllowedKvKeys(kv, VALID_DATUM_AXIS_KEYS, `datum "${name}"`);
+        assertSubcommandSpecKeys(kv, 'datum:axis', `datum "${name}"`);
         const axisToken = datumStripQuotes(kv.axis).toLowerCase();
         if (axisToken !== 'x' && axisToken !== 'y' && axisToken !== 'z') {
           throw new Error(`Invalid datum axis "${kv.axis}" (expected x | y | z)`);

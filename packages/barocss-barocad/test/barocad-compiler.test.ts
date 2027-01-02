@@ -832,6 +832,7 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   const lineLimitViolations: string[] = [];
   const waveNamingViolations: string[] = [];
   const statementRegexViolations: string[] = [];
+  const scatteredKeySetViolations: string[] = [];
   const selfLoops: string[] = [];
 
   const hasHistoricalWaveName = (s: string): boolean =>
@@ -846,6 +847,14 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
   assert.equal(hasStatementRegexDispatch('const m = line.text.match(PARAM_DECL_RE);'), true);
   assert.equal(hasStatementRegexDispatch('const head = parseCommandHead(text);'), false);
 
+  const hasScatteredValidKeySet = (s: string): boolean =>
+    /\bconst\s+VALID_[A-Z0-9_]*KEYS\b[^=\n]*=\s*(?:new\s+Set\s*\(|makeKeySet\s*\()/.test(s) ||
+    /\bassertAllowedKvKeys\s*\(/.test(s);
+  assert.equal(hasScatteredValidKeySet('const VALID_FOO_KEYS = new Set(["a"]);'), true);
+  assert.equal(hasScatteredValidKeySet('assertAllowedKvKeys(kv, s, "foo");'), true);
+  assert.equal(hasScatteredValidKeySet('export const VALID_HOLE_KEYS = buildCommandKeySet(SPEC);'), false);
+  assert.equal(hasScatteredValidKeySet('assertCommandSpecKeys(kv, "foo");'), false);
+
   for (const file of files) {
     const rel = toRel(file);
     const text = readFileSync(file, 'utf8');
@@ -858,6 +867,14 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     }
     if (rel.startsWith('compiler/') && hasStatementRegexDispatch(text)) {
       statementRegexViolations.push(rel);
+    }
+    if (
+      rel.startsWith('compiler/') &&
+      rel !== 'compiler/commandSpec.ts' &&
+      rel !== 'compiler/parseHelpers.ts' &&
+      hasScatteredValidKeySet(text)
+    ) {
+      scatteredKeySetViolations.push(rel);
     }
     assert.ok(lineCount <= 1000, `${rel} exceeded 1,000-line monolith guard (${lineCount} lines)`);
 
@@ -887,6 +904,11 @@ test('architecture guard: every .ts file under packages/barocss-barocad/src/ is 
     statementRegexViolations,
     [],
     `regex statement dispatch (text.match() detected in src/compiler/: ${statementRegexViolations.join(', ')}`,
+  );
+  assert.deepEqual(
+    scatteredKeySetViolations,
+    [],
+    `scattered VALID_*_KEYS / direct assertAllowedKvKeys() detected outside commandSpec.ts: ${scatteredKeySetViolations.join(', ')}`,
   );
   assert.deepEqual(selfLoops, [], `self-import loops detected: ${selfLoops.join(', ')}`);
 

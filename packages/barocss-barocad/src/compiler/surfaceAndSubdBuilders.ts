@@ -2,7 +2,6 @@ import type { DocPlane, ModelNode } from '@barocss/cad-model/doc';
 import { parseCommandHead, parseFromBracketListTail, parsePrepositionIdTail, type ParsedCommandHead } from './astDispatch.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   cross3,
   dot3,
   evalAngleExpr,
@@ -21,19 +20,6 @@ import { buildFilletedOpenPathLoopNode } from './sketchBuilders.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-const VALID_SURFACE_EXTRUDE_KEYS: ReadonlySet<string> = new Set([
-  'depth', 'h', 'height', 'symmetric', 'draft', 'flip', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SURFACE_REVOLVE_KEYS: ReadonlySet<string> = new Set([
-  'axis', 'angle', 'symmetric', 'flip', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SURFACE_LOFT_KEYS: ReadonlySet<string> = new Set([
-  'smooth', 'closed', 'guide', 'guides', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SURFACE_SWEEP_KEYS: ReadonlySet<string> = new Set([
-  'profile', 'path', 'orientation', 'twist', 'scale', 'at', 'rot', 'color', 'material',
-]);
 
 function splitTrailingAsClause(targetId: string, restRaw: string): { aliasId: string; rest: string } {
   let rest = restRaw.trim();
@@ -163,7 +149,7 @@ export function tryEmitSurfaceOrSubdStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SURFACE_EXTRUDE_KEYS, 'surface_extrude');
+    assertCommandSpecKeys(kv, 'surface_extrude');
     if (kv.depth !== undefined && (kv.h !== undefined || kv.height !== undefined)) {
       throw new Error('surface_extrude: specify depth or h/height, not both');
     }
@@ -218,7 +204,7 @@ export function tryEmitSurfaceOrSubdStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SURFACE_REVOLVE_KEYS, 'surface_revolve');
+    assertCommandSpecKeys(kv, 'surface_revolve');
     const angle = kv.angle !== undefined ? evalAngleExpr(kv.angle, env, 'surface_revolve angle') : 360;
     if (!Number.isFinite(angle) || angle <= 0 || angle > 360) {
       throw new Error(`surface_revolve angle must be in (0, 360] degrees, got "${kv.angle}"`);
@@ -265,7 +251,7 @@ export function tryEmitSurfaceOrSubdStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SURFACE_LOFT_KEYS, 'surface_loft');
+    assertCommandSpecKeys(kv, 'surface_loft');
     if (kv.guide !== undefined && kv.guides !== undefined) {
       throw new Error('surface_loft: specify either guide or guides, not both');
     }
@@ -347,7 +333,7 @@ export function tryEmitSurfaceOrSubdStatement(
       throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     }
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SURFACE_SWEEP_KEYS, 'surface_sweep');
+    assertCommandSpecKeys(kv, 'surface_sweep');
     const profileId = parseIdent(kv.profile);
     if (!profileId) {
       throw new Error('surface_sweep requires profile=<sketchId>');

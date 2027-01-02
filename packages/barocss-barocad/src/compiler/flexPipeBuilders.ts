@@ -3,8 +3,8 @@ import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { solveFlexPipeCenterline, splitCubicBezierMid, type FlexPipeCubicBezier } from '../flexPipeSolver.js';
 import type { BarocadFlexPipeSpec } from '../types.js';
 import { resolveFlexDirRefOrVec3, resolvePointRefOrVec3 } from './anchorHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   composeAffine,
   evalLengthExpr,
   normalize3,
@@ -13,11 +13,6 @@ import {
   rodriguesRotate3,
 } from './parseHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SliceEvaluatorContext } from './types.js';
-
-const VALID_FLEX_PIPE_KEYS: ReadonlySet<string> = new Set([
-  'from', 'to', 'r', 'radius', 'wall', 't', 'thickness', 'length', 'len', 'l',
-  'sag', 'dir_from', 'dir_to', 'min_bend_r', 'color', 'material',
-]);
 
 function parseFlexAnchor(
   raw: string | undefined,
@@ -86,7 +81,7 @@ export function tryEmitFlexPipeStatement(
     throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_FLEX_PIPE_KEYS, 'flex_pipe');
+  assertCommandSpecKeys(kv, 'flex_pipe');
 
   const rRaw = kv.r ?? kv.radius;
   if (rRaw === undefined) throw new Error('flex_pipe requires positive finite outer radius r=<mm>');

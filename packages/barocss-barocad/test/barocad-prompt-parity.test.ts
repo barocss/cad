@@ -1745,3 +1745,110 @@ test('DSL Phase 14: modular specs/*.ts CommandSpec SSoT covers enclosure/sheet/f
   const crushOk = compileBarocad('box b size=[40,40,12]\nhole b d=12 through=true at=[0,0,0] axis=z\ncrush_rib b count=3 profile=pointed end=+ face=inner');
   assert.equal(crushOk.ok, true, crushOk.ok ? '' : crushOk.errors.join('; '));
 });
+
+test('DSL Phase 15: 100% CommandSpec + SubcommandSpec SSoT coverage (0 scattered VALID_*_KEYS, >= 175 registered commands)', () => {
+  const totalSpecs = Object.keys(BAROCAD_COMMAND_SPECS).length;
+  assert.ok(totalSpecs >= 175, `expected >= 175 registered CommandSpecs, got ${totalSpecs}`);
+
+  // Hardware, surfacing, SubD, construction planes, face detail, and core detail commands all lint via SSoT
+  for (const okLine of [
+    'bevel_gear bg teeth=20 mate_teeth=20 module=2 bore=6',
+    'worm_wheel ww teeth=24 module=2 starts=1 face=12',
+    'worm w module=2 starts=1 length=30 wheel=ww',
+    'cam c base_r=15 lift=6 h=8 profile=harmonic',
+    'sprocket sp teeth=16 tip=30 w=5 pitch=12.7 roller=8.51',
+    'pulley pl type=flat belt_w=10 thickness=2 d=40 w=14',
+    'belt bt wheels=[pl1, pl2] rounding=whole',
+    'coupling cp bore=[8,10] od=24 len=30',
+    'keyway s w=4 depth=2 face=curved',
+    'spring sp type=compression wire=1.5 d=12 coils=6 pitch=4',
+    'clevis_fork cf len=30 w=16 h=16 slot_w=6 slot_d=12',
+    'rod_end re style=male bore=6 ball_w=8 head_d=18 head_t=6 len=30 shank_d=8',
+    'bellcrank bc arm1=30 arm2=30 t=6 angle=90',
+    'turnbuckle tb style=open-body len=40 w=12',
+    'oring_gland s type=piston ring_id=20 ring_cs=2 d=16.5 w=2.6',
+    'internal_gear ig teeth=30 module=2 face=10 rim=80',
+    'pipe_flange pf od=80 t=10 bcd=60 bolt_d=8 bolt_count=4',
+    'lobed_knob lk od=30 grip_h=15 lobes=5',
+    'ratchet_wheel rw od=40 teeth=12 tooth_d=4 t=6',
+    'geneva_wheel gw slots=4 center_dist=40 pin_d=5 t=6',
+    'handwheel hw od=100 rim_d=14 spokes=3',
+    'eye_bolt eb eye_id=12 ring_d=6 shoulder_d=18 shoulder_h=4 shank_d=10 shank_len=25',
+    'shaft_collar sc bore=10 od=22 w=10',
+    't_slot_nut tn flange_w=10 flange_t=2 neck_w=6 neck_h=3 len=12',
+    'pillow_block pb bore=10 housing_od=26 center_h=20 housing_w=14 base_len=60 base_w=20 base_t=8',
+    'wing_nut wn hub_d=12 hub_h=10 wing_span=28 wing_h=12 wing_t=3',
+    'retaining_ring rr shaft=s groove=1 t=1 od=12',
+    'pin pn shaft=s hole=1 d=3 len=14',
+    'oring or1 gland=g1',
+    'hex_fitting hf af=14 h=12 bore=6',
+    'elbow_fitting ef bore=6 od=12 angle=90',
+    'flex_pipe fp from=[0,0,0] to=[50,0,0] r=4 wall=1',
+    'surface_extrude se from sk depth=20',
+    'surface_revolve sr from sk axis=z angle=180',
+    'surface_loft sl from [s1, s2] smooth=true',
+    'surface_sweep ss profile=p path=r twist=15',
+    'sew sh from [a, b] tol=0.05',
+    'offset_surface sh d=2 flip=true',
+    'trim_surface sh plane=xy keep=positive',
+    'blend_surface bs a=s1 edges_a=[e1] b=s2 edges_b=[e2] continuity=g1',
+    'network_surface ns width=40 depth=30 u_crown=5 v_crown=4',
+    'ruled_surface rs from b edges=[e1] length=15 mode=normal',
+    'extend_surface sh d=10 side=u-max mode=natural',
+    'replace_face b face=top sheet=sh',
+    'untrim_surface sh face=top mode=internal',
+    'unstitch_surface b face=top',
+    'reverse_surface sh',
+    'boundary_fill bf tools=[a, b] select=largest',
+    'face_dome b face=top h=4 shape=elliptical',
+    'face_fillet b faces=[top, front] r=2',
+    'full_round b faces=[left, top, right]',
+    'transform_face b face=top mode=normal-offset d=3',
+    'rail_revolve rr profile=p rail=r axis=z',
+    'cylindrical_wrap c face=curved sketch=sk depth=1',
+    'subd_box sb size=[20,20,20] level=2',
+    'subd_cylinder sc r=10 h=20 segs=8 level=2',
+    'subd_sphere ss r=12 level=2',
+    'subd_torus st R=20 r=5 level=2',
+    'subd_tube su r_out=15 r_in=10 h=20 level=2',
+    'subd_cage sg verts=[[0,0,0]] faces=[[0]] level=1',
+    'subd_extrude sb face=top d=5 scale=0.8',
+    'subd_crease sb edges=sharp weight=0.8',
+    'subd_scale sb face=top factor=0.5',
+    'subd_move sb face=top by=[0,0,5]',
+    'fill_feature_pattern b region=[[0,0],[40,0],[40,40],[0,40]] anchor=[5,5] spacing=10',
+    'curve_body_pattern b path=p count=4 orientation=follow-tangent',
+    'offset_plane p1 from=xy offset=15',
+    'plane_along_path p2 path=p t=0.5',
+    'plane_at_angle p3 axis=z angle=45',
+    'three_point_plane p4 p1=[0,0,0] p2=[10,0,0] p3=[0,10,0]',
+    'tangent_plane p5 on=c face=curved angle=30',
+    'face_knurl c face=curved pattern=diamond count=24 depth=0.5',
+    'face_thread c face=curved mode=cosmetic spec="M8"',
+    'surface_emboss c face=curved sketch=sk mode=emboss depth=0.5',
+    'strut st from=[0,0,0] to=[30,0,0] r=3 wall=1',
+    'bellows bw r_base=10 r_tip=10 ribs=4 length=30 wall=1',
+    'emboss b text="HI" depth=1 size=6 face=top',
+    'engrave b text="HI" depth=1 size=6 face=top',
+    'scale_ticks c face=curved count=12 depth=0.5',
+    'import "./sub.barocad" as sub at=[10,0,0]',
+  ]) {
+    assert.equal(lintScript(okLine).ok, true, `expected lint ok for "${okLine}"`);
+  }
+
+  for (const badLine of [
+    'bevel_gear bg teeth=20 bogus=1',
+    'subd_box sb size=[20,20,20] bogus=1',
+    'network_surface ns width=40 bogus=1',
+    'plane_along_path p2 path=p bogus=1',
+    'face_knurl c face=curved bogus=1',
+    'strut st from=[0,0,0] to=[30,0,0] r=3 bogus=1',
+    'bellows bw r_base=10 r_tip=10 ribs=4 length=30 bogus=1',
+    'scale_ticks c count=12 bogus=1',
+    'import "./sub.barocad" as sub bogus=1',
+  ]) {
+    const res = lintScript(badLine);
+    assert.equal(res.ok, false, `expected lint reject for "${badLine}"`);
+    assert.equal(res.issues[0]?.kind, 'unknown_option');
+  }
+});

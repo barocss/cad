@@ -1,6 +1,6 @@
 import type { DocPlane, LoopSegment, ModelNode } from '@barocss/cad-model/doc';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   clamp,
   cross3,
   dot3,
@@ -43,7 +43,7 @@ export function buildPolygonSketchNode(
 ): Extract<ModelNode, { kind: 'sketch' }> {
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'polygon');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
-  assertAllowedKvKeys(kv, new Set(['corner_r']), 'polygon');
+  assertSubcommandSpecKeys(kv, 'sketch:polygon', 'polygon');
   const items = splitTopLevelCommas(arrRaw.slice(1, -1));
   if (items.length < 3) throw new Error('Polygon requires at least 3 points');
   const points: [number, number][] = items.map((item) => {
@@ -310,7 +310,7 @@ export function buildSplineSketchSpec(
 ): BuiltSplineSpec {
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'spline');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
-  assertAllowedKvKeys(kv, new Set(['closed']), 'spline');
+  assertSubcommandSpecKeys(kv, 'sketch:spline', 'spline');
   const closedExplicit = kv.closed !== undefined;
   let closed = parseStrictBool(kv.closed, 'closed', true);
   const items = splitTopLevelCommas(arrRaw.slice(1, -1));

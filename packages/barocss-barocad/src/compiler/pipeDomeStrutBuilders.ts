@@ -4,7 +4,6 @@ import { assertCommandSpecKeys } from './commandSpec.js';
 import type { DocPlane, LoopSegment, SweepCurvePath } from '@barocss/cad-model/doc';
 import { parsePointListWithAnchors, resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
-  assertAllowedKvKeys,
   axisPlane,
   buildStrutXAxis,
   eulerXYZToMat3,
@@ -27,13 +26,11 @@ import {
   resolveImplicitOpenSpline,
 } from './pathAndSweepBuilders.js';
 import { buildOpenLoopSweepCurvePath } from './sketchCurveChain.js';
-import {
-  VALID_BELLOWS_KEYS,
-  VALID_STRUT_KEYS,
-  type BodyRecord,
-  type GeometryScopeSpec,
-  type SketchRecord,
-  type SliceEvaluatorContext,
+import type {
+  BodyRecord,
+  GeometryScopeSpec,
+  SketchRecord,
+  SliceEvaluatorContext,
 } from './types.js';
 
 function parseAnchorOpt(raw: string | undefined, construct: string): 'center' | 'base' {
@@ -231,7 +228,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'strut') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_STRUT_KEYS, 'strut');
+    assertCommandSpecKeys(kv, 'strut');
     if (!kv.from || !kv.to) {
       throw new Error('strut requires from=[x1,y1,z1] and to=[x2,y2,z2]');
     }
@@ -573,7 +570,7 @@ export function tryEmitPrimitiveOrPipeDomeStrut(
   if (head.verb === 'bellows') {
     assertUniqueBodyId(localBodies, id);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_BELLOWS_KEYS, 'bellows');
+    assertCommandSpecKeys(kv, 'bellows');
     if (kv.r_base === undefined) throw new Error('bellows requires r_base=<mm>');
     if (kv.r_tip === undefined) throw new Error('bellows requires r_tip=<mm>');
     if (kv.ribs === undefined) throw new Error('bellows requires integer ribs in [1, 32]');

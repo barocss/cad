@@ -2,8 +2,8 @@ import { reduceBalancedUnion, parseOptNonNegLen, parsePosLen, parseIntInRange } 
 import type { BodyRef, ModelNode } from '@barocss/cad-model/doc';
 import { evaluateBarocadValue } from '../expr.js';
 import { resolveAlias, splitTargetAndAlias } from './directShapingBuilders.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalLengthExpr,
   evalScalarExpr,
   parseIdent,
@@ -12,9 +12,6 @@ import {
 } from './parseHelpers.js';
 import type { BodyRecord, SliceEvaluatorContext } from './types.js';
 
-const VALID_FILL_FP_KEYS = new Set([
-  'region', 'holes', 'anchor', 'spacing', 'count', 'spacing2', 'count2', 'margin', 'stagger', 'source', 'as',
-]);
 const MAX_STAGGER_POINTS = 128;
 const MAX_REPEAT_POINTS = 512;
 
@@ -246,7 +243,7 @@ export function emitFillFeaturePatternStatement(
 ): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'fill_feature_pattern');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_FILL_FP_KEYS, 'fill_feature_pattern');
+  assertCommandSpecKeys(kv, 'fill_feature_pattern');
   const targetRec = localBodies.get(targetId);
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in fill_feature_pattern`);
   const outId = resolveAlias(kv, trailingAlias, targetId, 'fill_feature_pattern', localBodies);

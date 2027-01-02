@@ -2,8 +2,9 @@ import { parseColonHeader, parseCommandHead } from './astDispatch.js';
 import type { BarocadAnchorSpec, BarocadInstanceSpec, BarocadMaterialDef } from '../types.js';
 import { parseAnchorLine, resolvePlaceAtPoint, transformAnchor, type SubPlaceAnchorFrame } from './anchorHelpers.js';
 import { parsePartManufacturingMeta } from './partMetaHelpers.js';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys, collectPlacedPartNames, diagnoseStatementIdentifierError, eulerXYZToMat3,
+  collectPlacedPartNames, diagnoseStatementIdentifierError, eulerXYZToMat3,
   evalAngleExpr, evalScalarExpr, mat3ToEulerXYZ, mulMat3, mulMat3Vec3, parseAngleVec3, parseColor,
   parseIdent, parseKvArgs, parseRepeatHeader, parseVec3, stripCommentWithQuoteCheck,
   type NestedPlacementEntry, type NestedRepeatBlock,
@@ -23,9 +24,6 @@ import { parseVersionHeaderLine } from './versionAndParamOrder.js';
 export const MAX_TOTAL_INSTANCES = 4096;
 export const MAX_SUBASSEMBLY_DEPTH = 8;
 export const MAX_REPEAT_NESTING_DEPTH = 6;
-
-const VALID_TEMPLATE_KEYS: ReadonlySet<string> = new Set(['color', 'material', 'at', 'rot']);
-const VALID_PART_KEYS: ReadonlySet<string> = new Set(['color', 'material', 'at', 'rot', 'process', 'finish_spec', 'tol']);
 
 class AssemblyBudgetError extends Error {
   constructor(message: string) {
@@ -337,7 +335,7 @@ export function partitionBarocadSourceLines(
           continue;
         }
         const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
-        assertAllowedKvKeys(kv, VALID_TEMPLATE_KEYS, 'subassembly');
+        assertSubcommandSpecKeys(kv, 'template:subassembly', 'subassembly');
         currentSubassembly = {
           name,
           lineNo,
@@ -371,7 +369,7 @@ export function partitionBarocadSourceLines(
           continue;
         }
         const kv = parseKvArgs(restRaw.replace(/:\s*$/, ''));
-        assertAllowedKvKeys(kv, VALID_PART_KEYS, 'part');
+        assertSubcommandSpecKeys(kv, 'template:part', 'part');
         currentPart = {
           name,
           lineNo,

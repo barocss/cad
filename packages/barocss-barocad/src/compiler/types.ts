@@ -63,89 +63,10 @@ export const VALID_FACE_DIRECTIONS: ReadonlySet<BarocadFaceDirection> = new Set(
   'right',
 ]);
 
-export const VALID_STRUT_KEYS: ReadonlySet<string> = new Set([
-  'from',
-  'to',
-  'r',
-  'radius',
-  'size',
-  'wall',
-  't',
-  'thickness',
-  'color',
-  'material',
-]);
-
 // Derived legacy re-exports (SSoT lives in compiler/specs/*.ts)
 export const VALID_SHELL_KEYS: ReadonlySet<string> = buildCommandKeySet(ENCLOSURE_COMMAND_SPECS.shell);
 export const VALID_HOLE_KEYS: ReadonlySet<string> = buildCommandKeySet(ENCLOSURE_COMMAND_SPECS.hole);
 export const VALID_PIPE_KEYS: ReadonlySet<string> = buildCommandKeySet(HARDWARE_COMMAND_SPECS.pipe);
-
-export const VALID_TEXT_OP_KEYS: ReadonlySet<string> = new Set([
-  'text',
-  'depth',
-  'd',
-  'size',
-  'face',
-  'at',
-  'mode',
-  'color',
-  'material',
-  'arc_r',
-  'arc_start',
-  'clockwise',
-  'axis',
-  'rot',
-]);
-
-export const VALID_STUDY_LOAD_KEYS: ReadonlySet<string> = new Set([
-  'dir',
-]);
-
-export const VALID_BELLOWS_KEYS: ReadonlySet<string> = new Set([
-  'r_base',
-  'r_tip',
-  'ribs',
-  'length',
-  'path',
-  'wall',
-  'amplitude',
-  'profile',
-  'axis',
-  'at',
-  'rot',
-  'color',
-  'material',
-]);
-
-export const VALID_SCALE_TICKS_KEYS: ReadonlySet<string> = new Set([
-  'face',
-  'side',
-  'at',
-  'r',
-  'radius',
-  'count',
-  'major_every',
-  'h',
-  'width',
-  'depth',
-  'mode',
-  'axis',
-  'color',
-  'material',
-  'labels',
-  'label_every',
-  'label_size',
-  'label_min',
-  'label_max',
-  'label_decimals',
-  'start',
-  'span',
-  'clockwise',
-  'label_orientation',
-  'label_up',
-  'label_r',
-]);
 
 export type BarocadEdgeFilter =
   | 'all'

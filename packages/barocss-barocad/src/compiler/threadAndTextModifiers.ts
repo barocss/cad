@@ -6,7 +6,7 @@ import { parseThreadDesignation, type ParsedThreadDesignation } from '@barocss/c
 import { layoutVectorTextStrokes } from '../glyphs.js';
 import type { BarocadFaceDirection } from '../types.js';
 import {
-  assertAllowedKvKeys, buildFacePlane, cross3, dot3, evalLengthExpr,
+  buildFacePlane, cross3, dot3, evalLengthExpr,
   parseKvArgs, parseQuotedString, parseVec2, parseVec3, revolvePlaneForAxis,
 } from './parseHelpers.js';
 import { extractTargetCurvedHost } from './scaleTicksBuilder.js';
@@ -22,7 +22,6 @@ import { applyHostFaceCoordToBounds, findPreviousTextHostCoord } from './textHos
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   VALID_FACE_DIRECTIONS,
-  VALID_TEXT_OP_KEYS,
   type BodyRecord,
   type GeometryScopeSpec,
   type SliceEvaluatorContext,
@@ -738,7 +737,7 @@ export function tryEmitThreadOrTextModifier(
     const target = localBodies.get(targetId);
     if (!target) throw new Error(`Unknown body "${targetId}" in ${op}`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_TEXT_OP_KEYS, op);
+    assertCommandSpecKeys(kv, op);
     const label = parseQuotedString(kv.text);
     if (!label || label.trim().length === 0) {
       throw new Error(`${op} requires non-empty text="..."`);
