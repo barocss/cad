@@ -132,6 +132,7 @@ export function emitDecompiledLetDecls(
   }
   if (!Array.isArray(parsed) || parsed.length === 0) return emittedNames;
   const declLines: string[] = [];
+  const declaredVars = new Set<string>(Object.keys(doc.parameters ?? {}));
   for (const item of parsed) {
     if (!item || typeof item !== 'object') continue;
     const rec = item as { name?: unknown; expr?: unknown };
@@ -139,15 +140,13 @@ export function emitDecompiledLetDecls(
     if (typeof rec.expr !== 'string' || rec.expr.trim().length === 0) continue;
     if (hasUserFnCall(rec.expr)) continue;
     if (doc.parameters && Object.hasOwn(doc.parameters, rec.name)) continue;
+    if (!allSymbolicIdentsDeclared(rec.expr, declaredVars)) continue;
     declLines.push(`let ${rec.name} = ${rec.expr.trim()}`);
     emittedNames.add(rec.name);
+    declaredVars.add(rec.name);
   }
   if (declLines.length > 0) {
-    if (lines.length > 0 && lines[lines.length - 1] === '') {
-      lines.push(...declLines, '');
-    } else {
-      lines.push(...declLines, '');
-    }
+    lines.push(...declLines, '');
   }
   return emittedNames;
 }
