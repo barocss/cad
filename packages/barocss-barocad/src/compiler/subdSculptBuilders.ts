@@ -21,8 +21,8 @@ import {
   type WeightedCageCrease,
 } from '@barocss/cad-model/subd/cageEdit';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   dot3,
   evalLengthExpr,
   evalScalarExpr,
@@ -42,29 +42,6 @@ import {
 
 type MirrorAxis = 'x' | 'y' | 'z';
 type SubdNode = Extract<ModelNode, { kind: 'subd' }>;
-
-const VALID_SUBD_BOX_KEYS: ReadonlySet<string> = new Set([
-  'size', 'divs', 'level', 'steps', 'mirror', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SUBD_CYLINDER_KEYS: ReadonlySet<string> = new Set([
-  'r', 'radius', 'h', 'height', 'segs', 'rings', 'level', 'steps', 'mirror', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SUBD_SPHERE_KEYS: ReadonlySet<string> = new Set([
-  'r', 'radius', 'level', 'steps', 'mirror', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SUBD_TORUS_KEYS: ReadonlySet<string> = new Set([
-  'R', 'major', 'r', 'minor', 'major_segs', 'minor_segs', 'level', 'steps', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SUBD_TUBE_KEYS: ReadonlySet<string> = new Set([
-  'r_out', 'r_in', 'h', 'height', 'segs', 'rings', 'level', 'steps', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SUBD_CAGE_KEYS: ReadonlySet<string> = new Set([
-  'verts', 'faces', 'creases', 'weighted_creases', 'mirror', 'level', 'steps', 'at', 'rot', 'color', 'material',
-]);
-const VALID_SUBD_EXTRUDE_KEYS: ReadonlySet<string> = new Set(['face', 'd', 'scale', 'offset']);
-const VALID_SUBD_CREASE_KEYS: ReadonlySet<string> = new Set(['edges', 'weight']);
-const VALID_SUBD_SCALE_KEYS: ReadonlySet<string> = new Set(['face', 'factor']);
-const VALID_SUBD_MOVE_KEYS: ReadonlySet<string> = new Set(['face', 'by']);
 
 const MIRROR_AXIS_INDEX: Readonly<Record<MirrorAxis, 0 | 1 | 2>> = { x: 0, y: 1, z: 2 };
 const FACE_DIR_NAMES = new Set(['top', 'bottom', 'front', 'back', 'left', 'right']);
@@ -528,7 +505,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_box') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_BOX_KEYS, 'subd_box');
+    assertCommandSpecKeys(kv, 'subd_box');
     if (!kv.size) throw new Error('subd_box requires size=[w, d, h]');
     const [w, d, h] = parseVec3(kv.size, env, [0, 0, 0], 'length', 'subd_box size');
     if (![w, d, h].every((v) => Number.isFinite(v) && v > 0)) {
@@ -555,7 +532,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_cylinder') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_CYLINDER_KEYS, 'subd_cylinder');
+    assertCommandSpecKeys(kv, 'subd_cylinder');
     if (kv.r !== undefined && kv.radius !== undefined) throw new Error('subd_cylinder: specify r or radius, not both');
     if (kv.h !== undefined && kv.height !== undefined) throw new Error('subd_cylinder: specify h or height, not both');
     const r = parsePositiveLen(kv.r ?? kv.radius, env, 'subd_cylinder r');
@@ -586,7 +563,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_sphere') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_SPHERE_KEYS, 'subd_sphere');
+    assertCommandSpecKeys(kv, 'subd_sphere');
     if (kv.r !== undefined && kv.radius !== undefined) throw new Error('subd_sphere: specify r or radius, not both');
     const r = parsePositiveLen(kv.r ?? kv.radius, env, 'subd_sphere r');
     const mirror = parseMirrorAxisOpt(kv.mirror, 'subd_sphere');
@@ -606,7 +583,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_torus') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_TORUS_KEYS, 'subd_torus');
+    assertCommandSpecKeys(kv, 'subd_torus');
     if (kv.R !== undefined && kv.major !== undefined) throw new Error('subd_torus: specify R or major, not both');
     if (kv.r !== undefined && kv.minor !== undefined) throw new Error('subd_torus: specify r or minor, not both');
     const majorR = parsePositiveLen(kv.R ?? kv.major, env, 'subd_torus R');
@@ -631,7 +608,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_tube') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_TUBE_KEYS, 'subd_tube');
+    assertCommandSpecKeys(kv, 'subd_tube');
     if (kv.h !== undefined && kv.height !== undefined) throw new Error('subd_tube: specify h or height, not both');
     const rOut = parsePositiveLen(kv.r_out, env, 'subd_tube r_out');
     const rIn = parsePositiveLen(kv.r_in, env, 'subd_tube r_in');
@@ -656,7 +633,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_cage') {
     if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_CAGE_KEYS, 'subd_cage');
+    assertCommandSpecKeys(kv, 'subd_cage');
     const subdNode = parseSubdCageNode(id, kv, env);
     registerSubdPrimitive(id, subdNode, kv, env, scope, ctx, localBodies, 'subd_cage');
     return true;
@@ -665,7 +642,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_extrude') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_extrude', ctx, localBodies);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_EXTRUDE_KEYS, 'subd_extrude');
+    assertCommandSpecKeys(kv, 'subd_extrude');
     if (kv.d === undefined) throw new Error('subd_extrude requires d=<mm>');
     const d = evalLengthExpr(kv.d, env, 'subd_extrude d');
     if (!Number.isFinite(d) || Math.abs(d) <= 1e-6) {
@@ -698,7 +675,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_crease') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_crease', ctx, localBodies);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_CREASE_KEYS, 'subd_crease');
+    assertCommandSpecKeys(kv, 'subd_crease');
     const weight = kv.weight !== undefined ? evalScalarExpr(kv.weight, env, 'subd_crease weight') : 1;
     if (!Number.isFinite(weight) || weight < 0 || weight > 1) {
       throw new Error(`subd_crease weight must be finite in [0..1], got "${kv.weight}"`);
@@ -712,7 +689,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_scale') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_scale', ctx, localBodies);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_SCALE_KEYS, 'subd_scale');
+    assertCommandSpecKeys(kv, 'subd_scale');
     if (kv.factor === undefined) throw new Error('subd_scale requires factor=<e|[sx,sy,sz]>');
     const factorTrim = kv.factor.trim();
     let factor: number | [number, number, number];
@@ -738,7 +715,7 @@ export function tryEmitSubdSculptStatement(
   if (head.verb === 'subd_move') {
     const { target, rootNode, chainIndices } = getEditableSubdTarget(targetId, 'subd_move', ctx, localBodies);
     const kv = parseKvArgs(rest);
-    assertAllowedKvKeys(kv, VALID_SUBD_MOVE_KEYS, 'subd_move');
+    assertCommandSpecKeys(kv, 'subd_move');
     if (kv.by === undefined) throw new Error('subd_move requires by=[dx,dy,dz]');
     const by = parseVec3(kv.by, env, [0, 0, 0], 'length', 'subd_move by');
     if (!by.every(Number.isFinite)) throw new Error('subd_move by coordinates must be finite');

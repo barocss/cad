@@ -4,7 +4,6 @@ import type { LoopSegment } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   parseAngleVec3,
@@ -21,12 +20,6 @@ type Env = Readonly<Record<string, number>>;
 type StandardAnchor = 'base' | 'center' | 'top';
 type ElbowAnchor = 'corner' | 'center' | 'port1' | 'port2';
 type KnobStyle = 'knurled' | 'fluted' | 'skirted';
-
-const PLACE_KEYS = ['axis', 'at', 'rot', 'anchor', 'color', 'material'] as const;
-const makeKeySet = (fields: readonly string[]): ReadonlySet<string> => new Set([...fields, ...PLACE_KEYS]);
-
-const VALID_HEX_FITTING_KEYS = makeKeySet(['af', 'h', 'height', 'bore', 'collar_d', 'collar_h', 'chamfer']);
-const VALID_ELBOW_FITTING_KEYS = makeKeySet(['bore', 'od', 'hex_af', 'leg1', 'leg2', 'angle']);
 
 const q6 = (v: number): number => Number(v.toFixed(6));
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
@@ -203,7 +196,7 @@ function emitHexFitting(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_HEX_FITTING_KEYS, 'hex_fitting');
+  assertCommandSpecKeys(kv, 'hex_fitting');
 
   const af = reqPosLen(kv, 'af', env, 'hex_fitting');
   const hKey = kv.h !== undefined ? 'h' : 'height';
@@ -283,7 +276,7 @@ function emitElbowFitting(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_ELBOW_FITTING_KEYS, 'elbow_fitting');
+  assertCommandSpecKeys(kv, 'elbow_fitting');
 
   const bore = reqPosLen(kv, 'bore', env, 'elbow_fitting');
   const od = reqPosLen(kv, 'od', env, 'elbow_fitting');

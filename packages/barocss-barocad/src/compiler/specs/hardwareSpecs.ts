@@ -17,6 +17,83 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     aliases: { n: 'teeth', m: 'module', height: 'h', thickness: 'h', depth: 'h' },
     example: 'rack rk teeth=12 module=2 h=10',
   },
+  internal_gear: {
+    name: 'internal_gear',
+    domain: 'hardware',
+    keys: [
+      'teeth', 'module', 'face', 'rim', 'od', 'rim_t', 'helix_angle', 'hand',
+      'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r',
+      ...HARDWARE_AXIS_PLACE_KEYS,
+    ],
+    aliases: { n: 'teeth', m: 'module' },
+  },
+  bevel_gear: {
+    name: 'bevel_gear',
+    domain: 'hardware',
+    keys: ['teeth', 'mate_teeth', 'mate', 'module', 'face', 'bore', 'pressure_angle', 'shaft_angle', ...HARDWARE_AXIS_PLACE_KEYS],
+    aliases: { n: 'teeth', m: 'module' },
+  },
+  worm_wheel: {
+    name: 'worm_wheel',
+    domain: 'hardware',
+    keys: ['teeth', 'module', 'starts', 'd1', 'hand', 'face', 'bore', ...HARDWARE_AXIS_PLACE_KEYS],
+    aliases: { n: 'teeth', m: 'module' },
+  },
+  worm: {
+    name: 'worm',
+    domain: 'hardware',
+    keys: ['module', 'starts', 'length', 'wheel', 'd1', 'hand', 'form', 'bore', 'phase', ...HARDWARE_AXIS_PLACE_KEYS],
+    aliases: { m: 'module', len: 'length', l: 'length' },
+  },
+  cam: {
+    name: 'cam',
+    domain: 'hardware',
+    keys: ['base_r', 'lift', 'h', 'profile', 'bore', 'follower', 'roller', ...HARDWARE_AXIS_PLACE_KEYS],
+    aliases: { thickness: 'h', height: 'h' },
+  },
+  sprocket: {
+    name: 'sprocket',
+    domain: 'hardware',
+    keys: ['row', 'teeth', 'tip', 'w', 'seat', 'bore', 'pitch', 'roller', 'inner_w', 'plate_h', 'source', ...HARDWARE_AXIS_PLACE_KEYS],
+    aliases: { n: 'teeth', width: 'w' },
+  },
+  pulley: {
+    name: 'pulley',
+    domain: 'hardware',
+    keys: [
+      'row', 'type', 'pitch', 'offset', 'groove', 'teeth', 'angle', 'datum_w', 'above', 'below',
+      'spacing', 'edge', 'grooves', 'belt_w', 'thickness', 'd', 'w', 'crown', 'bore', 'source',
+      ...HARDWARE_AXIS_PLACE_KEYS,
+    ],
+    aliases: { n: 'teeth', diameter: 'd', width: 'w' },
+  },
+  belt: {
+    name: 'belt',
+    domain: 'hardware',
+    keys: ['wheels', 'rounding', ...SOLID_COMMON_KEYS],
+  },
+  coupling: {
+    name: 'coupling',
+    domain: 'hardware',
+    keys: ['row', 'type', 'bore', 'od', 'len', 'step', 'part_number', 'supplier', 'source', ...HARDWARE_AXIS_PLACE_KEYS],
+    aliases: { outside: 'od', length: 'len' },
+  },
+  keyway: {
+    name: 'keyway',
+    domain: 'hardware',
+    keys: ['w', 'depth', 't2', 'face', 'angle', 'as'],
+    aliases: { width: 'w' },
+  },
+  spring: {
+    name: 'spring',
+    domain: 'hardware',
+    keys: [
+      'type', 'wire', 'd', 'coils', 'pitch', 'free_len', 'hand', 'ends', 'hooks',
+      'initial_tension', 'legs', 'G', 'E', 'load', 'moment', 'G_est', 'E_est',
+      ...HARDWARE_AXIS_PLACE_KEYS,
+    ],
+    aliases: { diameter: 'd' },
+  },
   shaft: {
     name: 'shaft',
     domain: 'hardware',
@@ -46,6 +123,96 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     required: ['size'],
     example: 'nut n size="M6"',
   },
+  clevis_fork: {
+    name: 'clevis_fork',
+    domain: 'hardware',
+    keys: ['len', 'w', 'h', 'slot_w', 'slot_d', 'pin_d', 'shank_d', 'shank_len', 'rod_d', 'rod_depth', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  rod_end: {
+    name: 'rod_end',
+    domain: 'hardware',
+    keys: ['style', 'bore', 'ball_w', 'head_d', 'head_t', 'len', 'shank_d', 'shank_bore', 'shank_depth', 'wrench', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  bellcrank: {
+    name: 'bellcrank',
+    domain: 'hardware',
+    keys: ['angle', 'arm1', 'arm2', 't', 'pivot_od', 'pivot_id', 'end_od', 'end_id', 'hub_h', 'slot_len', 'slot_w', 'kw_w', 'kw_d', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  turnbuckle: {
+    name: 'turnbuckle',
+    domain: 'hardware',
+    keys: ['style', 'len', 'w', 'h', 'win_len', 'win_w', 'boss_d', 'boss_len', 'bore', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  oring_gland: {
+    name: 'oring_gland',
+    domain: 'hardware',
+    keys: ['type', 'ring', 'ring_id', 'ring_cs', 'dash', 'source', 'd', 'w', 'at', 'depth', 'center', 'seal', 'face', 'seal_class', 'groove_class', 'as'],
+  },
+  pipe_flange: {
+    name: 'pipe_flange',
+    domain: 'hardware',
+    keys: ['style', 'od', 't', 'bore', 'bcd', 'bolt_count', 'bolt_d', 'rf_d', 'rf_h', 'hub', 'hub_d', 'hub_h', 'neck_d', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  lobed_knob: {
+    name: 'lobed_knob',
+    domain: 'hardware',
+    keys: ['od', 'grip_h', 'lobes', 'scallop_r', 'scallop_d', 'hub_d', 'hub_h', 'bore', 'bore_depth', 'pocket_side', 'hex_af', 'hex_depth', 'top_chamfer', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  ratchet_wheel: {
+    name: 'ratchet_wheel',
+    domain: 'hardware',
+    keys: ['od', 'teeth', 'tooth_d', 't', 'tip_land', 'rake', 'hand', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  geneva_wheel: {
+    name: 'geneva_wheel',
+    domain: 'hardware',
+    keys: ['slots', 'center_dist', 'pin_d', 'clearance', 't', 'lock_r', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  handwheel: {
+    name: 'handwheel',
+    domain: 'hardware',
+    keys: ['od', 'rim_d', 'spokes', 'spoke_w', 'spoke_t', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d', 'handle_h', 'handle_d', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  eye_bolt: {
+    name: 'eye_bolt',
+    domain: 'hardware',
+    keys: ['style', 'eye_id', 'ring_d', 'shoulder_d', 'shoulder_h', 'shank_d', 'shank_len', 'bore', 'bore_depth', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  shaft_collar: {
+    name: 'shaft_collar',
+    domain: 'hardware',
+    keys: ['style', 'bore', 'od', 'w', 'chamfer', 'screw_d', 'screw_count', 'slit_w', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  t_slot_nut: {
+    name: 't_slot_nut',
+    domain: 'hardware',
+    keys: ['style', 'flange_w', 'flange_t', 'neck_w', 'neck_h', 'len', 'bore', 'bore_depth', 'neck_bevel', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  pillow_block: {
+    name: 'pillow_block',
+    domain: 'hardware',
+    keys: ['bore', 'housing_od', 'center_h', 'housing_w', 'base_len', 'base_w', 'base_t', 'bolt_spacing', 'bolt_d', 'slot_len', 'grease_h', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  wing_nut: {
+    name: 'wing_nut',
+    domain: 'hardware',
+    keys: ['bore', 'bore_depth', 'hub_d', 'hub_h', 'flange_d', 'flange_h', 'wing_span', 'wing_h', 'wing_t', 'wing_tip_r', ...HARDWARE_AXIS_PLACE_KEYS],
+  },
+  retaining_ring: {
+    name: 'retaining_ring',
+    domain: 'hardware',
+    keys: ['shaft', 'groove', 't', 'od', 'row', 'shaft_d', 'groove_d', 'groove_w', 'source', ...SOLID_COMMON_KEYS],
+  },
+  pin: {
+    name: 'pin',
+    domain: 'hardware',
+    keys: ['shaft', 'hole', 'd', 'len', 'fit', ...SOLID_COMMON_KEYS],
+  },
+  oring: {
+    name: 'oring',
+    domain: 'hardware',
+    keys: ['gland', ...SOLID_COMMON_KEYS],
+  },
   thread: {
     name: 'thread',
     domain: 'hardware',
@@ -53,6 +220,17 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     required: ['length'],
     aliases: { diameter: 'd', p: 'pitch', len: 'length', l: 'length' },
     example: 'cylinder s r=4 h=20 axis=z\nthread s spec="M8" length=12 axis=z',
+  },
+  hex_fitting: {
+    name: 'hex_fitting',
+    domain: 'hardware',
+    keys: ['af', 'h', 'bore', 'collar_d', 'collar_h', 'chamfer', ...HARDWARE_PLACE_KEYS],
+    aliases: { height: 'h' },
+  },
+  elbow_fitting: {
+    name: 'elbow_fitting',
+    domain: 'hardware',
+    keys: ['bore', 'od', 'hex_af', 'leg1', 'leg2', 'angle', ...HARDWARE_PLACE_KEYS],
   },
   clamp_ring: {
     name: 'clamp_ring',
@@ -98,6 +276,12 @@ export const HARDWARE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     required: ['path', 'r'],
     aliases: { radius: 'r', t: 'wall', thickness: 'wall' },
     example: 'pipe p path=[[0,0,0],[40,0,0],[40,40,0]] r=5 wall=1 bend_r=12',
+  },
+  flex_pipe: {
+    name: 'flex_pipe',
+    domain: 'hardware',
+    keys: ['from', 'to', 'r', 'wall', 'length', 'sag', 'dir_from', 'dir_to', 'min_bend_r', 'color', 'material'],
+    aliases: { radius: 'r', t: 'wall', thickness: 'wall', len: 'length', l: 'length' },
   },
   helix: {
     name: 'helix',

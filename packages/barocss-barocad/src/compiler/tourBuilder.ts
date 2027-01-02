@@ -15,8 +15,8 @@ import type {
 } from '../types.js';
 import { evaluateBarocadExprDetailed, UNIT_SPECS } from '../expr.js';
 import { resolvePointRefOrVec3, type AnchorLookupScope } from './anchorHelpers.js';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -34,11 +34,6 @@ import {
 } from './types.js';
 import { fmtNum, fmtVec3 } from '../decompiler/transformFolding.js';
 
-const VALID_TOUR_VIEW_KEYS: ReadonlySet<string> = new Set(['zoom', 'fov']);
-const VALID_TOUR_CAMERA_KEYS: ReadonlySet<string> = new Set(['az', 'el', 'pos', 'target', 'fov', 'zoom']);
-const VALID_TOUR_SECTION_KEYS: ReadonlySet<string> = new Set(['offset', 'flip', 'outline', 'outline_width']);
-const VALID_TOUR_ISOLATE_KEYS: ReadonlySet<string> = new Set(['ghost_opacity']);
-const VALID_TOUR_CALLOUT_KEYS: ReadonlySet<string> = new Set(['at', 'offset', 'side', 'color']);
 const VALID_CALLOUT_SIDES: ReadonlySet<BarocadCalloutSide> = new Set(['left', 'right', 'top', 'bottom']);
 const VALID_FLOOR_MODES: ReadonlySet<BarocadRenderFloorMode> = new Set(['solid', 'dots', 'none']);
 
@@ -95,7 +90,7 @@ function parseStepCamera(
       throw new Error(`Unknown tour step view "${rawPreset}" (expected iso | front | back | left | right | top | bottom | side | hero-low)`);
     }
     view = cand;
-    assertAllowedKvKeys(kv, VALID_TOUR_VIEW_KEYS, 'tour step view');
+    assertSubcommandSpecKeys(kv, 'tour:view', 'tour step view');
     return buildValidatedCameraSpec(view, kv, env, anchorScope);
   }
 
@@ -110,7 +105,7 @@ function parseStepCamera(
     }
     view = cand;
   }
-  assertAllowedKvKeys(kv, VALID_TOUR_CAMERA_KEYS, 'tour step camera');
+  assertSubcommandSpecKeys(kv, 'tour:camera', 'tour step camera');
   if (!view && kv.az === undefined && kv.el === undefined && kv.pos === undefined) {
     throw new Error('tour step camera requires a preset name, az=/el=, or pos=');
   }
@@ -192,7 +187,7 @@ function parseStepSection(
     throw new Error(`Invalid tour step section axis "${rawAxis}" (expected x | y | z | none)`);
   }
   const kv = statementKvToStrings(stmt);
-  assertAllowedKvKeys(kv, VALID_TOUR_SECTION_KEYS, 'tour step section');
+  assertSubcommandSpecKeys(kv, 'tour:section', 'tour step section');
   if (kv.offset === undefined) throw new Error('tour step section requires offset=<mm>');
   const offset = evalLengthExpr(kv.offset, env, 'tour step section offset');
   if (!Number.isFinite(offset)) throw new Error(`Invalid tour step section offset "${kv.offset}"`);
@@ -267,7 +262,7 @@ function parseStepIsolate(
     throw new Error(`Unknown isolate target "${t}" in tour step "${stepTitle}"${candSuffix}`);
   }
   const kv = parseKvArgs(tail);
-  assertAllowedKvKeys(kv, VALID_TOUR_ISOLATE_KEYS, 'tour step isolate');
+  assertSubcommandSpecKeys(kv, 'tour:isolate', 'tour step isolate');
   let ghostOpacity: number | undefined;
   if (kv.ghost_opacity !== undefined) {
     const go = evalScalarExpr(kv.ghost_opacity, env, 'tour step isolate ghost_opacity');
@@ -297,7 +292,7 @@ function parseStepCallout(
   }
   const label = stmt.positional[0].value.trim();
   const kv = statementKvToStrings(stmt);
-  assertAllowedKvKeys(kv, VALID_TOUR_CALLOUT_KEYS, 'tour step callout');
+  assertSubcommandSpecKeys(kv, 'tour:callout', 'tour step callout');
   if (kv.at === undefined) throw new Error('tour step callout requires at=<anchor|[x,y,z]>');
   const at = resolvePointRefOrVec3(kv.at, env, [0, 0, 0], 'length', 'tour callout at', anchorScope);
   const offset = kv.offset !== undefined

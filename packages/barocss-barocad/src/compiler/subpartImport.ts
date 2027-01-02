@@ -7,8 +7,8 @@ import type { BarocadDriveRow } from './driveHardwareBuilders.js';
 import type { BarocadOringRow } from './linkageHardwareBuilders.js';
 import type { BarocadRingRow } from './retainingHardwareBuilders.js';
 import type { BarocadConnectorRow } from './enclosureJoineryBuilders.js';
+import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalScalarExpr,
   parseAngleVec3,
   parseIdent,
@@ -36,8 +36,6 @@ const subpartMaterialCache = new WeakMap<CachedSubpartBuild, SubpartMaterialBind
 export const DEFAULT_MAX_IMPORT_DEPTH = 16;
 export const DEFAULT_MAX_IMPORT_READS = 1024;
 
-const VALID_IMPORT_KEYS: ReadonlySet<string> = new Set(['params', 'at', 'rot', 'color', 'material']);
-const VALID_CUT_IMPORT_KEYS: ReadonlySet<string> = new Set(['target', 'import', 'at', 'rot', 'params', 'as']);
 const DISJOINT_CUT_RE = /disjoint|does not intersect|no intersection|do not overlap|empty result/i;
 const DECAL_BODY_NAME_RE = /^(?:([A-Za-z_][A-Za-z0-9_.]*)\.)?(__text_decal_|__scale_ticks_)(.+)$/;
 
@@ -396,7 +394,7 @@ export function tryEmitSubpartImportStatement(
     const specifier = parseQuotedString(rawPath);
     if (!specifier) throw new Error(`Invalid import path ${rawPath}`);
     const kv = rest.trim() ? parseKvArgs(rest) : {};
-    assertAllowedKvKeys(kv, VALID_IMPORT_KEYS, 'import');
+    assertCommandSpecKeys(kv, 'import');
     const fullAlias = scope.prefix ? `${scope.prefix}.${alias}` : alias;
     if (localBodies.has(alias)) {
       throw new Error(`Duplicate body name "${alias}" in import`);
@@ -526,7 +524,7 @@ export function tryEmitSubpartImportStatement(
       rest = rest.slice(posTargetMatch[0].length).trim();
     }
     const kv = rest ? parseKvArgs(rest) : {};
-    assertAllowedKvKeys(kv, VALID_CUT_IMPORT_KEYS, 'cut');
+    assertSubcommandSpecKeys(kv, 'cut:import', 'cut');
     const targetId = kv.target ? parseIdent(kv.target) : positionalTarget;
     if (!targetId) {
       throw new Error(`Invalid cut syntax "${text}" (expected cut target=<bodyId> import="<path>" [at=[x,y,z]] [rot=[rx,ry,rz]] [params={...}])`);

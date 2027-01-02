@@ -3,7 +3,6 @@ import { parseBracketIntInRange as parsePositiveIntInRange, applyAxisAndTransfor
 import { ISO_FASTENER_DIMS, type IsoFastenerDims, type LoopSegment, type ModelNode, type StudioDoc } from '@barocss/cad-model/doc';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   parseAngleVec3,
@@ -37,23 +36,6 @@ export const STANDARD_BEARING_ROWS: Readonly<Record<string, BarocadBearingRow>> 
   '6205': Object.freeze({ id: '6205', designation: '6205', bore: 25, outside: 52, width: 15, chamfer: 1.0, daMin: 30, DaMax: 47, raMax: 1.0, source: 'ISO 15:2017 nominal envelope dimensions' }),
   '6206': Object.freeze({ id: '6206', designation: '6206', bore: 30, outside: 62, width: 16, chamfer: 1.0, daMin: 35, DaMax: 57, raMax: 1.0, source: 'ISO 15:2017 nominal envelope dimensions' }),
 });
-
-const VALID_BEVEL_GEAR_KEYS: ReadonlySet<string> = new Set([
-  'teeth', 'n', 'mate_teeth', 'mate', 'module', 'm', 'face', 'bore',
-  'pressure_angle', 'shaft_angle', 'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_WORM_WHEEL_KEYS: ReadonlySet<string> = new Set([
-  'teeth', 'n', 'module', 'm', 'starts', 'd1', 'hand', 'face', 'bore',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_WORM_KEYS: ReadonlySet<string> = new Set([
-  'module', 'm', 'starts', 'length', 'len', 'l', 'wheel', 'd1', 'hand', 'form',
-  'bore', 'phase', 'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_CAM_KEYS: ReadonlySet<string> = new Set([
-  'base_r', 'lift', 'h', 'thickness', 'height', 'profile', 'bore',
-  'follower', 'roller', 'axis', 'at', 'rot', 'color', 'material',
-]);
 
 function isZeroVec(v: readonly [number, number, number]): boolean {
   return Math.abs(v[0]) < 1e-9 && Math.abs(v[1]) < 1e-9 && Math.abs(v[2]) < 1e-9;
@@ -363,7 +345,7 @@ function emitBevelGear(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BEVEL_GEAR_KEYS, 'bevel_gear');
+  assertCommandSpecKeys(kv, 'bevel_gear');
   const teethRaw = kv.teeth ?? kv.n;
   const modRaw = kv.module ?? kv.m;
   if (teethRaw === undefined) throw new Error('bevel_gear requires teeth=<N>');
@@ -451,7 +433,7 @@ function emitWormWheel(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_WORM_WHEEL_KEYS, 'worm_wheel');
+  assertCommandSpecKeys(kv, 'worm_wheel');
   const teethRaw = kv.teeth ?? kv.n;
   const modRaw = kv.module ?? kv.m;
   if (teethRaw === undefined) throw new Error('worm_wheel requires teeth=<N>');
@@ -518,7 +500,7 @@ function emitWorm(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_WORM_KEYS, 'worm');
+  assertCommandSpecKeys(kv, 'worm');
   const modRaw = kv.module ?? kv.m;
   if (modRaw === undefined) throw new Error('worm requires module=<m>');
   const lenRaw = kv.length ?? kv.len ?? kv.l;
@@ -711,7 +693,7 @@ function emitCam(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CAM_KEYS, 'cam');
+  assertCommandSpecKeys(kv, 'cam');
   if (kv.base_r === undefined) throw new Error('cam requires base_r=<mm>');
   if (kv.lift === undefined) throw new Error('cam requires lift=<mm>');
   const hRaw = kv.h ?? kv.thickness ?? kv.height;

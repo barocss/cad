@@ -2,8 +2,8 @@ import { parseCommandHead, parseFromBracketListTail, type ParsedCommandHead } fr
 import { buildFaceSigMap } from './builderSharedHelpers.js';
 import { bodyKey, type BandSide, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
@@ -27,25 +27,6 @@ import { parseCurveSpec3D } from './sculptingHelpers.js';
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const BAND_MAX_EDGES = 32;
 const MAX_SEW_TARGETS = 256;
-
-const VALID_SEW_KEYS: ReadonlySet<string> = new Set([
-  'tol', 'tolerance', 'open', 'at', 'rot', 'color', 'material',
-]);
-const VALID_OFFSET_SURFACE_KEYS: ReadonlySet<string> = new Set([
-  'd', 'distance', 'face', 'faces', 'flip', 'as', 'color', 'material',
-]);
-const VALID_TRIM_SURFACE_KEYS: ReadonlySet<string> = new Set([
-  'plane', 'axis', 'normal', 'at', 'origin', 'tool', 'keep', 'as', 'color', 'material',
-]);
-const VALID_BLEND_SURFACE_KEYS: ReadonlySet<string> = new Set([
-  'a', 'b', 'edges_a', 'edges_b', 'continuity', 'bulge1', 'bulge2',
-  'flip_a', 'flip_b', 'reverse', 'at', 'rot', 'color', 'material',
-]);
-const VALID_NETWORK_SURFACE_KEYS: ReadonlySet<string> = new Set([
-  'width', 'depth', 'u_crown', 'v_crown', 'center_h', 'twist',
-  'u_sides', 'v_sides', 'u_curves', 'v_curves', 'tol', 'intersection_tol',
-  'mode', 'u_samples', 'v_samples', 'flip', 'at', 'rot', 'color', 'material',
-]);
 
 function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
@@ -314,7 +295,7 @@ function emitSew(
   const rest = tail.rest;
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SEW_KEYS, 'sew');
+  assertCommandSpecKeys(kv, 'sew');
   if (kv.tol !== undefined && kv.tolerance !== undefined) {
     throw new Error('sew: specify tol or tolerance, not both');
   }
@@ -380,7 +361,7 @@ function emitOffsetSurface(
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in offset_surface`);
   const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_OFFSET_SURFACE_KEYS, 'offset_surface');
+  assertCommandSpecKeys(kv, 'offset_surface');
   const outId = parseOptionalAsId(kv, trailingAlias, targetId, 'offset_surface', localBodies);
   if (outId === targetId) {
     throw new Error('offset_surface is non-consuming and requires a distinct output alias: offset_surface <targetId> d=<mm> [face=<sel>|faces=[...]] as <id>');
@@ -459,7 +440,7 @@ function emitTrimSurface(
   if (!targetRec || targetRec.consumed) throw new Error(`Unknown body "${targetId}" in trim_surface`);
   const { aliasId: trailingAlias, rest } = splitTrailingAsClause(targetId, restRaw);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_TRIM_SURFACE_KEYS, 'trim_surface');
+  assertCommandSpecKeys(kv, 'trim_surface');
   const outId = parseOptionalAsId(kv, trailingAlias, targetId, 'trim_surface', localBodies);
   const toolSpecCount = Number(kv.plane !== undefined) + Number(kv.axis !== undefined)
     + Number(kv.normal !== undefined) + Number(kv.tool !== undefined);
@@ -572,7 +553,7 @@ function emitBlendSurface(
   const rest = head.afterId ?? '';
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BLEND_SURFACE_KEYS, 'blend_surface');
+  assertCommandSpecKeys(kv, 'blend_surface');
   if (!kv.a || !kv.b) throw new Error('blend_surface requires a=<bodyA> and b=<bodyB>');
   const idA = unquote(kv.a);
   const idB = unquote(kv.b);
@@ -680,7 +661,7 @@ function emitNetworkSurface(
   const rest = head.afterId ?? '';
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_NETWORK_SURFACE_KEYS, 'network_surface');
+  assertCommandSpecKeys(kv, 'network_surface');
   const hasSides = kv.u_sides !== undefined || kv.v_sides !== undefined;
   const hasCurves = kv.u_curves !== undefined || kv.v_curves !== undefined;
   const hasParametric = kv.width !== undefined || kv.depth !== undefined

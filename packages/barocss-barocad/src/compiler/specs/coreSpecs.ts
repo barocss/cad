@@ -198,4 +198,47 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     required: ['at'],
     example: 'anchor pivot at=[0,0,10] dir=[0,0,1]\nbox b size=[10,10,10]',
   },
+  offset_plane: {
+    name: 'offset_plane',
+    domain: 'core',
+    keys: ['from', 'face', 'offset', 'flip'],
+  },
+  strut: {
+    name: 'strut',
+    domain: 'core',
+    keys: ['from', 'to', 'r', 'size', 'wall', 'color', 'material'],
+    aliases: { radius: 'r', t: 'wall', thickness: 'wall' },
+  },
+  bellows: {
+    name: 'bellows',
+    domain: 'core',
+    keys: ['r_base', 'r_tip', 'ribs', 'length', 'path', 'wall', 'amplitude', 'profile', 'axis', ...SOLID_COMMON_KEYS],
+  },
+  emboss: {
+    name: 'emboss',
+    domain: 'core',
+    keys: ['text', 'depth', 'size', 'face', 'at', 'mode', 'color', 'material', 'arc_r', 'arc_start', 'clockwise', 'axis', 'rot'],
+    aliases: { d: 'depth' },
+  },
+  engrave: {
+    name: 'engrave',
+    domain: 'core',
+    keys: ['text', 'depth', 'size', 'face', 'at', 'mode', 'color', 'material', 'arc_r', 'arc_start', 'clockwise', 'axis', 'rot'],
+    aliases: { d: 'depth' },
+  },
+  scale_ticks: {
+    name: 'scale_ticks',
+    domain: 'core',
+    keys: [
+      'face', 'side', 'at', 'r', 'count', 'major_every', 'h', 'width', 'depth', 'mode', 'axis',
+      'color', 'material', 'labels', 'label_every', 'label_size', 'label_min', 'label_max',
+      'label_decimals', 'start', 'span', 'clockwise', 'label_orientation', 'label_up', 'label_r',
+    ],
+    aliases: { radius: 'r' },
+  },
+  import: {
+    name: 'import',
+    domain: 'core',
+    keys: ['params', ...SOLID_COMMON_KEYS],
+  },
 };

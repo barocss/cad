@@ -1,7 +1,7 @@
 import type { ModelNode, StudioDoc } from '@barocss/cad-model/doc';
 import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   composeAffine,
   evalAngleExpr,
   evalLengthExpr,
@@ -42,26 +42,6 @@ export function collectRingsForNodes<T extends { readonly id: string }>(
 type Kv = Record<string, string>;
 type Env = Readonly<Record<string, number>>;
 type Axis = 'x' | 'y' | 'z';
-
-const PLACE_KEYS = ['axis', 'at', 'rot', 'color', 'material'] as const;
-const ks = (fields: readonly string[]): ReadonlySet<string> => new Set([...fields, ...PLACE_KEYS]);
-
-const VALID_KEYS = {
-  internal_gear: ks(['teeth', 'n', 'module', 'm', 'face', 'rim', 'od', 'rim_t', 'helix_angle', 'hand', 'pressure_angle', 'profile_shift', 'reduction', 'cutter_teeth', 'cutter_shift', 'cutter_tip_r']),
-  pipe_flange: ks(['style', 'od', 't', 'bore', 'bcd', 'bolt_count', 'bolt_d', 'rf_d', 'rf_h', 'hub', 'hub_d', 'hub_h', 'neck_d']),
-  lobed_knob: ks(['od', 'grip_h', 'lobes', 'scallop_r', 'scallop_d', 'hub_d', 'hub_h', 'bore', 'bore_depth', 'pocket_side', 'hex_af', 'hex_depth', 'top_chamfer']),
-  ratchet_wheel: ks(['od', 'teeth', 'tooth_d', 't', 'tip_land', 'rake', 'hand', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d']),
-  geneva_wheel: ks(['slots', 'center_dist', 'pin_d', 'clearance', 't', 'lock_r', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d']),
-  handwheel: ks(['od', 'rim_d', 'spokes', 'spoke_w', 'spoke_t', 'hub_d', 'hub_h', 'bore', 'kw_w', 'kw_d', 'handle_h', 'handle_d']),
-  eye_bolt: ks(['style', 'eye_id', 'ring_d', 'shoulder_d', 'shoulder_h', 'shank_d', 'shank_len', 'bore', 'bore_depth']),
-  shaft_collar: ks(['style', 'bore', 'od', 'w', 'chamfer', 'screw_d', 'screw_count', 'slit_w']),
-  t_slot_nut: ks(['style', 'flange_w', 'flange_t', 'neck_w', 'neck_h', 'len', 'bore', 'bore_depth', 'neck_bevel']),
-  pillow_block: ks(['bore', 'housing_od', 'center_h', 'housing_w', 'base_len', 'base_w', 'base_t', 'bolt_spacing', 'bolt_d', 'slot_len', 'grease_h']),
-  wing_nut: ks(['bore', 'bore_depth', 'hub_d', 'hub_h', 'flange_d', 'flange_h', 'wing_span', 'wing_h', 'wing_t', 'wing_tip_r']),
-  retaining_ring: new Set(['shaft', 'groove', 't', 'od', 'row', 'shaft_d', 'groove_d', 'groove_w', 'source', 'at', 'rot', 'color', 'material']),
-  pin: new Set(['shaft', 'hole', 'd', 'len', 'fit', 'at', 'rot', 'color', 'material']),
-  oring: new Set(['gland', 'at', 'rot', 'color', 'material']),
-} as const;
 
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
 
@@ -110,15 +90,20 @@ function assertKeywayPair(kv: Kv, kwW: number | undefined, kwD: number | undefin
   }
 }
 
+type RetainingCmdName =
+  | 'internal_gear' | 'pipe_flange' | 'lobed_knob' | 'ratchet_wheel' | 'geneva_wheel'
+  | 'handwheel' | 'eye_bolt' | 'shaft_collar' | 't_slot_nut' | 'pillow_block'
+  | 'wing_nut' | 'retaining_ring' | 'pin' | 'oring';
+
 function prepareBody(
-  name: keyof typeof VALID_KEYS,
+  name: RetainingCmdName,
   id: string,
   rest: string,
   localBodies: ReadonlyMap<string, BodyRecord>,
 ): Kv {
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_KEYS[name], name);
+  assertCommandSpecKeys(kv, name);
   return kv;
 }
 
@@ -317,7 +302,7 @@ export function tryEmitRetainingHardwareStatement(
   head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
   if (head.id === undefined || !RETAINING_HARDWARE_VERBS.has(head.verb)) return false;
-  const cmd = head.verb as keyof typeof VALID_KEYS;
+  const cmd = head.verb as RetainingCmdName;
   const id = head.id;
   const kv = prepareBody(cmd, id, head.afterId ?? '', localBodies);
 

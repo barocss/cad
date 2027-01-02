@@ -17,8 +17,8 @@ import type {
   BarocadParamDimensionType,
   BarocadParamUnit,
 } from '../types.js';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   diagnoseStatementIdentifierError,
   parseKvArgs,
   parseQuotedString,
@@ -27,7 +27,6 @@ import { tokenize, type Token } from '../parser/lexer.js';
 import { recordEnvLetDecl } from '../decompiler/fixedPointDatumHelpers.js';
 
 const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const VALID_PARAM_OPTION_KEYS: ReadonlySet<string> = new Set(['type', 'unit', 'label']);
 const VALID_PARAM_DIM_TYPES: ReadonlySet<BarocadParamDimensionType> = new Set([
   'length',
   'angle',
@@ -255,7 +254,7 @@ export function tryEmitParamLetOrFnDeclaration(
 
     const { exprStr, rangeRaw, kvRaw } = splitParamRhsSpec(rhsRaw);
     const kv = kvRaw ? parseKvArgs(kvRaw) : {};
-    assertAllowedKvKeys(kv, VALID_PARAM_OPTION_KEYS, 'param');
+    assertSubcommandSpecKeys(kv, 'param:options', 'param');
 
     let detailed: ReturnType<typeof evaluateBarocadExprDetailed>;
     try {

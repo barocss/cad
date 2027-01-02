@@ -20,8 +20,8 @@ import {
   type SketchShape,
 } from '@barocss/cad-model/sketch';
 import { layoutVectorTextStrokes } from '../glyphs.js';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalLengthExpr,
   evalScalarExpr,
   parseKvArgs,
@@ -40,12 +40,6 @@ import {
   type ActiveSketchHost,
 } from './sketchShapeHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, SketchRecord, SliceEvaluatorContext } from './types.js';
-
-const VALID_SMOOTH_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'g2', 'continuity']);
-const VALID_FILLET_KEYS: ReadonlySet<string> = new Set(['v', 'r', 'radius']);
-const VALID_CHAMFER_KEYS: ReadonlySet<string> = new Set(['v', 'd', 'd1', 'd2']);
-const VALID_TEXT_KEYS: ReadonlySet<string> = new Set(['size', 'cx', 'cy']);
-const VALID_SVG_KEYS: ReadonlySet<string> = new Set(['scale', 'cx', 'cy']);
 
 function ensureClosedLoopSketch(
   activeSketch: ActiveSketchHost,
@@ -409,7 +403,7 @@ export function tryHandleSketchRegionStatement(
   if (/^smooth_corners\b/i.test(text)) {
     const sk = ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, 'smooth_corners');
     const kv = parseKvArgs(text.replace(/^smooth_corners\b/i, ''));
-    assertAllowedKvKeys(kv, VALID_SMOOTH_KEYS, 'smooth_corners');
+    assertSubcommandSpecKeys(kv, 'sketch:smooth_corners', 'smooth_corners');
     const rRaw = kv.r ?? kv.radius;
     if (!rRaw) throw new Error('smooth_corners requires r=<mm>');
     const r = evalLengthExpr(rRaw, env, 'smooth_corners r');
@@ -445,7 +439,7 @@ export function tryHandleSketchRegionStatement(
   if (/^fillet\b/i.test(text)) {
     const sk = ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, 'fillet');
     const kv = parseKvArgs(text.replace(/^fillet\b/i, ''));
-    assertAllowedKvKeys(kv, VALID_FILLET_KEYS, 'fillet');
+    assertSubcommandSpecKeys(kv, 'sketch:fillet_corners', 'fillet');
     if (!kv.v) throw new Error('sketch fillet requires v=<idx|[i, j]>');
     const rRaw = kv.r ?? kv.radius;
     if (!rRaw) throw new Error('sketch fillet requires r=<mm>');
@@ -487,7 +481,7 @@ export function tryHandleSketchRegionStatement(
   if (/^chamfer\b/i.test(text)) {
     const sk = ensureClosedLoopSketch(activeSketch, sketches, failedSketches, errors, 'chamfer');
     const kv = parseKvArgs(text.replace(/^chamfer\b/i, ''));
-    assertAllowedKvKeys(kv, VALID_CHAMFER_KEYS, 'chamfer');
+    assertSubcommandSpecKeys(kv, 'sketch:chamfer_corners', 'chamfer');
     if (!kv.v) throw new Error('sketch chamfer requires v=<idx>');
     const d1Raw = kv.d1 ?? kv.d;
     if (!d1Raw) throw new Error('sketch chamfer requires d=<mm> or d1=<mm> [d2=<mm>]');
@@ -579,7 +573,7 @@ export function tryHandleSketchRegionStatement(
     const label = (parseQuotedString(qm[1]) ?? '').trim();
     if (!label) throw new Error('text string must not be empty');
     const kv = parseKvArgs(qm[2]);
-    assertAllowedKvKeys(kv, VALID_TEXT_KEYS, 'text');
+    assertSubcommandSpecKeys(kv, 'sketch:text', 'text');
     if (!kv.size) throw new Error('text requires size=<mm>');
     const size = evalLengthExpr(kv.size, env, 'text size');
     const cx = kv.cx !== undefined ? evalLengthExpr(kv.cx, env, 'text cx') : 0;
@@ -607,7 +601,7 @@ export function tryHandleSketchRegionStatement(
     const rawSvg = (parseQuotedString(qm[1]) ?? '').trim();
     if (!rawSvg) throw new Error('svg_path string must not be empty');
     const kv = parseKvArgs(qm[2]);
-    assertAllowedKvKeys(kv, VALID_SVG_KEYS, 'svg_path');
+    assertSubcommandSpecKeys(kv, 'sketch:svg_path', 'svg_path');
     const scale = kv.scale !== undefined ? evalScalarExpr(kv.scale, env, 'svg_path scale') : 1;
     const cx = kv.cx !== undefined ? evalLengthExpr(kv.cx, env, 'svg_path cx') : 0;
     const cy = kv.cy !== undefined ? evalLengthExpr(kv.cy, env, 'svg_path cy') : 0;

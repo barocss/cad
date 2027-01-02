@@ -1,10 +1,9 @@
 import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
-import { assertCommandSpecKeys } from './commandSpec.js';
+import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
 import { buildFaceSigMap, splitTargetAndAlias } from './builderSharedHelpers.js';
 import { bodyKey, type Axis, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import { partBreps, type Brep } from '@barocss/cad-model/engine';
 import {
-  assertAllowedKvKeys,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
@@ -37,24 +36,6 @@ import {
 } from './types.js';
 
 const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-const VALID_RULED_KEYS = new Set(['from', 'edges', 'ref_face', 'curves', 'ref_normal', 'mode', 'length', 'draft', 'dir', 'flip', 'corner', 'at', 'rot', 'color', 'material']);
-const VALID_EXTEND_KEYS = new Set(['d', 'distance', 'edges', 'side', 'mode', 'as']);
-const VALID_REPLACE_KEYS = new Set(['face', 'sheet', 'consume', 'as']);
-const VALID_UNTRIM_KEYS = new Set(['face', 'faces', 'mode', 'keep_parent', 'as']);
-const VALID_UNSTITCH_KEYS = new Set(['face', 'faces', 'as']);
-const VALID_REVERSE_KEYS = new Set(['as']);
-const VALID_BOUNDARY_KEYS = new Set(['tools', 'select', 'indices', 'seeds', 'consume', 'at', 'rot', 'color', 'material']);
-const VALID_BOUNDARY_PLANE_KEYS = new Set(['normal', 'origin']);
-const VALID_DOME_KEYS = new Set(['face', 'h', 'height', 'shape', 'dir', 'inset', 'continuous', 'as']);
-const VALID_FACE_FILLET_KEYS = new Set(['faces', 'r', 'radius', 'as']);
-const VALID_FULL_ROUND_KEYS = new Set(['face', 'faces', 'along', 'as']);
-const VALID_TRANSFORM_FACE_KEYS = new Set(['face', 'faces', 'mode', 'd', 'distance', 'offset', 'pivot', 'axis', 'angle', 'r', 'radius', 'as']);
-const VALID_RAIL_REVOLVE_KEYS = new Set(['profile', 'rail', 'axis', 'origin', 'scale_mode', 'ref_r', 'cap_ends', 'solid', 'at', 'rot', 'color', 'material']);
-const VALID_CYL_WRAP_KEYS = new Set([
-  'face', 'u', 'v', 'h', 'height', 'as',
-  'sketch', 'r', 'radius', 'offset', 'depth', 't', 'axis', 'angle', 'material', 'color',
-]);
 
 const unquote = (raw: string): string => (parseQuotedString(raw) ?? raw).trim();
 
@@ -274,7 +255,7 @@ function emitRuledSurface(
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const fromMatch = restRaw.trim().match(/^from\s+([A-Za-z_][A-Za-z0-9_]*)\b(.*)$/i);
   const kv = parseKvArgs(fromMatch ? fromMatch[2] : restRaw);
-  assertAllowedKvKeys(kv, VALID_RULED_KEYS, 'ruled_surface');
+  assertCommandSpecKeys(kv, 'ruled_surface');
   const fromBody = fromMatch ? fromMatch[1] : kv.from ? parseIdent(kv.from) : undefined;
   if ((fromBody !== undefined) === (kv.curves !== undefined)) {
     throw new Error('ruled_surface requires either from <bodyId> edges=[...] or curves=[...], not both');
@@ -347,7 +328,7 @@ function emitExtendSurface(rawHeader: string, env: Readonly<Record<string, numbe
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'extend_surface');
   const targetRec = requireBody(localBodies, targetId, 'extend_surface');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_EXTEND_KEYS, 'extend_surface');
+  assertCommandSpecKeys(kv, 'extend_surface');
   const dRaw = kv.d ?? kv.distance;
   if (dRaw === undefined) throw new Error('extend_surface requires d=<mm>');
   const distance = evalLengthExpr(dRaw, env, 'extend_surface d');
@@ -376,7 +357,7 @@ function emitReplaceFace(rawHeader: string, ctx: SliceEvaluatorContext, localBod
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'replace_face');
   const targetRec = requireBody(localBodies, targetId, 'replace_face');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_REPLACE_KEYS, 'replace_face');
+  assertCommandSpecKeys(kv, 'replace_face');
   if (!kv.face) throw new Error('replace_face requires face=<name|dir>');
   if (!kv.sheet) throw new Error('replace_face requires sheet=<bodyId>');
   const sheetId = parseIdent(kv.sheet);
@@ -405,7 +386,7 @@ function emitUntrimOrUnstitch(kind: 'untrim-surface' | 'unstitch-surface', rawHe
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, construct);
   const targetRec = requireBody(localBodies, targetId, construct);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, kind === 'untrim-surface' ? VALID_UNTRIM_KEYS : VALID_UNSTITCH_KEYS, construct);
+  assertCommandSpecKeys(kv, kind === 'untrim-surface' ? 'untrim_surface' : 'unstitch_surface', construct);
   const outId = resolveAlias(kv, trailingAlias, targetId, construct, localBodies);
   const parentSide = targetRec.detachedSide ?? targetRec.side ?? 'solid';
   const slice = ctx.evaluateTargetSlice(targetRec.nodeIdx, parentSide);
@@ -452,7 +433,7 @@ function emitReverseSurface(rawHeader: string, ctx: SliceEvaluatorContext, local
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'reverse_surface');
   const targetRec = requireBody(localBodies, targetId, 'reverse_surface');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_REVERSE_KEYS, 'reverse_surface');
+  assertCommandSpecKeys(kv, 'reverse_surface');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'reverse_surface', localBodies);
   const parentSide = targetRec.detachedSide ?? targetRec.side ?? 'solid';
   const node: Extract<ModelNode, { kind: 'reverse-surface' }> = { kind: 'reverse-surface', version: 1, parent: { node: targetRec.nodeIdx, side: parentSide } };
@@ -467,7 +448,7 @@ function emitBoundaryFill(rawHeader: string, env: Readonly<Record<string, number
   const [, id, rest] = m;
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BOUNDARY_KEYS, 'boundary_fill');
+  assertCommandSpecKeys(kv, 'boundary_fill');
   if (!kv.tools) throw new Error('boundary_fill requires tools=[...]');
   const toolItems = parseBracketList(kv.tools, 'boundary_fill tools');
   if (toolItems.length < 2) throw new Error('boundary_fill requires at least 2 tools');
@@ -477,7 +458,7 @@ function emitBoundaryFill(rawHeader: string, env: Readonly<Record<string, number
     const pm = item.match(/^plane\(([\s\S]+)\)$/i);
     if (pm) {
       const pkv = parseKvArgs(splitTopLevelCommas(pm[1]).join(' '));
-      assertAllowedKvKeys(pkv, VALID_BOUNDARY_PLANE_KEYS, 'boundary_fill plane');
+      assertSubcommandSpecKeys(pkv, 'boundary_fill:plane', 'boundary_fill plane');
       if (!pkv.normal) throw new Error(`boundary_fill plane(...) requires normal=[nx,ny,nz], got "${item}"`);
       const normal = parseVec3(pkv.normal, env, [0, 0, 1], 'scalar', 'boundary_fill plane normal');
       if (Math.hypot(normal[0], normal[1], normal[2]) <= 1e-9) throw new Error('boundary_fill plane normal must be a finite non-zero vector');
@@ -534,7 +515,7 @@ function emitFaceDome(rawHeader: string, env: Readonly<Record<string, number>>, 
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'face_dome');
   const targetRec = requireBody(localBodies, targetId, 'face_dome');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_DOME_KEYS, 'face_dome');
+  assertCommandSpecKeys(kv, 'face_dome');
   if (!kv.face) throw new Error('face_dome requires face=<name|dir>');
   const hRaw = kv.h ?? kv.height;
   if (hRaw === undefined) throw new Error('face_dome requires h=<mm>');
@@ -573,7 +554,7 @@ function emitFaceFilletOrFullRound(kind: 'face-fillet' | 'full-round', rawHeader
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, construct);
   const targetRec = requireBody(localBodies, targetId, construct);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, kind === 'face-fillet' ? VALID_FACE_FILLET_KEYS : VALID_FULL_ROUND_KEYS, construct);
+  assertCommandSpecKeys(kv, kind === 'face-fillet' ? 'face_fillet' : 'full_round', construct);
   if (kind === 'face-fillet') {
     if (!kv.faces) throw new Error('face_fillet requires faces=[<f1>, <f2>]');
     const items = parseBracketList(kv.faces, 'face_fillet faces');
@@ -632,7 +613,7 @@ function emitTransformFace(rawHeader: string, env: Readonly<Record<string, numbe
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(rawHeader, 'transform_face');
   const targetRec = requireBody(localBodies, targetId, 'transform_face');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_TRANSFORM_FACE_KEYS, 'transform_face');
+  assertCommandSpecKeys(kv, 'transform_face');
   const mode = parseChoice(kv.mode, ['translate', 'rotate', 'normal-offset', 'resize-cylinder'] as const, 'transform_face mode');
   if (!mode) throw new Error('transform_face requires mode=translate|rotate|normal-offset|resize-cylinder');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'transform_face', localBodies);
@@ -759,7 +740,7 @@ function emitRailRevolve(
   const [, id, rest] = m;
   if (localBodies.has(id)) throw new Error(`Duplicate body identifier "${id}" in the same scope`);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_RAIL_REVOLVE_KEYS, 'rail_revolve');
+  assertCommandSpecKeys(kv, 'rail_revolve');
   if (!kv.profile || !kv.rail) throw new Error('rail_revolve requires both profile=<sketchId> and rail=<sketchId>');
   const profId = parseIdent(kv.profile);
   const railId = parseIdent(kv.rail);
@@ -815,7 +796,7 @@ function emitCylindricalWrap(
   const explicitTrailingAs = /\bas\s+[A-Za-z_][A-Za-z0-9_]*\s*$/i.test(rawHeader) ? trailingAlias : undefined;
   const targetRec = requireBody(localBodies, targetId, 'cylindrical_wrap');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CYL_WRAP_KEYS, 'cylindrical_wrap');
+  assertCommandSpecKeys(kv, 'cylindrical_wrap');
   if (kv.sketch !== undefined) {
     emitSketchCylindricalWrap(targetId, targetRec, explicitTrailingAs, kv, env, scope, ctx, localBodies, sketches, failedSketches);
     return;

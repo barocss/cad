@@ -2,8 +2,8 @@ import { parseCommandHead, type ParsedCommandHead } from './astDispatch.js';
 import { applyAxisAndTransforms, parseAxisOpt, assertUniqueBodyId } from './builderSharedHelpers.js';
 import type { StudioDoc } from '@barocss/cad-model/doc';
 import { resolvePointRefOrVec3 } from './anchorHelpers.js';
+import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
@@ -15,29 +15,6 @@ import {
 import type { BodyRecord, GeometryScopeSpec, SliceBody, SliceEvaluatorContext } from './types.js';
 
 export type BarocadOringRow = NonNullable<StudioDoc['orings']>['rows'][number];
-
-const VALID_CLEVIS_FORK_KEYS: ReadonlySet<string> = new Set([
-  'len', 'w', 'h', 'slot_w', 'slot_d', 'pin_d', 'shank_d', 'shank_len', 'rod_d', 'rod_depth',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_ROD_END_KEYS: ReadonlySet<string> = new Set([
-  'style', 'bore', 'ball_w', 'head_d', 'head_t', 'len', 'shank_d',
-  'shank_bore', 'shank_depth', 'wrench',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_BELLCRANK_KEYS: ReadonlySet<string> = new Set([
-  'angle', 'arm1', 'arm2', 't', 'pivot_od', 'pivot_id', 'end_od', 'end_id',
-  'hub_h', 'slot_len', 'slot_w', 'kw_w', 'kw_d',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_TURNBUCKLE_KEYS: ReadonlySet<string> = new Set([
-  'style', 'len', 'w', 'h', 'win_len', 'win_w', 'boss_d', 'boss_len', 'bore',
-  'axis', 'at', 'rot', 'color', 'material',
-]);
-const VALID_ORING_GLAND_KEYS: ReadonlySet<string> = new Set([
-  'type', 'ring', 'ring_id', 'ring_cs', 'dash', 'source',
-  'd', 'w', 'at', 'depth', 'center', 'seal', 'face', 'seal_class', 'groove_class', 'as',
-]);
 
 function unquote(raw: string): string {
   return (parseQuotedString(raw) ?? raw).trim();
@@ -97,7 +74,7 @@ function emitClevisFork(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CLEVIS_FORK_KEYS, 'clevis_fork');
+  assertCommandSpecKeys(kv, 'clevis_fork');
   const forkLength = reqLen(kv, 'len', env, 'clevis_fork len');
   const forkWidth = reqLen(kv, 'w', env, 'clevis_fork w');
   const forkHeight = reqLen(kv, 'h', env, 'clevis_fork h');
@@ -163,7 +140,7 @@ function emitRodEnd(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_ROD_END_KEYS, 'rod_end');
+  assertCommandSpecKeys(kv, 'rod_end');
   const styleRaw = kv.style !== undefined ? unquote(kv.style).toLowerCase() : 'male';
   if (styleRaw !== 'male' && styleRaw !== 'female') {
     throw new Error(`Invalid rod_end style "${styleRaw}" (expected male | female)`);
@@ -215,7 +192,7 @@ function emitBellcrank(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_BELLCRANK_KEYS, 'bellcrank');
+  assertCommandSpecKeys(kv, 'bellcrank');
   const arm1Length = reqLen(kv, 'arm1', env, 'bellcrank arm1');
   const arm2Length = reqLen(kv, 'arm2', env, 'bellcrank arm2');
   const thickness = reqLen(kv, 't', env, 'bellcrank t');
@@ -273,7 +250,7 @@ function emitTurnbuckle(
 ): void {
   assertUniqueBodyId(localBodies, id);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_TURNBUCKLE_KEYS, 'turnbuckle');
+  assertCommandSpecKeys(kv, 'turnbuckle');
   const styleRaw = kv.style !== undefined ? unquote(kv.style).toLowerCase() : 'open-body';
   if (styleRaw !== 'open-body' && styleRaw !== 'hex-body') {
     throw new Error(`Invalid turnbuckle style "${styleRaw}" (expected open-body | hex-body)`);
@@ -389,7 +366,7 @@ function emitOringGland(
     rest = rest.slice(0, asTrailing.index).trim();
   }
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_ORING_GLAND_KEYS, 'oring_gland');
+  assertCommandSpecKeys(kv, 'oring_gland');
   if (kv.as !== undefined && trailingAlias !== targetId) {
     throw new Error('Specify oring_gland alias either with trailing "as <id>" or "as=<id>", not both');
   }

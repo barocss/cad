@@ -24,7 +24,6 @@ import { emitFillFeaturePatternStatement, tryCommitFeaturePatternInCloneSlot, un
 import { resolveCurvedFaceOnBody as resolveCurvedFaceImpl, resolveSingleSemanticEdgeOnBody, resolveSurfaceEmbossCurvedFaces } from './semanticRefHelpers.js';
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   cross3,
   evalAngleExpr,
   evalLengthExpr,
@@ -45,26 +44,7 @@ import {
 import { evaluateBarocadDocCached } from './sliceEvalCache.js';
 import { composeConstructionSketchPlane } from './sketchBuilders.js';
 import type { BodyRecord, PlaneRecord, SketchRecord, SliceBody, SliceEvaluatorContext } from './types.js';
-
-const VALID_CURVE_BP_KEYS = new Set([
-  'path', 'target', 'edge', 'face', 'count', 'spacing', 'ratios',
-  'start_offset', 'end_offset', 'orientation', 'bank', 'anchor', 'result', 'as',
-]);
-const VALID_OFFSET_PLANE_KEYS = new Set(['from', 'face', 'offset', 'flip']);
-const VALID_PLANE_ALONG_PATH_KEYS = new Set(['path', 'seg', 'target', 'edge', 't', 'distance', 'from_end', 'flip']);
-const VALID_PLANE_AT_ANGLE_KEYS = new Set(['axis', 'target', 'edge', 'origin', 'dir', 'path', 'seg', 'angle', 'ref', 'ref_body', 'ref_face', 'flip']);
-const VALID_THREE_PT_PLANE_KEYS = new Set(['p1', 'p2', 'p3', 'flip']);
-const VALID_TANGENT_PLANE_KEYS = new Set(['on', 'face', 'angle', 'elevation', 'parallel', 'flip']);
-const VALID_FACE_KNURL_KEYS = new Set(['face', 'pattern', 'mode', 'count', 'depth', 'helix_angle', 'len', 'start_offset', 'end', 'as']);
 import { resolveThreadSpec } from './threadAndTextModifiers.js';
-const VALID_FACE_THREAD_KEYS = new Set([
-  'face', 'mode', 'spec', 'designation', 'pitch', 'd', 'len', 'end', 'relief',
-  'clearance', 'hand', 'flank_angle', 'tolerance_class', 'start_offset', 'as',
-]);
-const VALID_SURFACE_EMBOSS_KEYS = new Set([
-  'face', 'faces', 'sketch', 'sketches', 'mode', 'depth', 'projection',
-  'dir', 'tolerance', 'tangent_chain', 'offset_x', 'offset_y', 'rot', 'name', 'as',
-]);
 
 const VALID_AXES = new Set<Axis>(['x', 'y', 'z']);
 const VALID_KNURL_PATTERNS = new Set(['diamond', 'straight', 'diagonal-right', 'diagonal-left']);
@@ -469,7 +449,7 @@ function emitCurveBodyPattern(
 ): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'curve_body_pattern');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_CURVE_BP_KEYS, 'curve_body_pattern');
+  assertCommandSpecKeys(kv, 'curve_body_pattern');
   const targetRec = requireBody(localBodies, targetId, 'curve_body_pattern');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'curve_body_pattern', localBodies);
   const hasSketchPath = kv.path !== undefined;
@@ -553,7 +533,7 @@ function emitOffsetPlane(
 ): void {
   const { id, rest } = splitPlaneHeader(raw, 'offset_plane', planes);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_OFFSET_PLANE_KEYS, 'offset_plane');
+  assertCommandSpecKeys(kv, 'offset_plane');
   if (!kv.from) throw new Error('offset_plane requires from=<xy|xz|yz|planeId|bodyId>');
   if (kv.offset === undefined) throw new Error('offset_plane requires offset=<mm>');
   const offset = evalLengthExpr(kv.offset, env, 'offset_plane offset');
@@ -573,7 +553,7 @@ function emitPlaneAlongPath(
 ): void {
   const { id, rest } = splitPlaneHeader(raw, 'plane_along_path', planes);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_PLANE_ALONG_PATH_KEYS, 'plane_along_path');
+  assertCommandSpecKeys(kv, 'plane_along_path');
   const hasSketch = kv.path !== undefined;
   const hasEdge = kv.target !== undefined || kv.edge !== undefined;
   if (hasSketch === hasEdge) throw new Error('plane_along_path requires either path=<sketchId> or target=<bodyId> edge=<name>');
@@ -627,7 +607,7 @@ function emitPlaneAtAngle(
 ): void {
   const { id, rest } = splitPlaneHeader(raw, 'plane_at_angle', planes);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_PLANE_AT_ANGLE_KEYS, 'plane_at_angle');
+  assertCommandSpecKeys(kv, 'plane_at_angle');
   if (kv.angle === undefined) throw new Error('plane_at_angle requires angle=<deg>');
   const angleDeg = evalAngleExpr(kv.angle, env, 'plane_at_angle angle');
   if (!Number.isFinite(angleDeg)) throw new Error(`Invalid plane_at_angle angle "${kv.angle}"`);
@@ -681,7 +661,7 @@ function emitPlaneAtAngle(
 function emitThreePointPlane(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, planes: Map<string, PlaneRecord>): void {
   const { id, rest } = splitPlaneHeader(raw, 'three_point_plane', planes);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_THREE_PT_PLANE_KEYS, 'three_point_plane');
+  assertCommandSpecKeys(kv, 'three_point_plane');
   if (!kv.p1 || !kv.p2 || !kv.p3) throw new Error('three_point_plane requires p1=[x,y,z], p2=[x,y,z], and p3=[x,y,z]');
   const p1 = parseFiniteVec3(kv.p1, env, 'length', 'three_point_plane p1');
   const p2 = parseFiniteVec3(kv.p2, env, 'length', 'three_point_plane p2');
@@ -708,7 +688,7 @@ function emitTangentPlane(
 ): void {
   const { id, rest } = splitPlaneHeader(raw, 'tangent_plane', planes);
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_TANGENT_PLANE_KEYS, 'tangent_plane');
+  assertCommandSpecKeys(kv, 'tangent_plane');
   const onId = parseIdent(kv.on);
   if (!onId || !kv.face) throw new Error('tangent_plane requires on=<bodyId> and face=<name|curved>');
   const onRec = requireBody(localBodies, onId, 'tangent_plane', true);
@@ -737,7 +717,7 @@ function emitTangentPlane(
 function emitFaceKnurl(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'face_knurl');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_FACE_KNURL_KEYS, 'face_knurl');
+  assertCommandSpecKeys(kv, 'face_knurl');
   const targetRec = requireBody(localBodies, targetId, 'face_knurl');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'face_knurl', localBodies);
   if (!kv.face) throw new Error('face_knurl requires face=<name|curved|outer|inner>');
@@ -777,7 +757,7 @@ function emitFaceKnurl(raw: string, env: Readonly<Record<string, number>>, ctx: 
 function emitFaceThread(raw: string, env: Readonly<Record<string, number>>, ctx: SliceEvaluatorContext, localBodies: Map<string, BodyRecord>): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'face_thread');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_FACE_THREAD_KEYS, 'face_thread');
+  assertCommandSpecKeys(kv, 'face_thread');
   const targetRec = requireBody(localBodies, targetId, 'face_thread');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'face_thread', localBodies);
   if (!kv.face) throw new Error('face_thread requires face=<name|curved|outer|inner>');
@@ -837,7 +817,7 @@ function emitSurfaceEmboss(
 ): void {
   const { targetId, trailingAlias, rest } = splitTargetAndAlias(raw, 'surface_emboss');
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SURFACE_EMBOSS_KEYS, 'surface_emboss');
+  assertCommandSpecKeys(kv, 'surface_emboss');
   const targetRec = requireBody(localBodies, targetId, 'surface_emboss');
   const outId = resolveAlias(kv, trailingAlias, targetId, 'surface_emboss', localBodies);
   if ((kv.face === undefined) === (kv.faces === undefined)) {

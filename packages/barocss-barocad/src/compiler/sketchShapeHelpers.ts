@@ -8,8 +8,8 @@ import {
   type SketchShape,
 } from '@barocss/cad-model/sketch';
 import { validateHolesAgainstOuterLoops2D } from './sketchLoopValidation2d.js';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -25,22 +25,6 @@ import {
 } from './sketchBuilders.js';
 import type { CurveChainSketchHost } from './sketchCurveChain.js';
 import type { SketchRecord } from './types.js';
-
-const VALID_NGON_KEYS: ReadonlySet<string> = new Set([
-  'sides', 'r', 'radius', 'd', 'flat', 'corner_r', 'cx', 'cy', 'rot',
-]);
-const VALID_RECT_ROT_KEYS: ReadonlySet<string> = new Set([
-  'w', 'width', 'h', 'height', 'cx', 'cy', 'r', 'rot',
-]);
-const VALID_SLOT_ROT_KEYS: ReadonlySet<string> = new Set([
-  'w', 'width', 'h', 'height', 'cx', 'cy', 'rot',
-]);
-const VALID_ELLIPSE_ROT_KEYS: ReadonlySet<string> = new Set([
-  'rx', 'a', 'ry', 'b', 'cx', 'cy', 'rot',
-]);
-const VALID_CIRCLE_HOLE_KEYS: ReadonlySet<string> = new Set([
-  'r', 'radius', 'd', 'cx', 'cy',
-]);
 
 export interface ActiveSketchHost extends CurveChainSketchHost {
   readonly indent: number;
@@ -181,7 +165,7 @@ export function buildRectSketchRecord(
   activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_RECT_ROT_KEYS, 'rect');
+  assertSubcommandSpecKeys(kv, 'sketch:rect', 'rect');
   const wRaw = kv.w ?? kv.width;
   const hRaw = kv.h ?? kv.height;
   if (wRaw === undefined || hRaw === undefined) throw new Error('rect requires w=<mm> and h=<mm>');
@@ -247,7 +231,7 @@ export function buildSlotSketchRecord(
   activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_SLOT_ROT_KEYS, 'slot');
+  assertSubcommandSpecKeys(kv, 'sketch:slot', 'slot');
   const wRaw = kv.w ?? kv.width;
   const hRaw = kv.h ?? kv.height;
   if (wRaw === undefined || hRaw === undefined) throw new Error('slot requires w=<mm> and h=<mm>');
@@ -308,7 +292,7 @@ export function buildEllipseSketchRecord(
   activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_ELLIPSE_ROT_KEYS, 'ellipse');
+  assertSubcommandSpecKeys(kv, 'sketch:ellipse', 'ellipse');
   const rxRaw = kv.rx ?? kv.a;
   const ryRaw = kv.ry ?? kv.b;
   if (rxRaw === undefined || ryRaw === undefined) throw new Error('ellipse requires rx=<mm> and ry=<mm>');
@@ -370,7 +354,7 @@ export function buildNgonSketchNode(
   extraRotDeg = 0,
 ): Extract<ModelNode, { kind: 'sketch' }> {
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_NGON_KEYS, 'ngon');
+  assertSubcommandSpecKeys(kv, 'sketch:ngon', 'ngon');
   if (kv.sides === undefined) throw new Error('ngon requires sides=<3..64>');
   const sidesVal = evalScalarExpr(kv.sides, env, 'ngon sides');
   const sides = Math.round(sidesVal);
@@ -571,7 +555,7 @@ export function buildHoleLoopFromShape(
   const kind = shapeKind.toLowerCase();
   if (kind === 'circle') {
     const kv = parseKvArgs(shapeRest);
-    assertAllowedKvKeys(kv, VALID_CIRCLE_HOLE_KEYS, 'hole circle');
+    assertSubcommandSpecKeys(kv, 'sketch:circle_hole', 'hole circle');
     const r = parsePositiveRadiusFromKv(kv, env, 'hole circle');
     const cx = (kv.cx ? evalLengthExpr(kv.cx, env, 'hole circle cx') : 0) + extraCenter[0];
     const cy = (kv.cy ? evalLengthExpr(kv.cy, env, 'hole circle cy') : 0) + extraCenter[1];
@@ -580,7 +564,7 @@ export function buildHoleLoopFromShape(
   }
   if (kind === 'rect') {
     const kv = parseKvArgs(shapeRest);
-    assertAllowedKvKeys(kv, VALID_RECT_ROT_KEYS, 'hole rect');
+    assertSubcommandSpecKeys(kv, 'sketch:rect', 'hole rect');
     const wRaw = kv.w ?? kv.width;
     const hRaw = kv.h ?? kv.height;
     if (wRaw === undefined || hRaw === undefined) throw new Error('hole rect requires w=<mm> and h=<mm>');
@@ -595,7 +579,7 @@ export function buildHoleLoopFromShape(
   }
   if (kind === 'slot') {
     const kv = parseKvArgs(shapeRest);
-    assertAllowedKvKeys(kv, VALID_SLOT_ROT_KEYS, 'hole slot');
+    assertSubcommandSpecKeys(kv, 'sketch:slot', 'hole slot');
     const wRaw = kv.w ?? kv.width;
     const hRaw = kv.h ?? kv.height;
     if (wRaw === undefined || hRaw === undefined) throw new Error('hole slot requires w=<mm> and h=<mm>');
@@ -610,7 +594,7 @@ export function buildHoleLoopFromShape(
   }
   if (kind === 'ellipse') {
     const kv = parseKvArgs(shapeRest);
-    assertAllowedKvKeys(kv, VALID_ELLIPSE_ROT_KEYS, 'hole ellipse');
+    assertSubcommandSpecKeys(kv, 'sketch:ellipse', 'hole ellipse');
     const rxRaw = kv.rx ?? kv.a;
     const ryRaw = kv.ry ?? kv.b;
     if (rxRaw === undefined || ryRaw === undefined) throw new Error('hole ellipse requires rx=<mm> and ry=<mm>');

@@ -4,8 +4,8 @@ import {
   evaluateEquationCurveShape,
   type EquationCurveShapeFields,
 } from '@barocss/cad-model/sketch';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   evalScalarExpr,
@@ -39,18 +39,6 @@ export {
 } from './sketchShapeHelpers.js';
 
 export const MAX_SKETCH_HOLES = 512;
-
-const VALID_OFFSET_KEYS: ReadonlySet<string> = new Set(['d', 'distance', 'join']);
-const VALID_MIRROR_KEYS: ReadonlySet<string> = new Set(['axis', 'at']);
-const VALID_CIRC_HOLE_PAT_KEYS: ReadonlySet<string> = new Set([
-  'count', 'r', 'radius', 'd', 'start', 'span', 'cx', 'cy', 'align',
-]);
-const VALID_LIN_HOLE_PAT_KEYS: ReadonlySet<string> = new Set([
-  'count', 'step', 'cx', 'cy',
-]);
-const VALID_EQUATION_CURVE_KEYS: ReadonlySet<string> = new Set([
-  'x', 'y', 't', 'unit', 'close', 'samples',
-]);
 const VALID_PARAMETRIC_UNITS: ReadonlySet<EquationCurveRangeUnit> = new Set([
   'mm', 'cm', 'm', 'in', 'ft', 'deg', 'rad',
 ]);
@@ -446,7 +434,7 @@ function buildEquationCurveSketchRecord(
   activeSketch: ActiveSketchHost,
 ): SketchRecord {
   const kv = parseKvArgs(rest);
-  assertAllowedKvKeys(kv, VALID_EQUATION_CURVE_KEYS, 'equation_curve');
+  assertSubcommandSpecKeys(kv, 'sketch:equation_curve', 'equation_curve');
   const hasT = kv.t !== undefined;
   const xIsRange = kv.x !== undefined && kv.x.trim().startsWith('[');
   if (hasT && xIsRange) {
@@ -619,7 +607,7 @@ export function tryHandleSketchShapeStatement(
   if (/^offset\b/i.test(text)) {
     const sk = ensureClosedOuterSketch(activeSketch, sketches, failedSketches, errors, 'offset');
     const kv = parseKvArgs(text.replace(/^offset\b/i, ''));
-    assertAllowedKvKeys(kv, VALID_OFFSET_KEYS, 'offset');
+    assertSubcommandSpecKeys(kv, 'sketch:offset', 'offset');
     const dRaw = kv.d ?? kv.distance;
     if (dRaw === undefined) throw new Error('offset requires d=<mm>');
     const offsetShape = buildOffsetShape(sk.profileNode, evalLengthExpr(dRaw, env, 'offset d'), kv.join, 'offset');
@@ -636,7 +624,7 @@ export function tryHandleSketchShapeStatement(
 
   if (/^mirror\b/i.test(text)) {
     const kv = parseKvArgs(text.replace(/^mirror\b/i, ''));
-    assertAllowedKvKeys(kv, VALID_MIRROR_KEYS, 'mirror');
+    assertSubcommandSpecKeys(kv, 'sketch:mirror', 'mirror');
     const axisRaw = kv.axis?.replace(/^["']|["']$/g, '').trim().toLowerCase();
     if (axisRaw !== 'x' && axisRaw !== 'y') {
       throw new Error(`mirror requires axis=x or axis=y, got "${kv.axis ?? ''}"`);
@@ -711,7 +699,7 @@ export function tryHandleSketchShapeStatement(
     const [, shapeKind, shapeRest] = shapeM;
     if (shapeKind.toLowerCase() === 'offset') {
       const kv = parseKvArgs(shapeRest);
-      assertAllowedKvKeys(kv, VALID_OFFSET_KEYS, 'hole offset');
+      assertSubcommandSpecKeys(kv, 'sketch:offset', 'hole offset');
       const dRaw = kv.d ?? kv.distance;
       if (dRaw === undefined) throw new Error('hole offset requires d=<negative mm>');
       const d = evalLengthExpr(dRaw, env, 'hole offset d');
@@ -736,7 +724,7 @@ export function tryHandleSketchShapeStatement(
     const pKv = parseKvArgs(patternRaw);
 
     if (mode === 'circular') {
-      assertAllowedKvKeys(pKv, VALID_CIRC_HOLE_PAT_KEYS, 'hole_pattern circular');
+      assertSubcommandSpecKeys(pKv, 'sketch:circ_hole_pat', 'hole_pattern circular');
       if (pKv.count === undefined) throw new Error('hole_pattern circular requires count=<2..512>');
       const countVal = evalScalarExpr(pKv.count, env, 'hole_pattern count');
       const count = Math.round(countVal);
@@ -775,7 +763,7 @@ export function tryHandleSketchShapeStatement(
       return true;
     }
 
-    assertAllowedKvKeys(pKv, VALID_LIN_HOLE_PAT_KEYS, 'hole_pattern linear');
+    assertSubcommandSpecKeys(pKv, 'sketch:lin_hole_pat', 'hole_pattern linear');
     if (pKv.count === undefined) throw new Error('hole_pattern linear requires count=<2..512>');
     const countVal = evalScalarExpr(pKv.count, env, 'hole_pattern count');
     const count = Math.round(countVal);

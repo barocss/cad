@@ -7,8 +7,8 @@ import {
   type GcsLine2,
   type GcsPoint2,
 } from '@barocss/cad-model/sketch';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   evalAngleExpr,
   evalLengthExpr,
   parseKvArgs,
@@ -21,8 +21,6 @@ import { validateHolesAgainstOuterLoop2D } from './sketchLoopValidation2d.js';
 import type { ActiveSketchHost } from './sketchShapeHelpers.js';
 
 const GCS_CMD_RE = /^(?:pt|seg|circ|constrain)\b/i;
-const VALID_PT_KEYS: ReadonlySet<string> = new Set(['at', 'fixed']);
-const VALID_CIRC_KEYS: ReadonlySet<string> = new Set(['r', 'radius', 'd', 'fixed']);
 
 export interface SketchGcsState {
   readonly points: GcsPoint2[];
@@ -220,7 +218,7 @@ export function applyGcsSketchCommand(
       kvRaw = tail;
     }
     const kv = parseKvArgs(kvRaw);
-    assertAllowedKvKeys(kv, VALID_PT_KEYS, 'pt');
+    assertSubcommandSpecKeys(kv, 'sketch:pt', 'pt');
     const ptStr = coordRaw ?? kv.at;
     if (!ptStr) throw new Error(`pt "${id}" requires [x, y] coordinates`);
     const [x, y] = parseVec2(ptStr, env, 'length', `pt ${id}`);
@@ -256,7 +254,7 @@ export function applyGcsSketchCommand(
     if (state.circleIds.has(id)) throw new Error(`Duplicate GCS circle "${id}"`);
     if (!state.pointIds.has(centerId)) throw new Error(`circ "${id}": unknown center point "${centerId}"`);
     const kv = parseKvArgs(kvRaw);
-    assertAllowedKvKeys(kv, VALID_CIRC_KEYS, 'circ');
+    assertSubcommandSpecKeys(kv, 'sketch:circ', 'circ');
     const rRaw = kv.r ?? kv.radius;
     const radius = rRaw !== undefined
       ? evalLengthExpr(rRaw, env, `circ ${id} r`)

@@ -1,6 +1,6 @@
 import type { DocPlane, ModelNode, SweepCurvePath } from '@barocss/cad-model/doc';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   clamp,
   cross3,
   dot3,
@@ -96,7 +96,7 @@ export function parsePathSpec(
 ): ParsedPathSpec {
   const { arrRaw, restRaw } = extractLeadingArrayAndRest(raw, 'path');
   const kv = restRaw ? parseKvArgs(restRaw) : {};
-  assertAllowedKvKeys(kv, new Set(['smooth', 'corner_r']), 'path');
+  assertSubcommandSpecKeys(kv, 'sketch:path', 'path');
   const smooth = parseStrictBool(kv.smooth, 'smooth', false);
   let cornerR: number | undefined;
   if (kv.corner_r !== undefined) {

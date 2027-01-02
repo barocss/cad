@@ -35,12 +35,11 @@ import type {
   BarocadStudyMaterial,
   BarocadStudySpec,
 } from '../types.js';
-import { assertCommandSpecKeys } from './commandSpec.js';
+import { assertCommandSpecKeys, assertSubcommandSpecKeys } from './commandSpec.js';
 import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { ANCHOR_REF_RE, resolvePointRefOrVec3, type AnchorLookupScope } from './anchorHelpers.js';
 import type { SolvedGearRackNetwork } from './gearRackPhaseSolver.js';
 import {
-  assertAllowedKvKeys,
   dot3,
   evalAngleExpr,
   evalLengthExpr,
@@ -61,7 +60,6 @@ import {
   VALID_RENDER_FORMATS,
   VALID_RENDER_LOOKS,
   VALID_RENDER_RESOLUTIONS,
-  VALID_STUDY_LOAD_KEYS,
   VALID_STUDY_MATERIALS,
   type BodyRecord,
   type ScopedMateLine,
@@ -69,11 +67,7 @@ import {
   type StudyBlock,
 } from './types.js';
 
-const VALID_RENDER_CAMERA_KEYS: ReadonlySet<string> = new Set(['pos', 'target']);
-const VALID_RENDER_SECTION_KEYS: ReadonlySet<string> = new Set(['offset', 'flip', 'outline', 'outline_width']);
-const VALID_RENDER_ISOLATE_KEYS: ReadonlySet<string> = new Set(['ghost_opacity']);
 const VALID_RENDER_FLOORS: ReadonlySet<BarocadRenderFloorMode> = new Set(['solid', 'dots', 'none']);
-const VALID_RENDER_TURNTABLE_KEYS: ReadonlySet<string> = new Set(['seconds']);
 const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength: number }>> = {
   carbon_weave: { scale: 2.0, strength: 0.85 },
   brushed_metal: { scale: 0.32, strength: 0.72 },
@@ -91,7 +85,6 @@ const FINISH_PRESET_DEFAULTS: Readonly<Record<string, { scale: number; strength:
   brushed: { scale: 0.15, strength: 0.7 },
   blasted: { scale: 0.2, strength: 0.7 },
 };
-const VALID_RENDER_OUTPUT_KEYS: ReadonlySet<string> = new Set(['format']);
 
 export function parseRenderSpec(
   renderLines: readonly SourceLine[],
@@ -167,7 +160,7 @@ export function parseRenderSpec(
           throw new Error(`Unknown render camera "${rawCam}" (expected iso | front | back | left | right | top | bottom | side | hero-low)`);
         }
         camera = cand;
-        assertAllowedKvKeys(kv, VALID_RENDER_CAMERA_KEYS, 'render camera');
+        assertSubcommandSpecKeys(kv, 'render:camera', 'render camera');
         if (kv.pos !== undefined) cameraPos = parseVec3(kv.pos, env, [0, 0, 0], 'length', 'render camera pos');
         if (kv.target !== undefined) cameraTarget = parseVec3(kv.target, env, [0, 0, 0], 'length', 'render camera target');
       } else if (key === 'background') {
@@ -187,7 +180,7 @@ export function parseRenderSpec(
         const rawAxis = valueExprToRaw(stmt.positional[0]);
         const axis = rawAxis.toLowerCase() as 'x' | 'y' | 'z';
         if (axis !== 'x' && axis !== 'y' && axis !== 'z') throw new Error(`Invalid render section axis "${rawAxis}" (expected x | y | z)`);
-        assertAllowedKvKeys(kv, VALID_RENDER_SECTION_KEYS, 'render section');
+        assertSubcommandSpecKeys(kv, 'render:section', 'render section');
         if (kv.offset === undefined) throw new Error('render section requires offset=<mm>');
         const offset = evalLengthExpr(kv.offset, env, 'render section offset');
         if (!Number.isFinite(offset)) throw new Error(`Invalid render section offset "${kv.offset}"`);
@@ -213,7 +206,7 @@ export function parseRenderSpec(
         if (targets.length === 0 || targets.some((t) => !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(t))) {
           throw new Error(`Invalid render isolate target "${text}" (expected isolate <id | [a, b]> [ghost_opacity=<0.02..0.6>])`);
         }
-        assertAllowedKvKeys(kv, VALID_RENDER_ISOLATE_KEYS, 'render isolate');
+        assertSubcommandSpecKeys(kv, 'render:isolate', 'render isolate');
         let ghostOpacity: number | undefined;
         if (kv.ghost_opacity !== undefined) {
           const go = evalScalarExpr(kv.ghost_opacity, env, 'render isolate ghost_opacity');
@@ -229,7 +222,7 @@ export function parseRenderSpec(
       } else if (key === 'turntable') {
         if (stmt.positional.length !== 1) throw new Error(`Invalid render turntable "${text}" (expected true | false [seconds=<1..60>])`);
         const enabled = parseStrictBool(valueExprToRaw(stmt.positional[0]), 'render turntable', false);
-        assertAllowedKvKeys(kv, VALID_RENDER_TURNTABLE_KEYS, 'render turntable');
+        assertSubcommandSpecKeys(kv, 'render:turntable', 'render turntable');
         let seconds: number | undefined;
         if (kv.seconds !== undefined) {
           const s = evalScalarExpr(kv.seconds, env, 'render turntable seconds');
@@ -242,7 +235,7 @@ export function parseRenderSpec(
         const rawRes = valueExprToRaw(stmt.positional[0]);
         const res = rawRes.toLowerCase() as BarocadRenderResolution;
         if (!VALID_RENDER_RESOLUTIONS.has(res)) throw new Error(`Invalid render output resolution "${rawRes}" (expected 1k | 2k | 4k)`);
-        assertAllowedKvKeys(kv, VALID_RENDER_OUTPUT_KEYS, 'render output');
+        assertSubcommandSpecKeys(kv, 'render:output', 'render output');
         let format: BarocadRenderFormat | undefined;
         if (kv.format !== undefined) {
           const fmt = kv.format.replace(/^["']|["']$/g, '').trim().toLowerCase() as BarocadRenderFormat;
@@ -548,7 +541,7 @@ export function parseStudySpecs(
           const on = faceRaw.toLowerCase() as BarocadFaceDirection;
           if (!VALID_FACE_DIRECTIONS.has(on)) throw new Error(`Invalid study load face "${faceRaw}" (expected top | bottom | front | back | left | right)`);
           if (fixes.includes(on)) throw new Error(`study "${sb.name}" cannot apply both fix and load on face "${on}"`);
-          assertAllowedKvKeys(kv, VALID_STUDY_LOAD_KEYS, 'study load');
+          assertSubcommandSpecKeys(kv, 'study:load', 'study load');
           let dir: readonly [number, number, number] | undefined;
           if (kv.dir !== undefined) {
             const v = parseScalarVec3(kv.dir, env, [0, 0, 0], 'study load dir');

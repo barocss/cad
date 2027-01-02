@@ -10,8 +10,8 @@ import {
   project3DFaceToSketch,
   type SketchPlane,
 } from '@barocss/cad-model/sketch';
+import { assertSubcommandSpecKeys } from './commandSpec.js';
 import {
-  assertAllowedKvKeys,
   cross3,
   dot3,
   eulerXYZToMat3,
@@ -26,8 +26,6 @@ import {
   sketchNodeToClosedLoopSegments,
 } from './sketchShapeHelpers.js';
 import type { BodyRecord, GeometryScopeSpec, Mat3, SketchRecord, SliceEvaluatorContext } from './types.js';
-
-const VALID_PROJECT_KEYS: ReadonlySet<string> = new Set(['face', 'edge', 'axis', 'offset', 'r', 'radius']);
 
 const PLANAR_DIR_MAP: Readonly<Record<string, readonly [number, number, number]>> = {
   top: [0, 0, 1],
@@ -838,7 +836,7 @@ export function buildCrossPartProjectedSketch(
   }
 
   const kv = kvText ? parseKvArgs(kvText) : {};
-  assertAllowedKvKeys(kv, VALID_PROJECT_KEYS, 'project');
+  assertSubcommandSpecKeys(kv, 'sketch:project', 'project');
   const explicitKinds = (kv.face !== undefined ? 1 : 0) + (kv.edge !== undefined ? 1 : 0) + (kv.axis !== undefined ? 1 : 0);
   if (targetRef && explicitKinds > 0) {
     throw new Error('project: specify either positional <target>.<sel> or face=/edge=/axis=, not both');
