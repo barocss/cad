@@ -3777,4 +3777,23 @@ test('knurl -> face_thread parity on split cylindrical bands (#6401)', () => {
     'face_thread body face=curved mode=cosmetic designation="M48x1.5" pitch=1.5 d=48 len=8',
   ].join('\n'));
   assert.equal(knurlTopLip.ok, true, knurlTopLip.ok ? '' : knurlTopLip.errors.join('; '));
+
+  // #6684: face_knurl start_offset=1 len=10 end=- splits side0 into [0,1] (1 mm) and [11,26] (15 mm);
+  // face_thread face=curved end=- start_offset=13 len=12 resolves un-indexed base & lands cleanly at Z=[13,25] with lossless RT.
+  for (const mode of ['cosmetic', 'modeled'] as const) {
+    const src6684 = [
+      'cylinder body r=10 h=26 at=[0,0,0] anchor=base',
+      'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.25 len=10 start_offset=1 end=-',
+      `face_thread body face=curved mode=${mode} pitch=1.5 end=- start_offset=13 len=12`,
+    ].join('\n');
+    const fp = verifyBarocadRoundTripFixedPoint(src6684, { strictBrep: true, maxVolumeRelErr: 1e-5, maxAabbDiffMm: 1e-2 });
+    assert.equal(fp.ok, true, `#6684 [${mode}] failed: ${fp.errors.join('; ')}`);
+  }
+  const src6684Top = [
+    'cylinder body r=10 h=26 at=[0,0,0] anchor=base',
+    'face_knurl body face=curved pattern=diamond mode=raised count=24 depth=0.25 len=10 start_offset=1 end=+',
+    'face_thread body face=curved mode=cosmetic pitch=1.5 end=+ start_offset=13 len=12',
+  ].join('\n');
+  const fpTop = verifyBarocadRoundTripFixedPoint(src6684Top, { strictBrep: true, maxVolumeRelErr: 1e-5, maxAabbDiffMm: 1e-2 });
+  assert.equal(fpTop.ok, true, `#6684 [end=+] failed: ${fpTop.errors.join('; ')}`);
 });

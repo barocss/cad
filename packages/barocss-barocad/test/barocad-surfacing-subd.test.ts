@@ -2446,6 +2446,33 @@ test('#6384: loft start_continuity/end_continuity expose productionLoftSolid G1/
       assert.match([...badRes.errors, ...badRes.kernelErrors].join(' | '), pattern, `#6384 [${label}] unexpected error`);
     }
   }
+
+  // 5. #6681: 3-station closed spline loft with start_continuity=g1 end_continuity=g1 stays compact analytic curved NURBS
+  // (14 faces = 12 cubic-v NURBS sides + 2 caps, NOT 1,154 faceted quads), triggers 0 deferred_budget clearance pairs, and hits exact fixed-point RT.
+  const aeroSrc = [
+    'sketch s0 on yz at=[-55, 0, 20]:',
+    '  spline [[-14,0],[0,-4],[14,0],[12,14],[0,18],[-12,14]] closed=true',
+    'sketch s1 on yz at=[0, 0, 20]:',
+    '  spline [[-28,-2],[0,-6],[28,-2],[24,22],[0,28],[-24,22]] closed=true',
+    'sketch s2 on yz at=[55, 0, 20]:',
+    '  spline [[-12,2],[0,0],[12,2],[10,12],[0,15],[-10,12]] closed=true',
+    'loft hull from [s0, s1, s2] smooth=true start_continuity=g1 end_continuity=g1',
+    'box pod size=[30, 24, 16] at=[0, 0, 8]',
+  ].join('\n');
+  const aeroRes = compileBarocad(aeroSrc);
+  assert.equal(aeroRes.ok, true, aeroRes.ok ? '' : [...aeroRes.errors, ...aeroRes.kernelErrors].join('; '));
+  if (aeroRes.ok) {
+    const hullBrep = partBreps(aeroRes.doc).find((b) => b.brep.faces.length !== 6)?.brep ?? partBreps(aeroRes.doc)[0]?.brep;
+    assert.ok(hullBrep);
+    assert.equal(checkBrep(hullBrep, { strict: true }).valid, true);
+    assert.equal(hullBrep.faces.length, 14, `#6681 expected 14 analytic faces (12 NURBS sides + 2 caps) on G1 hull, got ${hullBrep.faces.length}`);
+    const curvedSideCount = hullBrep.faces.filter((f) => f.surface.kind === 'surface' && f.surface.degreeV === 3).length;
+    assert.equal(curvedSideCount, 12, `#6681 expected 12 cubic-v NURBS side faces, got ${curvedSideCount}`);
+    const clr = analyzeBarocadAssemblyClearance(aeroRes);
+    assert.equal(clr.deferredPairs?.length ?? 0, 0, `#6681 expected 0 deferred clearance pairs, got ${clr.deferredPairs?.length ?? 0}`);
+  }
+  const aeroFp = verifyBarocadRoundTripFixedPoint(aeroSrc, { strictBrep: true, maxVolumeRelErr: 1e-6, maxAabbDiffMm: 1e-3 });
+  assert.equal(aeroFp.ok, true, `#6681 aero fixed-point failed: ${aeroFp.errors.join('; ')}`);
 });
 
 test('#6550: surface_patch + offset_surface + trim_surface + thicken chain passes strictBrep, STEP manifold, clearance, and fixed-point RT', () => {

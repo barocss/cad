@@ -186,6 +186,11 @@ function buildCylinderBand(
   return { group: faces, own, boundary, t0, t1, L, tol, wholeRound };
 }
 
+interface ResolvedThreadBand {
+  readonly band: CylinderBand;
+  readonly effectiveStartOffset: number;
+}
+
 function resolveThreadCylinderBand(
   name: string,
   brep: Brep,
@@ -194,11 +199,12 @@ function resolveThreadCylinderBand(
   startOffset: number,
   want: number | null,
   pitch: number,
-): CylinderBand {
+  fail: Tools['fail'],
+): ResolvedThreadBand {
   const { group, R, points, edges, tOf } = resolved;
   // When an explicit subface (e.g. `h.side0#1`) is named, or there is only one face, evaluate it directly.
   if (name.includes('#') || group.length <= 1) {
-    return buildCylinderBand(group, brep, R, points, edges, tOf);
+    return { band: buildCylinderBand(group, brep, R, points, edges, tOf), effectiveStartOffset: startOffset };
   }
   const loopToFace = new Map<string, number>();
   for (let i = 0; i < group.length; i++) {
@@ -238,21 +244,54 @@ function resolveThreadCylinderBand(
     components.push(comp);
   }
   if (components.length <= 1) {
-    return buildCylinderBand(group, brep, R, points, edges, tOf);
+    return { band: buildCylinderBand(group, brep, R, points, edges, tOf), effectiveStartOffset: startOffset };
   }
   const wholeBands = components
     .map(comp => buildCylinderBand(comp, brep, R, points, edges, tOf))
     .filter(b => b.wholeRound);
   if (wholeBands.length === 0) {
-    return buildCylinderBand(group, brep, R, points, edges, tOf);
+    return { band: buildCylinderBand(group, brep, R, points, edges, tOf), effectiveStartOffset: startOffset };
   }
   wholeBands.sort((a, b) => (end === '+' ? b.t1 - a.t1 : a.t0 - b.t0) || (b.L - a.L));
+  // #6684: When startOffset > 0 on a coaxial cylinder split into multiple bands (e.g. by face_knurl),
+  // interpret startOffset strictly in the full coaxial cylinder envelope [tMin, tMax]. Never fall
+  // through to band-local offset matching (which would silently teleport threads across a knurled gap).
+  if (startOffset > 0) {
+    const tMin = Math.min(...wholeBands.map(b => b.t0));
+    const tMax = Math.max(...wholeBands.map(b => b.t1));
+    const anchor = end === '-' ? tMin + startOffset : tMax - startOffset;
+    for (const b of wholeBands) {
+      if (end === '-') {
+        const g0 = anchor;
+        const g1 = want !== null ? g0 + want : b.t1;
+        if (g0 >= b.t0 - b.tol && g1 <= b.t1 + b.tol && g1 - g0 >= pitch - b.tol) {
+          return { band: b, effectiveStartOffset: Math.max(0, g0 - b.t0) };
+        }
+      } else {
+        const g1 = anchor;
+        const g0 = want !== null ? g1 - want : b.t0;
+        if (g0 >= b.t0 - b.tol && g1 <= b.t1 + b.tol && g1 - g0 >= pitch - b.tol) {
+          return { band: b, effectiveStartOffset: Math.max(0, b.t1 - g1) };
+        }
+      }
+    }
+    const containing = wholeBands.find(b => anchor >= b.t0 - b.tol && anchor <= b.t1 + b.tol);
+    if (containing) {
+      const effectiveStartOffset = Math.max(0, end === '-' ? anchor - containing.t0 : containing.t1 - anchor);
+      return { band: containing, effectiveStartOffset };
+    }
+    fail('PARAMETER', `[THREAD_START_OFFSET] startOffset ${+startOffset.toPrecision(9)} falls outside any whole-round cylindrical band on ${name}`);
+  }
   const fitting = wholeBands.find(b =>
     startOffset <= b.L + b.tol
     && b.L - startOffset >= pitch - b.tol
     && (want ?? (b.L - startOffset)) <= b.L - startOffset + b.tol,
   );
-  return fitting ?? wholeBands[0];
+  if (fitting) {
+    return { band: fitting, effectiveStartOffset: startOffset };
+  }
+  const longest = wholeBands.reduce((best, b) => (b.L > best.L ? b : best), wholeBands[0]);
+  return { band: longest, effectiveStartOffset: startOffset };
 }
 
 function buildFacesByEdgeMap(
@@ -574,21 +613,27 @@ export function faceFinishOperation(f: CadPartFeature & Record<string, unknown>,
         const brep = brepOf(target[0], at);
         const resolved = resolveCylinderFinishFace(brep, name, null, '[FACE_THREAD_FACE]', 'threading', fail);
         const { g, a, R, m, o, points, tOf } = resolved;
-        const band = resolveThreadCylinderBand(name, brep, resolved, end, startOffset, want, p);
+        const { band, effectiveStartOffset } = resolveThreadCylinderBand(name, brep, resolved, end, startOffset, want, p, fail);
         const { group, t0, t1, L, tol, boundary } = band;
         const inGroup = new Set(group.map(x => x.id)), loopFace = indexFieldById(brep.loops, 'face');
         const radial = (q: Point) => dist(sub(q, g.c), scale(a, tOf(q)));
         // Whole round: every edge it does not share with itself (a seam) is a circle in one of its end planes.
         const atEnd = (t: number) => Math.abs(t - t0) <= tol ? 0 : Math.abs(t - t1) <= tol ? 1 : -1;
         if (!band.wholeRound) fail('CAPABILITY', `[FACE_THREAD_FACE] ${name} is not a whole round face between two end circles`);
-        if (startOffset > L + tol || L - startOffset < p - tol) {
+        if (effectiveStartOffset > L + tol || L - effectiveStartOffset < p - tol) {
           fail('PARAMETER', `[THREAD_START_OFFSET] startOffset ${+startOffset.toPrecision(9)} leaves less than one pitch on face length ${+L.toPrecision(9)}`);
         }
-        const avail = L - startOffset;
+        const avail = L - effectiveStartOffset;
         const span = want ?? avail;
         if (span < p - tol) fail('PARAMETER', `[FACE_THREAD_SIZE] thread length (${+span.toPrecision(9)}) must be at least one pitch (${+p.toPrecision(9)})`);
-        if (startOffset + span > L + tol) fail('PARAMETER', `[FACE_THREAD_SIZE] startOffset (${+startOffset.toPrecision(9)}) + length (${+span.toPrecision(9)}) is longer than the face (${+L.toPrecision(9)})`);
-        const r0 = end === '+' ? t1 - startOffset - span : t0 + startOffset, r1 = end === '+' ? t1 - startOffset : t0 + startOffset + span;
+        if (effectiveStartOffset + span > L + tol) {
+          if (Math.abs(effectiveStartOffset - startOffset) > tol) {
+            fail('PARAMETER', `[FACE_THREAD_SIZE] length (${+span.toPrecision(9)}) from startOffset (${+startOffset.toPrecision(9)}) exceeds remaining band length (${+avail.toPrecision(9)})`);
+          }
+          fail('PARAMETER', `[FACE_THREAD_SIZE] startOffset (${+startOffset.toPrecision(9)}) + length (${+span.toPrecision(9)}) is longer than the face (${+L.toPrecision(9)})`);
+        }
+        const r0 = end === '+' ? t1 - effectiveStartOffset - span : t0 + effectiveStartOffset;
+        const r1 = end === '+' ? t1 - effectiveStartOffset : t0 + effectiveStartOffset + span;
         const external = g.out === 1;
         const threadMeta = (diam: number) => ({
           diameter: diam,
