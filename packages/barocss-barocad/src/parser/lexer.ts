@@ -6,7 +6,7 @@
  * for unterminated strings, unterminated brackets, or illegal characters.
  */
 
-export type BarocadTokenKind =
+export type TokenKind =
   | 'ident'
   | 'number'
   | 'string'
@@ -24,25 +24,25 @@ export type BarocadTokenKind =
   | 'newline'
   | 'eof';
 
-export interface BarocadToken {
-  readonly kind: BarocadTokenKind;
+export interface Token {
+  readonly kind: TokenKind;
   readonly value: string;
   readonly line: number;
   readonly col: number;
 }
 
-export class BarocadLexError extends Error {
+export class LexError extends Error {
   readonly line: number;
   readonly col: number;
   constructor(message: string, line: number, col: number) {
     super(`Line ${line}, Col ${col}: ${message}`);
-    this.name = 'BarocadLexError';
+    this.name = 'LexError';
     this.line = line;
     this.col = col;
   }
 }
 
-export interface BarocadLexOptions {
+export interface LexOptions {
   readonly includeNewlines?: boolean;
   readonly startLine?: number;
 }
@@ -68,7 +68,7 @@ function isDigit(ch: string): boolean {
   return c >= 48 && c <= 57;
 }
 
-function readStringToken(src: string, start: number, line: number, col: number): { token: BarocadToken; next: number; nextCol: number } {
+function readStringToken(src: string, start: number, line: number, col: number): { token: Token; next: number; nextCol: number } {
   const quote = src[start];
   let i = start + 1;
   let c = col + 1;
@@ -76,7 +76,7 @@ function readStringToken(src: string, start: number, line: number, col: number):
   while (i < src.length) {
     const ch = src[i];
     if (ch === '\n' || ch === '\r') {
-      throw new BarocadLexError(`Unterminated string literal`, line, col);
+      throw new LexError(`Unterminated string literal`, line, col);
     }
     if (ch === '\\' && i + 1 < src.length) {
       const esc = src[i + 1];
@@ -95,10 +95,10 @@ function readStringToken(src: string, start: number, line: number, col: number):
     i++;
     c++;
   }
-  throw new BarocadLexError(`Unterminated string literal`, line, col);
+  throw new LexError(`Unterminated string literal`, line, col);
 }
 
-function readNumberToken(src: string, start: number, line: number, col: number): { token: BarocadToken; next: number; nextCol: number } {
+function readNumberToken(src: string, start: number, line: number, col: number): { token: Token; next: number; nextCol: number } {
   let i = start;
   let hasDot = false;
   while (i < src.length) {
@@ -128,9 +128,9 @@ function readNumberToken(src: string, start: number, line: number, col: number):
  * Tokenizes a single line or multi-line BaroCAD script into typed tokens.
  * Strips `#` line comments (outside string literals) and preserves exact spans.
  */
-export function tokenizeBarocad(source: string, options?: BarocadLexOptions): BarocadToken[] {
+export function tokenize(source: string, options?: LexOptions): Token[] {
   const includeNewlines = options?.includeNewlines === true;
-  const tokens: BarocadToken[] = [];
+  const tokens: Token[] = [];
   let line = options?.startLine ?? 1;
   let col = 1;
   let i = 0;
@@ -207,7 +207,7 @@ export function tokenizeBarocad(source: string, options?: BarocadLexOptions): Ba
       col++;
       continue;
     }
-    throw new BarocadLexError(`Unexpected character "${ch}"`, line, col);
+    throw new LexError(`Unexpected character "${ch}"`, line, col);
   }
 
   tokens.push({ kind: 'eof', value: '', line, col });
@@ -218,12 +218,12 @@ export function tokenizeBarocad(source: string, options?: BarocadLexOptions): Ba
  * Splits a single-line BaroCAD statement into its leading command token and
  * trailing tokens, verifying balanced brackets/parentheses/braces.
  */
-export function tokenizeBarocadStatement(
+export function tokenizeStatement(
   lineText: string,
   lineNumber: number,
-): readonly BarocadToken[] {
-  const tokens = tokenizeBarocad(lineText, { startLine: lineNumber });
-  const stack: BarocadToken[] = [];
+): readonly Token[] {
+  const tokens = tokenize(lineText, { startLine: lineNumber });
+  const stack: Token[] = [];
   for (const tok of tokens) {
     if (tok.kind === 'lbracket' || tok.kind === 'lparen' || tok.kind === 'lbrace') {
       stack.push(tok);
@@ -234,13 +234,13 @@ export function tokenizeBarocadStatement(
           open?.kind === 'lparen' ? 'rparen' :
             open?.kind === 'lbrace' ? 'rbrace' : undefined;
       if (tok.kind !== expected) {
-        throw new BarocadLexError(`Unmatched closing "${tok.value}"`, tok.line, tok.col);
+        throw new LexError(`Unmatched closing "${tok.value}"`, tok.line, tok.col);
       }
     }
   }
   if (stack.length > 0) {
     const unclosed = stack[stack.length - 1];
-    throw new BarocadLexError(`Unterminated "${unclosed.value}"`, unclosed.line, unclosed.col);
+    throw new LexError(`Unterminated "${unclosed.value}"`, unclosed.line, unclosed.col);
   }
   return tokens;
 }

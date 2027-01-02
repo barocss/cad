@@ -134,10 +134,10 @@ export {
   type BarocadVisualCriticView,
 } from './designCraftPrompt.js';
 export {
-  BarocadLexError,
-  tokenizeBarocad,
-  tokenizeBarocadStatement,
-  type BarocadLexOptions,
-  type BarocadToken,
-  type BarocadTokenKind,
+  LexError,
+  tokenize,
+  tokenizeStatement,
+  type LexOptions,
+  type Token,
+  type TokenKind,
 } from './parser/lexer.js';

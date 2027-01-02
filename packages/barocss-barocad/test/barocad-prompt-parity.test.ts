@@ -8,13 +8,13 @@ import {
   BAROCAD_DOMAIN_PACKS,
   BAROCAD_SYSTEM_PROMPT,
   BAROCAD_VISUAL_CRITIC_RUBRIC,
-  BarocadLexError,
+  LexError,
   buildCommandKeySet,
   classifyBarocadError,
   compileBarocad,
   decompileStudioDocToBarocad,
-  tokenizeBarocad,
-  tokenizeBarocadStatement,
+  tokenize,
+  tokenizeStatement,
   verifyBarocadRoundTripFixedPoint,
 } from '../src/index.js';
 test('B3 selector, face/edge where(...) wiring, 1-based project bore_<n>, tour inline steps, translated cutouts, wing_nut defaults, symmetric offset_plane extrude, and unmasked place errors', () => {
@@ -503,7 +503,7 @@ test('Automated prompt.ts & promptDomains.ts <-> parser/compiler parity audit (e
 
 test('DSL Phase 1: tokenizer spans/errors, CAD_ERROR_CODES lookup, and prompts/*.md SSoT exports', () => {
   // 1. Lexer tokenizes statement, comments, strings, ranges, and numbers with exact spans
-  const tokens = tokenizeBarocad('box b size=[10, 2.5e1, 1..5] label="a # b" # trailing comment');
+  const tokens = tokenize('box b size=[10, 2.5e1, 1..5] label="a # b" # trailing comment');
   assert.deepEqual(
     tokens.map((t) => [t.kind, t.value, t.col]),
     [
@@ -527,21 +527,21 @@ test('DSL Phase 1: tokenizer spans/errors, CAD_ERROR_CODES lookup, and prompts/*
     ],
   );
 
-  assert.throws(() => tokenizeBarocad('text "unterminated'), BarocadLexError);
-  assert.throws(() => tokenizeBarocadStatement('box b size=[10, 20', 4), (err) => {
-    assert.ok(err instanceof BarocadLexError);
+  assert.throws(() => tokenize('text "unterminated'), LexError);
+  assert.throws(() => tokenizeStatement('box b size=[10, 20', 4), (err) => {
+    assert.ok(err instanceof LexError);
     assert.equal(err.line, 4);
     assert.equal(err.col, 12);
     return true;
   });
-  assert.throws(() => tokenizeBarocadStatement('box b size=[10, 20)', 2), BarocadLexError);
-  assert.throws(() => tokenizeBarocad('box @bad'), BarocadLexError);
+  assert.throws(() => tokenizeStatement('box b size=[10, 20)', 2), LexError);
+  assert.throws(() => tokenize('box @bad'), LexError);
   assert.deepEqual(
-    tokenizeBarocad('1.foo').map((t) => [t.kind, t.value]),
+    tokenize('1.foo').map((t) => [t.kind, t.value]),
     [['number', '1'], ['dot', '.'], ['ident', 'foo'], ['eof', '']],
   );
   assert.deepEqual(
-    tokenizeBarocad('1. + 2').map((t) => [t.kind, t.value]),
+    tokenize('1. + 2').map((t) => [t.kind, t.value]),
     [['number', '1'], ['dot', '.'], ['op', '+'], ['number', '2'], ['eof', '']],
   );
 
