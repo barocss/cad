@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checkBrep, evaluateCadPart, evaluateSurface, surfaceDomain } from '../dist/index.js';
+import { blendSurfaceSheet, brepMassProperties, checkBrep, evaluateCadPart, evaluateSurface, exportStep, offsetSurface, surfaceDomain } from '../dist/index.js';
 
 const evalOut = (features, id) => {
   const res = evaluateCadPart({
@@ -157,4 +157,43 @@ test('blend-surface refuses coplanar self-folding flipped blends (G1/G2 single &
       ], 'bl'), /folds back onto itself|reversed normal/);
     }
   }
+});
+
+test('blend-surface auto-aligns omitted flipA/flipB to prevent S-cusp [OFFSET_FOLDS] and meets <=1e-6 mm G2 STEP boundary accuracy (#6574)', () => {
+  const patches = [
+    { id: 'p1', kind: 'network-surface', width: 30, depth: 30, uCrown: 4, vCrown: 2, origin: [-25, 0, 0] },
+    { id: 'p2', kind: 'network-surface', width: 30, depth: 30, uCrown: 4, vCrown: 2, origin: [25, 0, 0] },
+  ];
+
+  // Repro A: default G1 (flipA/flipB omitted) on side-by-side patches with outward tangents opposing the chord
+  const thickened = evalOut([
+    ...patches,
+    { id: 'b1', kind: 'blend-surface', a: { target: 'p1', edges: ['p1.network#2'] }, b: { target: 'p2', edges: ['p2.network#4'] }, continuity: 'g1' },
+    { id: 'b1_solid', kind: 'thicken', target: 'b1', thickness: 1, side: 'both' },
+  ], 'b1_solid');
+  assert.equal(checkBrep(thickened.brep, { strict: true }).valid, true);
+  const vol = brepMassProperties(thickened.brep, 1).volume;
+  assert.ok(vol > 1000 && vol < 3500, `expected smooth thickened G1 blend volume, got ${vol}`);
+
+  // Explicit flipA=false, flipB=false on blendSurfaceSheet MUST still be honored (not overridden by auto-alignment)
+  const p1Brep = evalOut(patches, 'p1').brep;
+  const p2Brep = evalOut(patches, 'p2').brep;
+  const unaligned = blendSurfaceSheet({
+    id: 'b1_unaligned',
+    sideA: { brep: p1Brep, edges: ['p1.network#2'] },
+    sideB: { brep: p2Brep, edges: ['p2.network#4'] },
+    continuity: 'g1',
+    flipA: false,
+    flipB: false,
+  });
+  assert.throws(() => offsetSurface(unaligned.brep.faces[0].surface, 0.5), /OFFSET_FOLDS/);
+
+  // Repro B: G2 + sew(allowOpenShell: true) + exportStep passes <= 1e-6 mm STEP_BASE_ACCURACY_MM
+  const sewn = evalOut([
+    ...patches,
+    { id: 'b1', kind: 'blend-surface', a: { target: 'p1', edges: ['p1.network#2'] }, b: { target: 'p2', edges: ['p2.network#4'] }, continuity: 'g2' },
+    { id: 's_all', kind: 'sew', targets: ['p1', 'b1', 'p2'], allowOpenShell: true },
+  ], 's_all');
+  const stepText = exportStep(sewn.brep);
+  assert.ok(stepText.includes('END-ISO-10303-21;'), 'G2 sewn blend exported to STEP cleanly within 1e-6 mm boundary accuracy');
 });

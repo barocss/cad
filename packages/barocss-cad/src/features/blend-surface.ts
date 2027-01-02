@@ -1430,12 +1430,45 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
   const samplerA = sampleSideAtArcLength(chainA.segs, closed);
   const samplerB = sampleSideAtArcLength(chainB.segs, closed);
 
-  const flipA = options.flipA === true;
-  const flipB = options.flipB === true;
-
   const spans = buildStripSpans(samplerA, samplerB, closed, options.reverse === true);
   const uStripCount = spans.length;
   const uStationCount = closed ? uStripCount : uStripCount + 1;
+
+  // Auto-align omitted flipA/flipB when BOTH faces' outward tangents point away from the opposite edge,
+  // preventing S-cusps and [OFFSET_FOLDS] on side-by-side same-oriented patches (#6574) while
+  // preserving legitimate single-side C-arch blends where one tangent curls over.
+  let flipA = options.flipA === true;
+  let flipB = options.flipB === true;
+  if (continuity !== 'g0' && options.flipA === undefined && options.flipB === undefined) {
+    let sumDotA = 0, countA = 0;
+    let sumDotB = 0, countB = 0;
+    for (let us = 0; us < uStripCount; us++) {
+      const sp = spans[us];
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const sA = closed ? wrap01(sp.a0 + sp.da * frac) : clamp01(sp.a0 + sp.da * frac);
+        const sB = closed ? wrap01(sp.b0 + sp.db * frac) : clamp01(sp.b0 + sp.db * frac);
+        const a = samplerA.evalAt(sA, false, 'mid');
+        const b = samplerB.evalAt(sB, false, 'mid');
+        const chordVec = sub(b.point, a.point);
+        const chordLen = len(chordVec);
+        if (!(chordLen > tol * 10)) continue;
+        const chordDir = scale(chordVec, 1 / chordLen);
+        if (a.hasFace && len(a.trueOutward) > 1e-9) {
+          sumDotA += dot(a.trueOutward, chordDir);
+          countA++;
+        }
+        if (b.hasFace && len(b.trueOutward) > 1e-9) {
+          sumDotB += dot(b.trueOutward, neg(chordDir));
+          countB++;
+        }
+      }
+    }
+    if (countA > 0 && countB > 0 && sumDotA / countA < -0.15 && sumDotB / countB < -0.15) {
+      flipA = true;
+      flipB = true;
+    }
+  }
+
   const degV = continuity === 'g0' ? 1 : continuity === 'g1' ? 3 : 5;
   const knotsV = continuity === 'g0' ? KNOTS_G0 : continuity === 'g1' ? KNOTS_G1 : KNOTS_G2;
   const vRowCount = degV + 1;
@@ -1538,78 +1571,119 @@ export function blendSurfaceSheet(options: BlendSurfaceOptions): BlendSurfaceRes
       }
     }
 
+    const boundaryTargetMM = Math.min(2e-7, tol * 0.25);
+    const maxStripBoundaryGap = (
+      us: number,
+      degU: number,
+      knotsU: readonly number[],
+      polesA: readonly Point[],
+      polesB: readonly Point[],
+      nIntervals: number,
+    ): number => {
+      const sp = spans[us];
+      const curveA = isoCurveFromGrid(`${id}_chkA`, degU, knotsU, polesA);
+      const curveB = isoCurveFromGrid(`${id}_chkB`, degU, knotsU, polesB);
+      let maxErr = 0;
+      for (let j = 0; j < nIntervals; j++) {
+        const frac = (j + 0.5) / nIntervals;
+        const sA = closed ? wrap01(sp.a0 + sp.da * frac) : clamp01(sp.a0 + sp.da * frac);
+        const sB = closed ? wrap01(sp.b0 + sp.db * frac) : clamp01(sp.b0 + sp.db * frac);
+        const eA = dist(evaluateCurve(curveA, frac), samplerA.evalPointAt(sA));
+        const eB = dist(evaluateCurve(curveB, frac), samplerB.evalPointAt(sB));
+        if (eA > maxErr) maxErr = eA;
+        if (eB > maxErr) maxErr = eB;
+      }
+      return maxErr;
+    };
+
     for (const run of runs) {
       if (run.length === 1) {
         const us = run[0];
-        const ptsCount = SINGLE_STRIP_POINTS;
-        const paramsU = Array.from({ length: ptsCount }, (_, i) => i / (ptsCount - 1));
-        const degU = Math.min(3, ptsCount - 1);
         const startCol = stationCols[us];
         const endCol = stationCols[closed ? (us + 1) % uStripCount : us + 1];
-        const stripRows: Point[][] = Array.from({ length: vRowCount }, () => new Array<Point>(ptsCount));
-        for (let vr = 0; vr < vRowCount; vr++) {
-          stripRows[vr][0] = startCol[vr];
-          stripRows[vr][ptsCount - 1] = endCol[vr];
+        let nIntervals = SINGLE_STRIP_POINTS - 1;
+        let fittedStrip: FittedStripRows | undefined;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const ptsCount = nIntervals + 1;
+          const paramsU = Array.from({ length: ptsCount }, (_, i) => i / nIntervals);
+          const degU = Math.min(3, ptsCount - 1);
+          const stripRows: Point[][] = Array.from({ length: vRowCount }, () => new Array<Point>(ptsCount));
+          for (let vr = 0; vr < vRowCount; vr++) {
+            stripRows[vr][0] = startCol[vr];
+            stripRows[vr][ptsCount - 1] = endCol[vr];
+          }
+          for (let j = 1; j < ptsCount - 1; j++) {
+            const col = sampleInteriorCol(us, j / nIntervals);
+            for (let vr = 0; vr < vRowCount; vr++) stripRows[vr][j] = col[vr];
+          }
+          let knotsU: number[] = [];
+          let actualDegU = degU;
+          const polesByV: Point[][] = [];
+          for (let vr = 0; vr < vRowCount; vr++) {
+            const fitted = fitSplinePoles(stripRows[vr], paramsU, degU);
+            knotsU = fitted.knots;
+            actualDegU = fitted.degree;
+            polesByV.push(fitted.poles);
+          }
+          fittedStrip = { degreeU: actualDegU, knotsU, polesByV };
+          if (maxStripBoundaryGap(us, actualDegU, knotsU, polesByV[0], polesByV[vRowCount - 1], nIntervals) <= boundaryTargetMM) {
+            break;
+          }
+          nIntervals *= 2;
         }
-        for (let j = 1; j < ptsCount - 1; j++) {
-          const col = sampleInteriorCol(us, j / (ptsCount - 1));
-          for (let vr = 0; vr < vRowCount; vr++) stripRows[vr][j] = col[vr];
-        }
-        let knotsU: number[] = [];
-        let actualDegU = degU;
-        const polesByV: Point[][] = [];
-        for (let vr = 0; vr < vRowCount; vr++) {
-          const fitted = fitSplinePoles(stripRows[vr], paramsU, degU);
-          knotsU = fitted.knots;
-          actualDegU = fitted.degree;
-          polesByV.push(fitted.poles);
-        }
-        fittedStrips[us] = { degreeU: actualDegU, knotsU, polesByV };
+        fittedStrips[us] = fittedStrip!;
       } else {
         // Multi-strip smooth run: fit one C2 clamped cubic B-spline across the run and split
         // at interior smooth boundaries via exact Boehm knot insertion.
-        const mPer = MULTI_RUN_SPANS_PER_STRIP;
-        const totalRunPts = run.length * mPer + 1;
-        const runParams = Array.from({ length: totalRunPts }, (_, i) => i / (totalRunPts - 1));
-        const runRows: Point[][] = Array.from({ length: vRowCount }, () => new Array<Point>(totalRunPts));
-        for (let r = 0; r < run.length; r++) {
-          const us = run[r];
-          const startCol = stationCols[us];
-          for (let vr = 0; vr < vRowCount; vr++) runRows[vr][r * mPer] = startCol[vr];
-          for (let j = 1; j < mPer; j++) {
-            const col = sampleInteriorCol(us, j / mPer);
-            for (let vr = 0; vr < vRowCount; vr++) runRows[vr][r * mPer + j] = col[vr];
+        let mPer = MULTI_RUN_SPANS_PER_STRIP;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const totalRunPts = run.length * mPer + 1;
+          const runParams = Array.from({ length: totalRunPts }, (_, i) => i / (totalRunPts - 1));
+          const runRows: Point[][] = Array.from({ length: vRowCount }, () => new Array<Point>(totalRunPts));
+          for (let r = 0; r < run.length; r++) {
+            const us = run[r];
+            const startCol = stationCols[us];
+            for (let vr = 0; vr < vRowCount; vr++) runRows[vr][r * mPer] = startCol[vr];
+            for (let j = 1; j < mPer; j++) {
+              const col = sampleInteriorCol(us, j / mPer);
+              for (let vr = 0; vr < vRowCount; vr++) runRows[vr][r * mPer + j] = col[vr];
+            }
           }
-        }
-        const lastUs = run[run.length - 1];
-        const lastEndCol = stationCols[closed ? (lastUs + 1) % uStripCount : lastUs + 1];
-        for (let vr = 0; vr < vRowCount; vr++) runRows[vr][totalRunPts - 1] = lastEndCol[vr];
+          const lastUs = run[run.length - 1];
+          const lastEndCol = stationCols[closed ? (lastUs + 1) % uStripCount : lastUs + 1];
+          for (let vr = 0; vr < vRowCount; vr++) runRows[vr][totalRunPts - 1] = lastEndCol[vr];
 
-        const globalFitted = runRows.map(row => fitSplinePoles(row, runParams, 3));
-        for (let r = 0; r < run.length; r++) {
-          const us = run[r];
-          const uA = (r * mPer) / (totalRunPts - 1);
-          const uB = ((r + 1) * mPer) / (totalRunPts - 1);
-          const startCol = stationCols[us];
-          const endCol = stationCols[closed ? (us + 1) % uStripCount : us + 1];
-          let knotsU: number[] = [];
-          let actualDegU = 3;
-          const polesByV: Point[][] = [];
-          for (let vr = 0; vr < vRowCount; vr++) {
-            const subC = extractClampedSubCurve(
-              globalFitted[vr].degree,
-              globalFitted[vr].knots,
-              globalFitted[vr].poles,
-              uA,
-              uB,
-            );
-            subC.poles[0] = [startCol[vr][0], startCol[vr][1], startCol[vr][2]];
-            subC.poles[subC.poles.length - 1] = [endCol[vr][0], endCol[vr][1], endCol[vr][2]];
-            knotsU = subC.knots;
-            actualDegU = subC.degree;
-            polesByV.push(subC.poles);
+          const globalFitted = runRows.map(row => fitSplinePoles(row, runParams, 3));
+          let worstGap = 0;
+          for (let r = 0; r < run.length; r++) {
+            const us = run[r];
+            const uA = (r * mPer) / (totalRunPts - 1);
+            const uB = ((r + 1) * mPer) / (totalRunPts - 1);
+            const startCol = stationCols[us];
+            const endCol = stationCols[closed ? (us + 1) % uStripCount : us + 1];
+            let knotsU: number[] = [];
+            let actualDegU = 3;
+            const polesByV: Point[][] = [];
+            for (let vr = 0; vr < vRowCount; vr++) {
+              const subC = extractClampedSubCurve(
+                globalFitted[vr].degree,
+                globalFitted[vr].knots,
+                globalFitted[vr].poles,
+                uA,
+                uB,
+              );
+              subC.poles[0] = [startCol[vr][0], startCol[vr][1], startCol[vr][2]];
+              subC.poles[subC.poles.length - 1] = [endCol[vr][0], endCol[vr][1], endCol[vr][2]];
+              knotsU = subC.knots;
+              actualDegU = subC.degree;
+              polesByV.push(subC.poles);
+            }
+            fittedStrips[us] = { degreeU: actualDegU, knotsU, polesByV };
+            const g = maxStripBoundaryGap(us, actualDegU, knotsU, polesByV[0], polesByV[vRowCount - 1], mPer);
+            if (g > worstGap) worstGap = g;
           }
-          fittedStrips[us] = { degreeU: actualDegU, knotsU, polesByV };
+          if (worstGap <= boundaryTargetMM) break;
+          mPer *= 2;
         }
       }
     }

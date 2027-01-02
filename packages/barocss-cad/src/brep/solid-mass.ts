@@ -4,7 +4,7 @@ import { assertBoundaryBindings } from './brep-boundary-binding-internal.js';
 // quadrature.ts), else exact integration of the display tessellation (exact for planar faces; for curved
 // faces the chord error of the tessellation, reported). Bodies of facet faces and straight-edged planar faces
 // (mesh bodies) are integrated exactly from their triangles and loops, once per B-rep.
-import { regionMoments } from './curved-arrangement.js';
+import { regionBox, regionMoments, type CurveRegion2, type CurveSegment2 } from './curved-arrangement.js';
 import { buildIntegralSIInertia, unsupportedSIInertia, type NativeSIInertiaResult } from './mass-si.js';
 import { transformBrep } from './brep-transform.js';
 import { planar, tessellateBrep } from './brep-tessellate.js';
@@ -62,17 +62,58 @@ export function solidMassFromIntegrals(I: readonly number[], density: number, me
   };
 }
 
+function shiftCurveSegment2(seg: CurveSegment2, cx: number, cy: number): CurveSegment2 {
+  if (seg.kind === 'line') {
+    return { ...seg, a: [seg.a[0] - cx, seg.a[1] - cy], b: [seg.b[0] - cx, seg.b[1] - cy] };
+  }
+  if (seg.kind === 'arc') {
+    return { ...seg, c: [seg.c[0] - cx, seg.c[1] - cy] };
+  }
+  const f = seg.f;
+  return { ...seg, f: (t: number) => { const p = f(t); return [p[0] - cx, p[1] - cy]; } };
+}
+
 export function prismaticMassProperties(solid: PrismaticSolid, density: number): MassProperties {
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  for (const s of solid.slabs) {
+    if (s.z0 < minZ) minZ = s.z0;
+    if (s.z1 < minZ) minZ = s.z1;
+    if (s.z0 > maxZ) maxZ = s.z0;
+    if (s.z1 > maxZ) maxZ = s.z1;
+    for (const r of s.regions) {
+      const b = regionBox(r);
+      if (b[0] < minX) minX = b[0];
+      if (b[1] < minY) minY = b[1];
+      if (b[2] > maxX) maxX = b[2];
+      if (b[3] > maxY) maxY = b[3];
+    }
+  }
+  const cx = Number.isFinite(minX) && Number.isFinite(maxX) && ((minX > 0 && maxX <= 2 * minX) || (maxX < 0 && -minX <= -2 * maxX)) ? (minX + maxX) / 2 : 0;
+  const cy = Number.isFinite(minY) && Number.isFinite(maxY) && ((minY > 0 && maxY <= 2 * minY) || (maxY < 0 && -minY <= -2 * maxY)) ? (minY + maxY) / 2 : 0;
+  const cz = Number.isFinite(minZ) && Number.isFinite(maxZ) && ((minZ > 0 && maxZ <= 2 * minZ) || (maxZ < 0 && -minZ <= -2 * maxZ)) ? (minZ + maxZ) / 2 : 0;
+  const shiftXY = cx !== 0 || cy !== 0;
+
   const I = Array(10).fill(0) as number[];
   for (const s of solid.slabs) {
     const h = s.z1 - s.z0;
-    const h2 = h * (s.z0 / 2 + s.z1 / 2), h3 = h * (s.z0 * s.z0 + s.z0 * s.z1 + s.z1 * s.z1) / 3;
+    const z0 = s.z0 - cz, z1 = s.z1 - cz;
+    const h2 = h * (z0 / 2 + z1 / 2), h3 = h * (z0 * z0 + z0 * z1 + z1 * z1) / 3;
     for (const r of s.regions) {
-      const [A, Sx, Sy, Sxx, Syy, Sxy] = regionMoments(r);
+      const localRegion: CurveRegion2 = shiftXY
+        ? {
+            outer: r.outer.map(seg => shiftCurveSegment2(seg, cx, cy)),
+            holes: r.holes.map(hole => hole.map(seg => shiftCurveSegment2(seg, cx, cy))),
+          }
+        : r;
+      const [A, Sx, Sy, Sxx, Syy, Sxy] = regionMoments(localRegion);
       I[0] += A * h; I[1] += Sx * h; I[2] += Sy * h; I[3] += A * h2; I[4] += Sxx * h; I[5] += Syy * h; I[6] += A * h3; I[7] += Sxy * h; I[8] += Sx * h2; I[9] += Sy * h2;
     }
   }
-  return solidMassFromIntegrals(I, density, 'closed-form');
+  const props = solidMassFromIntegrals(I, density, 'closed-form');
+  if (cx === 0 && cy === 0 && cz === 0) return props;
+  // Inertia is already centroidal: restore only the centroid, without reconstructing large world raw moments.
+  return { ...props, centroid: add(props.centroid, [cx, cy, cz]) };
 }
 
 /**
@@ -226,11 +267,23 @@ export function brepMassProperties(brep: Brep, density: number, options: { reado
   const mass = translateCentroid(solidMassFromIntegrals(M.integrals, density, 'tessellated'), M.origin);
   return { ...mass, volumeBound: Math.abs(M.integrals[0] - half.integrals[0]) };
 }
-/** Volume integrals over a B-rep's watertight tessellation, anchored at the first vertex to avoid far-from-origin cancellation. */
+/** Volume integrals over a B-rep's watertight tessellation, centered at its BBox midpoint to avoid far-from-origin cancellation. */
 function meshIntegrals(brep: Brep, segmentsPerQuarter: number): { integrals: number[]; origin: Point } {
   const mesh = tessellateBrep(brep, { segmentsPerQuarter }), p = mesh.positions, ix = mesh.indices;
   const I = Array(10).fill(0) as number[];
-  const ox = p.length >= 3 ? p[0] : 0, oy = p.length >= 3 ? p[1] : 0, oz = p.length >= 3 ? p[2] : 0;
+  let ox = 0, oy = 0, oz = 0;
+  if (p.length >= 3) {
+    let minX = p[0], maxX = p[0], minY = p[1], maxY = p[1], minZ = p[2], maxZ = p[2];
+    for (let i = 3; i < p.length; i += 3) {
+      const x = p[i], y = p[i + 1], z = p[i + 2];
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (y < minY) minY = y; if (y > maxY) maxY = y;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    }
+    ox = (minX + maxX) * 0.5;
+    oy = (minY + maxY) * 0.5;
+    oz = (minZ + maxZ) * 0.5;
+  }
   for (let t = 0; t < ix.length; t += 3) {
     const i0 = ix[t] * 3, i1 = ix[t + 1] * 3, i2 = ix[t + 2] * 3;
     addTetIntegrals(I, 1, p[i0] - ox, p[i0 + 1] - oy, p[i0 + 2] - oz, p[i1] - ox, p[i1 + 1] - oy, p[i1 + 2] - oz, p[i2] - ox, p[i2 + 1] - oy, p[i2 + 2] - oz);
