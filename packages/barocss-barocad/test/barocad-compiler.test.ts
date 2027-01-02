@@ -2511,6 +2511,48 @@ check min_wall(plate) <= min_wall(tilted)
     assert.ok(Math.abs((cmpBoth.thresholdMm ?? 0) - 2.5) < 0.15, `expected RHS thresholdMm ~2.5, got ${cmpBoth.thresholdMm}`);
   }
 
+  // #6592: min_wall must reject adjacent chamfer / dome-rim / cone-base acute corners while preserving drafted & acute-wedge shell walls
+  const acuteCornerMinWall = compileBarocad(`
+box ch_box size=[50, 40, 24] at=[0, 0, 12]
+chamfer ch_box d=5 edges=bottom
+shell ch_box t=3.0 open=top
+check min_wall(ch_box) >= 2.5mm
+check min_wall(ch_box) <= 3.1mm
+
+box asym_box size=[50, 40, 24] at=[70, 0, 12]
+chamfer asym_box d=8 d2=2 edges=bottom
+shell asym_box t=3.0 open=top
+check min_wall(asym_box) >= 2.8mm
+check min_wall(asym_box) <= 3.1mm
+
+dome d r=20 h=14 wall=2.5 at=[0, 60, 0]
+check min_wall(d) >= 2.3mm
+check min_wall(d) <= 2.6mm
+
+cone c r1=20 r2=5 h=20 at=[70, 60, 10]
+check min_wall(c) >= 19.5mm
+
+box draft_box size=[50, 40, 24] at=[0, -60, 12]
+draft draft_box angle=15 axis=z
+shell draft_box t=2.5 open=top
+check min_wall(draft_box) >= 2.4mm
+check min_wall(draft_box) <= 2.6mm
+
+sketch wedge_sk on xy at=[70, -60, 0]:
+  polygon [[0,0],[40,0],[5,15]]
+extrude wedge from wedge_sk depth=20
+shell wedge t=2.0 open=top
+check min_wall(wedge) >= 1.9mm
+check min_wall(wedge) <= 2.1mm
+`);
+  assert.equal(acuteCornerMinWall.ok, true, acuteCornerMinWall.ok ? '' : acuteCornerMinWall.errors.join('; '));
+  if (acuteCornerMinWall.ok) {
+    assert.ok(
+      acuteCornerMinWall.checks.every((ch) => ch.passed),
+      `#6592 min_wall regressions: ${JSON.stringify(acuteCornerMinWall.checks.filter((ch) => !ch.passed))}`,
+    );
+  }
+
   // Valid small pin cut (r=0.5, 7.85 mm^3 = 1.57e-6 of stock) in huge 500x500x20 plate must NOT trigger false cut-miss warning
   const smallCutHugeStock = compileBarocad(`
 box huge_plate size=[500, 500, 20] at=[0, 0, 10]

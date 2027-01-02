@@ -211,14 +211,89 @@ function analyzeTankFrame(
   throw new Error(`hollow_fill could not resolve geometry frame for tank "${tankId}"`);
 }
 
+function uniformScaleFactor(n: Extract<ModelNode, { kind: 'scale' }>): number | null {
+  const sx = n.scaleX ?? n.factor;
+  const sy = n.scaleY ?? n.factor;
+  const sz = n.scaleZ ?? n.factor;
+  if (
+    Number.isFinite(sx) &&
+    Number.isFinite(sy) &&
+    Number.isFinite(sz) &&
+    sx > 0 &&
+    Math.abs(sx - sy) <= 1e-6 &&
+    Math.abs(sx - sz) <= 1e-6
+  ) {
+    return sx;
+  }
+  return null;
+}
+
+function nextTankAncestorNode(n: ModelNode): number | null {
+  if (
+    n.kind === 'fillet' ||
+    n.kind === 'chamfer' ||
+    n.kind === 'translate' ||
+    n.kind === 'rotate' ||
+    n.kind === 'hole' ||
+    n.kind === 'difference'
+  ) {
+    return n.parent.node;
+  }
+  if (n.kind === 'union') {
+    return n.left.node;
+  }
+  return null;
+}
+
+function detectTankWallThickness(
+  ctx: SliceEvaluatorContext,
+  tankRec: BodyRecord,
+): number | null {
+  const visited = new Set<number>();
+  let cur = tankRec.nodeIdx;
+  let scaleFactor = 1;
+  while (cur >= 0 && cur < ctx.nodes.length && !visited.has(cur)) {
+    visited.add(cur);
+    const n = ctx.nodes[cur];
+    if (n.kind === 'shell') {
+      const t = resolveDimNumber(n.thickness, ctx.paramEnv) * scaleFactor;
+      if (Number.isFinite(t) && t > 0) return t;
+      break;
+    }
+    if (n.kind === 'thicken') {
+      const t = Math.abs(resolveDimNumber(n.thickness, ctx.paramEnv)) * scaleFactor;
+      if (Number.isFinite(t) && t > 0) return t;
+      break;
+    }
+    if (n.kind === 'scale') {
+      const sf = uniformScaleFactor(n);
+      if (sf === null) break;
+      scaleFactor *= sf;
+      cur = n.parent.node;
+      continue;
+    }
+    const next = nextTankAncestorNode(n);
+    if (next !== null) {
+      cur = next;
+      continue;
+    }
+    break;
+  }
+  if (typeof tankRec.shellThickness === 'number' && Number.isFinite(tankRec.shellThickness) && tankRec.shellThickness > 0) {
+    return tankRec.shellThickness * scaleFactor;
+  }
+  return null;
+}
+
 function detectTankFilletInfo(ctx: SliceEvaluatorContext, tankNodeIdx: number): TankFilletInfo | null {
   const visited = new Set<number>();
   let cur = tankNodeIdx;
+  let scaleFactor = 1;
   while (cur >= 0 && cur < ctx.nodes.length && !visited.has(cur)) {
     visited.add(cur);
     const n = ctx.nodes[cur];
     if (n.kind === 'fillet') {
-      const radius = resolveDimNumber(n.radius, ctx.paramEnv);
+      const radius = resolveDimNumber(n.radius, ctx.paramEnv) * scaleFactor;
       if (radius <= 0) return null;
       if (!n.edges || n.edges.length === 0) {
         return { radius, hasBottom: true, hasVertical: true };
@@ -233,8 +308,20 @@ function detectTankFilletInfo(ctx: SliceEvaluatorContext, tankNodeIdx: number): 
       const hasVertical = filterTargetEdges(mesh, 'vertical').some((name) => wanted.has(name));
       return { radius, hasBottom, hasVertical };
     }
-    if (n.kind === 'shell' || n.kind === 'translate' || n.kind === 'rotate') {
+    if (n.kind === 'scale') {
+      const sf = uniformScaleFactor(n);
+      if (sf === null) break;
+      scaleFactor *= sf;
       cur = n.parent.node;
+      continue;
+    }
+    if (n.kind === 'shell') {
+      cur = n.parent.node;
+      continue;
+    }
+    const next = nextTankAncestorNode(n);
+    if (next !== null) {
+      cur = next;
       continue;
     }
     break;
@@ -266,7 +353,10 @@ export function emitHollowFillStatement(
   if (tankRec.consumed) {
     throw new Error(`Tank body "${tankId}" was already consumed before hollow_fill`);
   }
-  const wall = kv.wall !== undefined ? evalLengthExpr(kv.wall, env, 'hollow_fill wall') : 2.5;
+  const wall =
+    kv.wall !== undefined
+      ? evalLengthExpr(kv.wall, env, 'hollow_fill wall')
+      : (detectTankWallThickness(ctx, tankRec) ?? 2.5);
   if (!Number.isFinite(wall) || wall <= 0) {
     throw new Error(`hollow_fill wall must be a finite number > 0 (got ${wall})`);
   }

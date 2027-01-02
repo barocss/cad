@@ -34,7 +34,37 @@ interface RayBvhNode {
 
 const MIN_WALL_QUERY_RE = /\bmin_wall\s*\(/i;
 const BVH_LEAF_SIZE = 8;
-const OPPOSING_NORMAL_DOT_MIN = 0.25;
+/**
+ * Minimum dot product `dot(n_hit, -n_src)` between the inward ray (`-n_src`) and the
+ * exit triangle's outward normal (`n_hit`). `0.72` (~43.9° max draft / >= 136.1° between
+ * opposing outward normals) accurately captures parallel and heavily drafted walls while
+ * rejecting adjacent chamfer, dome-rim, and cone-base acute corners (#6592).
+ */
+const OPPOSING_NORMAL_DOT_MIN = 0.72;
+
+function trianglesShareVertex(a: TriData, b: TriData, tolSq: number): boolean {
+  const a1x = a.ax + a.e1x, a1y = a.ay + a.e1y, a1z = a.az + a.e1z;
+  const a2x = a.ax + a.e2x, a2y = a.ay + a.e2y, a2z = a.az + a.e2z;
+  const b1x = b.ax + b.e1x, b1y = b.ay + b.e1y, b1z = b.az + b.e1z;
+  const b2x = b.ax + b.e2x, b2y = b.ay + b.e2y, b2z = b.az + b.e2z;
+
+  const axs = [a.ax, a1x, a2x];
+  const ays = [a.ay, a1y, a2y];
+  const azs = [a.az, a1z, a2z];
+  const bxs = [b.ax, b1x, b2x];
+  const bys = [b.ay, b1y, b2y];
+  const bzs = [b.az, b1z, b2z];
+
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      const dx = axs[i] - bxs[j];
+      const dy = ays[i] - bys[j];
+      const dz = azs[i] - bzs[j];
+      if (dx * dx + dy * dy + dz * dz <= tolSq) return true;
+    }
+  }
+  return false;
+}
 
 export function containsMinWallQuery(raw: string): boolean {
   return MIN_WALL_QUERY_RE.test(raw);
@@ -258,6 +288,8 @@ export function measureMeshMinWallThickness(
   const bvh = buildRayBvh(tris, tris.map((_, idx) => idx), 0);
   const eps = Math.max(1e-4, Math.min(1e-3, diag * 1e-5));
   const tMin = 1e-6;
+  const vertexWeldTol = Math.max(1e-5, Math.min(1e-4, diag * 1e-5));
+  const vertexWeldTolSq = vertexWeldTol * vertexWeldTol;
 
   // Deterministic stride cap so even very dense curved meshes stay fast (< 50 ms).
   const maxTriSamples = 1800;
@@ -299,6 +331,9 @@ export function measureMeshMinWallThickness(
       const hitTri = tris[hit.triIdx];
       const opposingDot = hitTri.nx * dx + hitTri.ny * dy + hitTri.nz * dz;
       if (opposingDot <= OPPOSING_NORMAL_DOT_MIN) continue;
+      // Reject topologically adjacent triangles sharing a corner/crease vertex so sharp
+      // dihedral wedges (acute chamfers, dome rims, cone bases) are never mistaken for thin walls.
+      if (trianglesShareVertex(tri, hitTri, vertexWeldTolSq)) continue;
 
       const thickness = hit.t + eps;
       if (thickness < bestWall) {
