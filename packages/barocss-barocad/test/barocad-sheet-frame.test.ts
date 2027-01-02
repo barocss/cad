@@ -2506,6 +2506,133 @@ test('#6461 coplanar boolean merged display faces fall back to owning feature ID
   }
 });
 
+test('#6502: non-zero at=[x,y,z] import of sheet+flange+corner_relief+louver preserves topology refs across RT', () => {
+  const carbonYoke = [
+    'material cf preset=carbon_twill_gloss',
+    'sketch s_yoke on xy:',
+    '  rect cx=0 cy=0 w=120 h=64',
+    'sheet yoke_base from s_yoke t=3 r=3 k=0.5 material=cf',
+    'flange yoke_base edge=front len=28 angle=90 dir=up',
+    'flange yoke_base edge=left len=28 angle=90 dir=up',
+    'corner_relief yoke_base type=circular r=2.5',
+    'louver yoke_base w=24 h=6 depth=4.5 count=2 spacing=14 at=[0, 0] face=top dir=up',
+  ].join('\n');
+  const parent = [
+    'box anchor_b size=[10,10,10] anchor=base at=[0,0,0]',
+    'import "carbon_yoke.barocad" as yoke at=[220, -130, 0]',
+  ].join('\n');
+  const res = compileBarocad(parent, 'issue-6502', {
+    files: { 'carbon_yoke.barocad': carbonYoke },
+  });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+  const decomp = decompileStudioDocToBarocad(res.doc);
+  assert.match(decomp, /louver\s+yoke\b[^\n]*\bat=\[0,\s*0\]\s+face=top\b/, `expected semantic louver face/at\n${decomp}`);
+  assert.match(decomp, /finish=carbon_weave\b/, `expected preserved carbon_weave material on sheet import\n${decomp}`);
+  const fp = verifyBarocadRoundTripFixedPoint(decomp, { strictBrep: true });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.ok(fp.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+  assert.ok(fp.volRelErr <= 1e-6, `volRelErr=${fp.volRelErr}`);
+  assert.equal(fp.astLineCountDiff, 0, `astLineCountDiff=${fp.astLineCountDiff}`);
+});
+
+test('#6483: import preserves child PBR/finish materials and resolves colliding material IDs cleanly', () => {
+  const childA = [
+    'material cf preset=carbon_twill_gloss',
+    'sketch s1 on xy:',
+    '  rect cx=0 cy=0 w=16 h=14',
+    'extrude br from s1 h=22 material=cf',
+  ].join('\n');
+  const childB = [
+    'material cf base="#336699" metalness=0.75 roughness=0.22 clearcoat=0.6 finish=brushed_metal',
+    'sketch s2 on xy:',
+    '  rect cx=0 cy=0 w=12 h=12',
+    'extrude plate from s2 h=10 material=cf',
+  ].join('\n');
+  const parent = [
+    'import "child_a.barocad" as b1 at=[0, 0, 0]',
+    'import "child_b.barocad" as b2 at=[40, 0, 0]',
+  ].join('\n');
+  const res = compileBarocad(parent, 'issue-6483', {
+    files: {
+      'child_a.barocad': childA,
+      'child_b.barocad': childB,
+    },
+  });
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+  const decomp = decompileStudioDocToBarocad(res.doc);
+  assert.match(decomp, /finish=carbon_weave\b/, `expected carbon_weave finish\n${decomp}`);
+  assert.match(decomp, /clearcoat=1\b/, `expected clearcoat=1\n${decomp}`);
+  assert.match(decomp, /finish=brushed_metal\b/, `expected distinct brushed_metal finish for colliding material name\n${decomp}`);
+  assert.match(decomp, /extrude\s+b1\s+from\s+sk_\d+\s+depth=22\s+material=mat_\d+/, `expected material=<id> on b1\n${decomp}`);
+  assert.match(decomp, /extrude\s+b2\s+from\s+sk_\d+\s+depth=10\b[^\n]*\bmaterial=mat_\d+/, `expected material=<id> on b2\n${decomp}`);
+  const fp = verifyBarocadRoundTripFixedPoint(decomp, { strictBrep: true });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.equal(fp.astLineCountDiff, 0, `astLineCountDiff=${fp.astLineCountDiff}`);
+});
+
+test('#6569: part+place bevel_gear(mate=) remaps peer reference and preserves pose across fixed-point RT', () => {
+  const cases = [
+    {
+      label: 'translated',
+      placeLine: 'place bevel_stage as bvs0 at=[-64,-24,14]',
+    },
+    {
+      label: 'rotated+translated',
+      placeLine: 'place bevel_stage as bvs0 rot=[0,0,90] at=[-64,-24,14]',
+    },
+  ];
+  for (const c of cases) {
+    const src = [
+      'part bevel_stage:',
+      '  bevel_gear bg1 teeth=18 mate_teeth=24 module=2 face=7 bore=6 axis=x at=[-20,0,18]',
+      '  bevel_gear bg2 teeth=24 mate_teeth=18 module=2 face=7 bore=6 mate=bg1',
+      c.placeLine,
+    ].join('\n');
+    const res = compileBarocad(src, `issue-6569-${c.label}`, {});
+    assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+    if (!res.ok) return;
+    const decomp = decompileStudioDocToBarocad(res.doc);
+    assert.match(decomp, /bevel_gear\s+bvs0_bg2\b[^\n]*\bmate=bvs0_bg1\b/, `${c.label}: expected remapped mate=bvs0_bg1\n${decomp}`);
+    const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, checkStepManifold: true });
+    assert.equal(fp.ok, true, `${c.label}: ${fp.errors.join('; ')}`);
+    assert.ok(fp.maxAabbDiffMm <= 1e-3, `${c.label}: maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+    assert.equal(fp.astLineCountDiff, 0, `${c.label}: astLineCountDiff=${fp.astLineCountDiff}`);
+  }
+});
+
+test('#6562: non-zero place shaft coupled hardware (bearing/retaining_ring/pin/keyway) preserves placement across RT', () => {
+  const src = [
+    'material carbon preset=carbon_twill_gloss',
+    'material ti preset=titanium_satin',
+    'material steel preset=stainless_brushed',
+    '',
+    'part spindle_bed material=carbon:',
+    '  box sb size=[160,100,8] anchor=base',
+    '',
+    'part spindle_cartridge:',
+    '  shaft sh steps=[[24,16],[20,36],[16,14]] grooves=[[2,18,2,24]] holes=[[4,8,0]] chamfer=0.8 material=steel',
+    '  bearing br od=42 id=20 w=12 type=ball shaft=sh step=2 against=start material=ti',
+    '  retaining_ring rr shaft=sh groove=1 t=1.5 od=26 row="R20" shaft_d=20 groove_d=18 groove_w=2 material=steel',
+    '  pin cross_p shaft=sh hole=1 d=3.8 len=28 material=ti',
+    '  keyway sh w=5 depth=3 face=outer',
+    '',
+    'place spindle_bed as bed0',
+    'place spindle_cartridge as spc0 at=[-36,0,8]',
+  ].join('\n');
+  const res = compileBarocad(src, 'issue-6562', {});
+  assert.equal(res.ok, true, res.ok ? '' : res.errors.join('\n'));
+  if (!res.ok) return;
+  const decomp = decompileStudioDocToBarocad(res.doc);
+  assert.match(decomp, /bearing\s+spc0_br\b[^\n]*\bshaft=spc0_sh\b/, `expected bearing shaft=spc0_sh\n${decomp}`);
+  assert.match(decomp, /transform\s+spc0_br\s+at=\[-36,\s*0,\s*8\]/, `expected bearing placement transform\n${decomp}`);
+  const fp = verifyBarocadRoundTripFixedPoint(src, { strictBrep: true, checkStepManifold: true });
+  assert.equal(fp.ok, true, fp.errors.join('; '));
+  assert.ok(fp.maxAabbDiffMm <= 1e-3, `maxAabbDiffMm=${fp.maxAabbDiffMm}`);
+  assert.equal(fp.astLineCountDiff, 0, `astLineCountDiff=${fp.astLineCountDiff}`);
+});
+
 test('#6477 #6489 #6505 #6512 #6523 #6474 #6500 #6504 #6524 #6541: B4 scope, import, variant, with, and placement regressions', async () => {
   await runB4ScopeImportPlacementRegressions();
 });

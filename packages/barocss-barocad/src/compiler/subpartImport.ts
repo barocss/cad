@@ -1,5 +1,5 @@
 import { reduceBalancedUnion } from './builderSharedHelpers.js';
-import { renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
+import { featureId, renumber, type ModelNode, type Side } from '@barocss/cad-model/doc';
 import type { BarocadFlexPipeSpec, BarocadMaterialDef } from '../types.js';
 import type { BarocadBearingRow } from './mechanicalElementBuilders.js';
 import type { BarocadDriveRow } from './driveHardwareBuilders.js';
@@ -16,6 +16,12 @@ import {
   parseVec3,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import {
+  extractSubpartMaterialBindings,
+  mergeSubpartMaterialDef,
+  rebaseTopologyRefStrings,
+  type SubpartMaterialBindings,
+} from './instancePrefixRemap.js';
 import type {
   BodyRecord,
   DecalScaleTicksMeta,
@@ -23,6 +29,8 @@ import type {
   GeometryScopeSpec,
   SliceEvaluatorContext,
 } from './types.js';
+
+const subpartMaterialCache = new WeakMap<CachedSubpartBuild, SubpartMaterialBindings>();
 
 export const DEFAULT_MAX_IMPORT_DEPTH = 16;
 export const DEFAULT_MAX_IMPORT_READS = 1024;
@@ -198,8 +206,17 @@ export function appendRebasedSubpartNodes(
   ctx: SliceEvaluatorContext,
 ): number {
   const baseOffset = ctx.nodes.length;
+  const idMap = new Map<string, string>();
+  for (let idx = 0; idx < srcNodes.length; idx++) {
+    const oldId = featureId(srcNodes, idx);
+    if (oldId) idMap.set(oldId, `n${idx + baseOffset}`);
+  }
   for (const node of srcNodes) {
-    const rebased = renumber(node, (idx) => idx + baseOffset) as ModelNode & { id?: string };
+    const rebased = rebaseTopologyRefStrings(
+      renumber(node, (idx) => idx + baseOffset),
+      baseOffset,
+      idMap,
+    ) as ModelNode & { id?: string };
     if ('id' in rebased) {
       const { id: _droppedId, ...rest } = rebased;
       void _droppedId;
@@ -256,6 +273,7 @@ function resolveAndBuildSubpart(
   session.importStack.push(normPath);
   try {
     const built = session.compileSubSource(overridden, normPath, session);
+    subpartMaterialCache.set(built, extractSubpartMaterialBindings(overridden));
     session.cache.set(cacheKey, built);
     return built;
   } finally {
@@ -392,7 +410,7 @@ export function tryEmitSubpartImportStatement(
       ctx.warnings.push(`import "${specifier}" as "${alias}" produced 0 solid bodies`);
       return true;
     }
-
+    const matBindings = subpartMaterialCache.get(built);
     const structuralCount = built.bodies.reduce((acc, b) => acc + (isImportedDecalBody(b) ? 0 : 1), 0);
     const derivedIds = built.bodies.map((b) =>
       formatImportedDerivedBodyId(alias, b, structuralCount, built.bodies.length),
@@ -415,8 +433,18 @@ export function tryEmitSubpartImportStatement(
     const baseOffset = appendRebasedSubpartNodes(built.nodes, ctx);
     const placedIndices = new Array<number>(built.bodies.length);
     const rebasedIndices = new Array<number>(built.bodies.length);
+    const childMats = new Array<(BarocadMaterialDef | undefined)>(built.bodies.length);
     for (let bi = 0; bi < built.bodies.length; bi++) {
       const b = built.bodies[bi];
+      let childMat = b.material;
+      if (!childMat && matBindings) {
+        const matKey = matBindings.bodyMaterial.get(b.name);
+        const rawDef = matKey ? matBindings.defs.get(matKey) : undefined;
+        if (matKey && rawDef) {
+          childMat = mergeSubpartMaterialDef(ctx.materialsMap, matKey, rawDef, alias);
+        }
+      }
+      childMats[bi] = childMat;
       const rebasedIdx = b.nodeIdx + baseOffset;
       rebasedIndices[bi] = rebasedIdx;
       placedIndices[bi] = ctx.applyTransforms(rebasedIdx, rot, at, b.side ?? 'solid');
@@ -441,12 +469,13 @@ export function tryEmitSubpartImportStatement(
         : undefined;
       const decalText = !hasImportRot ? b.decalText : undefined;
 
+      const childMat = childMats[bi];
       localBodies.set(derivedIds[bi], {
         nodeIdx: placedIdx,
         rootIdx: placedIdx,
         side: placedIdx === rebasedIdx ? b.side : 'solid',
-        color: kv.color !== undefined ? look.color : (b.color ?? look.color),
-        material: kv.material !== undefined ? look.material : (b.material ?? look.material),
+        color: kv.color !== undefined ? look.color : (b.color ?? childMat?.base ?? look.color),
+        material: kv.material !== undefined ? look.material : (childMat ?? look.material),
         ...(!hasImportRot && b.faceColors ? { faceColors: { ...b.faceColors } } : {}),
         ...(!hasImportRot && b.faceMaterials ? { faceMaterials: { ...b.faceMaterials } } : {}),
         ...(b.partCount ? { partCount: b.partCount } : {}),
