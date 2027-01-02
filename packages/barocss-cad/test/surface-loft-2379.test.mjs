@@ -220,5 +220,48 @@ test('#6581: closed=true loft and surface-loft refuse tangent-plane, coplanar, a
     { id: 'hb_s', kind: 'surface-loft', sections: ['hb0', 'hb1', 'hb2'], smooth: true, closed: true },
   ]);
   assert.equal(checkBrep(hollowBarrel.brep, { strict: true }).valid, true);
+
+  // 8. Shifted non-collinear parallel-plane closed surface-loft (barocad ring_s: centroids form
+  //    a non-degenerate triangle whose Cavalieri signed volume cancels to ~0) -> valid strict sheet
+  const { brepSurfaceArea } = await import('../dist/index.js');
+  const [ringS] = evalPart([
+    { id: 'rs0', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 0, 0]) },
+    { id: 'rs1', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 15, 15]) },
+    { id: 'rs2', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 0, 30]) },
+    { id: 'ring_s', kind: 'surface-loft', sections: ['rs0', 'rs1', 'rs2'], smooth: true, closed: true },
+  ]);
+  assert.equal(checkBrep(ringS.brep, { strict: true }).valid, true);
+  assert.equal(ringS.brep.faces.length, 8);
+  const ringSArea = brepSurfaceArea(ringS.brep);
+  assert.ok(ringSArea > 3500 && ringSArea < 5000, `expected ring_s surface area in (3500, 5000), got ${ringSArea}`);
+
+  // 9. Tilted off-origin 180° collinear fold-back -> [SELF_INTERSECTION]
+  const tiltedPlane = (t) => ({
+    origin: [10 + 0.6 * t, -20 + 0.8 * t, 30],
+    normal: [0.6, 0.8, 0],
+    xAxis: [-0.8, 0.6, 0],
+  });
+  assert.throws(
+    () => evalPart([
+      { id: 'tf0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: tiltedPlane(0) },
+      { id: 'tf1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: tiltedPlane(20) },
+      { id: 'tf2', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 5, plane: tiltedPlane(40) },
+      { id: 'tf_s', kind: 'surface-loft', sections: ['tf0', 'tf1', 'tf2'], smooth: true, closed: true },
+    ]),
+    /\[SELF_INTERSECTION\]/,
+  );
+
+  // 10. 4-section V-hairpin out-and-back fold-back (zero 3D centroid loop area + zero volume) -> [SELF_INTERSECTION]
+  assert.throws(
+    () => evalPart([
+      { id: 'vh0', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 0, 0]) },
+      { id: 'vh1', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 15, 15]) },
+      { id: 'vh2', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 0, 30]) },
+      { id: 'vh3', kind: 'sketch', profile: 'rectangle', min: [-10, -5], max: [10, 5], plane: xyPlane([0, 15, 15]) },
+      { id: 'vh_s', kind: 'surface-loft', sections: ['vh0', 'vh1', 'vh2', 'vh3'], smooth: true, closed: true },
+    ]),
+    /\[SELF_INTERSECTION\]/,
+  );
 });
+
 
