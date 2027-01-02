@@ -6,6 +6,11 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     domain: 'sheet_frame',
     keys: ['path', 'segments', 'profile', 'size', 'od', 'wall', 'flange', 'web', 'r', 'corner', 'tee', 'gap', 'closed', ...SOLID_COMMON_KEYS],
     aliases: { d: 'od', t: 'wall' },
+    enums: {
+      profile: ['rect', 'round', 'ibeam', 'channel', 'angle'],
+      corner: ['miter', 'butt', 'cope', 'none'],
+      tee: ['butt', 'cope', 'none'],
+    },
     example: 'frame f path=[[0,0,0],[100,0,0],[100,60,0]] profile=rect size=[20,20] wall=2',
   },
   tslot: {
@@ -29,6 +34,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     keys: ['member', 'end', 'fit', 't', 'color', 'material'],
     required: ['member', 't'],
     aliases: { thickness: 't' },
+    enums: { end: ['start', 'end'], fit: ['over', 'inset'] },
     example: 'frame f path=[[0,0,0],[80,0,0]] profile=rect size=[20,20] wall=2\nend_cap c on f member=0 end=start t=3',
   },
   frame_base_plate: {
@@ -37,6 +43,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     keys: ['member', 'face', 'center', 'w', 'len', 't', 'r', 'corner_r', 'bolts', 'bolt_d', 'margin', 'angle', 'join', 'color', 'material'],
     required: ['w', 'len', 't'],
     aliases: { thickness: 't' },
+    enums: { bolts: ['4-bolt', '2-bolt', 'none'] },
     example: 'frame f path=[[0,0,0],[0,0,80]] profile=rect size=[20,20] wall=2\nframe_base_plate bp on f member=0 face=bottom w=50 len=50 t=5',
   },
   frame_corner_bracket: {
@@ -44,6 +51,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     domain: 'sheet_frame',
     keys: ['style', 'leg_len', 'leg_h', 'w', 't', 'gusset_t', 'bolt_d', 'slot_len', 'holes', 'axis', ...SOLID_COMMON_KEYS],
     required: ['leg_len', 'leg_h', 'w', 't'],
+    enums: { style: ['twin-side', 'center', 'none'], axis: ['x', 'y', 'z'] },
     example: 'frame_corner_bracket br style=twin-side leg_len=40 leg_h=40 w=36 t=6 gusset_t=5 bolt_d=8.5',
   },
   weld_bead: {
@@ -51,6 +59,7 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     domain: 'sheet_frame',
     keys: ['member', 'end', 'gusset', 'cap', 'leg', 'inner', 'color', 'material'],
     required: ['leg'],
+    enums: { end: ['start', 'end'] },
     example: 'frame f path=[[0,0,0],[80,0,0],[80,80,0]] profile=rect size=[20,20] wall=2\ngusset g on f point=1 legs=[20,20] t=4 clip=4\nweld_bead wb on f gusset=g leg=3',
   },
   frame_clamp: {
@@ -95,6 +104,11 @@ export const SHEET_FRAME_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = 
     keys: ['edge', 'len', 'angle', 'r', 'dir', 'position', 'measure', 'corner', 'gap', 'as'],
     required: ['edge', 'len'],
     aliases: { length: 'len', bend_r: 'r' },
+    enums: {
+      dir: ['up', 'down'],
+      position: ['inside', 'outside', 'bend-outside'],
+      measure: ['outer', 'inner', 'tangent'],
+    },
     example: 'sketch s on xy:\n  rect w=60 h=40\nsheet sh from s t=2 r=2\nflange sh edge=front len=20 angle=90 dir=up',
   },
   hem: {

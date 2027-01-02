@@ -6,6 +6,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['size', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['size'],
+    enums: { anchor: ['center', 'base'] },
     example: 'box b size=[40,30,20] anchor=base',
   },
   cylinder: {
@@ -14,6 +15,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['r', 'd', 'h', 'axis', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['h'],
     aliases: { radius: 'r', height: 'h', depth: 'h' },
+    enums: { axis: ['x', 'y', 'z'], anchor: ['center', 'base'] },
     example: 'cylinder c r=12 h=30 axis=z anchor=base',
   },
   sphere: {
@@ -30,6 +32,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['r1', 'r2', 'h', 'axis', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['r1', 'h'],
     aliases: { r: 'r1', height: 'h' },
+    enums: { axis: ['x', 'y', 'z'], anchor: ['center', 'base'] },
     example: 'cone c r1=15 r2=5 h=25 axis=z',
   },
   torus: {
@@ -38,6 +41,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['R', 'r', 'axis', ...SOLID_COMMON_KEYS],
     required: ['R', 'r'],
     aliases: { major: 'R', minor: 'r' },
+    enums: { axis: ['x', 'y', 'z'] },
     example: 'torus t R=20 r=5 axis=z',
   },
   tube: {
@@ -46,6 +50,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     keys: ['od', 'r_out', 'id', 'r_in', 'h', 'chamfer', 'axis', 'anchor', ...SOLID_COMMON_KEYS],
     required: ['h'],
     aliases: { height: 'h', depth: 'h' },
+    enums: { axis: ['x', 'y', 'z'], anchor: ['center', 'bottom', 'top', 'base'] },
     example: 'tube t od=30 id=20 h=40 axis=z',
   },
   dome: {
@@ -96,6 +101,11 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['r', 'r1', 'r2', 'edges', 'continuity', 'corner', 'corner_solution', 'setback'],
     aliases: { radius: 'r' },
+    enums: {
+      continuity: ['tangent', 'g1', 'curvature', 'g2'],
+      corner: ['ball', 'rolling', 'g2'],
+      corner_solution: ['hollow', 'raised'],
+    },
     example: 'box b size=[30,30,20]\nfillet b r=3 edges=top',
   },
   chamfer: {
@@ -121,12 +131,21 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'split_line',
     domain: 'core',
     keys: ['face', 'faces', 'mode', 'axis', 'offset', 'pull', 'sketch'],
+    enums: {
+      mode: ['intersection', 'silhouette', 'projection'],
+      axis: ['x', 'y', 'z'],
+      pull: ['x', 'y', 'z'],
+    },
     example: 'box b size=[30,20,10]\nsplit_line b face=top mode=intersection axis=x offset=0',
   },
   split: {
     name: 'split',
     domain: 'core',
     keys: ['plane', 'axis', 'normal', 'at', 'tool', 'gap', 'keep', 'as'],
+    enums: {
+      axis: ['x', 'y', 'z'],
+      keep: ['both', 'positive', 'negative', 'inside', 'outside'],
+    },
     example: 'box b size=[20,20,20]\nsplit b plane=xy keep=positive',
   },
   offset_face: {
@@ -152,6 +171,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     name: 'paint_face',
     domain: 'core',
     keys: ['face', 'faces', 'side', 'color', 'material'],
+    enums: { side: ['+x', '-x', '+y', '-y', '+z', '-z'] },
     example: 'box b size=[20,20,10]\npaint_face b face=top color="#ff5500"',
   },
   clone: {
@@ -177,6 +197,7 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['angle', 'axis'],
     required: ['angle'],
+    enums: { axis: ['x', 'y', 'z'] },
     example: 'box b size=[30,30,20]\ndraft b angle=3 axis=z',
   },
   material: {
@@ -219,12 +240,14 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
     domain: 'core',
     keys: ['text', 'depth', 'size', 'face', 'at', 'mode', 'color', 'material', 'arc_r', 'arc_start', 'clockwise', 'axis', 'rot'],
     aliases: { d: 'depth' },
+    enums: { mode: ['solid', 'decal'], axis: ['x', 'y', 'z'] },
   },
   engrave: {
     name: 'engrave',
     domain: 'core',
     keys: ['text', 'depth', 'size', 'face', 'at', 'mode', 'color', 'material', 'arc_r', 'arc_start', 'clockwise', 'axis', 'rot'],
     aliases: { d: 'depth' },
+    enums: { mode: ['solid', 'decal'], axis: ['x', 'y', 'z'] },
   },
   scale_ticks: {
     name: 'scale_ticks',
@@ -235,6 +258,12 @@ export const CORE_COMMAND_SPECS: Readonly<Record<string, CommandSpec>> = {
       'label_decimals', 'start', 'span', 'clockwise', 'label_orientation', 'label_up', 'label_r',
     ],
     aliases: { radius: 'r' },
+    enums: {
+      face: ['curved', 'conical', 'planar'],
+      mode: ['decal', 'engrave'],
+      axis: ['x', 'y', 'z'],
+      label_orientation: ['radial', 'upright'],
+    },
   },
   import: {
     name: 'import',

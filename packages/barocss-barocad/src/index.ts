@@ -184,5 +184,6 @@ export {
   validateStatement,
   type LintIssue,
   type LintIssueKind,
+  type LintOptions,
   type LintResult,
 } from './parser/lint.js';

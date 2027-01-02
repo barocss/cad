@@ -12,6 +12,8 @@ export interface CommandSpec {
   readonly keys: readonly string[];
   readonly required?: readonly string[];
   readonly aliases?: Readonly<Record<string, string>>;
+  /** Optional allowed literal enum values per canonical option key (case-insensitive check in `lintScript`). */
+  readonly enums?: Readonly<Record<string, readonly string[]>>;
   readonly example?: string;
 }
 

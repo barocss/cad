@@ -2170,3 +2170,110 @@ test('DSL Phase 18: unified expression AST (parseExpr + collectExprIdentifiers) 
     assert.equal(Object.isFrozen(frozenExpr.args[1]), true);
   }
 });
+
+test('DSL Phase 19: lintScript sub-block allowlists (BAROCAD_SUBCOMMAND_KEYS), CommandSpec.enums value validation, and semantic reference checks', () => {
+  // 1. Structural invariant: every key in CommandSpec.enums must be a declared canonical key in spec.keys
+  let specsWithEnums = 0;
+  for (const [name, spec] of Object.entries(BAROCAD_COMMAND_SPECS)) {
+    if (!spec.enums) continue;
+    specsWithEnums++;
+    const keySet = new Set(spec.keys);
+    for (const [enumKey, values] of Object.entries(spec.enums)) {
+      assert.ok(keySet.has(enumKey), `CommandSpec.${name}.enums["${enumKey}"] is not a canonical key in spec.keys`);
+      assert.ok(values.length >= 2, `CommandSpec.${name}.enums["${enumKey}"] must list >= 2 allowed values`);
+    }
+  }
+  assert.ok(specsWithEnums >= 35, `expected >= 35 CommandSpecs with enum schemas, got ${specsWithEnums}`);
+
+  // 2. Enum value validation catches hallucinated values and exposes machine-readable allowedValues
+  for (const [badScript, expectedKey] of [
+    ['cylinder c r=10 h=30\nface_knurl c face=curved end=both', 'end'],
+    ['spring sp type=compression wire=1.5 d=12 coils=6 G_est=80000', 'G_est'],
+    ['box b size=[40,40,10]\ncrush_rib b profile=rounded h=0.8 w=1.2', 'profile'],
+    ['box b size=[20,20,20]\nfillet b r=2 continuity=g3', 'continuity'],
+    ['box b size=[20,20,20]\nsplit b axis=x keep=all', 'keep'],
+    ['bolt b size="M6" length=20 head=wing', 'head'],
+    ['box b size=[20,20,20]\npaint_face b face=top side=+w color="#ff0000"', 'side'],
+    ['box b size=[10,10,10] anchor=top', 'anchor'],
+    ['param w = 40 unit=km', 'unit'],
+    ['param w = 40 type=voltage', 'type'],
+  ] as const) {
+    const res = lintScript(badScript);
+    assert.equal(res.ok, false, `expected invalid_option_value for: ${badScript}`);
+    const issue = res.issues.find((i) => i.kind === 'invalid_option_value' && i.key === expectedKey);
+    assert.ok(issue, `expected invalid_option_value on "${expectedKey}" for: ${badScript}; got ${JSON.stringify(res.issues)}`);
+    assert.ok(issue.allowedValues && issue.allowedValues.length >= 2);
+  }
+
+  // Valid enum values & complex non-enum array forms pass cleanly
+  for (const okScript of [
+    'cylinder c r=10 h=30\nface_knurl c face=curved end=+ pattern=diamond mode=raised',
+    'cylinder c r=10 h=30\nface_knurl c face=curved end=-',
+    'spring sp type=compression wire=1.5 d=12 coils=6 G_est=true E_est=false ends=closed-ground',
+    'box b size=[40,40,10]\ncrush_rib b profile=pointed end=+ h=0.8 w=1.2',
+    'box b size=[20,20,20]\nfillet b r=2 continuity=g2 corner=rolling corner_solution=hollow',
+    'tube t od=20 id=10 h=30 anchor=base axis=z',
+    'box b size=[20,20,20]\npaint_face b face=top side=+z color="#ff0000"',
+    'subd_box sb size=[20,20,20]\nsubd_crease sb edges=[[0,1]] weight=0.8',
+  ]) {
+    const res = lintScript(okScript);
+    assert.equal(res.ok, true, `expected lint ok for "${okScript}", got ${JSON.stringify(res.issues)}`);
+  }
+
+  // 3. Sub-block option validation powered by BAROCAD_SUBCOMMAND_KEYS
+  for (const badSubBlock of [
+    'sketch s on xy bogus=1:\n  rect w=10 h=10',
+    'sketch s on xy:\n  rect w=10 h=10 bogus=1',
+    'sketch s on xy:\n  hole circle r=3 bogus=1',
+    'sketch s on xy:\n  hole_pattern circular count=4 r=10 circle r=2 bogus=1',
+    'sketch s on xy:\n  hole:\n    arc to=[10,0] r=5 bogus=1',
+    'render:\n  camera iso pos=[1,2,3] bogus=1',
+    'render:\n  section z offset=5 bogus=1',
+    'tour main:\n  step "Hero":\n    camera iso bogus=1',
+    'study s1:\n  load top 100 bogus=1',
+    'part p bogus=1:\n  box b size=[10,10,10]',
+    'subassembly sub bogus=1:\n  place p',
+    'param w = 40 bogus=1',
+    'variant v1:\n  param w = 60 bogus=1',
+    'box b size=[10,10,10]\npattern b linear count=3 step=[20,0,0] bogus=1',
+  ]) {
+    const res = lintScript(badSubBlock);
+    assert.equal(res.ok, false, `expected sub-block unknown_option for:\n${badSubBlock}`);
+    assert.ok(
+      res.issues.some((i) => i.kind === 'unknown_option' && i.key === 'bogus'),
+      `expected unknown_option "bogus" for:\n${badSubBlock}\ngot: ${JSON.stringify(res.issues)}`,
+    );
+  }
+
+  // 4. Static semantic checks: duplicate_declaration & unknown_reference
+  const dupRender = lintScript('render:\n  look dark-rim\nrender:\n  exposure 1.1\nbox b size=[10,10,10]');
+  assert.equal(dupRender.ok, false);
+  assert.ok(dupRender.issues.some((i) => i.kind === 'duplicate_declaration'));
+
+  const dupPart = lintScript('part p:\n  box a size=[10,10,10]\npart p:\n  box b size=[5,5,5]');
+  assert.equal(dupPart.ok, false);
+  assert.ok(dupPart.issues.some((i) => i.kind === 'duplicate_declaration'));
+
+  const badPlace = lintScript('part p:\n  box a size=[10,10,10]\nplace q as q1');
+  assert.equal(badPlace.ok, false);
+  assert.ok(badPlace.issues.some((i) => i.kind === 'unknown_reference' && i.command === 'place'));
+
+  const badSketchRef = lintScript('sketch s1 on xy:\n  rect w=10 h=10\nextrude b from s2 depth=5');
+  assert.equal(badSketchRef.ok, false);
+  assert.ok(badSketchRef.issues.some((i) => i.kind === 'unknown_reference' && i.command === 'extrude'));
+
+  // Part inheriting top-level sketch (#6374) passes cleanly
+  const inheritedSketch = lintScript('sketch s1 on xy:\n  rect w=10 h=10\npart p:\n  extrude b from s1 depth=5\nplace p');
+  assert.equal(inheritedSketch.ok, true, JSON.stringify(inheritedSketch.issues));
+
+  // Isolated single-line snippet has 0 false positives by default, strict checkReferences: true flags it
+  assert.equal(lintScript('extrude b from s depth=10').ok, true);
+  const strictRef = lintScript('extrude b from s depth=10', { checkReferences: true });
+  assert.equal(strictRef.ok, false);
+  assert.ok(strictRef.issues.some((i) => i.kind === 'unknown_reference'));
+
+  // 5. Phase 18 follow-up polish: unsigned trailing-dot scientific + adjacent unit
+  assert.equal(evaluateBarocadExpr('1.e2mm', {}), 100);
+  assert.equal(evaluateBarocadExpr('1.E2cm', {}), 1000);
+  assert.throws(() => parseExpr('1.e2foo'), /Invalid number/);
+});

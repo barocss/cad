@@ -101,11 +101,13 @@ function tokenizeExpressionViaSharedLexer(raw: string): ExprLexToken[] {
           throw new Error(`Invalid number "${tok.value}.."`);
         }
         if (adjacentAfterDot && afterDot.kind === 'ident') {
-          if (/^[eE][0-9]+$/.test(afterDot.value)) {
-            const rawSci = `${tok.value}.${afterDot.value}`;
+          const sciUnitMatch = /^([eE][0-9]+)([A-Za-z]+)?$/.exec(afterDot.value);
+          if (sciUnitMatch && (!sciUnitMatch[2] || UNIT_SPECS.has(sciUnitMatch[2]))) {
+            const rawSci = `${tok.value}.${sciUnitMatch[1]}`;
             const sciNum = Number(rawSci);
             if (!Number.isFinite(sciNum)) throw new Error(`Invalid number "${rawSci}"`);
             out.push({ kind: 'num', value: sciNum });
+            if (sciUnitMatch[2]) out.push({ kind: 'id', value: sciUnitMatch[2] });
             i += 2;
             continue;
           }
