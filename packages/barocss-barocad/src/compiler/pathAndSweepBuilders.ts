@@ -262,15 +262,19 @@ export function buildExactOrGuidedSweepPaths(
           railPts ??
           (railSrc.kind === 'circle' || railSrc.kind === 'ellipse'
             ? sampleCircleOrEllipseStations(railSrc, m)
-            : undefined);
+            : railSrc.path.controlPoints.length >= 2
+              ? railSrc.path.controlPoints
+              : undefined);
         const rawGuide =
           guideSrc.kind === 'exact-c2'
             ? guideSrc.path
             : guideSrc.kind === 'points'
               ? buildPeriodicC2CubicSweepPath(guidePts!)
               : buildPeriodicC2CubicSweepPath(sampleCircleOrEllipseStations(guideSrc, m, resolvedRailFirstStations));
+        // Only copy rail knots when both curves share the same freshly synthesized uniform periodic parameterization.
+        const bothUniformPeriodic = railSrc.kind !== 'exact-c2' && guideSrc.kind !== 'exact-c2';
         guidePath =
-          rawGuide.knots.length === curvePath.knots.length
+          bothUniformPeriodic && rawGuide.knots.length === curvePath.knots.length
             ? { ...rawGuide, knots: [...curvePath.knots] }
             : rawGuide;
       }

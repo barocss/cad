@@ -822,7 +822,7 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
       const x0 = Number(pNode.min[0]), y0 = Number(pNode.min[1]);
       const x1 = Number(pNode.max[0]), y1 = Number(pNode.max[1]);
       {
-      const closedRes = computeFilletedClosedPolylineSegments([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], skRec.plane, explicitCornerR, {
+      const closedRes = computeFilletedClosedPolylineSegments([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], skRec.plane, explicitCornerR ?? skRec.pathCornerR, {
         thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
       });
       segments = closedRes.segments;
@@ -833,7 +833,7 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
     } else if (pNode.profile === 'polygon') {
       const pts2 = pNode.points.map(([x, y]) => [Number(x), Number(y)] as [number, number]);
       {
-      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR, {
+      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR ?? skRec.pathCornerR, {
         thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
       });
       segments = closedRes.segments;
@@ -844,7 +844,7 @@ export function buildSheetPathFlangeNode(input: SheetPathFlangeBuildInput): Mode
     } else if (pNode.profile === 'loop' && pNode.segments.length >= 3 && pNode.segments.every((s) => s.kind === 'line')) {
       const pts2 = pNode.segments.map((s) => [Number(s.start[0]), Number(s.start[1])] as [number, number]);
       {
-      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR, {
+      const closedRes = computeFilletedClosedPolylineSegments(pts2, skRec.plane, explicitCornerR ?? skRec.pathCornerR, {
         thickness, bendRadius, effAngle, effSide, resolvedLength: resolvedLength!, lenOffset, refU, initialWidth: resolvedWidth, pickDefaultWidth,
       });
       segments = closedRes.segments;
