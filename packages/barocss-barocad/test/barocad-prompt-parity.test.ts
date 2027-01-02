@@ -2619,6 +2619,9 @@ test('#6733 #6722 #6709: parseWithRecovery, lintScript, preflightScript & format
     ['inf_box_size', 'box b size=[Inf, 10, 10]'],
     ['infinity_at', 'box b size=[10, 10, 10] at=[Infinity, 0, 0]'],
     ['parameterized_zero_dim', 'param w = 0\nbox b size=[w, 10, 10]'],
+    ['hoisted_zero_dim', 'box b size=[w, 10, 10]\nparam w = 0'],
+    ['hoisted_div_by_zero', 'let k = 10 / (d - 2)\nparam d = 2\nbox b size=[k, 10, 10]'],
+    ['circular_param_dep', 'param a = b + 1\nparam b = a + 1\nbox x size=[a, 10, 10]'],
     ['let_list_2_elem_at', 'let pt = [1, 2]\nbox b size=[10, 10, 10] at=pt'],
   ];
   for (const [label, src] of cases6722) {
@@ -2659,6 +2662,10 @@ test('#6733 #6722 #6709: parseWithRecovery, lintScript, preflightScript & format
     ['valid_with_block', 'box b size=[20, 20, 20]\nwith b:\n  fillet r=2 edges=top\n  shell t=2 open=top'],
     ['valid_variant_and_material', 'param w = 20 [10..50]\nmaterial steel preset=stainless_brushed\nbox b size=[w, 10, 10] material=steel\nvariant wide:\n  param w = 40\n  override b material=steel'],
     ['hoisted_param_in_part', 'part p:\n  box b size=[w, 10, 10]\nparam w = 25\nplace p as p1'],
+    ['hoisted_param_before_let', 'let d = w * 2\nparam w = 15\nbox b size=[d, w, 10]'],
+    ['hoisted_param_after_box', 'box b size=[w, 10, 10]\nparam w = 15'],
+    ['hoisted_param_to_param', 'param b = a * 2\nparam a = 10\nbox x size=[b, a, 10]'],
+    ['deferred_param_after_let', 'let k = 2\nparam w = k * 10\nbox b size=[w, 10, 10]'],
     ['same_body_id_in_two_parts', 'part p1:\n  box b size=[10, 10, 10]\npart p2:\n  box b size=[20, 20, 20]\nplace p1 as a\nplace p2 as c at=[30, 0, 0]'],
     ['boolean_reuse_out_id', 'box a size=[20, 20, 20]\nbox b size=[10, 10, 30]\nsubtract a b as a'],
     ['cone_pointed_r2_zero', 'cone c r1=10 r2=0 h=20'],

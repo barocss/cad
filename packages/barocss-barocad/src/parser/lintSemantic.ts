@@ -39,6 +39,7 @@ import {
   evalScalarSlot,
   exprHasNonFiniteIdent,
   extractAssignmentRhs,
+  hoistTopLevelParams,
   splitParamRhsTokens,
   type SemanticScope,
   type TopLevelDeclSet,
@@ -555,6 +556,7 @@ function validateBlock(
   scope: SemanticScope,
   out: LintIssue[],
   variantParams?: Set<string>,
+  hoistedParamLines?: ReadonlySet<number>,
 ): void {
   for (const stmt of statements) {
     const lowerCmd = stmt.command.toLowerCase();
@@ -580,8 +582,9 @@ function validateBlock(
             for (const iss of validateStatement(stmt)) out.push(iss);
           }
 
-          if (lowerCmd === 'param') evalParamStmt(stmt, scope, out);
-          else if (lowerCmd === 'let') evalLetStmt(stmt, scope, out);
+          if (lowerCmd === 'param') {
+            if (!hoistedParamLines?.has(stmt.line)) evalParamStmt(stmt, scope, out);
+          } else if (lowerCmd === 'let') evalLetStmt(stmt, scope, out);
           else if (lowerCmd === 'fn') evalFnStmt(stmt, scope, out);
           else if (lowerCmd === 'check') evalCheckStmt(stmt, scope, out);
 
@@ -717,6 +720,10 @@ export function validateProgramSemantics(
     hasAnyBodyDecl: false,
   };
 
-  validateBlock(program.statements, 'modeling', scope, issues);
+  const hoistedParamLines = hoistTopLevelParams(program.statements, scope, issues);
+  validateBlock(program.statements, 'modeling', scope, issues, undefined, hoistedParamLines);
+  if (issues.length > 1) {
+    issues.sort((a, b) => (a.line !== b.line ? a.line - b.line : a.col - b.col));
+  }
   return issues;
 }

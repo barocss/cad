@@ -15,7 +15,7 @@ import {
   type ExprValue,
 } from '../expr.js';
 import { valueExprToRaw, type Statement, type ValueExpr } from './ast.js';
-import { parseExpr, type ExprNode } from './exprAst.js';
+import { collectExprIdentifiers, parseExpr, type ExprNode } from './exprAst.js';
 import { tokenize, type Token } from './lexer.js';
 import { extractStaticEnumValue, type LintIssue, type LintIssueKind } from './lintSchema.js';
 
@@ -664,4 +664,146 @@ export function evalCheckStmt(stmt: Statement, scope: SemanticScope, out: LintIs
     if (/^Unknown parameter/.test(msg) && !scope.strictRefs && !scope.hasAnyVarDecl) return;
     pushIss(out, /^Unknown parameter/.test(msg) ? 'unknown_reference' : 'invalid_expression', stmt.command, stmt.line, stmt.col, `check: ${msg}`);
   }
+}
+
+interface HoistParamCandidate {
+  readonly stmt: Statement;
+  readonly name: string;
+  readonly exprStr: string;
+  readonly deps: readonly string[];
+}
+
+function collectExprVarDepsSafe(exprStr: string): string[] | null {
+  try {
+    const refs = collectExprIdentifiers(parseExpr(exprStr));
+    return [...refs.vars, ...refs.calls];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hoists and topologically evaluates top-level `param` declarations matching `#6080`
+ * compiler semantics (`let d = w * 2; param w = 15`, `box b size=[w,10,10]; param w = 15`,
+ * `param b = a * 2; param a = 10`) while deferring `let`/`fn`-dependent params and
+ * duplicate/malformed declarations to the sequential pass and detecting circular cycles.
+ */
+export function hoistTopLevelParams(
+  statements: readonly Statement[],
+  scope: SemanticScope,
+  out: LintIssue[],
+): ReadonlySet<number> {
+  const hoistedLines = new Set<number>();
+  const candidates: HoistParamCandidate[] = [];
+  const byName = new Map<string, HoistParamCandidate>();
+  const topLetOrFnFirstLine = new Map<string, number>();
+
+  for (const stmt of statements) {
+    if (scope.skipStatementsWithParseError && stmt.parseError !== undefined) continue;
+    const lowerCmd = stmt.command.toLowerCase();
+    if (lowerCmd === 'let') {
+      const decl = extractAssignmentRhs(stmt.rawLine, 'let');
+      if (decl && !topLetOrFnFirstLine.has(decl.name)) topLetOrFnFirstLine.set(decl.name, stmt.line);
+      continue;
+    }
+    if (lowerCmd === 'fn') {
+      const decl = extractFnDecl(stmt.rawLine);
+      if (decl && !topLetOrFnFirstLine.has(decl.name)) topLetOrFnFirstLine.set(decl.name, stmt.line);
+      continue;
+    }
+    if (lowerCmd !== 'param') continue;
+    const decl = extractAssignmentRhs(stmt.rawLine, 'param');
+    if (!decl || !decl.rhs || byName.has(decl.name)) continue;
+    const { exprStr, rangeRaw } = splitParamRhsTokens(decl.rhs);
+    const exprDeps = exprStr ? collectExprVarDepsSafe(exprStr) : null;
+    if (!exprDeps) continue;
+    const deps = new Set<string>(exprDeps);
+    if (rangeRaw) {
+      for (const r of rangeRaw) {
+        const rDeps = r ? collectExprVarDepsSafe(r) : null;
+        if (rDeps) for (const d of rDeps) deps.add(d);
+      }
+    }
+    const cand: HoistParamCandidate = { stmt, name: decl.name, exprStr, deps: [...deps] };
+    candidates.push(cand);
+    byName.set(decl.name, cand);
+  }
+
+  if (candidates.length === 0) return hoistedLines;
+
+  const deferred = new Set<string>();
+  const dependsOnLetOrFn = (name: string, visiting: Set<string>): boolean => {
+    if (deferred.has(name)) return true;
+    if (visiting.has(name)) return false;
+    const cand = byName.get(name);
+    if (!cand) return false;
+    visiting.add(name);
+    for (const dep of cand.deps) {
+      const letLine = topLetOrFnFirstLine.get(dep);
+      if (letLine !== undefined && letLine < cand.stmt.line && !byName.has(dep)) {
+        deferred.add(name);
+        visiting.delete(name);
+        return true;
+      }
+      if (byName.has(dep) && dependsOnLetOrFn(dep, visiting)) {
+        deferred.add(name);
+        visiting.delete(name);
+        return true;
+      }
+    }
+    visiting.delete(name);
+    return false;
+  };
+  for (const c of candidates) dependsOnLetOrFn(c.name, new Set());
+
+  const hoistable = candidates.filter((c) => !deferred.has(c.name));
+  if (hoistable.length === 0) return hoistedLines;
+
+  const color = new Map<string, 0 | 1 | 2>();
+  const stack: string[] = [];
+  const evalOrder: HoistParamCandidate[] = [];
+  const cyclic = new Set<string>();
+
+  const visit = (cand: HoistParamCandidate): void => {
+    color.set(cand.name, 1);
+    stack.push(cand.name);
+    for (const depName of cand.deps) {
+      const dep = byName.get(depName);
+      if (!dep || deferred.has(depName)) continue;
+      const c = color.get(depName) ?? 0;
+      if (c === 1) {
+        const start = stack.indexOf(depName);
+        const chain = [...stack.slice(start), depName];
+        const first = byName.get(chain[0]) ?? cand;
+        const msg = `Circular param dependency: ${chain.join(' -> ')} (default "${first.exprStr}")`;
+        if (!out.some((i) => i.line === first.stmt.line && i.message === msg)) {
+          pushIss(out, 'invalid_expression', first.stmt.command, first.stmt.line, first.stmt.col, msg);
+        }
+        for (const n of chain) cyclic.add(n);
+      } else if (c === 0) {
+        visit(dep);
+      }
+    }
+    stack.pop();
+    color.set(cand.name, 2);
+    evalOrder.push(cand);
+  };
+  for (const c of hoistable) {
+    if ((color.get(c.name) ?? 0) === 0) visit(c);
+  }
+
+  const sym = getOrAttachEnvSymbols(scope.env);
+  for (const cand of evalOrder) {
+    hoistedLines.add(cand.stmt.line);
+    if (cyclic.has(cand.name)) {
+      scope.declaredVars.add(cand.name);
+      scope.hasAnyVarDecl = true;
+      scope.env[cand.name] = 1;
+      sym.sentinels.add(cand.name);
+      continue;
+    }
+    evalParamStmt(cand.stmt, scope, out);
+  }
+
+  return hoistedLines;
 }
