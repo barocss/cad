@@ -1204,6 +1204,114 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
   const alignment = alignSectionSamples(samplers, closedSections, totalUSamples, options.preserveAlignment === true);
   const alignedSections = alignment.samples;
 
+  // Guard closed-loop lofts of closed sections against tangent section planes and adjacent
+  // section-plane crossings (bow-tie / spindle-torus fold-back) before skinning (#6581).
+  if (closedLoft && closedSections && alignedSections.length >= 3) {
+    const nSec = alignedSections.length;
+    const nRing = totalUSamples - 1;
+    const centroids: Point[] = new Array(nSec);
+    const normals: Point[] = new Array(nSec);
+    const planar: boolean[] = new Array(nSec);
+
+    for (let k = 0; k < nSec; k++) {
+      const ring = alignedSections[k];
+      let cx = 0, cy = 0, cz = 0;
+      for (let i = 0; i < nRing; i++) {
+        cx += ring[i][0];
+        cy += ring[i][1];
+        cz += ring[i][2];
+      }
+      const c: Point = [cx / nRing, cy / nRing, cz / nRing];
+      centroids[k] = c;
+
+      // Newell normal for arbitrary (including non-convex) closed section loops
+      let nx = 0, ny = 0, nz = 0;
+      let maxR = 0;
+      for (let i = 0; i < nRing; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % nRing];
+        nx += (a[1] - b[1]) * (a[2] + b[2]);
+        ny += (a[2] - b[2]) * (a[0] + b[0]);
+        nz += (a[0] - b[0]) * (a[1] + b[1]);
+        const r = dist(a, c);
+        if (r > maxR) maxR = r;
+      }
+      const nLen = Math.hypot(nx, ny, nz);
+      if (nLen > 1e-12 && maxR > tol * 5) {
+        const unitN: Point = [nx / nLen, ny / nLen, nz / nLen];
+        normals[k] = unitN;
+        let maxDev = 0;
+        for (let i = 0; i < nRing; i++) {
+          const dev = Math.abs(dot(sub(ring[i], c), unitN));
+          if (dev > maxDev) maxDev = dev;
+        }
+        planar[k] = maxDev <= Math.max(tol * 20, 0.02 * maxR);
+      } else {
+        normals[k] = [0, 0, 0];
+        planar[k] = false;
+      }
+    }
+
+    for (let k = 0; k < nSec; k++) {
+      if (!planar[k]) continue;
+      const prevC = centroids[(k - 1 + nSec) % nSec];
+      const curC = centroids[k];
+      const nextC = centroids[(k + 1) % nSec];
+      const dIn = sub(curC, prevC);
+      const dOut = sub(nextC, curC);
+      const lIn = len(dIn);
+      const lOut = len(dOut);
+      if (lIn <= tol * 5 || lOut <= tol * 5) continue;
+      const uIn = div3(dIn, lIn);
+      const uOut = div3(dOut, lOut);
+      const sumT: Point = [uIn[0] + uOut[0], uIn[1] + uOut[1], uIn[2] + uOut[2]];
+      const sumLen = len(sumT);
+      const tangent = sumLen > 1e-6 ? div3(sumT, sumLen) : uOut;
+      const proj = Math.abs(dot(tangent, normals[k]));
+      if (proj < 0.15) {
+        throw new SurfaceLoftError(
+          'GEOMETRY',
+          `[SELF_INTERSECTION] closed loft section ${k} lies nearly tangent to the loft path (|t·n|=${proj.toFixed(4)} < 0.15), which produces a self-intersecting non-manifold surface`,
+        );
+      }
+    }
+
+    for (let k = 0; k < nSec; k++) {
+      const kNext = (k + 1) % nSec;
+      const dC = sub(centroids[kNext], centroids[k]);
+      if (planar[k]) {
+        const projC = dot(dC, normals[k]);
+        if (Math.abs(projC) > tol * 10) {
+          const dir = projC > 0 ? normals[k] : neg(normals[k]);
+          const nextRing = alignedSections[kNext];
+          for (let i = 0; i < nRing; i++) {
+            if (dot(sub(nextRing[i], centroids[k]), dir) <= tol) {
+              throw new SurfaceLoftError(
+                'GEOMETRY',
+                `[SELF_INTERSECTION] closed loft sections ${k} and ${kNext} cross or pinch across the section plane, causing self-intersection`,
+              );
+            }
+          }
+        }
+      }
+      if (planar[kNext]) {
+        const projBack = dot(neg(dC), normals[kNext]);
+        if (Math.abs(projBack) > tol * 10) {
+          const dirBack = projBack > 0 ? normals[kNext] : neg(normals[kNext]);
+          const curRing = alignedSections[k];
+          for (let i = 0; i < nRing; i++) {
+            if (dot(sub(curRing[i], centroids[kNext]), dirBack) <= tol) {
+              throw new SurfaceLoftError(
+                'GEOMETRY',
+                `[SELF_INTERSECTION] closed loft sections ${k} and ${kNext} cross or pinch across the section plane, causing self-intersection`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Optional multi-rail Gordon guide blending (supports 1..N guide curves, including 3–4+ guide rails, #27846, #3677).
   let effectiveSections = alignedSections;
   let effectiveSmooth = smooth;
@@ -1649,6 +1757,7 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
     const ref = evaluateSurface(patches[0][0].surface, 0, 0);
     const nSub = 4;
     let signedVol6 = 0;
+    let area2 = 0;
     for (let vs = 0; vs < vSectorCount; vs++) {
       for (let us = 0; us < actualUStripCount; us++) {
         const surf = patches[vs][us].surface;
@@ -1669,9 +1778,17 @@ export function loftSurfaceSheet(options: LoftSurfaceSheetOptions): LoftSurfaceS
             const c = grid[iu + 1][iv + 1];
             const d = grid[iu][iv + 1];
             signedVol6 += dot(a, cross(b, c)) + dot(a, cross(c, d));
+            area2 += len(cross(sub(b, a), sub(c, a))) + len(cross(sub(c, a), sub(d, a)));
           }
         }
       }
+    }
+    const effectiveThickness = area2 > tol * tol ? Math.abs(signedVol6) / (3 * area2) : 0;
+    if (Math.abs(signedVol6) <= tol * tol * tol || effectiveThickness <= Math.max(tol * 2, 1e-4)) {
+      throw new SurfaceLoftError(
+        'GEOMETRY',
+        '[SELF_INTERSECTION] closed loft collapsed to zero enclosed volume',
+      );
     }
     if (signedVol6 < 0) flipClosedOrientation = true;
   }

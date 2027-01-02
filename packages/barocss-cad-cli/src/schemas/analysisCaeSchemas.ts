@@ -451,7 +451,7 @@ export const ANALYSIS_CAE_SCHEMAS: readonly StructuredMcpToolSpec[] = [
       capability: { type: 'object' },
       contributors: { type: 'array', items: { type: 'object' } },
       targetCpk: { type: 'number' },
-      passed: { type: 'boolean' },
+      passed: { type: ['boolean', 'null'] },
     }, ['nominal', 'mean', 'worstCase', 'rss', 'capability', 'contributors', 'passed']),
     annotations: { title: 'Run 1D Tolerance Stack-Up Analysis', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },

@@ -389,3 +389,72 @@ test('#5397: circular-feature-pattern of a hole (direct, explicit self-source, e
       && !/linear feature pattern/i.test(err.message),
   );
 });
+
+test('#6672: rectangular/linear/circular feature patterns succeed on disjoint, flush, and overlapping union result bodies while keeping difference-split refusal', () => {
+  const plateVol = 60 * 40 * 12;
+  const cylVol = Math.PI * 3 * 3 * 6;
+
+  // 1. Disjoint multi-body union target (box Z∈[-6,6] + cylinder Z∈[7,13] -> union has 2 solid bodies)
+  const disjointUnionSeed = [
+    { id: 'aSk', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] },
+    { id: 'a', kind: 'extrude', sketch: 'aSk', from: -6, height: 12 },
+    { id: 'cSk', kind: 'sketch', profile: 'circle', center: [-14, -6], radius: 3 },
+    { id: 'c1', kind: 'extrude', sketch: 'cSk', from: 7, height: 6 },
+    { id: 'b1', kind: 'union', target: 'a', tool: 'c1' },
+  ];
+  const rectDisjoint = evaluateCadPart(docOf([
+    ...disjointUnionSeed,
+    { id: 'pat', kind: 'rectangular-feature-pattern', target: 'b1', axis: 'x', spacing: 12, count: 3, axis2: 'y', spacing2: 12, count2: 2 },
+  ]));
+  assert.equal(rectDisjoint.outputs.length, 1);
+  assert.equal(checkBrep(rectDisjoint.outputs[0].brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(massPropertiesOf(rectDisjoint.outputs[0]).volume - (plateVol + 6 * cylVol)) < 1e-2);
+
+  // 2. Linear & circular feature patterns on disjoint multi-body union target
+  const linDisjoint = evaluateCadPart(docOf([
+    ...disjointUnionSeed,
+    { id: 'pat', kind: 'linear-feature-pattern', target: 'b1', axis: 'x', spacing: 12, count: 3 },
+  ]));
+  assert.equal(checkBrep(linDisjoint.outputs[0].brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(massPropertiesOf(linDisjoint.outputs[0]).volume - (plateVol + 3 * cylVol)) < 1e-2);
+
+  const circDisjoint = evaluateCadPart(docOf([
+    ...disjointUnionSeed,
+    { id: 'pat', kind: 'circular-feature-pattern', target: 'b1', axis: 'z', count: 4, full: true },
+  ]));
+  assert.equal(checkBrep(circDisjoint.outputs[0].brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(massPropertiesOf(circDisjoint.outputs[0]).volume - (plateVol + 4 * cylVol)) < 1e-2);
+
+  // 3. Flush (z=12) and overlapping (z=10) single-body union targets
+  for (const fromZ of [10, 12]) {
+    const flushSnap = evaluateCadPart(docOf([
+      { id: 'aSk', kind: 'sketch', profile: 'rectangle', min: [-30, -20], max: [30, 20] },
+      { id: 'a', kind: 'extrude', sketch: 'aSk', from: 0, height: 12 },
+      { id: 'cSk', kind: 'sketch', profile: 'circle', center: [-14, -6], radius: 3 },
+      { id: 'c1', kind: 'extrude', sketch: 'cSk', from: fromZ, height: 6 },
+      { id: 'b1', kind: 'union', target: 'a', tool: 'c1' },
+      { id: 'pat', kind: 'rectangular-feature-pattern', target: 'b1', axis: 'x', spacing: 12, count: 3, axis2: 'y', spacing2: 12, count2: 2 },
+    ]));
+    assert.equal(checkBrep(flushSnap.outputs[0].brep, { strict: true }).valid, true);
+    const addedH = fromZ === 12 ? 6 : 4;
+    const expectedVol = plateVol + 6 * (Math.PI * 3 * 3 * addedH);
+    assert.ok(
+      Math.abs(massPropertiesOf(flushSnap.outputs[0]).volume - expectedVol) < 0.05,
+      `fromZ=${fromZ}: expected ${expectedVol}, got ${massPropertiesOf(flushSnap.outputs[0]).volume}`,
+    );
+  }
+
+  // 4. Negative guard: difference split (2 bodies) STILL refuses with REFERENCE /one nonempty solid/
+  assert.throws(
+    () => evaluateCadPart(docOf([
+      { id: 'aSk', kind: 'sketch', profile: 'rectangle', min: [0, 0], max: [60, 40] },
+      { id: 'a', kind: 'extrude', sketch: 'aSk', height: 10 },
+      { id: 'splitSk', kind: 'sketch', profile: 'rectangle', min: [28, -2], max: [32, 42] },
+      { id: 'splitter', kind: 'extrude', sketch: 'splitSk', from: -2, height: 14 },
+      { id: 'splitCut', kind: 'difference', target: 'a', tool: 'splitter' },
+      { id: 'pat', kind: 'rectangular-feature-pattern', target: 'splitCut', axis: 'x', spacing: 12, count: 2, axis2: 'y', spacing2: 10, count2: 2 },
+    ])),
+    err => err.code === 'REFERENCE' && /one nonempty solid/i.test(err.message),
+  );
+});
+

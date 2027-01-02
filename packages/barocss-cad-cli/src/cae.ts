@@ -237,6 +237,20 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
   const gravityVec: readonly [number, number, number] | undefined = input.gravityMPerS2 !== undefined
     ? validateFiniteVec3(input.gravityMPerS2, 'gravityMPerS2', 'INVALID_FEA_INPUT')
     : undefined;
+  const hasNonZeroForce = Math.hypot(forceVec[0], forceVec[1], forceVec[2]) > 0;
+  const hasGravity = gravityVec !== undefined && Math.hypot(gravityVec[0], gravityVec[1], gravityVec[2]) > 0;
+  if (!hasNonZeroForce && !hasGravity) {
+    throw new CliRefusalError({
+      code: 'ZERO_LOAD',
+      message: 'FEA requires a non-zero applied load (loadForceN) or non-zero gravity (gravityMPerS2).',
+    });
+  }
+  if (fixedFace === loadFace && (hasNonZeroForce || input.loadFace !== undefined)) {
+    throw new CliRefusalError({
+      code: 'INVALID_BOUNDARY_CONDITION',
+      message: `fixedFace and loadFace cannot be the same face ("${fixedFace}"); applied load would act solely on constrained DOFs.`,
+    });
+  }
   if (
     input.voxelSizeMM !== undefined
     && (typeof input.voxelSizeMM !== 'number' || !Number.isFinite(input.voxelSizeMM) || !(input.voxelSizeMM > 0.1))
@@ -336,13 +350,21 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     loadSpec.normal,
     planeTolForNormal(loadSpec.normal),
   );
-  const hasNonZeroForce = forceVec[0] !== 0 || forceVec[1] !== 0 || forceVec[2] !== 0;
-  const hasGravity = gravityVec !== undefined && (gravityVec[0] !== 0 || gravityVec[1] !== 0 || gravityVec[2] !== 0);
   if (loadNodes.length === 0 && (hasNonZeroForce || !hasGravity)) {
     throw new CliRefusalError({
       code: 'FEA_NO_LOAD_NODES',
       message: `No FEA mesh nodes found on loadFace "${loadFace}". Try a finer voxelSizeMM or check the load face side.`,
     });
+  }
+  if (hasNonZeroForce && !hasGravity) {
+    const fixedNodeSet = new Set(fixedNodes);
+    const hasFreeLoadNode = loadNodes.some(nodeIndex => !fixedNodeSet.has(nodeIndex));
+    if (!hasFreeLoadNode) {
+      throw new CliRefusalError({
+        code: 'INVALID_BOUNDARY_CONDITION',
+        message: `All ${loadNodes.length} loadFace ("${loadFace}") nodes are constrained by fixedFace ("${fixedFace}"). Use a finer voxelSizeMM or distinct non-overlapping faces.`,
+      });
+    }
   }
   const loads = distributeConsistentSurfaceLoad(mesh, loadNodes, forceVec);
 
@@ -354,6 +376,29 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     ...(gravityVec ? { gravityMPerS2: gravityVec } : {}),
     formulation: 'sri',
   });
+
+  if (
+    solved.converged
+    && solved.maxVonMisesMPa === 0
+    && solved.maxDisplacementMM === 0
+    && solved.strainEnergyNMM === 0
+  ) {
+    throw new CliRefusalError({
+      code: 'ZERO_LOAD',
+      message: 'Effective load on unconstrained FEA DOFs is zero (zero displacement and stress response); check loadForceN, gravityMPerS2, and boundary faces.',
+    });
+  }
+  const resolvedMinSafetyFactor = Number.isFinite(solved.minSafetyFactor)
+    ? solved.minSafetyFactor
+    : solved.maxVonMisesMPa > 0
+      ? matSpec.yieldStrengthMPa / solved.maxVonMisesMPa
+      : Number.NaN;
+  if (solved.converged && !Number.isFinite(resolvedMinSafetyFactor)) {
+    throw new CliRefusalError({
+      code: 'ZERO_LOAD',
+      message: 'Computed von Mises stress is numerically zero; safety factor is undefined under near-zero effective load.',
+    });
+  }
 
   let meshConvergence: FeaMeshConvergenceReport | undefined;
   if (checkConvergence) {
@@ -393,11 +438,14 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     safetyStatus = 'unconverged';
   } else {
     const worstFoS = meshConvergence
-      ? Math.min(solved.minSafetyFactor, ...meshConvergence.levels.map(l => l.minSafetyFactor))
-      : solved.minSafetyFactor;
+      ? Math.min(resolvedMinSafetyFactor, ...meshConvergence.levels.map(l => l.minSafetyFactor))
+      : resolvedMinSafetyFactor;
     safetyStatus = worstFoS >= targetSafetyFactor ? 'pass' : 'fail';
   }
   const passed = safetyStatus === 'pass';
+  const finiteMinSafetyFactor = Number.isFinite(resolvedMinSafetyFactor)
+    ? roundNum(resolvedMinSafetyFactor, 4)
+    : 0;
 
   return {
     schema: 'barocss-cae-fea',
@@ -414,7 +462,7 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
     relativeResidual: roundNum(solved.relativeResidual, 10),
     maxVonMisesMPa: roundNum(solved.maxVonMisesMPa, 4),
     yieldStrengthMPa: matSpec.yieldStrengthMPa,
-    minSafetyFactor: roundNum(solved.minSafetyFactor, 4),
+    minSafetyFactor: finiteMinSafetyFactor,
     targetSafetyFactor: roundNum(targetSafetyFactor, 4),
     maxDisplacementMM: roundNum(solved.maxDisplacementMM, 6),
     strainEnergyNMM: roundNum(solved.strainEnergyNMM, 6),
@@ -442,11 +490,13 @@ export function analyzeFeaForDoc(doc: StudioDoc, input: AnalyzeFeaInput = {}): A
       status: safetyStatus === 'pass' ? 'PASS' : safetyStatus === 'fail' ? 'FAIL' : 'NOT_RUN',
       gap: safetyStatus === 'unconverged' ? 'cannot_measure' : undefined,
       reason: safetyStatus === 'unconverged' ? 'Mesh refinement sweep did not converge.' : undefined,
-      observation: {
-        metric: 'min_safety_factor',
-        observed: roundNum(solved.minSafetyFactor, 4),
-        expected: roundNum(targetSafetyFactor, 4),
-      },
+      observation: Number.isFinite(resolvedMinSafetyFactor)
+        ? {
+            metric: 'min_safety_factor',
+            observed: finiteMinSafetyFactor,
+            expected: roundNum(targetSafetyFactor, 4),
+          }
+        : undefined,
       doc,
       convergenceSweepRun: !!meshConvergence,
       meshConverged: meshConvergence?.meshConverged,
@@ -1452,7 +1502,7 @@ export interface AnalyzeToleranceReport {
     readonly worstCaseSharePct: number;
   }[];
   readonly targetCpk: number;
-  readonly passed: boolean;
+  readonly passed: boolean | null;
   readonly evidence?: EvidenceReport;
 }
 
@@ -1478,11 +1528,21 @@ export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeTo
     ...(input.monteCarloSamples !== undefined ? { monteCarloSamples: input.monteCarloSamples } : {}),
     ...(input.seed !== undefined ? { seed: input.seed } : {}),
   });
+  const hasSpecLimits =
+    input.spec !== undefined
+    && input.spec !== null
+    && (input.spec.lsl !== undefined || input.spec.usl !== undefined);
   const cap = result.rss.capability;
-  const cpk = cap.cpk;
-  const passed = cpk !== null
-    ? cpk >= targetCpk
-    : cap.passesSpec && result.worstCase.passesSpec !== false;
+  const rawCpk = cap.cpk;
+  const finiteCp = cap.cp !== null && Number.isFinite(cap.cp) ? cap.cp : null;
+  const finiteCpk = rawCpk !== null && Number.isFinite(rawCpk) ? rawCpk : null;
+  const worstCasePassesSpec: boolean | null = hasSpecLimits ? result.worstCase.passesSpec : null;
+  const rssPassesSpec: boolean | null = hasSpecLimits ? cap.passesSpec : null;
+  const passed: boolean | null = !hasSpecLimits
+    ? null
+    : rawCpk !== null
+      ? rawCpk >= targetCpk
+      : cap.passesSpec && worstCasePassesSpec !== false;
 
   const totalWc = result.contributors.reduce((sum, c) => sum + Math.abs(c.worstCaseContribution), 0);
 
@@ -1496,20 +1556,20 @@ export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeTo
       min: roundNum(result.worstCase.min, 6),
       max: roundNum(result.worstCase.max, 6),
       halfBand: roundNum(result.worstCase.halfBand, 6),
-      passesSpec: result.worstCase.passesSpec,
+      passesSpec: worstCasePassesSpec,
     },
     rss: {
       sigma: roundNum(result.rss.sigma, 6),
       threeSigmaHalfBand: roundNum(result.rss.threeSigmaHalfBand, 6),
       min3Sigma: roundNum(result.rss.min3Sigma, 6),
       max3Sigma: roundNum(result.rss.max3Sigma, 6),
-      passesSpec: input.spec ? cap.passesSpec : null,
+      passesSpec: rssPassesSpec,
     },
     capability: {
-      cp: cap.cp !== null ? roundNum(cap.cp, 4) : null,
-      cpk: cpk !== null ? roundNum(cpk, 4) : null,
-      estimatedYieldPct: roundNum(cap.yieldRate * 100, 4),
-      ppmDefect: roundNum(cap.defectRatePPM, 2),
+      cp: hasSpecLimits && finiteCp !== null ? roundNum(finiteCp, 4) : null,
+      cpk: hasSpecLimits && finiteCpk !== null ? roundNum(finiteCpk, 4) : null,
+      estimatedYieldPct: hasSpecLimits ? roundNum(cap.yieldRate * 100, 4) : null,
+      ppmDefect: hasSpecLimits ? roundNum(cap.defectRatePPM, 2) : null,
     },
     contributors: result.contributors.map(c => ({
       id: c.id,
@@ -1522,12 +1582,26 @@ export function analyzeToleranceStackUp(input: AnalyzeToleranceInput): AnalyzeTo
     passed,
     evidence: buildAnalysisEvidenceReport({
       kind: 'tolerance',
-      passed,
-      observation: {
-        metric: cpk !== null ? 'cpk' : 'passes_spec',
-        observed: cpk !== null ? roundNum(cpk, 4) : passed,
-        expected: cpk !== null ? roundNum(targetCpk, 4) : true,
-      },
+      passed: passed === true,
+      status: !hasSpecLimits ? 'NOT_RUN' : (passed ? 'PASS' : 'FAIL'),
+      ...(hasSpecLimits
+        ? {
+            observation: finiteCpk !== null
+              ? {
+                  metric: 'cpk',
+                  observed: roundNum(finiteCpk, 4),
+                  expected: roundNum(targetCpk, 4),
+                }
+              : {
+                  metric: 'passes_spec',
+                  observed: passed === true,
+                  expected: true,
+                },
+          }
+        : {
+            gap: 'not_attempted',
+            reason: 'No specification limits (lsl/usl) provided; spec compliance was not evaluated.',
+          }),
       doc: input.doc,
       specCanonical: input.specCanonical,
     }),

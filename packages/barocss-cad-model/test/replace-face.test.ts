@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { editSavedOffsetFaceCommand } from '../src/app/offsetFaceEdit';
-import { replaceFaceCommand } from '../src/app/replaceFaceCommand';
+import { editSavedReplaceFaceCommand, replaceFaceCommand } from '../src/app/replaceFaceCommand';
 import { offsetFaceCommand } from '../src/app/profileCommands';
 import { brepMassProperties, checkBrep, faceGeometry } from '@barocss/cad';
 import { encodeStudioFile, readStudioFile } from '../src/engine/container';
@@ -767,4 +767,60 @@ test('Replace face admits planar faces on split, offset-face, and delete-face he
   const splitBrep = partBreps(splitBuilt).find(b => b.key === 'b5')?.brep;
   assert.ok(splitBrep && checkBrep(splitBrep, { strict: true }).valid);
   near(brepMassProperties(splitBrep, 1).volume, 30 * 40 * 26);
+});
+
+test('#6707: editSavedReplaceFaceCommand strips consume when switching sheet+consume:true to planar target', async () => {
+  let doc = withNode(emptyDoc(), { kind: 'sketch', profile: 'rectangle', min: [-28, -20], max: [28, 20] });
+  doc = withNode(doc, { kind: 'extrude', sketch: 0, height: 22 });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    points: [[-32, 20], [0, 26], [32, 19]],
+    plane: { origin: [0, -24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+  });
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'polygon',
+    closed: false,
+    points: [[-32, 18], [0, 24], [32, 21]],
+    plane: { origin: [0, 24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+  });
+  doc = withNode(doc, { kind: 'surface-loft', version: 1, sections: [2, 3], smooth: true });
+  const n = Math.hypot(1, 10);
+  doc = withNode(doc, {
+    kind: 'sketch',
+    profile: 'rectangle',
+    min: [-10, -10],
+    max: [10, 10],
+    plane: { origin: [0, 0, 26], normal: [1 / n, 0, 10 / n], xAxis: [10 / n, 0, -1 / n] },
+  });
+  doc = withNode(doc, { kind: 'extrude', sketch: 5, height: 4 });
+  doc = withNode(doc, {
+    kind: 'replace-face',
+    parent: { node: 1, side: 'solid' },
+    faces: ['n1.top'],
+    sheet: { node: 4, side: 'solid' },
+    consume: true,
+    sigs: { 'n1.top': { k: 'plane', p: [0, 0, 22], d: [0, 0, 1], s: 56 * 40, n: 1 } },
+  });
+
+  const st = await stateOf(doc);
+  const donorIdx = st.bodies.findIndex(b => b.ref?.node === 6);
+  const donorBottomIdx = st.bodies[donorIdx].mesh.faces.findIndex(f => f.name === 'n6.bottom');
+  const cmd = editSavedReplaceFaceCommand(doc, 7);
+  assert.ok(cmd);
+  const ctx = { doc, bodies: st.bodies, selection: { faces: [], edges: [], bodies: [] } };
+  const picked = cmd!.onPick!(ctx, {}, { face: { body: donorIdx, face: donorBottomIdx }, edge: null });
+  assert.ok(picked && !('error' in picked), JSON.stringify(picked));
+  const edited = cmd!.build!(ctx, picked);
+  assert.equal(directFaceDocumentProblem(edited), null);
+  const editedNode = edited.nodes[7];
+  assert.equal(editedNode.kind, 'replace-face');
+  assert.equal('consume' in editedNode, false);
+  const ev = await evaluate(edited);
+  assert.ok(ev.ok, ev.ok ? '' : ev.error.detail);
+  const brep = partBreps(edited).find(b => b.key === 'b7')?.brep;
+  assert.ok(brep && checkBrep(brep, { strict: true }).valid);
+  near(brepMassProperties(brep, 1).volume, 56 * 40 * 26);
 });

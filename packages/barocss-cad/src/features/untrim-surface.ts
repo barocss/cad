@@ -6,15 +6,16 @@
 //   `[u0, u1] × [v0, v1]` via exact NURBS iso-curve extraction (handling collapsed poles and periodic seams).
 import { KernelError } from '../core/barocss-error.js';
 import { curveDomain, evaluateCurve, surfaceDomain } from '../core/math.js';
-import { dist, clone3 } from '../core/vec3.js';
+import { dist, clone3, pointInPolygon2D, minDistSqToPolygon2D, type Vec2 } from '../core/vec3.js';
 import { extractSurfaceIsoCurveGeometry } from '../nurbs/surfaces/surface-isocurve.js';
 import { geometryScaleMM, linearToleranceMM } from '../numeric-policy.js';
-import { buildBrep, type Brep, type BrepBuildInput, type BrepFace, type BrepFaceInput, type BrepLoopInput, flipSense, brepMaps, checkBrepStrict, brepOuterLoop } from '../brep/brep-core.js';
+import { buildBrep, type Brep, type BrepBuildInput, type BrepCoedge, type BrepEdge, type BrepFace, type BrepFaceInput, type BrepLoop, type BrepLoopInput, flipSense, brepMaps, checkBrepStrict, brepOuterLoop } from '../brep/brep-core.js';
 import {
+  closestSurfacePointUV,
   normalizeBrepEdgeNames,
   type BrepEdgeInput, type BrepVertexInput,
 } from '../brep/freeform-surface-utils.js';
-import type { Curve, Point } from '../types.js';
+import type { Curve, FacetPatch, Point, Surface } from '../types.js';
 import { appendToMapArray } from '../core/kernel-ssot-utils.js';
 
 export type UntrimSurfaceMode = 'internal' | 'all';
@@ -94,6 +95,90 @@ function curvesCoincide(a: Curve, b: Curve, tol: number): 'forward' | 'reversed'
   return null;
 }
 
+function sameUnderlyingSurface(a: Surface | FacetPatch, b: Surface | FacetPatch, ptTol: number): boolean {
+  if (a.kind !== 'surface' || b.kind !== 'surface') return false;
+  if (a === b) return true;
+  if (a.degreeU !== b.degreeU || a.degreeV !== b.degreeV) return false;
+  if (a.knotsU.length !== b.knotsU.length || a.knotsV.length !== b.knotsV.length) return false;
+  const nU = a.controlPoints.length;
+  if (nU === 0 || b.controlPoints.length !== nU) return false;
+  const nV = a.controlPoints[0].length;
+  if (nV === 0 || b.controlPoints[0]?.length !== nV) return false;
+  const uSpan = Math.max(1, Math.abs(a.knotsU[a.knotsU.length - 1] - a.knotsU[0]));
+  const vSpan = Math.max(1, Math.abs(a.knotsV[a.knotsV.length - 1] - a.knotsV[0]));
+  for (let i = 0; i < a.knotsU.length; i++) {
+    if (Math.abs(a.knotsU[i] - b.knotsU[i]) > 1e-7 * uSpan) return false;
+  }
+  for (let i = 0; i < a.knotsV.length; i++) {
+    if (Math.abs(a.knotsV[i] - b.knotsV[i]) > 1e-7 * vSpan) return false;
+  }
+  for (let i = 0; i < nU; i++) {
+    if (a.controlPoints[i].length !== nV || b.controlPoints[i].length !== nV) return false;
+    for (let j = 0; j < nV; j++) {
+      if (Math.abs(a.weights[i][j] - b.weights[i][j]) > 1e-7) return false;
+      if (dist(a.controlPoints[i][j], b.controlPoints[i][j]) > ptTol) return false;
+    }
+  }
+  return true;
+}
+
+function sampleLoopUV(
+  surface: Surface,
+  lp: BrepLoop,
+  coedgeById: ReadonlyMap<string, BrepCoedge>,
+  edgeById: ReadonlyMap<string, BrepEdge>,
+): Vec2[] {
+  const poly: Vec2[] = [];
+  for (const cid of lp.coedges) {
+    const ce = coedgeById.get(cid);
+    if (!ce) continue;
+    const edge = edgeById.get(ce.edge);
+    if (!edge) continue;
+    const [t0, t1] = curveDomain(edge.curve);
+    const steps = edge.curve.degree <= 1 && edge.curve.controlPoints.length <= 2 ? 2 : 12;
+    const rev = ce.sense === 'reversed';
+    for (let k = 0; k < steps; k++) {
+      const f = k / steps;
+      const t = rev ? t1 - (t1 - t0) * f : t0 + (t1 - t0) * f;
+      const uv = closestSurfacePointUV(surface, evaluateCurve(edge.curve, t));
+      poly.push([uv.u, uv.v]);
+    }
+  }
+  return poly;
+}
+
+function isLoopSubsumedByHoleUV(islandUV: readonly Vec2[], holeUV: readonly Vec2[], uvTol: number): boolean {
+  if (islandUV.length < 3 || holeUV.length < 3) return false;
+  const uvTolSq = uvTol * uvTol;
+  let anyStrictlyInside = false;
+  for (let i = 0; i < islandUV.length; i++) {
+    const pt = islandUV[i];
+    const onBnd = minDistSqToPolygon2D(pt, holeUV) <= uvTolSq;
+    if (onBnd) continue;
+    if (!pointInPolygon2D(pt, holeUV)) return false;
+    anyStrictlyInside = true;
+  }
+  if (anyStrictlyInside) return true;
+  // All island vertices sit on the hole boundary (exact cap): test an interior probe point of islandUV.
+  for (let i = 0, j = islandUV.length - 1; i < islandUV.length; j = i++) {
+    const ax = islandUV[j][0], ay = islandUV[j][1];
+    const bx = islandUV[i][0], by = islandUV[i][1];
+    const dx = bx - ax, dy = by - ay;
+    const segLen = Math.hypot(dx, dy);
+    if (segLen <= uvTol * 4) continue;
+    const mx = 0.5 * (ax + bx), my = 0.5 * (ay + by);
+    const nx = -dy / segLen, ny = dx / segLen;
+    const eps = Math.min(segLen * 0.1, Math.max(uvTol * 2, 1e-4));
+    for (const s of [1, -1]) {
+      const probe: Vec2 = [mx + s * eps * nx, my + s * eps * ny];
+      if (pointInPolygon2D(probe, islandUV)) {
+        return pointInPolygon2D(probe, holeUV);
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Restores trimmed surface faces by removing internal hole loops (`mode: 'internal'`)
  * or restoring the full underlying parametric surface domain (`mode: 'all'`).
@@ -144,9 +229,71 @@ export function untrimSurfaceSheet(options: UntrimSurfaceSheetOptions): UntrimSu
   const tol = options.tolerance ?? linearToleranceMM(geometryScaleMM(allPts));
   const weldTol = Math.max(tol * 2, 1e-5);
 
-  const outputSourceFaces: BrepFace[] = isSolid
+  const rawSourceFaces: BrepFace[] = isSolid
     ? src.faces.filter(f => targetFaceIds.has(f.id))
     : [...src.faces];
+
+  // Drop co-surfacial island/fragment faces on the exact same underlying surface that would
+  // overlap a healed hole region (mode='internal') or full-domain restore (mode='all') (#6590).
+  const subsumedIndices = new Set<number>();
+  if (rawSourceFaces.length > 1) {
+    const surfTol = Math.max(weldTol * 10, 1e-4);
+    const outerUVCache = new Map<number, Vec2[]>();
+    const getOuterUV = (idx: number, surf: Surface): Vec2[] => {
+      let cached = outerUVCache.get(idx);
+      if (cached) return cached;
+      const outerLp = rawSourceFaces[idx].loops.map(lid => loopById.get(lid)!).find(lp => lp.kind === 'outer');
+      cached = outerLp ? sampleLoopUV(surf, outerLp, coedgeById, edgeById) : [];
+      outerUVCache.set(idx, cached);
+      return cached;
+    };
+
+    for (let i = 0; i < rawSourceFaces.length; i++) {
+      if (subsumedIndices.has(i)) continue;
+      const f = rawSourceFaces[i];
+      if (!targetFaceIds.has(f.id) || f.surface.kind !== 'surface') continue;
+      const fSurf = f.surface;
+
+      if (mode === 'all') {
+        for (let j = 0; j < rawSourceFaces.length; j++) {
+          if (j === i || subsumedIndices.has(j)) continue;
+          const g = rawSourceFaces[j];
+          if (!sameUnderlyingSurface(fSurf, g.surface, surfTol)) continue;
+          if (!targetFaceIds.has(g.id) || i < j) {
+            subsumedIndices.add(j);
+          }
+        }
+        continue;
+      }
+
+      // mode === 'internal': collect removed inner loops of f only if another face shares fSurf.
+      const innerLoops = f.loops.map(lid => loopById.get(lid)!).filter(lp => lp.kind === 'inner');
+      if (!innerLoops.length) continue;
+      const sameSurfSiblings: number[] = [];
+      for (let j = 0; j < rawSourceFaces.length; j++) {
+        if (j === i || subsumedIndices.has(j)) continue;
+        if (sameUnderlyingSurface(fSurf, rawSourceFaces[j].surface, surfTol)) {
+          sameSurfSiblings.push(j);
+        }
+      }
+      if (!sameSurfSiblings.length) continue;
+
+      const { u: [u0, u1], v: [v0, v1] } = surfaceDomain(fSurf);
+      const uvTol = Math.max(1e-4 * Math.hypot(u1 - u0, v1 - v0), 1e-6);
+      const holePolys = innerLoops.map(lp => sampleLoopUV(fSurf, lp, coedgeById, edgeById));
+
+      for (const j of sameSurfSiblings) {
+        const islandUV = getOuterUV(j, fSurf);
+        if (holePolys.some(holeUV => isLoopSubsumedByHoleUV(islandUV, holeUV, uvTol))) {
+          subsumedIndices.add(j);
+        }
+      }
+    }
+  }
+
+  const outputSourceFaces: BrepFace[] = subsumedIndices.size > 0
+    ? rawSourceFaces.filter((_, idx) => !subsumedIndices.has(idx))
+    : rawSourceFaces;
 
   const vertices: BrepVertexInput[] = [];
   const edges: BrepEdgeInput[] = [];

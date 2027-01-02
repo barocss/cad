@@ -12,6 +12,7 @@ import {
   exportStep,
   exportStepAssembly,
   exportStl,
+  emptyCadPart,
   evaluateCadPart,
   validateBinaryStlMesh,
   validateExportMesh,
@@ -334,4 +335,133 @@ test('validateExportMesh uses 27-neighbor spatial welding across cell boundaries
   assert.equal(disjointBadReport.ok, false);
   assert.equal(disjointBadReport.metrics.globallyInvertedComponentCount, 1);
   assert.equal(disjointBadReport.issues[0].code, 'MESH_INVERTED_NORMALS');
+});
+
+test('#6708: validateBinaryStlMesh validates per-body slices independently via bodyTriangleCounts without hiding real defects', () => {
+  // Two closed cubes [0..10]^3 and [10..20]x[10..20]x[0..10] touching along the shared edge (10,10,0)-(10,10,10).
+  // Global welding sees 4 triangles sharing that edge (non-manifold); per-body validation sees two watertight solids.
+  const c1 = makeUnitCubeMesh(10);
+  const c2Pos = new Float64Array(c1.positions.length);
+  for (let i = 0; i < c1.positions.length; i += 3) {
+    c2Pos[i] = c1.positions[i] + 10;
+    c2Pos[i + 1] = c1.positions[i + 1] + 10;
+    c2Pos[i + 2] = c1.positions[i + 2];
+  }
+  const c2Idx = new Uint32Array(c1.indices.length);
+  for (let i = 0; i < c1.indices.length; i++) c2Idx[i] = 8 + c1.indices[i];
+
+  const mergedStl = encodeBinaryStl(
+    new Float64Array([...c1.positions, ...c2Pos]),
+    new Uint32Array([...c1.indices, ...c2Idx]),
+    'touching-cubes',
+  );
+
+  // Without bodyTriangleCounts, global welding flags the shared touching edge as non-manifold.
+  const globalReport = validateBinaryStlMesh(mergedStl, { policy: 'refuse' });
+  assert.equal(globalReport.ok, false);
+  assert.ok(globalReport.metrics.nonManifoldEdgeCount >= 1);
+  assert.equal(globalReport.issues[0].code, 'MESH_NON_MANIFOLD_EDGES');
+
+  // With bodyTriangleCounts: [12, 12], each body is validated independently and metrics aggregate cleanly.
+  const perBodyReport = validateBinaryStlMesh(mergedStl, { policy: 'refuse', bodyTriangleCounts: [12, 12] });
+  assert.equal(perBodyReport.ok, true);
+  assert.equal(perBodyReport.status, 'passed');
+  assert.equal(perBodyReport.isManifold, true);
+  assert.equal(perBodyReport.isWatertight, true);
+  assert.equal(perBodyReport.metrics.triangleCount, 24);
+  assert.equal(perBodyReport.metrics.componentCount, 2);
+  assert.equal(perBodyReport.metrics.nonManifoldEdgeCount, 0);
+  assert.equal(perBodyReport.metrics.openBoundaryEdgeCount, 0);
+  assert.ok(Math.abs((perBodyReport.metrics.signedVolume ?? 0) - 2000) < 1e-3);
+
+  // A real open hole inside body 2 MUST still fail MESH_OPEN_BOUNDARY_EDGES even with bodyTriangleCounts.
+  const openMergedStl = encodeBinaryStl(
+    new Float64Array([...c1.positions, ...c2Pos]),
+    new Uint32Array([...c1.indices, ...c2Idx.slice(0, 33)]),
+    'one-good-one-open',
+  );
+  const openBodyReport = validateBinaryStlMesh(openMergedStl, { policy: 'refuse', bodyTriangleCounts: [12, 11] });
+  assert.equal(openBodyReport.ok, false);
+  assert.equal(openBodyReport.isWatertight, false);
+  assert.equal(openBodyReport.metrics.openBoundaryEdgeCount, 3);
+  assert.equal(openBodyReport.issues[0].code, 'MESH_OPEN_BOUNDARY_EDGES');
+
+  // A globally inverted body 2 MUST still fail MESH_INVERTED_NORMALS with bodyTriangleCounts.
+  const invIdx = new Uint32Array(c2Idx.length);
+  for (let t = 0; t < c2Idx.length; t += 3) {
+    invIdx[t] = c2Idx[t];
+    invIdx[t + 1] = c2Idx[t + 2];
+    invIdx[t + 2] = c2Idx[t + 1];
+  }
+  const invMergedStl = encodeBinaryStl(
+    new Float64Array([...c1.positions, ...c2Pos]),
+    new Uint32Array([...c1.indices, ...invIdx]),
+    'one-good-one-inverted',
+  );
+  const invBodyReport = validateBinaryStlMesh(invMergedStl, { policy: 'refuse', bodyTriangleCounts: [12, 12] });
+  assert.equal(invBodyReport.ok, false);
+  assert.equal(invBodyReport.metrics.globallyInvertedComponentCount, 1);
+  assert.equal(invBodyReport.issues[0].code, 'MESH_INVERTED_NORMALS');
+
+  // Invalid bodyTriangleCounts inputs are rejected cleanly as MESH_INVALID_FORMAT.
+  for (const badCounts of [[], [0, 24], [-1, 25], [12.5, 11.5], [Number.NaN, 12], [10, 10]]) {
+    const bad = validateBinaryStlMesh(mergedStl, { policy: 'refuse', bodyTriangleCounts: badCounts });
+    assert.equal(bad.ok, false, `expected invalid bodyTriangleCounts ${JSON.stringify(badCounts)} to fail`);
+    assert.equal(bad.issues[0].code, 'MESH_INVALID_FORMAT');
+  }
+});
+
+test('#6707: cadPart replace-face consume=true consumes the tool sheet so only the watertight solid remains', () => {
+  const makeDoc = (consume) => ({
+    ...emptyCadPart(),
+    features: [
+      { id: 'sk_box', kind: 'sketch', profile: 'rectangle', min: [-28, -20], max: [28, 20] },
+      { id: 'blk', kind: 'extrude', sketch: 'sk_box', height: 22 },
+      {
+        id: 'sk_s0',
+        kind: 'sketch',
+        profile: 'polygon',
+        closed: false,
+        points: [[-32, 20], [0, 26], [32, 19]],
+        plane: { origin: [0, -24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      },
+      {
+        id: 'sk_s1',
+        kind: 'sketch',
+        profile: 'polygon',
+        closed: false,
+        points: [[-32, 18], [0, 24], [32, 21]],
+        plane: { origin: [0, 24, 0], normal: [0, -1, 0], xAxis: [1, 0, 0] },
+      },
+      { id: 'cap', kind: 'surface-loft', sections: ['sk_s0', 'sk_s1'], smooth: true },
+      {
+        id: 'rep',
+        kind: 'replace-face',
+        target: 'blk',
+        face: 'blk.top',
+        sheet: 'cap',
+        ...(consume !== undefined ? { consume } : {}),
+      },
+    ],
+  });
+
+  // consume: true consumes cap -> 1 watertight solid output
+  const snapConsumed = evaluateCadPart(makeDoc(true));
+  assert.equal(snapConsumed.outputs.length, 1);
+  assert.equal(snapConsumed.outputs[0].id, 'rep');
+  assert.equal(snapConsumed.outputs[0].brep.bodies[0].kind, 'solid');
+  const stlConsumed = exportStl(snapConsumed.outputs[0]);
+  const valConsumed = validateBinaryStlMesh(stlConsumed, { policy: 'refuse' });
+  assert.equal(valConsumed.ok, true);
+  assert.equal(valConsumed.isWatertight, true);
+  assert.equal(valConsumed.metrics.openBoundaryEdgeCount, 0);
+
+  // consume: false (and omitted default) keeps the sheet output active for backwards compatibility
+  const snapKept = evaluateCadPart(makeDoc(false));
+  assert.equal(snapKept.outputs.length, 2);
+  const snapDefault = evaluateCadPart(makeDoc(undefined));
+  assert.equal(snapDefault.outputs.length, 2);
+
+  // Non-boolean consume value is rejected cleanly
+  assert.throws(() => evaluateCadPart(makeDoc('yes')), /consume must be a boolean/i);
 });
