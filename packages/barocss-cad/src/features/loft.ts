@@ -83,6 +83,10 @@ export interface LoftInput {
   readonly sideTags?: readonly string[];
   /** Optional segment tags per hole loop of section 0 when sections contain inner holes. */
   readonly holeTags?: readonly (readonly string[])[];
+  /** Optional analytic start-cap tangency constraint ('free' | 'normal-to-profile', #6681). */
+  readonly startContinuity?: 'free' | 'normal-to-profile';
+  /** Optional analytic end-cap tangency constraint ('free' | 'normal-to-profile', #6681). */
+  readonly endContinuity?: 'free' | 'normal-to-profile';
 }
 
 const startOf = (q: Piece): XY => q.kind === 'line' ? q.a : q.kind === 'conic' ? q.p[0] : [q.c[0] + q.r * Math.cos(q.t0), q.c[1] + q.r * Math.sin(q.t0)];
@@ -386,6 +390,16 @@ function trySampleGuideRail(raw: unknown, curveId: string): Point[] | null {
 }
 
 export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: number) => MassProperties } {
+  if (input.startContinuity !== undefined && input.startContinuity !== 'free' && input.startContinuity !== 'normal-to-profile') {
+    brepInput(`loft: invalid startContinuity "${String(input.startContinuity)}"`);
+  }
+  if (input.endContinuity !== undefined && input.endContinuity !== 'free' && input.endContinuity !== 'normal-to-profile') {
+    brepInput(`loft: invalid endContinuity "${String(input.endContinuity)}"`);
+  }
+  const hasNormalEnd = input.startContinuity === 'normal-to-profile' || input.endContinuity === 'normal-to-profile';
+  if (hasNormalEnd && (input.guide !== undefined || input.guides !== undefined)) {
+    brepInput('loft: startContinuity/endContinuity cannot be combined with guide curves');
+  }
   if (input.guide !== undefined) {
     const pts = trySampleGuideRail(input.guide, '_loft_guide');
     if (pts) assertNoSelfIntersectingRailPoints(pts, 'loft guide rail', false);
@@ -401,6 +415,9 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
     if (sampledRails.length >= 2) assertNoCrossingGuideRails(sampledRails, 'loft guide rails');
   }
   const hasFrames = input.sections.some(s => s.frame !== undefined);
+  if (hasNormalEnd && hasFrames) {
+    brepInput('loft: startContinuity/endContinuity require parallel z-stacked sections');
+  }
   const allZ = !hasFrames && input.sections.every(s => typeof s.z === 'number');
   const zPath = allZ && !input.sections.some(s => !Array.isArray(s.profile));
   const hasHoles = input.sections.some(s => 'holes' in s && Boolean(s.holes?.length));
@@ -450,6 +467,8 @@ export function loftSolid(input: LoftInput): { brep: Brep; mass: (density: numbe
           name: rIdx === 0 ? input.name : `${input.name}.island${rIdx}`,
           sections: subSections,
           ...(input.smooth !== undefined ? { smooth: input.smooth } : {}),
+          ...(input.startContinuity !== undefined ? { startContinuity: input.startContinuity } : {}),
+          ...(input.endContinuity !== undefined ? { endContinuity: input.endContinuity } : {}),
           ...(subSideTags ? { sideTags: subSideTags } : {}),
           ...(subHoleTags ? { holeTags: subHoleTags } : {}),
         });
@@ -507,6 +526,7 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   const fail = (detail: string, code: 'INPUT' | 'GEOMETRY' = 'INPUT'): never => { throw new BrepError(code, `loft: ${detail}`); };
   const S = input.sections as readonly { readonly profile: readonly ProfileSegmentInput[]; readonly holes?: readonly (readonly ProfileSegmentInput[])[]; readonly z: number }[];
   if (S.length < 2) fail('needs at least two sections');
+  for (let k = 0; k < S.length; k++) if (!isFiniteNum(S[k].z)) fail(`section ${k} height must be finite`);
   for (let k = 1; k < S.length; k++) if (!(S[k].z > S[k - 1].z)) fail(`section ${k} must lie above section ${k - 1}`);
 
   const holeCount = S[0].holes?.length ?? 0;
@@ -520,13 +540,14 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
   const outerPreSections = loops.map(loop => loopToPieces(loop));
   const nOuterRaw = Math.max(...outerPreSections.map(p => p.length));
   const uniformStations = Array.from({ length: K + 1 }, (_, i) => i / K);
+  const hasNormalEnd = input.startContinuity === 'normal-to-profile' || input.endContinuity === 'normal-to-profile';
   // A proved polygon Screw owns the authored corner order. Nearest cyclic matching can reverse
   // its winding once a polygon's half-sector is smaller than an admitted 30-degree station step.
-  const authoredScrew = holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && nOuterRaw >= 4
+  const authoredScrew = !hasNormalEnd && holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && nOuterRaw >= 4
     && outerPreSections.every(row => row.length === nOuterRaw && row.every(piece => piece.kind === 'line'))
     ? fitConvexPolygonScrew(outerPreSections.map(row => row.map(startOf)), z, uniformStations) : null;
   let authoredLineArc: ReturnType<typeof fitLineArcScrew> = null;
-  if (holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && K >= 6 && K <= 24) {
+  if (!hasNormalEnd && holeCount === 0 && input.smooth && !guideFactory && !nurbsGuide && K >= 6 && K <= 24) {
     if (loops[0].segments.length === 2 && loops[0].segments.filter(segment => segment.kind === 'line').length === 1) {
       const rows = outerPreSections.map(row => row.map((_, i) => pieceBezier(row, i)));
       authoredLineArc = fitLineArcScrew(loops, rows, z, uniformStations) ?? fitLineArcTurn(loops, rows, z, uniformStations);
@@ -631,8 +652,14 @@ function legacyLoft(input: LoftInput, guideFactory?: LoftGuideFactory, nurbsGuid
     }),
   ];
 
-  if (input.smooth && K >= 2) {
-    return smoothLoft(loopBuilds, z, id, nm, authoredScrew, authoredLineArc);
+  if ((input.smooth && K >= 2) || (hasNormalEnd && K >= 1)) {
+    return smoothLoft(
+      loopBuilds, z, id, nm,
+      authoredScrew,
+      authoredLineArc,
+      input.startContinuity,
+      input.endContinuity,
+    );
   }
 
   const vertices: { id: string; point: Point }[] = [];
@@ -842,32 +869,45 @@ function taggedSides(src0: readonly number[], tags: readonly string[] | undefine
 }
 function smoothLoft(loopBuilds: readonly LoftLoopBuild[], z: number[], id: string, nm: string,
   authoredScrew: ReturnType<typeof fitConvexPolygonScrew> = null,
-  authoredLineArc: ReturnType<typeof fitLineArcScrew> = null): { brep: Brep; mass: (density: number) => MassProperties } {
+  authoredLineArc: ReturnType<typeof fitLineArcScrew> = null,
+  startContinuity?: 'free' | 'normal-to-profile',
+  endContinuity?: 'free' | 'normal-to-profile'): { brep: Brep; mass: (density: number) => MassProperties } {
   const outer = loopBuilds[0], rows = outer.rows, tagged = outer.tagged, hasHoles = loopBuilds.length > 1;
+  const hasNormalEnd = startContinuity === 'normal-to-profile' || endContinuity === 'normal-to-profile';
   const K = rows.length - 1, n = rows[0].length, v = z.map(x => (x - z[0]) / (z[K] - z[0]));
-  if (!hasHoles && authoredLineArc) {
+  if (!hasNormalEnd && !hasHoles && authoredLineArc) {
     const caps = rows.slice();
     caps[0] = authoredLineArc.caps[0];
     caps[K] = authoredLineArc.caps[1];
     const brep = smoothLoftBoundary([{ holeIndex: -1, rows: caps, tagged }], z, id, nm, [authoredLineArc.nets], authoredLineArc.knots, n === 2);
     return { brep, mass: density => brepMassProperties(brep, density) };
   }
-  let fit = hasHoles ? null : authoredScrew;
-  if (!hasHoles && !fit && K >= 6 && K <= 24 && (n === 3 || n === 4) && rows.every(row => row.every(piece => piece.p.length === 2))) {
+  let fit = (hasNormalEnd || hasHoles) ? null : authoredScrew;
+  if (!hasNormalEnd && !hasHoles && !fit && K >= 6 && K <= 24 && (n === 3 || n === 4) && rows.every(row => row.every(piece => piece.p.length === 2))) {
     const corners = rows.map(row => row.map(piece => piece.p[0]));
     const uniformV = Array.from({ length: K + 1 }, (_, i) => i / K);
     fit = n === 3 ? fitTriangularTurn(corners, z, uniformV) ?? fitTriangularScrew(corners, z, uniformV)
       : fitRectangularTurn(corners, z, uniformV) ?? fitRectangularScrew(corners, z, uniformV);
   }
-  if (!hasHoles && fit) {
+  if (!hasNormalEnd && !hasHoles && fit) {
     const rails = fit.rails.map(rail => rail.map(([x, y, zz]): H => [x, y, zz, 1]));
     const nets = rails.map((rail, i) => [rail, rails[(i + 1) % n]]);
     const brep = smoothLoftBoundary([outer], z, id, nm, [nets], fit.knots);
     return { brep, mass: density => brepMassProperties(brep, density) };
   }
   const hom = (p: XY, zz: number, w: number): H => [p[0] * w, p[1] * w, zz * w, w];
+  const totalHeight = z[K] - z[0];
   const spline = (pts: H[]): H[] => {
-    const T = pts.map((_, k) => { const a = Math.max(0, k - 1), b = Math.min(K, k + 1); return pts[b].map((x, c) => (x - pts[a][c]) / (v[b] - v[a])) as H; });
+    const T = pts.map((_, k) => {
+      if (k === 0 && startContinuity === 'normal-to-profile') {
+        return [0, 0, pts[0][3] * totalHeight, 0] as H;
+      }
+      if (k === K && endContinuity === 'normal-to-profile') {
+        return [0, 0, pts[K][3] * totalHeight, 0] as H;
+      }
+      const a = Math.max(0, k - 1), b = Math.min(K, k + 1);
+      return pts[b].map((x, c) => (x - pts[a][c]) / (v[b] - v[a])) as H;
+    });
     const out: H[] = [pts[0]];
     for (let k = 0; k < K; k++) { const d = (v[k + 1] - v[k]) / 3; out.push(pts[k].map((x, c) => x + T[k][c] * d) as H, pts[k + 1].map((x, c) => x - T[k + 1][c] * d) as H, pts[k + 1]); }
     return out;

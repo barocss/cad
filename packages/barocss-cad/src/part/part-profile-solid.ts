@@ -27,8 +27,7 @@ import {
 import { validateCurve, makeCurve } from '../core/math.js';
 import { transformBrep } from '../brep/brep-transform.js';
 import { loftSolid, type LoftInput, type LoftSectionFrame, type LoftSectionInput } from '../features/loft.js';
-import { productionLoftSolid } from '../features/production-loft-sweep.js';
-import { brepMassProperties, type MassProperties } from '../brep/solid-mass.js';
+import type { MassProperties } from '../brep/solid-mass.js';
 import { loftGuidesFromFeature, skinLoftSolid } from '../features/skin-loft-solid.js';
 import { sketchToWorldCurves } from '../features/surface-extrude.js';
 import type { XY } from '../brep/curved-arrangement.js';
@@ -766,19 +765,6 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
       });
       if (f.smooth !== undefined && typeof f.smooth !== 'boolean') fail('INPUT', 'smooth must be true or false');
       if (holeCount > 0 && nurbsGuide) fail('CAPABILITY', 'loft sections with holes do not support guide curves yet');
-      if (hasContinuity) {
-        if (holeCount > 0) fail('CAPABILITY', 'loft: startContinuity/endContinuity do not support sections with holes yet');
-        return placed(frame, () => {
-          const { brep } = productionLoftSolid({
-            id: at,
-            name: at,
-            sections: sections.map(({ profile, z }) => ({ profile, z })),
-            ...(startContinuity ? { startCondition: { kind: startContinuity } } : {}),
-            ...(endContinuity ? { endCondition: { kind: endContinuity } } : {}),
-          });
-          return { kind: 'solid', parts: [{ solid: { kind: 'brep', brep }, mass: (density: number) => brepMassProperties(brep, density) }] };
-        });
-      }
       const guide = nurbsGuide ? { guide: guideInFrame(f.guide as Record<string, unknown>, frame) as LoftInput['guide'] } : {};
       return placed(frame, () => {
         const { brep, mass } = loftSolid({
@@ -786,6 +772,8 @@ export function profileSolidOperation(f: CadPartFeature & Record<string, unknown
           name: at,
           sections: sections.map(({ profile, holes, z }) => ({ profile, ...(holes ? { holes } : {}), z })),
           smooth: f.smooth === true,
+          ...(startContinuity ? { startContinuity } : {}),
+          ...(endContinuity ? { endContinuity } : {}),
           ...guide,
           ...(sections[0].tags ? {
             sideTags: sections[0].tags.outer,

@@ -623,15 +623,20 @@ export function collectBrepCylinderGroups(brep: Brep, body: SliceBody): BrepCyli
   for (const [base, info] of byBase) {
     let meshName = base;
     let area = 0;
+    let matchCount = 0;
     for (const mf of meshFaces) {
       if (!mf.name) continue;
       const mfBase = mf.name.replace(/#\d+$/, '');
       const parts = mf.name.split('+').map((p) => p.replace(/#\d+$/, ''));
       const nativeHit = mf.nativeFaces?.some((nf) => nf.name?.replace(/#\d+$/, '') === base) ?? false;
       if (mfBase === base || parts.includes(base) || nativeHit) {
-        if (area === 0) meshName = mf.name;
+        if (matchCount === 0) meshName = mf.name;
+        matchCount++;
         area += mf.area ?? 0;
       }
+    }
+    if (matchCount > 1 && meshName.includes('#')) {
+      meshName = base;
     }
     out.push({ name: meshName, base, outward: info.outward, radius: info.radius, area });
   }
@@ -748,8 +753,11 @@ export function resolveCurvedFaceOnBody(
 
   if (!requireCurved) return resolveFallbackFace(body, rawToken, targetId, construct);
   const curvedFaces = body.mesh.faces.filter((f) => f.kind === 'curved' && Boolean(f.name));
-  const exact = curvedFaces.find((f) => f.name === cleaned) ?? curvedFaces.find((f) => f.name?.replace(/#\d+$/, '') === cleaned);
+  const exact = curvedFaces.find((f) => f.name === cleaned);
   if (exact?.name) return exact.name;
+  const baseMatches = curvedFaces.filter((f) => f.name?.replace(/#\d+$/, '') === cleaned);
+  if (baseMatches.length === 1) return baseMatches[0].name!;
+  if (baseMatches.length > 1) return cleaned;
   const reqSuffix = cleaned.replace(/\bn\d+\./g, '');
   const reqBase = reqSuffix.replace(/#\d+$/, '');
   const matches = curvedFaces.filter((f) => {
@@ -757,6 +765,6 @@ export function resolveCurvedFaceOnBody(
     return s === reqSuffix || s.replace(/#\d+$/, '') === reqBase;
   });
   const uniqueBases = new Set(matches.map((f) => f.name!.replace(/#\d+$/, '')));
-  if (uniqueBases.size === 1) return matches[0].name!;
+  if (uniqueBases.size === 1) return matches.length > 1 ? [...uniqueBases][0] : matches[0].name!;
   throw new Error(`${construct} could not find curved face "${cleaned}" on "${targetId}"`);
 }

@@ -225,3 +225,108 @@ test('face thread: hollow tubes & eccentric-bore shafts preserve inner bore with
     { id: 'th', kind: 'face-thread', target: 'eb_bad', face: 'sh.side0', pitch: 1.75, length: 12 },
   ], 'GEOMETRY', /\[THREAD_WALL_BREAKTHROUGH\]/);
 });
+
+test('face thread: coaxial bands split by face-knurl resolve global startOffset, both ends, cosmetic/modeled, X-axis SE(3), and longest-band refusal (#6684)', () => {
+  const knurledZ = (end = '-') => [
+    ...shaft(10, 26),
+    { id: 'kn', kind: 'face-knurl', target: 'sh', face: 'sh.side0', pattern: 'diamond', mode: 'raised', count: 24, depth: 0.25, length: 10, startOffset: 1, end },
+  ];
+
+  // 1. end='-', knurl at Z=[1,11] leaves bands [0,1] (L=1) and [11,26] (L=15).
+  // Thread startOffset=13 length=12 lands at exact Z=[13,25] in BOTH cosmetic and modeled modes.
+  for (const mode of ['cosmetic', 'modeled']) {
+    const o = out([
+      ...knurledZ('-'),
+      { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode, pitch: 1.5, end: '-', startOffset: 13, length: 12 },
+    ], 'th');
+    valid(o);
+    if (mode === 'cosmetic') {
+      assert.ok(Array.isArray(o.cosmeticThreads) && o.cosmeticThreads.length === 1, 'cosmetic: expected 1 cosmetic thread metadata entry');
+      const ct = o.cosmeticThreads[0];
+      assert.ok(Math.abs(ct.tStart - 13) <= 1e-4 && Math.abs(ct.tEnd - 25) <= 1e-4, `cosmetic end='-' Z span [${ct.tStart}, ${ct.tEnd}] expected [13, 25]`);
+      assert.ok(Math.abs(ct.effectiveDepthMM - 12) <= 1e-4, `cosmetic depth ${ct.effectiveDepthMM} expected 12`);
+    } else {
+      const threadFaces = o.brep.faces.filter(f => /^th\.thread#/.test(f.name));
+      assert.ok(threadFaces.length >= 1, 'modeled: expected thread faces on upper band');
+      const vById = new Map(o.brep.vertices.map(v => [v.id, v.point]));
+      const loopById = new Map(o.brep.loops.map(l => [l.id, l]));
+      const coedgeById = new Map(o.brep.coedges.map(c => [c.id, c]));
+      const edgeById = new Map(o.brep.edges.map(e => [e.id, e]));
+      const zs = [];
+      for (const f of threadFaces) {
+        for (const lid of f.loops) {
+          for (const cid of loopById.get(lid).coedges) {
+            for (const vid of edgeById.get(coedgeById.get(cid).edge).vertices) zs.push(vById.get(vid)[2]);
+          }
+        }
+      }
+      const zMin = Math.min(...zs), zMax = Math.max(...zs);
+      assert.ok(zMin >= 13 - 1e-4 && zMax <= 25 + 1e-4 && zMax - zMin >= 8.5, `modeled end='-' Z span [${zMin}, ${zMax}] expected inside [13, 25]`);
+    }
+  }
+
+  // 2. Symmetric end='+', knurl at Z=[15,25] leaves bands [0,15] and [25,26]; startOffset=13 len=12 lands at Z=[1,13].
+  const topKnurlCos = out([
+    ...knurledZ('+'),
+    { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '+', startOffset: 13, length: 12 },
+  ], 'th');
+  valid(topKnurlCos);
+  assert.ok(Array.isArray(topKnurlCos.cosmeticThreads) && topKnurlCos.cosmeticThreads.length === 1);
+  const topCt = topKnurlCos.cosmeticThreads[0];
+  assert.ok(Math.abs(topCt.tStart - 1) <= 1e-4 && Math.abs(topCt.tEnd - 13) <= 1e-4, `end='+' Z span [${topCt.tStart}, ${topCt.tEnd}] expected [1, 13]`);
+
+  // 3. SE(3) X-axis rotated shaft parity
+  const xShaft = [
+    { id: 'c', kind: 'sketch', profile: 'circle', plane: { origin: [0, 0, 0], normal: [1, 0, 0], xAxis: [0, 1, 0] }, center: [0, 0], radius: 10 },
+    { id: 'sh', kind: 'extrude', sketch: 'c', height: 26 },
+    { id: 'kn', kind: 'face-knurl', target: 'sh', face: 'sh.side0', pattern: 'diamond', mode: 'raised', count: 24, depth: 0.25, length: 10, startOffset: 1, end: '-' },
+    { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 13, length: 12 },
+  ];
+  const xOut = out(xShaft, 'th');
+  valid(xOut);
+  const zRefVol = volume([...knurledZ('-'), { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 13, length: 12 }], 'th');
+  near(massPropertiesOf(xOut).volume, zRefVol, 'X-axis rotated knurl+thread volume invariance');
+
+  // 4. startOffset=0 skips 1 mm skirt onto 15 mm band; oversized length=20 refuses citing real longest band (15 mm, not 1 mm)
+  const zeroOff = out([...knurledZ('-'), { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 0, length: 10 }], 'th');
+  valid(zeroOff);
+  refused([...knurledZ('-'), { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 0, length: 20 }], 'PARAMETER', /\[FACE_THREAD_SIZE\].*longer than the face \(15\)/);
+  // Explicit subface #1 evaluates directly without jumping bands (half-cylinder is not whole-round)
+  refused([...knurledZ('-'), { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0#1', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 0, length: 10 }], 'CAPABILITY', /\[FACE_THREAD_FACE\].*not a whole round face/);
+
+  // 5. Critic P1 regressions: startOffset > 0 MUST NEVER silently teleport across a knurled/split gap,
+  // and band overshoot from a valid anchor inside a band must refuse with [FACE_THREAD_SIZE] (not [THREAD_START_OFFSET]).
+  const midKnurl40 = [
+    ...shaft(10, 40),
+    { id: 'kn', kind: 'face-knurl', target: 'sh', face: 'sh.side0', pattern: 'diamond', mode: 'raised', count: 24, depth: 0.25, length: 10, startOffset: 10, end: '-' },
+  ]; // bands [0, 10] and [20, 40], knurl [10, 20]
+  // B2a: startOffset=12 lands inside knurl [10, 20] -> refuse [THREAD_START_OFFSET] (never teleport to [32, 38])
+  refused([...midKnurl40, { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 12, length: 6 }], 'PARAMETER', /\[THREAD_START_OFFSET\]/);
+  // B2f: want=null (omitted length) with startOffset=12 inside knurl -> refuse [THREAD_START_OFFSET]
+  refused([...midKnurl40, { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 12 }], 'PARAMETER', /\[THREAD_START_OFFSET\]/);
+  // B2b: startOffset=5 inside [0, 10] with length=10 crosses into knurl [10, 20] -> refuse [FACE_THREAD_SIZE] (never teleport to [25, 35])
+  refused([...midKnurl40, { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 5, length: 10 }], 'PARAMETER', /\[FACE_THREAD_SIZE\]/);
+  // B2c: startOffset=2 inside [1, 11] knurl on 26 mm shaft -> refuse [THREAD_START_OFFSET] (never teleport +11 mm to [13, 25])
+  refused([...knurledZ('-'), { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 2, length: 12 }], 'PARAMETER', /\[THREAD_START_OFFSET\]/);
+  // B2e: end='+' startOffset=12 lands inside knurl [20, 30] -> refuse [THREAD_START_OFFSET] (never teleport to [2, 8])
+  const topMidKnurl40 = [
+    ...shaft(10, 40),
+    { id: 'kn', kind: 'face-knurl', target: 'sh', face: 'sh.side0', pattern: 'diamond', mode: 'raised', count: 24, depth: 0.25, length: 10, startOffset: 10, end: '+' },
+  ];
+  refused([...topMidKnurl40, { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '+', startOffset: 12, length: 6 }], 'PARAMETER', /\[THREAD_START_OFFSET\]/);
+  // R1: startOffset=14 inside [11, 26] (12 mm remaining), length=13 overshoots by 1 mm -> [FACE_THREAD_SIZE] citing remaining 12 mm
+  refused([...knurledZ('-'), { id: 'th', kind: 'face-thread', target: 'kn', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 14, length: 13 }], 'PARAMETER', /\[FACE_THREAD_SIZE\].*12/);
+
+  // 6. Three coaxial bands [0, 2], [12, 22], [32, 40]: global startOffset selects middle and top bands accurately
+  const threeBands = [
+    ...shaft(10, 40),
+    { id: 'kn1', kind: 'face-knurl', target: 'sh', face: 'sh.side0', pattern: 'diamond', mode: 'raised', count: 24, depth: 0.25, length: 10, startOffset: 2, end: '-' },
+    { id: 'kn2', kind: 'face-knurl', target: 'kn1', face: 'sh.side0', pattern: 'diamond', mode: 'raised', count: 24, depth: 0.25, length: 10, startOffset: 8, end: '+' },
+  ];
+  const midBandOut = out([...threeBands, { id: 'th', kind: 'face-thread', target: 'kn2', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 13, length: 7 }], 'th');
+  valid(midBandOut);
+  assert.ok(Math.abs(midBandOut.cosmeticThreads[0].tStart - 13) <= 1e-4 && Math.abs(midBandOut.cosmeticThreads[0].tEnd - 20) <= 1e-4);
+  const topBandOut = out([...threeBands, { id: 'th', kind: 'face-thread', target: 'kn2', face: 'sh.side0', mode: 'cosmetic', pitch: 1.5, end: '-', startOffset: 33, length: 6 }], 'th');
+  valid(topBandOut);
+  assert.ok(Math.abs(topBandOut.cosmeticThreads[0].tStart - 33) <= 1e-4 && Math.abs(topBandOut.cosmeticThreads[0].tEnd - 39) <= 1e-4);
+});

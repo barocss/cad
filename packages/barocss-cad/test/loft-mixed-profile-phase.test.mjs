@@ -483,3 +483,222 @@ test('#6221: 6->12->8 / 6->8->6 / 4->6->4, concave kidney-bean (10->10->8) splin
   const shFlVol = brepMassProperties(shFilleted, 1).volume;
   assert.ok(shFlVol > 0 && shFlVol < shVol - 5);
 });
+
+test('#6681: analytic NURBS startContinuity/endContinuity (normal-to-profile) achieves exact G1 tangency, closed-form frustum volumes, holes/islands, L/U/CW/slender/tilted frames, and non-finite refusals', async () => {
+  const {
+    makeCwPolygon2D,
+    makeLShapePolygon2D,
+    makeSlenderRect2D,
+    makeUShapePolygon2D,
+  } = await import('./helpers/adversarial-fixtures.mjs');
+  const polySegs = pts => pts.map(p => ({ kind: 'line', start: p }));
+  const scalePoly = (pts, s) => pts.map(([x, y]) => [x * s, y * s]);
+  const evalUnitSv = (face, u, v) => {
+    const { dv } = evaluateSurfaceD1(face.surface, u, v);
+    const l = Math.hypot(dv[0], dv[1], dv[2]);
+    assert.ok(l > 1e-9, `degenerate Sv on ${face.name}`);
+    return [dv[0] / l, dv[1] / l, dv[2] / l];
+  };
+  const evalSignedNormal = (face, u, v) => {
+    const { du, dv } = evaluateSurfaceD1(face.surface, u, v);
+    const nx = du[1] * dv[2] - du[2] * dv[1];
+    const ny = du[2] * dv[0] - du[0] * dv[2];
+    const nz = du[0] * dv[1] - du[1] * dv[0];
+    const l = Math.hypot(nx, ny, nz);
+    const s = face.sense === 'reversed' ? -1 : 1;
+    return [s * nx / l, s * ny / l, s * nz / l];
+  };
+  const assertBoundaryG1Normal = (brep, expectedDir, checkStart, checkEnd, label) => {
+    const sides = brep.faces.filter(f => !f.name?.endsWith('.bottom') && !f.name?.endsWith('.top'));
+    assert.ok(sides.length >= 2, `${label}: expected >= 2 side faces`);
+    for (const f of sides) {
+      assert.equal(f.surface.kind, 'surface', `${label}: ${f.name} must be analytic NURBS`);
+      assert.equal(f.surface.degreeV, 3, `${label}: ${f.name} must be cubic in v`);
+      const dom = surfaceDomain(f.surface);
+      for (const frac of [0.1, 0.5, 0.9]) {
+        const u = dom.u[0] + (dom.u[1] - dom.u[0]) * frac;
+        if (checkStart) {
+          const sv = evalUnitSv(f, u, dom.v[0]);
+          const dot = sv[0] * expectedDir[0] + sv[1] * expectedDir[1] + sv[2] * expectedDir[2];
+          assert.ok(dot >= 1 - 1e-10, `${label} start G1 signed dot=${dot} on ${f.name}`);
+        }
+        if (checkEnd) {
+          const sv = evalUnitSv(f, u, dom.v[1]);
+          const dot = sv[0] * expectedDir[0] + sv[1] * expectedDir[1] + sv[2] * expectedDir[2];
+          assert.ok(dot >= 1 - 1e-10, `${label} end G1 signed dot=${dot} on ${f.name}`);
+        }
+      }
+    }
+  };
+
+  // Pillar 4 & 5: Closed-form frustum volume across ALL 4 (start, end) continuity combinations:
+  // - free|free: linear r(t) = R0 + (R1-R0)*t -> pi*H*(R0^2 + R0*R1 + R1^2)/3
+  // - normal|normal: Hermite r'(0)=0, r'(1)=0 => r(t) = R0 + (R1-R0)*(3t^2 - 2t^3) -> pi*H*(13*R0^2 + 9*R0*R1 + 13*R1^2)/35
+  // - normal|free: Hermite r'(0)=0, r'(1)=R1-R0 => r(t) = R0 + (R1-R0)*(2t^2 - t^3) -> pi*H*(93*R0^2 + 59*R0*R1 + 58*R1^2)/210
+  const R0 = 15, R1 = 8, H = 30;
+  const expectedFrustum = {
+    'free|free': Math.PI * H * (R0 * R0 + R0 * R1 + R1 * R1) / 3,
+    'normal-to-profile|normal-to-profile': Math.PI * H * (13 * R0 * R0 + 9 * R0 * R1 + 13 * R1 * R1) / 35,
+    'normal-to-profile|free': Math.PI * H * (93 * R0 * R0 + 59 * R0 * R1 + 58 * R1 * R1) / 210,
+    'free|normal-to-profile': Math.PI * H * (58 * R0 * R0 + 59 * R0 * R1 + 93 * R1 * R1) / 210,
+  };
+  for (const [startC, endC] of [
+    ['free', 'free'],
+    ['normal-to-profile', 'normal-to-profile'],
+    ['normal-to-profile', 'free'],
+    ['free', 'normal-to-profile'],
+  ]) {
+    const key = `${startC}|${endC}`;
+    const res = loftSolid({
+      id: `fr_${key}`, name: 'fr',
+      sections: [{ profile: circleProfile(R0), z: 0 }, { profile: circleProfile(R1), z: H }],
+      startContinuity: startC,
+      endContinuity: endC,
+    });
+    assert.equal(checkBrep(res.brep, { strict: true }).valid, true, key);
+    assert.equal(res.brep.faces.length, 6, `${key}: circle->circle must have 4 curved sides + 2 caps`);
+    const vol = res.mass(1).volume;
+    const exp = expectedFrustum[key];
+    assert.ok(Math.abs(vol - exp) / exp <= 1e-6, `${key}: vol=${vol} vs closed-form ${exp}`);
+    if (startC === 'normal-to-profile' || endC === 'normal-to-profile') {
+      assertBoundaryG1Normal(res.brep, [0, 0, 1], startC === 'normal-to-profile', endC === 'normal-to-profile', key);
+    }
+    const rtVol = brepMassProperties(importStep(exportStep(res.brep, { name: 'g1_frustum' })), 1).volume;
+    assert.ok(Math.abs(rtVol - vol) / vol <= 1e-6, `${key}: STEP RT mismatch`);
+  }
+
+  // Mixed rational weights (rect w=1 -> circle w=cos(45°)) & 3-section non-uniform closed B-spline (L06 hull)
+  const rectToCirc = loftSolid({
+    id: 'r2c_g1', name: 'r2c',
+    sections: [{ profile: rectProfile(15, 10), z: 0 }, { profile: circleProfile(8), z: 30 }],
+    startContinuity: 'normal-to-profile',
+    endContinuity: 'normal-to-profile',
+  });
+  assert.equal(checkBrep(rectToCirc.brep, { strict: true }).valid, true);
+  assert.equal(rectToCirc.brep.faces.length, 6, 'rect->circle G1 loft must stay 6 exact faces (zero facet explosion)');
+  assertBoundaryG1Normal(rectToCirc.brep, [0, 0, 1], true, true, 'rect->circle');
+
+  const closedQuadBSpline = pts => {
+    const n = pts.length;
+    return Array.from({ length: n }, (_, i) => {
+      const a = pts[(i + n - 1) % n], b = pts[i], c = pts[(i + 1) % n];
+      const p0 = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+      const p2 = [0.5 * (b[0] + c[0]), 0.5 * (b[1] + c[1])];
+      return { kind: 'nurbs', start: p0, degree: 2, knots: [0, 0, 0, 1, 1, 1], controlPoints: [p0, b, p2], weights: [1, 1, 1] };
+    });
+  };
+  const hullRes = loftSolid({
+    id: 'l06_hull', name: 'hull', smooth: true,
+    sections: [
+      { profile: closedQuadBSpline([[-14, 0], [0, -4], [14, 0], [12, 14], [0, 18], [-12, 14]]), z: 0 },
+      { profile: closedQuadBSpline([[-28, -2], [0, -6], [28, -2], [24, 22], [0, 28], [-24, 22]]), z: 45 },
+      { profile: closedQuadBSpline([[-12, 2], [0, 0], [12, 2], [10, 12], [0, 15], [-10, 12]]), z: 110 },
+    ],
+    startContinuity: 'normal-to-profile',
+    endContinuity: 'normal-to-profile',
+  });
+  assert.equal(checkBrep(hullRes.brep, { strict: true }).valid, true);
+  assert.equal(hullRes.brep.faces.length, 8, '6-seg closed spline G1 loft must have 6 NURBS sides + 2 caps (not 1,154 facets)');
+  assertBoundaryG1Normal(hullRes.brep, [0, 0, 1], true, true, 'L06_hull');
+
+  // Pillar 1: Holed sections (outer + inner hole) and nested island multi-shell G1 loft
+  const holed = loftSolid({
+    id: 'holed_g1', name: 'holed',
+    sections: [
+      { profile: rectProfile(20, 15), holes: [circleProfile(6)], z: 0 },
+      { profile: circleProfile(14), holes: [circleProfile(4)], z: 24 },
+    ],
+    startContinuity: 'normal-to-profile',
+    endContinuity: 'normal-to-profile',
+  });
+  assert.equal(checkBrep(holed.brep, { strict: true }).valid, true);
+  assert.equal(holed.brep.shells.length, 1);
+  assertBoundaryG1Normal(holed.brep, [0, 0, 1], true, true, 'holed_g1');
+
+  const island = loftSolid({
+    id: 'island_g1', name: 'island',
+    sections: [
+      { profile: circleProfile(24), holes: [circleProfile(15), circleProfile(6)], z: 0 },
+      { profile: circleProfile(20), holes: [circleProfile(12), circleProfile(4)], z: 20 },
+    ],
+    startContinuity: 'normal-to-profile',
+    endContinuity: 'normal-to-profile',
+  });
+  assert.equal(checkBrep(island.brep, { strict: true }).valid, true);
+  assert.equal(island.brep.bodies.length, 2);
+
+  // Pillar 2: Non-convex L-shape, non-star U-shape, CW winding parity, 10:1 slender rect, and tilted 3D plane
+  const lPts = makeLShapePolygon2D();
+  const lCCW = loftSolid({
+    id: 'l_ccw', name: 'l',
+    sections: [{ profile: polySegs(lPts), z: 0 }, { profile: polySegs(scalePoly(lPts, 0.75)), z: 25 }],
+    startContinuity: 'normal-to-profile', endContinuity: 'normal-to-profile',
+  });
+  const lCW = loftSolid({
+    id: 'l_cw', name: 'l',
+    sections: [{ profile: polySegs(makeCwPolygon2D(lPts)), z: 0 }, { profile: polySegs(makeCwPolygon2D(scalePoly(lPts, 0.75))), z: 25 }],
+    startContinuity: 'normal-to-profile', endContinuity: 'normal-to-profile',
+  });
+  assert.equal(checkBrep(lCCW.brep, { strict: true }).valid, true);
+  assert.equal(checkBrep(lCW.brep, { strict: true }).valid, true);
+  assert.ok(Math.abs(lCCW.mass(1).volume - lCW.mass(1).volume) <= 1e-6, 'CW and CCW L-shape G1 volumes must match');
+  const topCap = lCW.brep.faces.find(f => f.name === 'l.top');
+  const topDom = surfaceDomain(topCap.surface);
+  assert.ok(evalSignedNormal(topCap, (topDom.u[0] + topDom.u[1]) / 2, (topDom.v[0] + topDom.v[1]) / 2)[2] > 1 - 1e-9);
+
+  for (const [label, pts] of [
+    ['u_shape', makeUShapePolygon2D()],
+    ['slender_10_1', makeSlenderRect2D(100, 10)],
+  ]) {
+    const res = loftSolid({
+      id: label, name: label,
+      sections: [{ profile: polySegs(pts), z: 0 }, { profile: polySegs(scalePoly(pts, 0.8)), z: 20 }],
+      startContinuity: 'normal-to-profile', endContinuity: 'normal-to-profile',
+    });
+    assert.equal(checkBrep(res.brep, { strict: true }).valid, true, label);
+    assertBoundaryG1Normal(res.brep, [0, 0, 1], true, true, label);
+  }
+
+  // Tilted 3D plane via evaluateCadPart (normal [3/5, 0, 4/5], xAxis [4/5, 0, -3/5])
+  const tiltedPlane = { origin: [10, -5, 15], normal: [0.6, 0, 0.8], xAxis: [0.8, 0, -0.6] };
+  const tiltedOut = evaluateCadPart({
+    format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+    features: [
+      { id: 'c0', kind: 'sketch', plane: tiltedPlane, profile: 'circle', center: [0, 0], radius: R0 },
+      { id: 'c1', kind: 'sketch', plane: tiltedPlane, profile: 'circle', center: [0, 0], radius: R1 },
+      { id: 'lf', kind: 'loft', sections: [{ sketch: 'c0', z: 0 }, { sketch: 'c1', z: H }], startContinuity: 'normal-to-profile', endContinuity: 'normal-to-profile' },
+    ],
+  }).outputs.at(-1).brep;
+  assert.equal(checkBrep(tiltedOut, { strict: true }).valid, true);
+  assert.ok(Math.abs(brepMassProperties(tiltedOut, 1).volume - expectedFrustum['normal-to-profile|normal-to-profile']) / expectedFrustum['normal-to-profile|normal-to-profile'] <= 1e-6);
+  assertBoundaryG1Normal(tiltedOut, [0.6, 0, 0.8], true, true, 'tilted_3d_plane');
+
+  // Pillar 3: Non-finite/non-increasing heights, makeNonFiniteValues() radii, and invalid continuity options cleanly refused
+  for (const badZ of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 20, 25]) {
+    assert.throws(() => loftSolid({
+      id: 'bad_z', name: 'bad',
+      sections: [{ profile: circleProfile(10), z: badZ }, { profile: circleProfile(8), z: 20 }],
+      startContinuity: 'normal-to-profile',
+    }));
+  }
+  for (const badR of makeNonFiniteValues()) {
+    assert.throws(() => evaluateCadPart({
+      format: 'barocss-cad-part', version: 1, units: 'mm', parameters: {},
+      features: [
+        { id: 'c0', kind: 'sketch', profile: 'circle', center: [0, 0], radius: badR },
+        { id: 'c1', kind: 'sketch', profile: 'circle', center: [0, 0], radius: 8 },
+        { id: 'lf', kind: 'loft', sections: [{ sketch: 'c0', z: 0 }, { sketch: 'c1', z: 20 }], startContinuity: 'normal-to-profile' },
+      ],
+    }));
+  }
+  assert.throws(() => loftSolid({
+    id: 'bad_c', name: 'bad',
+    sections: [{ profile: circleProfile(10), z: 0 }, { profile: circleProfile(8), z: 20 }],
+    startContinuity: 'g2',
+  }), /invalid startContinuity/);
+  assert.throws(() => loftSolid({
+    id: 'bad_ec', name: 'bad',
+    sections: [{ profile: circleProfile(10), z: 0 }, { profile: circleProfile(8), z: 20 }],
+    endContinuity: 'tangent',
+  }), /invalid endContinuity/);
+});
