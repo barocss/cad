@@ -313,3 +313,25 @@ test('#5174 optimizeToleranceAllocation preserves asymmetric midpoints & uniform
   assert.ok(Math.abs(quad.mean - sigX * sigX) < 1e-8, `quad mean=${quad.mean} vs ${sigX * sigX}`);
   assert.ok(Math.abs(quad.rss.sigma - Math.SQRT2 * sigX * sigX) < 1e-8, `quad sigma=${quad.rss.sigma}`);
 });
+
+test('#6614 analyzeToleranceStackUp1D returns worstCase.passesSpec === null when spec limits (lsl/usl) are omitted', () => {
+  const contributors = [
+    { id: 'A', name: 'a', nominal: 100, plusTol: 5, minusTol: 5, sensitivity: 1 },
+  ];
+  const noSpec = analyzeToleranceStackUp1D(contributors, { samples: 0 });
+  assert.equal(noSpec.worstCase.min, 95);
+  assert.equal(noSpec.worstCase.max, 105);
+  assert.equal(noSpec.worstCase.passesSpec, null);
+
+  const emptySpec = analyzeToleranceStackUp1D(contributors, { spec: {}, samples: 0 });
+  assert.equal(emptySpec.worstCase.passesSpec, null);
+
+  const targetOnlySpec = analyzeToleranceStackUp1D(contributors, { spec: { target: 100 }, samples: 0 });
+  assert.equal(targetOnlySpec.worstCase.passesSpec, null);
+
+  const oneSidedPass = analyzeToleranceStackUp1D(contributors, { spec: { lsl: 94 }, samples: 0 });
+  assert.equal(oneSidedPass.worstCase.passesSpec, true);
+
+  const oneSidedFail = analyzeToleranceStackUp1D(contributors, { spec: { usl: 104 }, samples: 0 });
+  assert.equal(oneSidedFail.worstCase.passesSpec, false);
+});
