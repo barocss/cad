@@ -177,11 +177,11 @@ test('Wave 5A surfaces & SubD: aerodynamic loft/extrude/revolve/patch/thicken/ca
   if (closedLoft.ok) {
     assert.equal(checkBrep(partBreps(closedLoft.doc)[0].brep, { strict: true }).valid, true);
   }
-  // Congruent parallel XY rectangles looped back on themselves have zero enclosed signed volume and must be refused (#6581).
+  // Collinear coaxial XY rectangles looped back on themselves have zero enclosed signed volume and must be refused (#6581, #6765).
   const foldedZeroVolLoft = compileBarocad([
     'sketch l1 on xy at=[0, 0, 0]:',
     '  rect w=20 h=10',
-    'sketch l2 on xy at=[0, 15, 15]:',
+    'sketch l2 on xy at=[0, 0, 15]:',
     '  rect w=20 h=10',
     'sketch l3 on xy at=[0, 0, 30]:',
     '  rect w=20 h=10',
