@@ -47,6 +47,10 @@ export type {
 } from './types.js';
 
 export {
+  extractKernelErrorInfo,
+  type KernelErrorInfo,
+} from './compiler/diagnosticGeometryRefusal.js';
+export {
   classifyBarocadError,
   classifyBarocadWarning,
   levenshteinDistance,

@@ -541,7 +541,12 @@ function compileBarocadInternal(
       evalErr = 'Script evaluated to 0 solid bodies';
     }
     kernelErrors.push(evalErr);
-    return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
+    return {
+      ok: false,
+      errors: [evalErr],
+      kernelErrors,
+      diagnostic: classifyBarocadError(evalErr, { source, kernelError: !evalRes.ok ? evalRes.error : undefined }),
+    };
   }
 
   let explodeBodyShifts: ReadonlyMap<string, readonly [number, number, number]> | undefined;
@@ -556,7 +561,12 @@ function compileBarocadInternal(
       if (!evalRes.ok || evalRes.bodies.length === 0) {
         const evalErr = !evalRes.ok ? formatKernelEvalError(evalRes.error) : 'Explode evaluated to 0 solid bodies';
         kernelErrors.push(evalErr);
-        return { ok: false, errors: [evalErr], kernelErrors, diagnostic: classifyBarocadError(evalErr, { source }) };
+        return {
+          ok: false,
+          errors: [evalErr],
+          kernelErrors,
+          diagnostic: classifyBarocadError(evalErr, { source, kernelError: !evalRes.ok ? evalRes.error : undefined }),
+        };
       }
     }
   }

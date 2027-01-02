@@ -1,4 +1,5 @@
 import { matMul3 as mulMat3, buildStrutXAxis, cross3 } from '../sharedHelpers.js';
+import { extractKernelErrorInfo } from './diagnosticGeometryRefusal.js';
 import { suggestClosestIdentifier } from './diagnostics.js';
 import type { DocPlane } from '@barocss/cad-model/doc';
 import {
@@ -157,23 +158,7 @@ export function buildBarocadDownloadFilename(fileName: string): string {
 
 /** Formats a kernel `FriendlyError` or generic error into a concise diagnostic string. */
 export function formatKernelEvalError(rawErr: unknown): string {
-  if (typeof rawErr === 'string' && rawErr.trim()) return rawErr.trim();
-  if (rawErr && typeof rawErr === 'object') {
-    const obj = rawErr as {
-      detail?: unknown;
-      message?: unknown;
-      title?: unknown;
-      feature?: unknown;
-      code?: unknown;
-    };
-    const detail = typeof obj.detail === 'string' && obj.detail.trim() ? obj.detail.trim() : undefined;
-    const message = typeof obj.message === 'string' && obj.message.trim() ? obj.message.trim() : undefined;
-    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : undefined;
-    const feature = typeof obj.feature === 'string' && obj.feature.trim() ? `[${obj.feature.trim()}] ` : '';
-    const primary = detail ?? message ?? title;
-    if (primary) return `${feature}${primary}`;
-  }
-  return 'Script evaluated to 0 solid bodies';
+  return extractKernelErrorInfo(rawErr).message;
 }
 
 export function stripCommentWithQuoteCheck(line: string): { text: string; unterminatedCol?: number } {

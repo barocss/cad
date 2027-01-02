@@ -16,6 +16,7 @@ import {
   compileBarocad,
   decompileStudioDocToBarocad,
   extractBarocadBlock,
+  extractKernelErrorInfo,
   lintScript,
   parse,
   parseStatement,
@@ -805,4 +806,130 @@ test('DSL Phase 4: ^ operator, bearing chamfer, statementKvToStrings, live parse
   assert.equal(classifyBarocadError('sheet_dimple failed: footprint outside face').kind, 'geometry_refused');
   assert.equal(classifyBarocadError('tab_and_slot failed: plates do not meet').kind, 'geometry_refused');
   assert.equal(classifyBarocadError('Replace face: target face missing').kind, 'geometry_refused');
+});
+
+test('DSL Phase 5: structured kernel error propagation (code + KernelDiagnostic) and live parseStatement in cutaway/datum/with', () => {
+  // 1. extractKernelErrorInfo preserves code, feature, diagnostic (FriendlyError & BarocssError shapes) without string loss
+  const friendlyInfo = extractKernelErrorInfo({
+    code: 'RADIUS_EXCEEDS_FACE',
+    feature: 'n4',
+    detail: 'Cannot apply blend here',
+    diagnostic: {
+      diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+      measured: 20,
+      limit: 10,
+      unit: 'mm',
+      recoveryHint: 'Reduce blend radius below 10 mm.',
+    },
+  });
+  assert.equal(friendlyInfo.code, 'RADIUS_EXCEEDS_FACE');
+  assert.equal(friendlyInfo.feature, 'n4');
+  assert.equal(friendlyInfo.message, '[n4] Cannot apply blend here');
+  assert.equal(friendlyInfo.diagnostic?.limit, 10);
+
+  const nestedDiagInfo = extractKernelErrorInfo({
+    message: 'Refused by kernel',
+    details: {
+      diagnostic: {
+        diagnosticCode: 'WALL_TOO_THIN',
+        measured: 0.4,
+        limit: 1.0,
+        unit: 'mm',
+      },
+    },
+  });
+  assert.equal(nestedDiagInfo.code, 'WALL_TOO_THIN');
+  assert.equal(nestedDiagInfo.diagnostic?.measured, 0.4);
+
+  // 2. classifyBarocadError dispatches directly on kernelError.code & kernelError.diagnostic even with neutral prose
+  const codeOnlyDiag = classifyBarocadError('Operation could not complete', {
+    kernelError: { code: 'TANGENT_FACES', detail: 'Operation could not complete' },
+  });
+  assert.equal(codeOnlyDiag.kind, 'geometry_refused');
+  assert.equal(codeOnlyDiag.kernelCode, 'TANGENT_FACES');
+  assert.equal(codeOnlyDiag.remediation?.parameter, 'edges');
+
+  const upperBoundDiag = classifyBarocadError('Line 2: fillet "b": [RADIUS_EXCEEDS_FACE] Fillet radius 20 mm exceeds face span (max 10 mm)', {
+    source: 'box b size=[20,20,20]\nfillet b r=20',
+    kernelError: {
+      code: 'RADIUS_EXCEEDS_FACE',
+      detail: '[RADIUS_EXCEEDS_FACE] Fillet radius 20 mm exceeds face span (max 10 mm)',
+      diagnostic: {
+        diagnosticCode: 'RADIUS_EXCEEDS_FACE',
+        measured: 20,
+        limit: 10,
+        unit: 'mm',
+        recoveryHint: 'Reduce fillet radius below 10 mm.',
+      },
+    },
+  });
+  assert.equal(upperBoundDiag.kind, 'geometry_refused');
+  assert.equal(upperBoundDiag.kernelCode, 'RADIUS_EXCEEDS_FACE');
+  assert.equal(upperBoundDiag.kernelDiagnostic?.limit, 10);
+  assert.equal(upperBoundDiag.remediation?.parameter, 'r');
+  assert.equal(upperBoundDiag.remediation?.suggestedValue, 9);
+  assert.equal(upperBoundDiag.remediation?.hint, 'Reduce fillet radius below 10 mm.');
+
+  const lowerBoundDiag = classifyBarocadError('[WALL_TOO_THIN] Wall 0.4 mm below 1.0 mm', {
+    kernelError: {
+      code: 'WALL_TOO_THIN',
+      detail: '[WALL_TOO_THIN] Wall 0.4 mm below 1.0 mm',
+      diagnostic: {
+        diagnosticCode: 'WALL_TOO_THIN',
+        measured: 0.4,
+        limit: 1.0,
+        unit: 'mm',
+      },
+    },
+  });
+  assert.equal(lowerBoundDiag.kind, 'geometry_refused');
+  assert.equal(lowerBoundDiag.remediation?.suggestedValue, 1);
+
+  // Coarse category code (`GEOMETRY`/`PARAMETER`) never shadows specific `diagnostic.diagnosticCode`
+  const coarseCategoryDiag = classifyBarocadError('Blend failed', {
+    kernelError: {
+      code: 'GEOMETRY',
+      message: 'Blend failed',
+      details: { diagnostic: { diagnosticCode: 'TANGENT_FACES', recoveryHint: 'Pick sharp edges' } },
+    },
+  });
+  assert.equal(coarseCategoryDiag.kind, 'geometry_refused');
+  assert.equal(coarseCategoryDiag.kernelCode, 'TANGENT_FACES');
+  assert.equal(coarseCategoryDiag.remediation?.action, 'adjust_value');
+  assert.equal(coarseCategoryDiag.remediation?.parameter, 'edges');
+
+  // 3. End-to-end live compileBarocad kernel refusal populates specific diagnostic.kernelCode (`SHELL_NO_HOLLOW`)
+  const liveShellRefusal = compileBarocad('box b size=[10,10,10]\nshell b t=20 open=top');
+  assert.equal(liveShellRefusal.ok, false);
+  assert.equal(liveShellRefusal.diagnostic?.kind, 'geometry_refused');
+  assert.equal(liveShellRefusal.diagnostic?.kernelCode, 'SHELL_NO_HOLLOW');
+
+  // 4. Live parseStatement in cutawayBuilder (unit suffixes, quadrant, strict colon/comma/positional rejection)
+  const cutOk = compileBarocad('box b size=[40,40,20]\ncutaway plane=x offset=5mm keep=positive exclude=[none]');
+  assert.equal(cutOk.ok, true, cutOk.ok ? '' : cutOk.errors.join('; '));
+  const cutQuadOk = compileBarocad('box b size=[40,40,20]\ncutaway quadrant=[+x, -y] offset=[5mm, -2mm]');
+  assert.equal(cutQuadOk.ok, true, cutQuadOk.ok ? '' : cutQuadOk.errors.join('; '));
+  assert.equal(compileBarocad('box b size=[40,40,20]\ncutaway plane=x:').ok, false);
+  assert.equal(compileBarocad('box b size=[40,40,20]\ncutaway plane=x, offset=5').ok, false);
+  assert.equal(compileBarocad('box b size=[40,40,20]\ncutaway bogus plane=x').ok, false);
+  const cutBadSyntax = compileBarocad('box b size=[40,40,20]\ncutaway plane=');
+  assert.equal(cutBadSyntax.ok, false);
+  assert.doesNotMatch(cutBadSyntax.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // 5. Live parseStatement in datumBuilder (unit suffixes, axis at=, strict colon/comma/name rejection)
+  const datumOk = compileBarocad('datum mid plane=xy z=10mm\ndatum ax axis=z at=[10mm, -5mm, 0]\nbox b size=[20,20,20]');
+  assert.equal(datumOk.ok, true, datumOk.ok ? '' : datumOk.errors.join('; '));
+  assert.equal(compileBarocad('datum mid plane=xy:\nbox b size=[20,20,20]').ok, false);
+  assert.equal(compileBarocad('datum mid plane=xy, z=5\nbox b size=[20,20,20]').ok, false);
+  assert.equal(compileBarocad('datum 123 plane=xy\nbox b size=[20,20,20]').ok, false);
+  const datumBadSyntax = compileBarocad('datum mid plane=\nbox b size=[20,20,20]');
+  assert.equal(datumBadSyntax.ok, false);
+  assert.doesNotMatch(datumBadSyntax.errors[0] ?? '', /^Line \d+: Line \d+:/);
+
+  // 6. Tokenized withBlockHelper desugaring (inline comments + invalid headers)
+  const withOk = compileBarocad('box b size=[20,20,20]\nwith b: # context\n  fillet r=2 edges=vertical # round\n  shell t=2 open=top');
+  assert.equal(withOk.ok, true, withOk.ok ? '' : withOk.errors.join('; '));
+  assert.equal(compileBarocad('box b size=[20,20,20]\nwith 123:\n  fillet r=2').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,20]\nwith "bad":\n  fillet r=2').ok, false);
+  assert.equal(compileBarocad('box b size=[20,20,20]\nwith b\n  fillet r=2').ok, false);
 });

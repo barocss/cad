@@ -14,9 +14,10 @@
  * Leaves flat syntax and `variant:` / `render:` / `study:` / `tour:` blocks untouched.
  */
 
+import { tokenize, type Token } from '../parser/lexer.js';
+
 const TARGET_ID_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const WITH_HEADER_RE = /^with\b/i;
-const SKIP_TOP_BLOCK_RE = /^(?:variant|render|study|tour)\b.*:$/i;
+const SKIP_TOP_BLOCK_COMMANDS: ReadonlySet<string> = new Set(['variant', 'render', 'study', 'tour']);
 
 /**
  * Known single-target modifier commands that accept `<targetId>` immediately after the verb.
@@ -110,31 +111,12 @@ interface ActiveWithBlock {
   bodyCount: number;
 }
 
-/**
- * Strips `#` line comments while respecting single/double quoted string literals.
- */
-function stripInlineComment(line: string): string {
-  let quote: '"' | "'" | null = null;
-  let escaped = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote !== null) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '#') {
-      return line.slice(0, i);
-    }
+function tryTokenizeWithLine(line: string): readonly Token[] | null {
+  try {
+    return tokenize(line);
+  } catch {
+    return null;
   }
-  return line;
 }
 
 /**
@@ -143,32 +125,29 @@ function stripInlineComment(line: string): string {
 function rewriteWithBodyLine(rawLine: string, targetIndent: number, targetId: string): string {
   const leading = ' '.repeat(targetIndent);
   const content = rawLine.trimStart();
-  const verbMatch = content.match(/^([A-Za-z_][A-Za-z0-9_]*)(\s+)([\s\S]*)$/);
-  if (!verbMatch) {
+  const tokens = tryTokenizeWithLine(content);
+  if (!tokens || tokens.length < 2 || tokens[0].kind !== 'ident') {
     return `${leading}${content}`;
   }
-  const [, verb, ws, rest] = verbMatch;
-  if (!WITH_BLOCK_MODIFIER_COMMANDS.has(verb.toLowerCase())) {
+  const verbTok = tokens[0];
+  if (!WITH_BLOCK_MODIFIER_COMMANDS.has(verbTok.value.toLowerCase())) {
     return `${leading}${content}`;
   }
 
-  const restTrimmed = rest.trimStart();
-  if (!restTrimmed) {
-    return `${leading}${verb} ${targetId}`;
+  const afterVerb = content.slice(verbTok.col - 1 + verbTok.value.length);
+  if (tokens[1].kind === 'eof') {
+    return `${leading}${verbTok.value} ${targetId}${afterVerb}`;
   }
 
-  // If the first token is a bare identifier (not `key=value` / `key = value` and not the trailing `as` keyword),
+  // If the first argument token is a bare identifier (not `key=value` and not `as`),
   // an explicit targetId is already supplied — leave the modifier arguments untouched.
-  const firstTokMatch = restTrimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)(\s|$)/);
-  if (firstTokMatch) {
-    const firstTok = firstTokMatch[1];
-    const afterFirstTok = restTrimmed.slice(firstTok.length);
-    if (firstTok.toLowerCase() !== 'as' && !/^\s*=/.test(afterFirstTok)) {
-      return `${leading}${verb}${ws}${rest}`;
-    }
+  const argTok = tokens[1];
+  const nextTok = tokens[2];
+  if (argTok.kind === 'ident' && argTok.value.toLowerCase() !== 'as' && nextTok?.kind !== 'eq') {
+    return `${leading}${content}`;
   }
 
-  return `${leading}${verb} ${targetId} ${rest}`;
+  return `${leading}${verbTok.value} ${targetId}${afterVerb}`;
 }
 
 function reportEmptyWithBlock(active: ActiveWithBlock | null, errors: string[]): void {
@@ -193,15 +172,22 @@ export function desugarWithBlocks(source: string, errors: string[]): string {
   for (let i = 0; i < rawLines.length; i++) {
     const rawLine = rawLines[i];
     const lineNo = i + 1;
-    const uncommented = stripInlineComment(rawLine);
-    const trimmed = uncommented.trim();
-
+    const tokens = tryTokenizeWithLine(rawLine);
+    if (tokens && tokens.length === 1 && tokens[0].kind === 'eof') {
+      out[i] = rawLine;
+      continue;
+    }
+    const trimmed = rawLine.trim();
     if (!trimmed) {
       out[i] = rawLine;
       continue;
     }
 
-    const indent = uncommented.length - uncommented.trimStart().length;
+    const indent = tokens && tokens.length > 1
+      ? tokens[0].col - 1
+      : rawLine.length - rawLine.trimStart().length;
+    const firstIdent = tokens && tokens[0]?.kind === 'ident' ? tokens[0].value.toLowerCase() : undefined;
+    const isWithLine = firstIdent === 'with' || (!tokens && /^with\b/i.test(trimmed));
 
     // Leave top-level `variant:`, `render:`, `study:`, `tour:` blocks untouched so their
     // dedicated validators report exact contextual errors.
@@ -225,7 +211,7 @@ export function desugarWithBlocks(source: string, errors: string[]): string {
 
     if (active !== null) {
       if (indent > active.indent) {
-        if (WITH_HEADER_RE.test(trimmed)) {
+        if (isWithLine) {
           errors.push(
             `Line ${lineNo}: Nested "with" blocks are not supported (inside "with ${active.targetId}:")`,
           );
@@ -242,38 +228,62 @@ export function desugarWithBlocks(source: string, errors: string[]): string {
       active = null;
     }
 
-    if (indent === 0 && SKIP_TOP_BLOCK_RE.test(trimmed)) {
+    if (
+      indent === 0 &&
+      tokens &&
+      firstIdent &&
+      SKIP_TOP_BLOCK_COMMANDS.has(firstIdent) &&
+      tokens[tokens.length - 2]?.kind === 'colon'
+    ) {
       skipTopBlock = true;
       out[i] = rawLine;
       continue;
     }
 
-    if (WITH_HEADER_RE.test(trimmed)) {
-      const headerMatch = trimmed.match(/^with\s+([^\s:]+)\s*:$/i);
-      if (!headerMatch) {
-        errors.push(
-          `Line ${lineNo}: Invalid with header "${trimmed}" (expected with <targetId>:)`,
-        );
+    if (isWithLine) {
+      const hasValidColon = tokens !== null && tokens.length >= 4 && tokens[tokens.length - 2].kind === 'colon';
+      if (hasValidColon && tokens.length === 4 && tokens[1].kind === 'ident' && TARGET_ID_RE.test(tokens[1].value)) {
+        active = {
+          targetId: tokens[1].value,
+          lineNo,
+          indent,
+          bodyCount: 0,
+        };
         out[i] = '';
-        skipRejectedIndent = indent;
         continue;
       }
-      const targetId = headerMatch[1];
-      if (!TARGET_ID_RE.test(targetId)) {
-        errors.push(
-          `Line ${lineNo}: Invalid target identifier "${targetId}" in with block (must match [A-Za-z_][A-Za-z0-9_]*)`,
-        );
-        out[i] = '';
-        skipRejectedIndent = indent;
-        continue;
+      const lastTok = tokens && tokens.length >= 2 ? tokens[tokens.length - 2] : undefined;
+      let lastEnd = 0;
+      if (lastTok) {
+        const startIdx = lastTok.col - 1;
+        if (lastTok.kind === 'string') {
+          const q = rawLine[startIdx];
+          let j = startIdx + 1;
+          while (j < rawLine.length) {
+            if (rawLine[j] === '\\' && j + 1 < rawLine.length) { j += 2; continue; }
+            if (rawLine[j] === q) { j++; break; }
+            j++;
+          }
+          lastEnd = j;
+        } else {
+          lastEnd = startIdx + lastTok.value.length;
+        }
       }
-      active = {
-        targetId,
-        lineNo,
-        indent,
-        bodyCount: 0,
-      };
+      const headerContent = tokens && lastTok
+        ? rawLine.slice(tokens[0].col - 1, lastEnd).trim()
+        : trimmed;
+      const singleBadTarget = headerContent.match(/^with\s+([^\s:]+)\s*:$/i);
+      if (singleBadTarget) {
+        errors.push(
+          `Line ${lineNo}: Invalid target identifier "${singleBadTarget[1]}" in with block (must match [A-Za-z_][A-Za-z0-9_]*)`,
+        );
+      } else {
+        errors.push(
+          `Line ${lineNo}: Invalid with header "${headerContent}" (expected with <targetId>:)`,
+        );
+      }
       out[i] = '';
+      skipRejectedIndent = indent;
       continue;
     }
 

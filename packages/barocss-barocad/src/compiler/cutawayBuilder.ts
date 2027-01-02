@@ -1,9 +1,9 @@
 import { assertCommandSpecKeys } from './commandSpec.js';
 import {
   evalLengthExpr,
-  parseKvArgs,
   splitTopLevelCommas,
 } from './parseHelpers.js';
+import { parseStatement, statementKvToStrings, valueExprToRaw } from '../parser/parse.js';
 import { getUpstreamNodeRefs } from './pathAndSweepBuilders.js';
 import { computeAabbFromSliceBody, type Aabb3Tuple } from './placeTransforms.js';
 import type { ModelNode } from '@barocss/cad-model/doc';
@@ -145,8 +145,19 @@ export function parseCutawayDirectives(
   const specs: CutawaySpec[] = [];
   for (const line of lines) {
     try {
-      const rest = line.text.replace(/^cutaway\b/i, '').trim();
-      const kv = parseKvArgs(rest);
+      const stmt = parseStatement(line.text, line.lineNo, line.indent);
+      if (stmt.hasBlockColon) {
+        throw new Error(`Line ${line.lineNo}: Unexpected trailing ":" on cutaway`);
+      }
+      if (stmt.hasTopLevelComma) {
+        throw new Error(`Line ${line.lineNo}: Unexpected "," in cutaway (use space-separated key=value options)`);
+      }
+      if (stmt.positional.length > 0) {
+        throw new Error(
+          `Line ${line.lineNo}: Unexpected token "${valueExprToRaw(stmt.positional[0])}" (expected key=value)`,
+        );
+      }
+      const kv = statementKvToStrings(stmt);
       assertCommandSpecKeys(kv, 'cutaway');
 
       const hasPlane = kv.plane !== undefined;
@@ -215,7 +226,7 @@ export function parseCutawayDirectives(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      errors.push(msg.startsWith(`Line ${line.lineNo}:`) ? msg : `Line ${line.lineNo}: ${msg}`);
+      errors.push(/^Line \d+/i.test(msg) ? msg : `Line ${line.lineNo}: ${msg}`);
     }
   }
   return specs;

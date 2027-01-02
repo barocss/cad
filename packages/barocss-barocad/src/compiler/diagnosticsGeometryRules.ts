@@ -56,13 +56,22 @@ const FULL_ROUND_CODES: ReadonlySet<string> = new Set([
   'FULL_ROUND_NOT_CLEAR', 'FULL_ROUND_FACE', 'FULL_ROUND_PICK',
 ]);
 
-function collectBracketCodes(msg: string): { readonly codes: ReadonlySet<string>; readonly hasUpperCode: boolean } {
+function collectBracketCodes(
+  msg: string,
+  structuredCode?: string,
+): { readonly codes: ReadonlySet<string>; readonly hasUpperCode: boolean } {
   const codes = new Set<string>();
   let hasUpperCode = false;
   for (const m of msg.matchAll(/\[([A-Za-z][A-Za-z0-9_]{3,})\]/g)) {
     const raw = m[1];
     if (raw === raw.toUpperCase()) hasUpperCode = true;
     codes.add(raw.toUpperCase());
+  }
+  if (structuredCode) {
+    const upper = structuredCode.trim().toUpperCase();
+    if (upper.length >= 4) {
+      codes.add(upper);
+    }
   }
   return { codes, hasUpperCode };
 }
@@ -92,9 +101,11 @@ const LEXER_PARSER_SYNTAX_RE = /^(?:Line\s+\d+(?:,\s*Col\s+\d+)?:\s*)?(?:Unrecog
 export function matchSpecificGeometryRefusal(
   msg: string,
   loc: DiagnosticLoc,
+  structuredCode?: string,
+  hasStructuredLimit?: boolean,
 ): GeometryRefusalResult | null {
   if (LEXER_PARSER_SYNTAX_RE.test(msg)) return null;
-  const { codes, hasUpperCode } = collectBracketCodes(msg);
+  const { codes, hasUpperCode } = collectBracketCodes(msg, structuredCode);
   const geomRefused = (hint: string, parameter?: string, suggestedValue?: number): GeometryRefusalResult => ({
     kind: 'geometry_refused',
     severity: 'error',
@@ -614,7 +625,7 @@ export function matchSpecificGeometryRefusal(
   if (hasAnyBracketCode(codes, DOGBONE_CORNER_CODES) || /\bdogbone\s+(?:requires|failed)\b/i.test(msg)) {
     return geomRefused('Target concave 90-degree interior pocket edges/faces or reduce bit_d so the dogbone relief fits.', 'bit_d');
   }
-  if (hasUpperCode && ![...codes].some(isReduce50KernelCode)) {
+  if (hasUpperCode && !hasStructuredLimit && ![...codes].some(isReduce50KernelCode)) {
     return geomRefused('Adjust geometric parameters or target faces/edges to satisfy the kernel constraint reported above.');
   }
   return null;
