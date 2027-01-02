@@ -1875,6 +1875,38 @@ hollow_fill fluid tank=res_tank wall=2.5 fill_ratio=0.6 clearance=0.5
       'tilted_cyl_shell',
       'cylinder tank d=40 h=60 axis=x at=[0, 0, 25]\nshell tank t=3.5 open=front\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
     ],
+    [
+      'nonuniform_scale_after_shell',
+      'box tank size=[40, 40, 40] at=[0, 0, 20]\nshell tank t=3.0 open=top\nscale tank x=2 y=1 z=1\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_walls_thick_floor',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=2.5 floor_t=6.0 open=top\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_walls_thick_sides',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=5.0 floor_t=2.0 open=top\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_scale_mirror',
+      'box tank size=[30, 25, 20] at=[20, 0, 10]\nshell tank t=2.0 open=top\nscale tank factor=2.0\nmirror tank2 from tank across yz keep=false\nhollow_fill coolant tank=tank2 fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'scaled_upright_cyl',
+      'cylinder tank d=20 h=30 at=[0, 0, 15]\nshell tank t=2.0 open=top\nscale tank factor=2.0\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'holed_upright_cyl',
+      'cylinder tank d=40 h=50 at=[0, 0, 25]\nshell tank t=3.5 open=top\nhole tank d=6 at=[0, 0, 42] axis=y depth=10\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'tilted_scaled_cyl',
+      'cylinder tank d=20 h=30 axis=x at=[0, 0, 15]\nshell tank t=2.0 open=front\nscale tank factor=2.0\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
+    [
+      'shell_then_union_lug',
+      'box tank size=[60, 50, 40] at=[0, 0, 20]\nshell tank t=3.5 open=top\nbox lug size=[8, 8, 8] at=[34, 0, 36]\nunion tank lug\nhollow_fill coolant tank=tank fill_ratio=0.5 clearance=0.0',
+    ],
   ] as const) {
     const res = compileBarocad(src);
     assert.equal(res.ok, true, `[#6589 ${label}] compile failed: ${res.ok ? '' : res.errors.join('; ')}`);

@@ -2529,8 +2529,28 @@ dome d r=20 h=14 wall=2.5 at=[0, 60, 0]
 check min_wall(d) >= 2.3mm
 check min_wall(d) <= 2.6mm
 
+dome d_shallow r=20 h=4 wall=2.0 at=[-70, 60, 0]
+check min_wall(d_shallow) >= 1.9mm
+check min_wall(d_shallow) <= 2.1mm
+
+dome d_mid r=20 h=8 wall=2.5 at=[-70, 0, 0]
+check min_wall(d_mid) >= 2.3mm
+check min_wall(d_mid) <= 2.6mm
+
 cone c r1=20 r2=5 h=20 at=[70, 60, 10]
 check min_wall(c) >= 19.5mm
+
+cone c_pt20 r1=20 r2=0 h=20 at=[140, 0, 10]
+check min_wall(c_pt20) >= 5.0mm
+
+cone c_pt60 r1=20 r2=0 h=60 at=[140, 60, 30]
+check min_wall(c_pt60) >= 5.0mm
+
+box f_plate size=[40, 40, 10] at=[-70, -60, 5]
+fillet f_plate r=2
+hole f_plate d=20 at=[-62, -60]
+check min_wall(f_plate) >= 1.8mm
+check min_wall(f_plate) <= 2.2mm
 
 box draft_box size=[50, 40, 24] at=[0, -60, 12]
 draft draft_box angle=15 axis=z
