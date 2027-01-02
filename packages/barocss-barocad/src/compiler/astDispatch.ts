@@ -5,7 +5,7 @@
  * tokenized `ParsedCommandHead` computed once per statement in `geometryScopeEmitter.ts` and
  * routed via `switch (head.verb)` / O(1) verb tables.
  */
-import { tokenize, type Token } from '../parser/lexer.js';
+import { LexError, tokenize, type Token } from '../parser/lexer.js';
 
 const STRICT_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -18,6 +18,8 @@ export interface ParsedCommandHead {
   readonly id?: string;
   /** Raw slice after `<verb> <id>` (trimmed start only if needed by caller). */
   readonly afterId?: string;
+  /** Trimmed slice after `<verb> <id>` when separated from `<id>` by leading whitespace and non-empty. */
+  readonly afterIdSpaced?: string;
   /** Second positional ASCII identifier after `<verb> <id>` (not followed by `=`), if present. */
   readonly id2?: string;
   /** Raw slice after `<verb> <id> <id2>`. */
@@ -43,19 +45,26 @@ function tokenOffset(src: string, tok: Token): number {
 function tokenizeSafePrefix(text: string): readonly Token[] {
   try {
     return tokenize(text);
-  } catch {
-    // Malformed string literal later on the line: still lex the unquoted command head so
-    // the statement dispatches to its real command handler and reports an accurate error.
-    const firstQuote = text.search(/["']/);
-    if (firstQuote > 0) {
-      try {
-        return tokenize(text.slice(0, firstQuote));
-      } catch {
-        return [];
+  } catch (err) {
+    // Malformed token later on the line (unterminated string, illegal char like `;` / `@`):
+    // lex the valid prefix before the error so the statement still dispatches to its real
+    // command handler and reports the exact syntax/lexer error instead of "Unrecognized statement".
+    if (err instanceof LexError) {
+      const errOff = tokenOffset(text, { kind: 'eof', value: '', line: err.line, col: err.col });
+      if (errOff > 0) {
+        try {
+          return tokenize(text.slice(0, errOff));
+        } catch {
+          return [];
+        }
       }
     }
     return [];
   }
+}
+
+function isWhitespaceChar(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
 }
 
 function isWordBoundaryAfter(text: string, endOffset: number): boolean {
@@ -66,8 +75,7 @@ function isWordBoundaryAfter(text: string, endOffset: number): boolean {
 
 function isWhitespaceBefore(text: string, startOffset: number): boolean {
   if (startOffset <= 0) return false;
-  const ch = text[startOffset - 1];
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+  return isWhitespaceChar(text[startOffset - 1]);
 }
 
 /**
@@ -88,9 +96,9 @@ export function parseCommandHead(text: string): ParsedCommandHead {
   if (!isWordBoundaryAfter(text, verbEnd)) {
     return { verb: '', rest: '' };
   }
-  // Bare `verb=val` or `verb:` should still expose verb only when followed by whitespace/EOF
+  // Expose `verb` on word boundary (matching `/^verb\b/i`); `rest` is non-empty only after whitespace.
   const verb = t0.value.toLowerCase();
-  const hasSpaceAfterVerb = verbEnd < text.length && (text[verbEnd] === ' ' || text[verbEnd] === '\t');
+  const hasSpaceAfterVerb = verbEnd < text.length && isWhitespaceChar(text[verbEnd]);
   const rest = hasSpaceAfterVerb ? text.slice(verbEnd).trim() : '';
 
   const t1 = tokens[1];
@@ -109,6 +117,8 @@ export function parseCommandHead(text: string): ParsedCommandHead {
   }
   const id = t1.value;
   const afterId = text.slice(idEnd);
+  const afterIdTrimmed = afterId.length > 0 && isWhitespaceChar(afterId[0]) ? afterId.trim() : '';
+  const afterIdSpaced = afterIdTrimmed.length > 0 ? afterIdTrimmed : undefined;
 
   const t2 = tokens[2];
   if (
@@ -117,18 +127,19 @@ export function parseCommandHead(text: string): ParsedCommandHead {
     !STRICT_IDENT_RE.test(t2.value) ||
     tokens[3]?.kind === 'eq'
   ) {
-    return { verb, rest, id, afterId };
+    return { verb, rest, id, afterId, ...(afterIdSpaced !== undefined ? { afterIdSpaced } : {}) };
   }
   const id2Start = tokenOffset(text, t2);
   const id2End = id2Start + t2.value.length;
   if (!isWhitespaceBefore(text, id2Start) || !isWordBoundaryAfter(text, id2End)) {
-    return { verb, rest, id, afterId };
+    return { verb, rest, id, afterId, ...(afterIdSpaced !== undefined ? { afterIdSpaced } : {}) };
   }
   return {
     verb,
     rest,
     id,
     afterId,
+    ...(afterIdSpaced !== undefined ? { afterIdSpaced } : {}),
     id2: t2.value,
     afterId2: text.slice(id2End),
   };

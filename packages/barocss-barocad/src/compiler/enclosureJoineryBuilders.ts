@@ -454,10 +454,10 @@ export function tryEmitEnclosureJoineryStatement(text: string, env: Readonly<Rec
     return true;
   }
 
-  if (head.verb === 'connector_body' && head.id !== undefined && head.afterId?.trim()) {
+  if (head.verb === 'connector_body' && head.id !== undefined && head.afterIdSpaced) {
     const id = head.id;
     assertUniqueId(id, localBodies, 'connector_body');
-    const kv = parseKvArgs(head.afterId);
+    const kv = parseKvArgs(head.afterIdSpaced);
     assertAllowedKvKeys(kv, VALID_CONNECTOR_BODY_KEYS, 'connector_body');
     const openingId = parseIdent(kv.opening);
     if (!openingId) throw new Error('connector_body requires opening=<openingBodyId>');

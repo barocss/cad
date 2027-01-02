@@ -1458,4 +1458,16 @@ test('DSL Phase 10: lexer-backed parseCommandHead & parseFromBracketListTail O(1
   assert.equal(compileBarocad('box b-bad size=[10,10,10]').ok, false);
   assert.equal(compileBarocad('subd_box 9bad size=[10,10,10]').ok, false);
   assert.equal(compileBarocad('sheet_lofted_flange f1 from [s1] t=2 r=2').ok, false);
+
+  // Critic regressions: non-quote illegal chars still dispatch to real command, multiline newline rest parity, and spaced afterId identifier diagnostics
+  const illegalChar = compileBarocad('box b size=[10,10,10]\nsplit_line b face=top axis=x ;');
+  assert.equal(illegalChar.ok, false);
+  assert.match(illegalChar.errors[0] ?? '', /Unexpected character ";"/);
+  const hMultiline = parseCommandHead('paint_face\nb face=top color="#ff0000"');
+  assert.equal(hMultiline.verb, 'paint_face');
+  assert.equal(hMultiline.rest, 'b face=top color="#ff0000"');
+  assert.equal(hMultiline.id, 'b');
+  const tslotBadId = compileBarocad('tslot t1-bad path=[[0,0,0],[10,0,0]]');
+  assert.equal(tslotBadId.ok, false);
+  assert.match(tslotBadId.errors[0] ?? '', /Invalid identifier "t1-bad"/);
 });

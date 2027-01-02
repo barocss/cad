@@ -230,10 +230,10 @@ export function tryEmitSheetAndFrameExtStatement(
   head: ParsedCommandHead = parseCommandHead(text),
 ): boolean {
   if (!head.rest) return false;
-  if (head.verb === 'tslot' && head.id !== undefined && head.afterId?.trim()) {
+  if (head.verb === 'tslot' && head.id !== undefined && head.afterIdSpaced) {
     const id = head.id;
     assertUniqueId(id, localBodies, 'tslot');
-    const kv = parseKvArgs(head.afterId);
+    const kv = parseKvArgs(head.afterIdSpaced);
     assertAllowedKvKeys(kv, VALID_TSLOT_KEYS, 'tslot');
     const points = parsePointList3D(kv.path, env, 'tslot');
     const closed = kv.closed !== undefined ? parseStrictBool(kv.closed, 'tslot closed', false) : false;
@@ -750,10 +750,10 @@ export function tryEmitSheetAndFrameExtStatement(
     return true;
   }
 
-  if (head.verb === 'sheet_path_flange' && head.id !== undefined && head.afterId?.trim()) {
+  if (head.verb === 'sheet_path_flange' && head.id !== undefined && head.afterIdSpaced) {
     const id = head.id;
     assertUniqueId(id, localBodies, 'sheet_path_flange');
-    const kv = parseKvArgs(head.afterId);
+    const kv = parseKvArgs(head.afterIdSpaced);
     assertAllowedKvKeys(kv, VALID_SHEET_PATH_FLANGE_KEYS, 'sheet_path_flange');
     if ((kv.from !== undefined) === (kv.path !== undefined)) {
       throw new Error('sheet_path_flange requires exactly one of from=<sketchId> or path=[[x1,y1],...]');
