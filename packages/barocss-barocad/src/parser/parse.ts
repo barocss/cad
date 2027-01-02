@@ -51,14 +51,29 @@ function countBracketDelta(lineText: string): number {
   return delta;
 }
 
+function stripUnquotedComment(lineText: string): string {
+  let quote: string | null = null;
+  for (let i = 0; i < lineText.length; i++) {
+    const ch = lineText[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < lineText.length) { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '#') return lineText.slice(0, i).trimEnd();
+  }
+  return lineText;
+}
+
 function collectLogicalLines(source: string): LogicalLine[] {
   const rawLines = source.split(/\r?\n/);
   const logical: LogicalLine[] = [];
   let i = 0;
   while (i < rawLines.length) {
     const raw = rawLines[i];
-    const trimmed = raw.trim();
-    if (!trimmed || trimmed.startsWith('#')) {
+    const trimmed = stripUnquotedComment(raw.trim());
+    if (!trimmed) {
       i++;
       continue;
     }
@@ -68,8 +83,8 @@ function collectLogicalLines(source: string): LogicalLine[] {
     let depth = countBracketDelta(combined);
     while (depth > 0 && i + 1 < rawLines.length) {
       i++;
-      const nextTrimmed = rawLines[i].trim();
-      if (!nextTrimmed || nextTrimmed.startsWith('#')) continue;
+      const nextTrimmed = stripUnquotedComment(rawLines[i].trim());
+      if (!nextTrimmed) continue;
       combined += ' ' + nextTrimmed;
       depth += countBracketDelta(nextTrimmed);
     }
@@ -80,19 +95,26 @@ function collectLogicalLines(source: string): LogicalLine[] {
 }
 
 function formatTokenSlice(tokens: readonly Token[], start: number, end: number): string {
-  const parts: string[] = [];
+  let out = '';
   for (let i = start; i < end; i++) {
     const tok = tokens[i];
-    if (tok.kind === 'string') parts.push(JSON.stringify(tok.value));
-    else parts.push(tok.value);
+    const piece = tok.kind === 'string' ? JSON.stringify(tok.value) : tok.value;
+    if (i > start) {
+      const prev = tokens[i - 1];
+      const prevRawLen = prev.kind === 'string' ? prev.value.length + 2 : prev.value.length;
+      const adjacent = prev.line === tok.line && tok.col === prev.col + prevRawLen;
+      if (!adjacent) out += ' ';
+    }
+    out += piece;
   }
-  return parts.join(' ');
+  return out;
 }
 
 function isBinaryContinuationOp(tok: Token): boolean {
   return (
     tok.kind === 'op' &&
     tok.value !== '..' &&
+    tok.value !== '|' &&
     (tok.value === '+' ||
       tok.value === '-' ||
       tok.value === '*' ||
@@ -106,8 +128,7 @@ function isBinaryContinuationOp(tok: Token): boolean {
       tok.value === '!=' ||
       tok.value === '&&' ||
       tok.value === '||' ||
-      tok.value === '?' ||
-      tok.value === ':')
+      tok.value === '?')
   );
 }
 
@@ -274,7 +295,10 @@ function splitTopLevelComma(tokens: readonly Token[], start: number, end: number
     if (k === 'lbracket' || k === 'lparen' || k === 'lbrace') depth++;
     else if (k === 'rbracket' || k === 'rparen' || k === 'rbrace') depth--;
     else if (depth === 0 && k === 'comma') {
-      if (i > segStart) slices.push([segStart, i]);
+      if (i === segStart) {
+        throw new ParseError('Unexpected empty item before ","', tokens[i].line, tokens[i].col);
+      }
+      slices.push([segStart, i]);
       segStart = i + 1;
     }
   }
@@ -344,13 +368,20 @@ function scanValueEnd(tokens: readonly Token[], start: number, end: number): num
   let i = scanAtomEnd(tokens, start, end);
   while (i < end) {
     const tok = tokens[i];
-    if (isBinaryContinuationOp(tok)) {
-      // A trailing `:` at end of line is a block header colon, not ternary
-      if (tok.kind === 'colon' && i === end - 1) break;
+    const isTernaryColon = tok.kind === 'colon' && i < end - 1;
+    if (isBinaryContinuationOp(tok) || isTernaryColon) {
       // Don't cross into a new `key=value` argument
       if (i + 1 < end && isKvStart(tokens, i + 1, end)) break;
-      // Space-separated `-x` after an ident when not arithmetic? Only continue if next token exists
       if (i + 1 >= end) break;
+      // Space-preceded unary `-10` / `+5` (space before op, no space after op) starts a new positional arg
+      if (tok.kind === 'op' && (tok.value === '-' || tok.value === '+')) {
+        const prev = tokens[i - 1];
+        const next = tokens[i + 1];
+        const prevRawLen = prev.kind === 'string' ? prev.value.length + 2 : prev.value.length;
+        const spaceBefore = tok.line !== prev.line || tok.col > prev.col + prevRawLen;
+        const attachedAfter = next.line === tok.line && next.col === tok.col + 1;
+        if (spaceBefore && attachedAfter) break;
+      }
       i = scanAtomEnd(tokens, i + 1, end);
       continue;
     }
@@ -450,13 +481,20 @@ export function parseStatement(lineText: string, lineNumber = 1, indent = 0): St
 function parseIndentedBlock(
   lines: readonly LogicalLine[],
   startIdx: number,
-  minIndent: number,
+  expectedIndent: number,
 ): { statements: Statement[]; nextIdx: number } {
   const statements: Statement[] = [];
   let i = startIdx;
   while (i < lines.length) {
     const cur = lines[i];
-    if (cur.indent < minIndent) break;
+    if (cur.indent < expectedIndent) break;
+    if (cur.indent > expectedIndent) {
+      throw new ParseError(
+        `Unexpected indentation (expected ${expectedIndent} spaces, got ${cur.indent})`,
+        cur.line,
+        1,
+      );
+    }
     const stmt = parseStatement(cur.text, cur.line, cur.indent);
     i++;
     if (stmt.hasBlockColon && i < lines.length && lines[i].indent > cur.indent) {
@@ -475,7 +513,11 @@ function parseIndentedBlock(
  */
 export function parse(source: string): Program {
   const lines = collectLogicalLines(source);
-  const { statements } = parseIndentedBlock(lines, 0, 0);
+  const { statements, nextIdx } = parseIndentedBlock(lines, 0, 0);
+  if (nextIdx < lines.length) {
+    const stray = lines[nextIdx];
+    throw new ParseError(`Unexpected indentation (got ${stray.indent} spaces)`, stray.line, 1);
+  }
   return { statements };
 }
 

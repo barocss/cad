@@ -623,8 +623,45 @@ test('DSL Phase 2: recursive-descent parse/parseStatement covers 100% of Command
   const checkStmt = parseStatement('check clearance(a, b) >= 1.5');
   assert.equal(checkStmt.positional[0]?.kind, 'expr');
 
-  // 5. Strict ParseError cases
+  // 5. Strict ParseError & Critic adversarial regression cases (#6626)
   assert.throws(() => parseStatement('box b size='), ParseError);
   assert.throws(() => parseStatement('123 bad'), ParseError);
   assert.throws(() => parseStatement('shell b face_thickness={bad}'), ParseError);
+  assert.throws(() => parseStatement('polygon [1, , 2]'), ParseError);
+
+  // Multi-line bracket continuation with inline `#` comments
+  const mlPoly = parse('polygon [ # open\n  [0,0], # corner\n  [10,0]\n]');
+  assert.equal(mlPoly.statements.length, 1);
+  assert.equal(mlPoly.statements[0].positional[0]?.kind, 'array');
+  if (mlPoly.statements[0].positional[0]?.kind === 'array') {
+    assert.equal(mlPoly.statements[0].positional[0].items.length, 2);
+  }
+
+  // Inline ternary `:` inside KV value does not truncate or leak into positional
+  const ternStmt = parseStatement('extrude e from s depth=flag ? 10 : 20 symmetric=true');
+  assert.equal(ternStmt.kv.depth?.kind, 'expr');
+  if (ternStmt.kv.depth?.kind === 'expr') {
+    assert.equal(ternStmt.kv.depth.raw, 'flag ? 10 : 20');
+  }
+  assert.equal(ternStmt.kv.symmetric?.kind, 'bool');
+  assert.equal(ternStmt.positional.length, 3); // e, from, s
+
+  // Positional unary negative numbers vs binary subtraction
+  const trStmt = parseStatement('translate b -10 20');
+  assert.equal(trStmt.positional.length, 3);
+  assert.equal(trStmt.positional[0]?.kind, 'ident');
+  assert.equal(trStmt.positional[1]?.kind, 'number');
+  if (trStmt.positional[1]?.kind === 'number') assert.equal(trStmt.positional[1].value, -10);
+  const mvStmt = parseStatement('move 10 -20');
+  assert.equal(mvStmt.positional.length, 2);
+  if (mvStmt.positional[1]?.kind === 'number') assert.equal(mvStmt.positional[1].value, -20);
+
+  // Kebab-case raw formatting preserved without injected spaces
+  const lookStmt = parseStatement('look dark-rim');
+  assert.equal(lookStmt.positional[0]?.kind, 'expr');
+  if (lookStmt.positional[0]?.kind === 'expr') assert.equal(lookStmt.positional[0].raw, 'dark-rim');
+
+  // Strict indentation rejection: over-indent without `:` and misaligned partial dedent
+  assert.throws(() => parse('box a size=[10,10,10]\n  box b size=[5,5,5]'), ParseError);
+  assert.throws(() => parse('part p:\n    box a size=[10,10,10]\n  box b size=[5,5,5]'), ParseError);
 });
